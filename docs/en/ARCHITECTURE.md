@@ -19,23 +19,30 @@ This document explains Raptim's module layers, concurrency and event model, SQLi
 Raptim is a single-crate workspace where pure core logic and platform/storage infrastructure live in library `raptim` (`src/lib.rs` centralizes `slint::include_modules!()`), while UI orchestration and state wiring live in the binary target and its submodules.
 
 ```mermaid
+---
+config:
+  htmlLabels: false
+  flowchart:
+    wrappingWidth: 240
+---
 flowchart TB
   UI["ui/app.slint · ui/chrome.slint<br/>Slint 1.18.0 Fluent UI + I18n global"]
   subgraph BIN["Application Layer · src/main.rs & submodules"]
     APP["main.rs<br/>Event loop · Docking · Window lifecycle"]
-    MODS["app_editor · app_events · app_input<br/>app_session · app_settings · app_tools · ui_commands"]
+    MODS["app_editor · app_events · app_input<br/>app_session · app_settings<br/>app_tools · ui_commands"]
     APP <--> MODS
   end
   subgraph LIB["Core Library · src/lib.rs"]
-    CORE["model · storage · paths · search · icons<br/>i18n · menus · policy · docking · gestures<br/>hotkey · importing · launch · session · commands<br/>diagnostics · windowing"]
-    PLAT["platform/windows_impl.rs<br/>autostart · discovery · drop_target · fluent_menu<br/>frame_clock · hotkey_worker · protection<br/>shell_actions · tray · web_icon"]
+    CORE["model · storage · paths · search<br/>icons · i18n · menus · policy<br/>docking · gestures · hotkey<br/>importing · launch · session<br/>commands · diagnostics · windowing"]
+    PLAT["platform/windows_impl.rs<br/>autostart · discovery · drop_target<br/>fluent_menu · frame_clock<br/>hotkey_worker · protection<br/>shell_actions · tray · web_icon"]
     CORE --> PLAT
   end
-  DB[("raptim.db (SQLite WAL)<br/>error-log.txt · protection-log.csv")]
+  DB[("raptim.db<br/>SQLite WAL<br/>error-log.txt<br/>protection-log.csv")]
 
   UI <-->|"Slint models & callbacks"| APP
   MODS --> CORE
   CORE --> DB
+  PLAT ~~~ DB
 ```
 
 | Path | Responsibility |
@@ -75,18 +82,25 @@ flowchart TB
 A single UI thread owns all mutable state (`Rc<RefCell<App>>`). Blocking Shell calls, network requests, Win32 message pumps, and high-resolution timers run on dedicated worker threads and post back via `EventSink` (`std::sync::mpsc::Sender<AppEvent>` + `Weak<MainWindow>::upgrade_in_event_loop`):
 
 ```mermaid
+---
+config:
+  htmlLabels: false
+  flowchart:
+    nodeSpacing: 65
+    wrappingWidth: 180
+---
 flowchart LR
   subgraph BG["Background Threads & OS Hooks"]
     HK["hotkey_worker<br/>WM_HOTKEY message pump"]
     TRAY["tray<br/>Tray icon & native menu"]
-    FG["ForegroundWatch<br/>WinEvent foreground & display changes"]
+    FG["ForegroundWatch<br/>WinEvent foreground<br/>& display changes"]
     INST["Instance<br/>Per-data-dir named event"]
-    FC["FrameClock<br/>WaitableTimer + DWM VBlank"]
-    ICON["Icons / WebIcon / Discovery<br/>Shell · WinHTTP · Broken audit"]
+    FC["FrameClock<br/>WaitableTimer<br/>+ DWM VBlank"]
+    ICON["Icons / WebIcon / Discovery<br/>Shell · WinHTTP<br/>Broken audit"]
   end
 
-  SINK["EventSink (mpsc + flush_events)"]
-  UI["UI Thread (App)<br/>Slint winit event loop · SQLite I/O"]
+  SINK["EventSink<br/>mpsc + flush_events"]
+  UI["UI Thread (App)<br/>Slint winit event loop<br/>SQLite I/O"]
 
   HK & TRAY & FG & INST & FC -->|"NativeSignal + ticket"| SINK
   ICON -->|"AppEvent (epoch guarded)"| SINK
@@ -101,29 +115,35 @@ flowchart LR
 ## Startup & Summon Sequence
 
 ```mermaid
+---
+config:
+  sequence:
+    actorMargin: 35
+    mirrorActors: false
+---
 sequenceDiagram
   participant CLI as Entry / 2nd Instance
+  participant BG as Background Workers
+  participant UI as UI Thread (App)
   participant INST as Instance Named Event
   participant STORE as Store (SQLite)
-  participant UI as UI Thread (App)
-  participant BG as Background Workers
 
   CLI->>INST: Acquire per-data-dir mutex
   alt Already running
-    INST->>UI: Signal named event (SecondaryInstanceSummon)
+    INST->>UI: Signal named event<br/>SecondaryInstanceSummon
     CLI-->>CLI: Exit second process
   else First instance
-    CLI->>UI: Detect Windows UI locale (system mode)
-    UI->>STORE: Store::open + ensure_categories + take_initial
-    UI->>UI: Apply settings.language -> I18n global & locale
-    UI->>BG: Start Hotkey / Tray / ForegroundWatch / FrameClock
+    CLI->>UI: Detect Windows UI locale<br/>(system mode)
+    UI->>STORE: Store::open<br/>ensure_categories + take_initial
+    UI->>UI: Apply settings.language<br/>to I18n global & locale
+    UI->>BG: Start Hotkey / Tray<br/>ForegroundWatch / FrameClock
     alt --silent and previously edge-docked
-      UI->>UI: Restore collapsed edge strip without focus
+      UI->>UI: Restore collapsed edge strip<br/>without focus
     else Normal startup
-      UI->>UI: DisplayPolicy::allows(Startup) -> show + full dirty mark
+      UI->>UI: DisplayPolicy::allows(Startup)<br/>Show window<br/>Mark whole frame dirty
     end
-    UI->>BG: Backfill missing local/app icons (skips Target::Url)
-    BG-->>UI: BatchIconsReady -> save_icon + update visible band
+    UI->>BG: Backfill missing local/app icons<br/>(skips Target::Url)
+    BG-->>UI: BatchIconsReady<br/>save_icon + update visible band
   end
 ```
 

@@ -19,23 +19,30 @@
 Raptim 为单 crate 工程，核心纯逻辑与平台/存储基础设施集中在库目标 `raptim`（`src/lib.rs` 统一调用 `slint::include_modules!()`），UI 装配与交互状态由二进制入口及子模块驱动。
 
 ```mermaid
+---
+config:
+  htmlLabels: false
+  flowchart:
+    wrappingWidth: 240
+---
 flowchart TB
   UI["ui/app.slint · ui/chrome.slint<br/>Slint 1.18.0 Fluent 界面 · 全局 I18n"]
   subgraph BIN["应用层 · src/main.rs 与应用子模块"]
     APP["main.rs<br/>主循环 / 窗口停靠与生命周期"]
-    MODS["app_editor · app_events · app_input<br/>app_session · app_settings · app_tools · ui_commands"]
+    MODS["app_editor · app_events · app_input<br/>app_session · app_settings<br/>app_tools · ui_commands"]
     APP <--> MODS
   end
   subgraph LIB["核心库 · src/lib.rs"]
-    CORE["model · storage · paths · search · icons<br/>i18n · menus · policy · docking · gestures<br/>hotkey · importing · launch · session · commands<br/>diagnostics · windowing"]
-    PLAT["platform/windows_impl.rs<br/>autostart · discovery · drop_target · fluent_menu<br/>frame_clock · hotkey_worker · protection<br/>shell_actions · tray · web_icon"]
+    CORE["model · storage · paths · search<br/>icons · i18n · menus · policy<br/>docking · gestures · hotkey<br/>importing · launch · session<br/>commands · diagnostics · windowing"]
+    PLAT["platform/windows_impl.rs<br/>autostart · discovery · drop_target<br/>fluent_menu · frame_clock<br/>hotkey_worker · protection<br/>shell_actions · tray · web_icon"]
     CORE --> PLAT
   end
-  DB[("raptim.db (SQLite WAL)<br/>error-log.txt · protection-log.csv")]
+  DB[("raptim.db<br/>SQLite WAL<br/>error-log.txt<br/>protection-log.csv")]
 
   UI <-->|"Slint 模型与回调"| APP
   MODS --> CORE
   CORE --> DB
+  PLAT ~~~ DB
 ```
 
 | 路径 | 职责 |
@@ -75,18 +82,25 @@ flowchart TB
 应用采用单 UI 线程持有全部可变业务状态（`Rc<RefCell<App>>`），所有阻塞 I/O、Shell 枚举、全局消息泵与定时器均在独立后台线程运行，并通过 `EventSink`（`std::sync::mpsc::Sender<AppEvent>` + `Weak<MainWindow>::upgrade_in_event_loop`）异步投递回 UI 线程：
 
 ```mermaid
+---
+config:
+  htmlLabels: false
+  flowchart:
+    nodeSpacing: 65
+    wrappingWidth: 180
+---
 flowchart LR
   subgraph BG["后台线程与系统钩子"]
     HK["hotkey_worker<br/>独立消息泵 WM_HOTKEY"]
     TRAY["tray<br/>托盘点击与原生菜单"]
-    FG["ForegroundWatch<br/>前台窗口与显示变化 WinEvent"]
+    FG["ForegroundWatch<br/>WinEvent 前台窗口<br/>与显示变化"]
     INST["Instance<br/>按数据目录哈希隔离命名事件"]
-    FC["FrameClock<br/>高分辨率 WaitableTimer + DWM 时序"]
-    ICON["Icons / WebIcon / Discovery<br/>Shell 提取 · WinHTTP · 失效巡检"]
+    FC["FrameClock<br/>高分辨率 WaitableTimer<br/>+ DWM 时序"]
+    ICON["Icons / WebIcon / Discovery<br/>Shell 提取 · WinHTTP<br/>失效巡检"]
   end
 
-  SINK["EventSink (mpsc + flush_events)"]
-  UI["UI 主线程 (App)<br/>Slint winit 事件循环 · SQLite 读写"]
+  SINK["EventSink<br/>mpsc + flush_events"]
+  UI["UI 主线程 (App)<br/>Slint winit 事件循环<br/>SQLite 读写"]
 
   HK & TRAY & FG & INST & FC -->|"NativeSignal + ticket"| SINK
   ICON -->|"AppEvent (epoch 校验)"| SINK
@@ -102,28 +116,34 @@ flowchart LR
 ## 核心启动与唤出时序
 
 ```mermaid
+---
+config:
+  sequence:
+    actorMargin: 35
+    mirrorActors: false
+---
 sequenceDiagram
   participant CLI as 启动入口 / 第二实例
+  participant BG as 后台图标 / 监听线程
+  participant UI as UI 主线程 (App)
   participant INST as Instance · 命名事件
   participant STORE as Store (SQLite)
-  participant UI as UI 主线程 (App)
-  participant BG as 后台图标 / 监听线程
 
   CLI->>INST: 按 data_dir 哈希获取互斥锁
   alt 已有实例运行
-    INST->>UI: 唤醒命名事件 · SecondaryInstanceSummon
+    INST->>UI: 唤醒命名事件<br/>SecondaryInstanceSummon
     CLI-->>CLI: 直接退出新进程
   else 首个实例启动
     UI->>STORE: Store::open + validate_export
     STORE-->>UI: take_initial() 复用已校验快照
-    UI->>BG: 启动 Hotkey / Tray / ForegroundWatch / FrameClock
+    UI->>BG: 启动 Hotkey / Tray<br/>ForegroundWatch / FrameClock
     alt --silent 且已停靠并开启贴边
       UI->>UI: 无焦点恢复露边收纳态
     else 常规启动
-      UI->>UI: DisplayPolicy::allows(Startup) 门控后显示并标全帧脏区
+      UI->>UI: DisplayPolicy::allows(Startup)<br/>门控后显示并标全帧脏区
     end
-    UI->>BG: 仅针对非 Url 空图标项目发起后台 Shell/App 图标回填
-    BG-->>UI: BatchIconsReady -> save_icon + 就地更新可见带
+    UI->>BG: 仅针对非 Url 空图标项目<br/>发起后台 Shell/App 图标回填
+    BG-->>UI: BatchIconsReady<br/>save_icon + 就地更新可见带
   end
 ```
 
