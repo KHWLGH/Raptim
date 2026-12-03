@@ -92,6 +92,7 @@ pub struct MenuEntry {
 pub struct MenuContext {
     pub target: Option<MenuEntry>,
     pub list_view: bool,
+    pub compact_list: bool,
     pub icon_size: i32,
     /// An editor session, an import or a file dialog is open, so batch mode cannot start.
     pub batch_blocked: bool,
@@ -128,7 +129,7 @@ pub enum Region {
 pub fn region(kind: i32, command: u32) -> Option<Region> {
     match kind {
         0 | 4 => {
-            if command == BATCH_BASE || (VIEW_BASE..VIEW_BASE + 8).contains(&command) {
+            if command == BATCH_BASE || (VIEW_BASE..VIEW_BASE + 9).contains(&command) {
                 Some(Region::Manage)
             } else if kind == 0 && (1..=9).contains(&command) {
                 Some(Region::App)
@@ -197,7 +198,7 @@ fn tree_for_locale(kind: i32, ctx: &MenuContext, locale: crate::i18n::Locale) ->
     }
 }
 
-/// Commands 30 and 40..=46: the list-management block. Both the empty-space menu and the title-bar
+/// Commands 30 and 40..=48: the list-management block. Both the empty-space menu and the title-bar
 /// 更多 menu open with these items — at 440 logical pixels the grid rarely leaves a blank edge to
 /// right-click — so one builder and one router keep the two menus from drifting apart.
 fn manage_menu(ctx: &MenuContext, locale: crate::i18n::Locale) -> Vec<MenuItem> {
@@ -226,11 +227,26 @@ fn manage_menu(ctx: &MenuContext, locale: crate::i18n::Locale) -> Vec<MenuItem> 
             ],
         )
         .icon('\u{e80a}'),
-        MenuItem::action(s("列表查看", "List View"), VIEW_BASE + 5).icon(if ctx.list_view {
-            '\u{e73e}'
-        } else {
-            '\u{e8fd}'
-        }),
+        MenuItem::submenu(
+            s("列表查看", "List View"),
+            vec![
+                MenuItem::action(s("常规列表 · 双行", "Standard · 2 Lines"), VIEW_BASE + 5).icon(
+                    if ctx.list_view && !ctx.compact_list {
+                        '\u{e73e}'
+                    } else {
+                        '\u{e8fd}'
+                    },
+                ),
+                MenuItem::action(s("紧凑列表 · 单行", "Compact · 1 Line"), VIEW_BASE + 8).icon(
+                    if ctx.list_view && ctx.compact_list {
+                        '\u{e73e}'
+                    } else {
+                        '\u{e8fd}'
+                    },
+                ),
+            ],
+        )
+        .icon('\u{e8fd}'),
         MenuItem::action(s("按名称排序", "Sort by Name"), VIEW_BASE + 6).icon('\u{e8cb}'),
     ]
 }
@@ -450,6 +466,48 @@ mod tests {
                 seen.sort_unstable();
                 seen.dedup();
                 assert_eq!(seen.len(), total);
+            }
+        }
+    }
+
+    #[test]
+    fn manage_menus_check_only_the_active_list_mode() {
+        for kind in [0, 4] {
+            assert_eq!(region(kind, VIEW_BASE + 5), Some(Region::Manage));
+            assert_eq!(region(kind, VIEW_BASE + 8), Some(Region::Manage));
+            assert_eq!(region(kind, VIEW_BASE + 9), None);
+            for (list_view, compact_list, checked) in [
+                (false, false, None),
+                (false, true, None),
+                (true, false, Some(VIEW_BASE + 5)),
+                (true, true, Some(VIEW_BASE + 8)),
+            ] {
+                let ctx = MenuContext {
+                    list_view,
+                    compact_list,
+                    ..Default::default()
+                };
+                let items = tree_for_locale(kind, &ctx, crate::i18n::Locale::EnUs);
+                let list_modes = &items
+                    .iter()
+                    .find(|item| {
+                        item.children
+                            .iter()
+                            .any(|child| child.command == VIEW_BASE + 5)
+                    })
+                    .unwrap()
+                    .children;
+                assert_eq!(list_modes.len(), 2);
+                assert_eq!(list_modes[0].command, VIEW_BASE + 5);
+                assert_eq!(list_modes[1].command, VIEW_BASE + 8);
+                for mode in list_modes {
+                    let expected = if Some(mode.command) == checked {
+                        '\u{e73e}'
+                    } else {
+                        '\u{e8fd}'
+                    };
+                    assert_eq!(mode.icon, expected);
+                }
             }
         }
     }

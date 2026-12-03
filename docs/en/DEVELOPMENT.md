@@ -41,7 +41,16 @@ Build the release executable only:
 cargo build --release --locked
 ```
 
-Output binary: `target/release/raptim.exe` (release profile sets `opt-level = "z"`, `lto = "thin"`, and `strip = true`).
+The release profile produces `target/release/raptim.exe` with `opt-level = "z"`, `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = true`, and `debug = false`, plus MSVC linker flags `/OPT:REF`, `/OPT:ICF`, and `/DEBUG:NONE`.
+
+To avoid multi-gigabyte incremental caches and PDB files caused by Slint's generated `app.rs`, `[profile.dev]` sets `debug = false` and `incremental = false` (and disables debuginfo on dependencies and build overrides). After a clean run of the default gate, `target/debug` is ~**2.01 GiB** (`incremental`: 0 B) and `target/release` is ~**1.62 GiB**. Opt back in for a single debugging session via environment variables when needed:
+
+```powershell
+$env:CARGO_PROFILE_DEV_DEBUG = 'line-tables-only'
+$env:CARGO_INCREMENTAL = '1'
+```
+
+Use `cargo test --locked` or `cargo build --release --locked` when working on a single profile, and reclaim disk space with `cargo clean --profile dev` or `cargo clean --profile release`.
 
 ### Build Configuration Notes
 
@@ -100,7 +109,7 @@ powershell -File scripts/verify.ps1 -TargetDir C:\Temp\raptim-target -Jobs 1
 # Render showcase scenes (zh default, Light + Dark, 2x DPI, Windows corners + shadows) + HTML gallery
 powershell -File scripts/preview.ps1
 
-# Render all 21 scenes in English across both themes
+# Render all 22 scenes in English across both themes
 powershell -File scripts/preview.ps1 -Preset all -Lang en -Theme both
 
 # Use backdrop card framing or select specific scenes

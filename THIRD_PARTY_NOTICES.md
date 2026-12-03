@@ -10,12 +10,9 @@
 | --- | --- | --- | --- |
 | `slint` / `i-slint-core` / `slint-build` | `1.18.0` | `GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0` | **本项目采用 `GPL-3.0-only` 路径**；「设置 → 关于」保留官方 `AboutSlint` 组件作为技术归属展示 |
 | `rusqlite` | `0.37.0` | `MIT` | 本地数据持久化；`bundled` 特性内嵌 SQLite 源码（上游公共领域声明） |
-| `windows` / `windows-core` | `0.62.2` | `MIT OR Apache-2.0` | Win32 窗口、Shell、DWM、WinHTTP、OLE 拖放与热键接口 |
-| `tray-icon` | `0.24.2` | `MIT OR Apache-2.0` | Windows 系统托盘图标与原生托盘菜单 |
-| `rfd` | `0.16.0` | `MIT` | 系统原生文件/目录选择框与错误提示对话框 |
+| `windows` / `windows-core` | `0.62.2` | `MIT OR Apache-2.0` | Win32 窗口、Shell、DWM、WinHTTP、OLE 拖放、系统托盘、原生对话框、剪贴板与热键接口 |
 | `image` | `0.25.10` | `MIT OR Apache-2.0` | PNG / JPEG / ICO 图标读取、缩放与编码 |
 | `pinyin` | `0.10.0` | `MIT` | 离线无声调拼音与首字母检索（`plain` 特性） |
-| `arboard` | `3.6.1` | `MIT OR Apache-2.0` | 复制项目路径或网址到系统剪贴板 |
 | `base64` | `0.23.1` | `MIT OR Apache-2.0` | JSON 导出中的图标字节编码与解码 |
 | `serde` / `serde_json` | `1.0.229` / `1.0.151` | `MIT OR Apache-2.0` | 设置、本机状态与 JSON v2 导出序列化 |
 | `url` | `2.5.8` | `MIT OR Apache-2.0` | 网址格式解析、规范化与图标链接拼接 |
@@ -28,5 +25,5 @@
 ## 图形资产与本机提取图标
 
 - `ui/icons/rust.svg`：Rust 项目官方标志，来源 `https://github.com/rust-lang/rust-artwork/blob/main/logo/rust-logo.svg`，采用 **CC BY 4.0**（`https://creativecommons.org/licenses/by/4.0/`）。原文件未修改，界面仅随主题动态着色；Rust 名称与标志属于其权利人，此处仅用于「设置 → 关于」中的技术归属展示。
-- 其余 `ui/icons/` 通用 SVG 与托盘图标 `ui/icons/raptim-tray.png` / `raptim.ico` / `raptim.svg` 均为本项目自建资产，未包含第三方专有应用图标；界面不内置字体文件，运行期请求本机系统字体。
+- 其余 `ui/icons/` 通用 SVG 与应用图标 `raptim.ico` / `raptim.svg` 均为本项目自建资产，托盘使用可执行文件内嵌的 `raptim.ico`。界面在运行期使用本机系统字体。
 - Windows Shell 图标、已安装应用图标及网页站点图标均于运行期从用户本机或用户指定网址提取，仅保存在用户本地 `raptim.db` 中，不会随本项目源码或安装包分发。

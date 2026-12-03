@@ -73,6 +73,7 @@ impl App {
         self.main.set_type_to_search(self.settings.type_to_search);
         self.main.set_icon_size(i32::from(self.settings.icon_size));
         self.main.set_list_view(self.settings.list_view);
+        self.main.set_compact_list(self.settings.compact_list);
         self.main.set_hover_switch(self.settings.hover_switch);
         self.main
             .set_hover_delay(self.settings.hover_delay_ms as i32);
@@ -354,21 +355,6 @@ pub(super) fn notice_items() -> ModelRc<NoticeItem> {
             ),
         ),
         (
-            "tray-icon",
-            "0.24.2",
-            "MIT OR Apache-2.0",
-            raptim::i18n::t("系统托盘图标与托盘菜单", "System tray icon and menu"),
-        ),
-        (
-            "rfd",
-            "0.16.0",
-            "MIT",
-            raptim::i18n::t(
-                "系统原生文件选择、目录选择与提示框",
-                "Native file, folder, and message dialogs",
-            ),
-        ),
-        (
             "image",
             "0.25.10",
             "MIT OR Apache-2.0",
@@ -385,12 +371,6 @@ pub(super) fn notice_items() -> ModelRc<NoticeItem> {
                 "离线中文全拼与首字母搜索",
                 "Offline Chinese Pinyin and initial-letter search",
             ),
-        ),
-        (
-            "arboard",
-            "3.6.1",
-            "MIT OR Apache-2.0",
-            raptim::i18n::t("系统剪贴板读写", "System clipboard read/write"),
         ),
         (
             "base64",
@@ -474,7 +454,7 @@ fn create_settings(
     );
     settings_ui
         .window()
-        .set_size(slint::LogicalSize::new(660., 480.));
+        .set_size(slint::LogicalSize::new(560., 420.));
     install_settings_keys(&settings_ui, events);
     macro_rules! bind {
         ($ui:ident, $callback:ident, |$s:ident $(,$arg:ident)*| $body:block) => {{
@@ -512,7 +492,7 @@ fn create_settings(
     ));
     let copy_text =
         |ui: &SettingsWindow, text: String, ok_zh: &'static str, ok_en: &'static str| {
-            match arboard::Clipboard::new().and_then(|mut c| c.set_text(text)) {
+            match platform::set_clipboard_text(&text) {
                 Ok(()) => ui.set_status(raptim::i18n::t(ok_zh, ok_en).into()),
                 Err(error) => ui.set_status(
                     format!("{}: {error}", raptim::i18n::t("复制失败", "Copy failed")).into(),

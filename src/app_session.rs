@@ -198,7 +198,10 @@ impl App {
                         let wanted: Vec<_> = self
                             .entries
                             .iter()
-                            .filter(|e| e.icon.is_empty() && matches!(e.target, Target::Url { .. }))
+                            .filter(|e| {
+                                !self.has_icon.contains(&e.id)
+                                    && matches!(e.target, Target::Url { .. })
+                            })
                             .map(|e| (e.id, e.target.clone()))
                             .collect();
                         self.fill_icons(wanted);
@@ -214,21 +217,27 @@ impl App {
     /// reply, so a 300-row startup backfill re-read the whole library about twenty times right
     /// after the first paint.
     pub(super) fn replace_icon(&mut self, id: i64, icon: Vec<u8>) -> bool {
-        let index = match self.icon_index.get(&id) {
-            Some(key) if self.entries.get(key.index).is_some_and(|e| e.id == id) => key.index,
-            _ => return false,
-        };
+        if !self.icon_index.contains_key(&id) {
+            return false;
+        }
         if let Err(error) = self.store.save_icon(id, &icon) {
             self.status(error);
             return false;
         }
-        self.entries[index].icon = icon;
         self.store.clear_dirty_icon(id);
-        // The sweep keys its cache on the blob's fingerprint, so it has to follow the new bytes.
+        let revision = if icon.is_empty() {
+            self.has_icon.remove(&id);
+            self.icon_revs.remove(&id);
+            0
+        } else {
+            self.has_icon.insert(id);
+            self.bump_icon_rev(id)
+        };
         if let Some(key) = self.icon_index.get_mut(&id) {
-            key.fingerprint = raptim::icons::fingerprint(&self.entries[index].icon);
+            key.fingerprint = revision;
         }
         self.icon_cache.remove(&id);
+        self.icon_rows_dirty |= self.visible_icons.contains(&id);
         true
     }
     pub(super) fn update_visible_icons(&mut self) {
@@ -265,9 +274,15 @@ impl App {
             }
         }
         for &id in &visible {
-            if let Some(&raptim::icons::IconKey { fingerprint, index }) = self.icon_index.get(&id) {
-                self.icon_cache
-                    .request(id, fingerprint, &self.entries[index].icon);
+            if !self.has_icon.contains(&id) {
+                self.icon_cache.remove(&id);
+                continue;
+            }
+            if let Some(&raptim::icons::IconKey { fingerprint, .. }) = self.icon_index.get(&id)
+                && !self.icon_cache.touch_or_pending(id, fingerprint)
+                && let Ok(bytes) = self.store.icon_bytes(id)
+            {
+                self.icon_cache.request(id, fingerprint, &bytes);
             }
         }
         let changed: std::collections::HashSet<_> = self
@@ -275,7 +290,8 @@ impl App {
             .drain(&self.icon_index, &visible)
             .into_iter()
             .collect();
-        if visible == self.visible_icons && changed.is_empty() {
+        let icons_invalidated = std::mem::take(&mut self.icon_rows_dirty);
+        if visible == self.visible_icons && changed.is_empty() && !icons_invalidated {
             return;
         }
         // Rows hold their icon reference until they leave the band, so the sweep covers the
@@ -293,7 +309,7 @@ impl App {
                 };
                 let now_in = (*start..*end).contains(&i) && visible.contains(&id);
                 let was_in = (was_start..was_end).contains(&i) && self.visible_icons.contains(&id);
-                if tracked && now_in == was_in && !changed.contains(&id) {
+                if tracked && now_in == was_in && !icons_invalidated && !changed.contains(&id) {
                     continue;
                 }
                 if let Some(mut item) = model.row_data(i) {

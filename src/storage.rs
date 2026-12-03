@@ -6,10 +6,18 @@ use std::{
     time::Duration,
 };
 
+#[derive(Clone, Debug)]
+pub struct InitialState {
+    pub collections: Vec<Collection>,
+    pub entries: Vec<Entry>,
+    pub has_icon: HashSet<i64>,
+    pub settings: Settings,
+}
+
 pub struct Store {
     conn: Connection,
     base: std::path::PathBuf,
-    initial: Option<Export>,
+    initial_state: Option<InitialState>,
     dirty_icons: HashSet<i64>,
     all_icons_dirty: bool,
 }
@@ -74,13 +82,17 @@ impl Store {
         let mut store = Self {
             conn,
             base,
-            initial: None,
+            initial_state: None,
             dirty_icons: HashSet::new(),
             all_icons_dirty: false,
         };
         // Fail visibly on damaged payload/settings. Never silently replace user data.
-        let validated = store.export()?;
-        validate_export(&validated)?;
+        let validated = store.read_initial_state()?;
+        validate_library(
+            &validated.collections,
+            &validated.entries,
+            &validated.settings,
+        )?;
         if !validated.entries.is_empty() {
             let mut stmt = store.conn.prepare("SELECT id,dup_key FROM entries")?;
             let existing: HashMap<i64, String> = stmt
@@ -106,14 +118,29 @@ impl Store {
                 tx.commit()?;
             }
         }
-        store.initial = Some(validated);
+        store.initial_state = Some(validated);
         Ok(store)
     }
     pub fn take_initial(&mut self) -> Result<Export> {
-        match self.initial.take() {
+        let export = self.export()?;
+        self.initial_state = None;
+        Ok(export)
+    }
+    pub fn take_initial_state(&mut self) -> Result<InitialState> {
+        match self.initial_state.take() {
             Some(data) => Ok(data),
-            None => self.export(),
+            None => self.read_initial_state(),
         }
+    }
+    fn read_initial_state(&self) -> Result<InitialState> {
+        let collections = self.collections()?;
+        let (entries, has_icon) = self.entries_meta_validated()?;
+        Ok(InitialState {
+            collections,
+            entries,
+            has_icon,
+            settings: self.settings()?,
+        })
     }
     pub fn window_state(&self) -> Result<crate::session::WindowState> {
         let text: Option<String> = self
@@ -212,7 +239,7 @@ impl Store {
                     .into(),
                 ));
             }
-            let mut taken = self.slots_of(&[])?;
+            let mut taken = Self::slots_of(&self.conn, &[])?;
             let keys: Vec<String> = selected.iter().map(|e| self.dup_key(e)).collect();
             if let Some(name) = Self::first_clash(
                 &mut taken,
@@ -284,7 +311,44 @@ impl Store {
     /// against the directory the database lives in. Every duplicate check and the `dup_key` column
     /// go through here, so a probe cannot answer about a different string than the one it indexes.
     fn storage_key(&self, target: &Target) -> String {
-        crate::paths::resolve_for_shell(target, &self.base).duplicate_key()
+        let path_key = |path: &str| {
+            if path.is_empty() {
+                String::new()
+            } else {
+                crate::paths::absolute(path, &self.base)
+                    .to_string_lossy()
+                    .replace('/', "\\")
+                    .to_lowercase()
+            }
+        };
+        match target {
+            Target::Url { .. } | Target::App { .. } => target.duplicate_key(),
+            Target::Program {
+                path,
+                arguments,
+                working_dir,
+                elevated,
+                show,
+            } => format!(
+                "{}|{}|{}|{}|{}",
+                path_key(path),
+                arguments,
+                path_key(working_dir),
+                elevated,
+                show.index()
+            ),
+            Target::Shortcut { path, show } => {
+                format!(
+                    "{}|{}|{}",
+                    target.kind_index(),
+                    path_key(path),
+                    show.index()
+                )
+            }
+            Target::File { path } | Target::Folder { path } => {
+                format!("{}|{}", target.kind_index(), path_key(path))
+            }
+        }
     }
     /// The `payload` column: the entry without its icon, which lives in the `icon` BLOB column so
     /// that reading a library never decodes icon bytes. A version 1 database kept both in one JSON
@@ -303,11 +367,9 @@ impl Store {
     /// The slots the committed table already holds, as `(collection_id, dup_key)`, minus the rows in
     /// `except`: a rewrite must not be refused by the slot it is itself vacating. Only the dedup
     /// columns are read — a batch check must not re-parse every payload.
-    fn slots_of(&self, except: &[i64]) -> Result<HashSet<(i64, String)>> {
+    fn slots_of(conn: &Connection, except: &[i64]) -> Result<HashSet<(i64, String)>> {
         let skip: HashSet<i64> = except.iter().copied().collect();
-        let mut statement = self
-            .conn
-            .prepare("SELECT collection_id,dup_key,id FROM entries")?;
+        let mut statement = conn.prepare_cached("SELECT collection_id,dup_key,id FROM entries")?;
         let rows = statement.query_map([], |r| {
             Ok((
                 r.get::<_, i64>(0)?,
@@ -360,9 +422,9 @@ impl Store {
         )
     }
     pub fn collections(&self) -> Result<Vec<Collection>> {
-        let mut statement = self
-            .conn
-            .prepare("SELECT id,parent_id,name,position FROM collections ORDER BY position,id")?;
+        let mut statement = self.conn.prepare_cached(
+            "SELECT id,parent_id,name,position FROM collections ORDER BY position,id",
+        )?;
         Ok(statement
             .query_map([], |r| {
                 Ok(Collection {
@@ -399,7 +461,7 @@ impl Store {
         .collect()
     }
     fn entries_without_icons(&self) -> Result<Vec<Entry>> {
-        let mut statement = self.conn.prepare(
+        let mut statement = self.conn.prepare_cached(
             "SELECT id,collection_id,payload,position FROM entries ORDER BY position,id",
         )?;
         let rows = statement.query_map([], |r| {
@@ -420,6 +482,66 @@ impl Store {
             Ok(e)
         })
         .collect()
+    }
+    fn entries_meta_validated(&self) -> Result<(Vec<Entry>, HashSet<i64>)> {
+        let mut statement = self.conn.prepare_cached(
+            "SELECT id,collection_id,payload,position,coalesce(length(icon),0),typeof(icon) \
+             FROM entries ORDER BY position,id",
+        )?;
+        let mut rows = statement.query([])?;
+        let mut entries = Vec::new();
+        let mut has_icon = HashSet::new();
+        while let Some(row) = rows.next()? {
+            use rusqlite::types::{Type, ValueRef};
+            let icon_type = match row.get_ref(5)? {
+                ValueRef::Text(b"blob" | b"null") => None,
+                ValueRef::Text(b"integer") => Some(Type::Integer),
+                ValueRef::Text(b"real") => Some(Type::Real),
+                _ => Some(Type::Text),
+            };
+            if let Some(icon_type) = icon_type {
+                return Err(rusqlite::Error::InvalidColumnType(4, "icon".into(), icon_type).into());
+            }
+            let icon_len: i64 = row.get(4)?;
+            if icon_len > 256 * 1024 {
+                return Err(Error::Invalid(
+                    crate::i18n::t("图标数据过大", "Icon data is too large.").into(),
+                ));
+            }
+            let payload: String = row.get(2)?;
+            let mut entry: Entry = serde_json::from_str(&payload)?;
+            entry.id = row.get(0)?;
+            entry.collection_id = row.get(1)?;
+            entry.position = row.get(3)?;
+            entry.icon = Vec::new();
+            if icon_len > 0 {
+                has_icon.insert(entry.id);
+            }
+            entries.push(entry);
+        }
+        Ok((entries, has_icon))
+    }
+    pub fn icon_bytes(&self, id: i64) -> Result<Vec<u8>> {
+        Self::read_icon(&self.conn, id)
+    }
+    fn read_icon(conn: &Connection, id: i64) -> Result<Vec<u8>> {
+        Ok(conn
+            .prepare_cached("SELECT icon FROM entries WHERE id=?1")?
+            .query_row([id], |row| row.get::<_, Option<Vec<u8>>>(0))
+            .optional()?
+            .flatten()
+            .unwrap_or_default())
+    }
+    /// Returns entry metadata, IDs with stored icons, changed icon IDs, and the full-reset flag.
+    #[allow(clippy::type_complexity)]
+    pub fn entries_meta(&mut self) -> Result<(Vec<Entry>, HashSet<i64>, HashSet<i64>, bool)> {
+        let (entries, has_icon) = self.entries_meta_validated()?;
+        Ok((
+            entries,
+            has_icon,
+            std::mem::take(&mut self.dirty_icons),
+            std::mem::take(&mut self.all_icons_dirty),
+        ))
     }
     fn entry_positions(&self) -> Result<Vec<(i64, i64)>> {
         let mut statement = self
@@ -449,7 +571,9 @@ impl Store {
             .map(|(idx, e)| (e.id, idx))
             .collect();
         let mut list = self.entries_without_icons()?;
-        let mut icon_stmt = self.conn.prepare("SELECT icon FROM entries WHERE id=?1")?;
+        let mut icon_stmt = self
+            .conn
+            .prepare_cached("SELECT icon FROM entries WHERE id=?1")?;
         let mut loaded_icons = Vec::new();
         let mut rehashed = HashSet::new();
         for (pos, entry) in list.iter().enumerate() {
@@ -489,13 +613,40 @@ impl Store {
         Ok(())
     }
     pub fn update_targets_checked(&mut self, updates: &[Entry], originals: &[Entry]) -> Result<()> {
+        self.rewrite_targets_checked(updates, originals, false)
+    }
+    pub fn relocate_entry_checked(&mut self, updated: &Entry, original: &Entry) -> Result<()> {
+        if updated.id != original.id {
+            return Err(Self::stale_preview());
+        }
+        self.rewrite_targets_checked(
+            std::slice::from_ref(updated),
+            std::slice::from_ref(original),
+            true,
+        )
+    }
+    fn stale_preview() -> Error {
+        Error::Invalid(
+            crate::i18n::t(
+                "项目已变化，请重新预览",
+                "Items changed; please preview again.",
+            )
+            .into(),
+        )
+    }
+    fn rewrite_targets_checked(
+        &mut self,
+        updates: &[Entry],
+        originals: &[Entry],
+        clear_icon: bool,
+    ) -> Result<()> {
         // Resolved before the transaction because it needs `&self`, which the write borrow denies.
         let keys: Vec<String> = updates.iter().map(|e| self.dup_key(e)).collect();
-        // Rewriting a target rewrites its slot, so this is the one place a rewrite can create a pair
-        // of rows that index identically. 重新定位 and 路径转换 both land here, and the collision they
-        // write is what makes both rows uneditable afterwards and `Store::open` refuse to boot.
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let rewritten: Vec<i64> = updates.iter().map(|e| e.id).collect();
-        let mut taken = self.slots_of(&rewritten)?;
+        let mut taken = Self::slots_of(&tx, &rewritten)?;
         if let Some(name) = Self::first_clash(
             &mut taken,
             updates
@@ -512,47 +663,60 @@ impl Store {
                 }
             }));
         }
-        let tx = self
-            .conn
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         for old in originals {
-            let row: (i64, String, i64, Option<Vec<u8>>) = tx.query_row(
-                "SELECT collection_id,payload,position,icon FROM entries WHERE id=?1",
-                [old.id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-            )?;
-            let mut entry: Entry = serde_json::from_str(&row.1)?;
-            entry.id = old.id;
-            entry.collection_id = row.0;
-            entry.position = row.2;
-            entry.icon = row.3.unwrap_or_default();
-            if &entry != old {
-                return Err(Error::Invalid(
-                    crate::i18n::t(
-                        "项目已变化，请重新预览",
-                        "Items changed; please preview again.",
-                    )
-                    .into(),
-                ));
+            let (collection_id, payload, position): (i64, String, i64) = tx
+                .prepare_cached("SELECT collection_id,payload,position FROM entries WHERE id=?1")?
+                .query_row([old.id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            let entry: Entry = serde_json::from_str(&payload)?;
+            if collection_id != old.collection_id
+                || position != old.position
+                || entry.name != old.name
+                || entry.aliases != old.aliases
+                || entry.notes != old.notes
+                || entry.target != old.target
+                || (!clear_icon
+                    && !old.icon.is_empty()
+                    && Self::read_icon(&tx, old.id)? != old.icon)
+            {
+                return Err(Self::stale_preview());
             }
         }
+        let originals_by_id: HashMap<_, _> = originals.iter().map(|old| (old.id, old)).collect();
+        let mut dirty = Vec::new();
         for (e, dup_key) in updates.iter().zip(keys) {
             e.validate()?;
-            tx.execute(
-                "UPDATE entries SET payload=?1,icon=?2,dup_key=?3 WHERE id=?4",
-                params![Self::payload_of(e)?, e.icon.as_slice(), dup_key, e.id],
-            )?;
-        }
-        tx.commit()?;
-        let old_icons: HashMap<i64, &[u8]> = originals
-            .iter()
-            .map(|old| (old.id, old.icon.as_slice()))
-            .collect();
-        for e in updates {
-            if old_icons.get(&e.id) != Some(&e.icon.as_slice()) {
-                self.dirty_icons.insert(e.id);
+            let original = originals_by_id.get(&e.id);
+            let collection_id = match original {
+                Some(old) => old.collection_id,
+                None => tx.query_row(
+                    "SELECT collection_id FROM entries WHERE id=?1",
+                    [e.id],
+                    |r| r.get(0),
+                )?,
+            };
+            if e.collection_id != collection_id {
+                return Err(Self::stale_preview());
+            }
+            let payload = Self::payload_of(e)?;
+            let old_icon = original.map(|old| old.icon.as_slice());
+            if !clear_icon && old_icon == Some(&[]) && e.icon.is_empty() {
+                tx.prepare_cached("UPDATE entries SET payload=?1,dup_key=?2 WHERE id=?3")?
+                    .execute(params![payload, dup_key, e.id])?;
+            } else {
+                let icon = if clear_icon {
+                    &[][..]
+                } else {
+                    e.icon.as_slice()
+                };
+                tx.prepare_cached("UPDATE entries SET payload=?1,icon=?2,dup_key=?3 WHERE id=?4")?
+                    .execute(params![payload, icon, dup_key, e.id])?;
+                if clear_icon || old_icon != Some(icon) {
+                    dirty.push(e.id);
+                }
             }
         }
+        tx.commit()?;
+        self.dirty_icons.extend(dirty);
         Ok(())
     }
     pub fn save_collection(
@@ -780,7 +944,7 @@ impl Store {
     pub fn add_entries(&mut self, entries: &[Entry]) -> Result<(usize, usize)> {
         // Only the dedup columns are read. The previous shape re-parsed every payload, icon bytes
         // included, to answer "is this target already here".
-        let mut keys = self.slots_of(&[])?;
+        let mut keys = Self::slots_of(&self.conn, &[])?;
         let mut rows = Vec::new();
         for entry in entries {
             entry.validate()?;
@@ -1324,7 +1488,15 @@ pub fn validate_export(data: &Export) -> Result<()> {
             ),
         }));
     }
-    if data.collections.len() > 10000 || data.entries.len() > 100000 {
+    validate_library(&data.collections, &data.entries, &data.settings)
+}
+
+fn validate_library(
+    collections: &[Collection],
+    items: &[Entry],
+    settings: &Settings,
+) -> Result<()> {
+    if collections.len() > 10000 || items.len() > 100000 {
         return Err(Error::Invalid(
             crate::i18n::t(
                 "数据量超出当前版本限制",
@@ -1333,7 +1505,7 @@ pub fn validate_export(data: &Export) -> Result<()> {
             .into(),
         ));
     }
-    if !data.collections.iter().any(|c| c.parent_id.is_none()) {
+    if !collections.iter().any(|c| c.parent_id.is_none()) {
         return Err(Error::Invalid(
             crate::i18n::t(
                 "至少需要一个一级分组",
@@ -1344,7 +1516,7 @@ pub fn validate_export(data: &Export) -> Result<()> {
     }
     let mut ids = HashSet::new();
     let mut names = HashSet::new();
-    for c in &data.collections {
+    for c in collections {
         validate_name(&c.name)?;
         if c.id <= 0
             || c.id > i32::MAX as i64
@@ -1361,8 +1533,7 @@ pub fn validate_export(data: &Export) -> Result<()> {
         }
         if let Some(parent) = c.parent_id
             && (parent == c.id
-                || !data
-                    .collections
+                || !collections
                     .iter()
                     .any(|p| p.id == parent && p.parent_id.is_none()))
         {
@@ -1377,7 +1548,7 @@ pub fn validate_export(data: &Export) -> Result<()> {
     }
     let mut entries = HashSet::new();
     let mut targets = HashSet::new();
-    for e in &data.entries {
+    for e in items {
         e.validate()?;
         if e.id <= 0
             || e.id > i32::MAX as i64
@@ -1402,7 +1573,7 @@ pub fn validate_export(data: &Export) -> Result<()> {
             ));
         }
     }
-    validate_settings(&data.settings)
+    validate_settings(settings)
 }
 
 #[cfg(test)]
@@ -1421,6 +1592,172 @@ mod tests {
                 url: "https://example.com".into(),
             },
             position: 0,
+        }
+    }
+
+    #[test]
+    fn startup_metadata_loads_icons_on_demand() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("raptim.db");
+        let mut store = Store::open(&path).unwrap();
+        let mut with_icon = entry();
+        with_icon.icon = vec![1, 2, 3];
+        let id = store.save_entry(&with_icon).unwrap();
+        let mut without_icon = entry();
+        without_icon.target = Target::File {
+            path: r".\Document.txt".into(),
+        };
+        let plain_id = store.save_entry(&without_icon).unwrap();
+        let settings = store.settings().unwrap();
+        drop(store);
+
+        let mut store = Store::open(&path).unwrap();
+        let initial = store.take_initial_state().unwrap();
+        assert_eq!(initial.collections, store.collections().unwrap());
+        assert_eq!(initial.settings, settings);
+        assert_eq!(initial.has_icon, HashSet::from([id]));
+        assert!(initial.entries.iter().all(|entry| entry.icon.is_empty()));
+        assert_eq!(store.take_initial().unwrap().entries[0].icon, [1, 2, 3]);
+        assert_eq!(store.icon_bytes(id).unwrap(), [1, 2, 3]);
+        assert!(store.icon_bytes(plain_id).unwrap().is_empty());
+        assert!(store.icon_bytes(i64::MAX).unwrap().is_empty());
+
+        store.save_icon(plain_id, &[4]).unwrap();
+        let (entries, has_icon, dirty_icons, all_icons_dirty) = store.entries_meta().unwrap();
+        assert_eq!(entries, initial.entries);
+        assert_eq!(has_icon, HashSet::from([id, plain_id]));
+        assert_eq!(dirty_icons, HashSet::from([plain_id]));
+        assert!(!all_icons_dirty);
+        assert_eq!(store.take_initial_state().unwrap().has_icon, has_icon);
+        assert!(store.entries_meta().unwrap().2.is_empty());
+
+        let export = store.export().unwrap();
+        store.restore(&export).unwrap();
+        assert!(store.entries_meta().unwrap().3);
+        assert!(!store.entries_meta().unwrap().3);
+    }
+
+    #[test]
+    fn startup_rejects_an_oversized_icon() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("raptim.db");
+        let mut store = Store::open(&path).unwrap();
+        let id = store.save_entry(&entry()).unwrap();
+        store
+            .conn
+            .execute("UPDATE entries SET icon=zeroblob(262145) WHERE id=?1", [id])
+            .unwrap();
+        drop(store);
+
+        assert!(matches!(Store::open(&path), Err(Error::Invalid(_))));
+    }
+
+    #[test]
+    fn metadata_target_updates_preserve_icons_and_relocation_clears_them() {
+        let mut store = Store::open(Path::new(":memory:")).unwrap();
+        let mut item = entry();
+        item.target = Target::File {
+            path: r".\a.txt".into(),
+        };
+        item.icon = vec![1, 2, 3];
+        let id = store.save_entry(&item).unwrap();
+        let mut other = entry();
+        other.target = Target::File {
+            path: r".\b.txt".into(),
+        };
+        store.save_entry(&other).unwrap();
+
+        let (entries, _, _, _) = store.entries_meta().unwrap();
+        let original = &entries[0];
+        let mut updated = original.clone();
+        updated.target = crate::paths::resolve_for_shell(&original.target, &store.base);
+        store
+            .update_targets_checked(
+                std::slice::from_ref(&updated),
+                std::slice::from_ref(original),
+            )
+            .unwrap();
+        assert_eq!(store.icon_bytes(id).unwrap(), [1, 2, 3]);
+        assert!(store.entries_meta().unwrap().2.is_empty());
+        assert!(store.relocate_entry_checked(&updated, original).is_err());
+
+        let original = updated.clone();
+        updated.target = other.target;
+        assert!(store.relocate_entry_checked(&updated, &original).is_err());
+        assert_eq!(store.icon_bytes(id).unwrap(), [1, 2, 3]);
+
+        updated.target = Target::File {
+            path: r".\c.txt".into(),
+        };
+        store.relocate_entry_checked(&updated, &original).unwrap();
+        let (entries, has_icon, dirty_icons, _) = store.entries_meta().unwrap();
+        assert_eq!(entries[0], updated);
+        assert!(!has_icon.contains(&id));
+        assert_eq!(dirty_icons, HashSet::from([id]));
+        assert!(store.icon_bytes(id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn target_update_detects_changes_to_a_loaded_icon() {
+        let mut store = Store::open(Path::new(":memory:")).unwrap();
+        let mut item = entry();
+        item.icon = vec![1];
+        let id = store.save_entry(&item).unwrap();
+        let original = store.entries().unwrap().remove(0);
+        store.save_icon(id, &[2]).unwrap();
+        let mut updated = original.clone();
+        updated.target = Target::File {
+            path: r".\a.txt".into(),
+        };
+        assert!(
+            store
+                .update_targets_checked(&[updated], &[original])
+                .is_err()
+        );
+        assert_eq!(store.icon_bytes(id).unwrap(), [2]);
+    }
+
+    #[test]
+    fn storage_keys_match_shell_resolution_for_every_target_kind() {
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        let cases = [
+            Target::Program {
+                path: "./Tools/App.EXE".into(),
+                arguments: "--Name Value".into(),
+                working_dir: "../Data/Working".into(),
+                elevated: true,
+                show: ShowMode::Maximized,
+            },
+            Target::Program {
+                path: "./Tools/App.EXE".into(),
+                arguments: String::new(),
+                working_dir: String::new(),
+                elevated: false,
+                show: ShowMode::Normal,
+            },
+            Target::Shortcut {
+                path: "Tools/App.lnk".into(),
+                show: ShowMode::Minimized,
+            },
+            Target::File {
+                path: "../Docs/Readme.TXT".into(),
+            },
+            Target::Folder {
+                path: "./Tools".into(),
+            },
+            Target::Url {
+                url: "https://EXAMPLE.com/Mixed?case=Preserved".into(),
+            },
+            Target::App {
+                aumid: "Example.Package_1.0!App".into(),
+            },
+        ];
+        for target in cases {
+            assert_eq!(
+                store.storage_key(&target),
+                crate::paths::resolve_for_shell(&target, &store.base).duplicate_key(),
+                "{target:?}"
+            );
         }
     }
 

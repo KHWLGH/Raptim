@@ -49,7 +49,7 @@ The main window uses Fluent styling and Windows 11 rounded corners, keeping rena
 | Title bar | Drag region on the left; Search, Add item, Pin, **More**, and Close buttons on the right. **Close hides the window** (summon again via hotkey, tray, or relaunch); there is no minimize button. |
 | Top group bar | Horizontally scrollable top-level groups, plus a trailing **+** button to create a group (no background context menu). |
 | Left category sidebar | Subcategories under the selected group with wrapping labels, vertical scrolling, and a bottom **+** button (no background context menu). |
-| Item view | Grid view (Small 28 px ≤ 5 cols / Medium 36 px ≤ 4 cols / Large 48 px ≤ 3 cols, dropping to ≥ 2 cols on narrow windows) and single-column List view. Clicking shows focus outlines during keyboard navigation without sticky highlight boxes. |
+| Item view | Grid view (Small 26 px ≤ 5 cols / Medium 34 px ≤ 4 cols / Large 44 px ≤ 3 cols, dropping to ≥ 2 cols on narrow windows) and two single-column list layouts: Standard shows name plus trimmed notes (falling back to target when notes are empty), and Compact shows icon and name on a single tight row. Clicking shows focus outlines during keyboard navigation without sticky highlight boxes. |
 | Hover tooltip & status bar | Hovering reveals name, full target path/URL, and up to 6 lines of notes. Bottom status messages auto-dismiss after 6 seconds and coalesce identical messages. |
 
 Empty categories offer direct **Add item** and **Scan & import** buttons plus drag-and-drop hints.
@@ -86,7 +86,7 @@ Click **+** or press `Ctrl+N` to open the editor window:
 
 ### Path Conversion & Broken Item Audit
 
-- **Batch path conversion**: **More → Convert paths** converts program paths and working directories relative to `raptim.db` (or back to absolute) with a tri-state scope tree and preview. Cross-drive targets are skipped cleanly.
+- **Batch path conversion**: **More → Convert paths** converts program paths and working directories relative to `raptim.db` (or back to absolute) with a tri-state scope tree and preview (`.\...` under the data dir, `..\...` up to 2 ancestor levels, and clean Windows drive-root-relative `\...` when climbing deeper or to the drive root). Cross-drive targets are skipped cleanly.
 - **Check broken items**: **More → Data → Check broken items…** audits local paths, `PATH` executables, and installed AUMIDs (skipping URLs), offering **Relocate**, **Edit**, and **Remove** actions per broken entry.
 
 ## Search & Keyboard Shortcuts
@@ -118,7 +118,7 @@ Click the search icon or press `Ctrl+F` to open the live search overlay. When **
 
 All context menus are owner-drawn in Light/Dark theme with icons and semantic separators:
 
-- **Title-bar "More" & blank-area context menu**: Shares batch edit, add item/files, scan & import, icon size, list view, and sort by name; **More** adds **Data** (Export, Restore, Check broken items, Open data folder), **Convert paths**, **Reset window position**, **Settings…**, and **Exit**.
+- Choose **Standard** or **Compact** under **List View** in either the title-bar **More** menu or the blank-area context menu. Both menus also offer batch edit, add item/files, scan and import, icon size, and sort by name. **More** adds data operations, path conversion, reset window position, settings, and exit.
 - **Item context menu**: Open / Open file location / Copy target → Edit / Relocate → Run as administrator / Windows native menu / Create desktop shortcut / Refresh icon → Move to / Copy to → Reorder / Path conversion → Delete. Unsupported actions (like elevation or path conversion on URLs) and out-of-bounds moves are disabled automatically.
 - **System tray menu**: Right-click exposes **Show Raptim** / **Reset window position**, session toggles (**Pause auto-hide**, **Pause Game DND** synced bi-directionally with pin & settings), **Settings…**, and **Exit**. Left-clicking the tray icon shows the window.
 

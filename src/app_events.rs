@@ -39,7 +39,7 @@ pub(super) enum AppEvent {
         epoch: u64,
         id: i64,
         key: String,
-        old_icon: Vec<u8>,
+        old_rev: u64,
         new_icon: Vec<u8>,
     },
     FilesReady(std::result::Result<Vec<Entry>, String>),
@@ -199,7 +199,9 @@ impl App {
                         .icon_index
                         .get(&id)
                         .and_then(|slot| self.entries.get(slot.index))
-                        .is_none_or(|e| !e.icon.is_empty() || e.target.duplicate_key() != key);
+                        .is_none_or(|e| {
+                            self.has_icon.contains(&id) || e.target.duplicate_key() != key
+                        });
                     if stale {
                         continue;
                     }
@@ -213,7 +215,7 @@ impl App {
                 epoch,
                 id,
                 key,
-                old_icon,
+                old_rev,
                 new_icon,
             } => {
                 if epoch != self.data_epoch {
@@ -230,7 +232,10 @@ impl App {
                     .icon_index
                     .get(&id)
                     .and_then(|slot| self.entries.get(slot.index))
-                    .is_some_and(|e| e.target.duplicate_key() == key && e.icon == old_icon);
+                    .is_some_and(|e| {
+                        self.icon_revs.get(&id).copied().unwrap_or(0) == old_rev
+                            && e.target.duplicate_key() == key
+                    });
                 if usable && self.replace_icon(id, new_icon) {
                     self.update_visible_icons();
                     self.status(raptim::i18n::t("图标缓存已刷新", "Icon cache refreshed"));

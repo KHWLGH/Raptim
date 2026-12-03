@@ -302,10 +302,11 @@ pub(super) fn open_editor(app: &Rc<RefCell<App>>, id: i64) {
             position: 0,
         }
     } else {
-        let Some(e) = state.entries.iter().find(|e| e.id == id) else {
+        let Some(mut entry) = state.entries.iter().find(|e| e.id == id).cloned() else {
             return;
         };
-        e.clone()
+        entry.icon = state.store.icon_bytes(id).unwrap_or_default();
+        entry
     };
     let ui = match EditorWindow::new() {
         Ok(ui) => ui,
@@ -459,7 +460,7 @@ pub(super) fn open_editor(app: &Rc<RefCell<App>>, id: i64) {
         None,
     );
     ui.set_topmost_window(state.child_topmost());
-    ui.window().set_size(slint::LogicalSize::new(520., 650.));
+    ui.window().set_size(slint::LogicalSize::new(430., 510.));
     state.editor = Some(EditorSession {
         _drop: None,
         drop_failed: false,

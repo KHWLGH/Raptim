@@ -71,15 +71,30 @@ pub fn convert(value: &str, base: &Path, relative: bool) -> Result<String> {
             .into(),
         ));
     }
-    let mut out = PathBuf::from(".");
-    for _ in common..a.len() {
+    let up = a.len().saturating_sub(common);
+    if up == 0 && common == b.len() {
+        return Ok(".\\".into());
+    }
+    if up >= 2
+        && (common <= 2 || up > 2)
+        && matches!(b.as_slice(), [Component::Prefix(_), Component::RootDir, ..])
+    {
+        let mut out = PathBuf::from("\\");
+        for part in &b[2..] {
+            out.push(part.as_os_str());
+        }
+        return Ok(out.to_string_lossy().into_owned());
+    }
+    let mut out = if up == 0 {
+        PathBuf::from(".")
+    } else {
+        PathBuf::new()
+    };
+    for _ in 0..up {
         out.push("..");
     }
-    for p in &b[common..] {
-        out.push(p.as_os_str());
-    }
-    if out == Path::new(".") {
-        return Ok(".\\".into());
+    for part in &b[common..] {
+        out.push(part.as_os_str());
     }
     Ok(out.to_string_lossy().into_owned())
 }
@@ -118,23 +133,91 @@ pub fn resolve_for_shell(target: &Target, base: &Path) -> Target {
 mod tests {
     use super::*;
     #[test]
-    fn roundtrip_and_different_drive() {
+    fn relative_conversion_roundtrips() {
+        let cases = [
+            (r"C:\Portable\Raptim", r"C:\Portable\Raptim", r".\"),
+            (
+                r"\\?\C:\Portable\Raptim",
+                r"C:\Portable\Raptim\app.exe",
+                r".\app.exe",
+            ),
+            (
+                r"C:\Portable\Raptim",
+                r"C:\Portable\Raptim\Tools\app.exe",
+                r".\Tools\app.exe",
+            ),
+            (
+                r"C:\Portable\Raptim",
+                r"C:\Portable\Tools\app.exe",
+                r"..\Tools\app.exe",
+            ),
+            (
+                r"C:\Portable\Apps\Raptim",
+                r"C:\Portable\Tools\app.exe",
+                r"..\..\Tools\app.exe",
+            ),
+            (
+                r"C:\Users\12046\Desktop\Raptim",
+                r"C:\Program Files\Android\studio64.exe",
+                r"\Program Files\Android\studio64.exe",
+            ),
+            (
+                r"C:\Users\12046\Desktop\Codes\Raptim",
+                r"C:\Users\12046\AppData\Local\app.exe",
+                r"\Users\12046\AppData\Local\app.exe",
+            ),
+            (
+                r"\\server\share\a\b\c",
+                r"\\server\share\d\e.exe",
+                r"\d\e.exe",
+            ),
+            (r"C:\a\b", r"C:\", r"\"),
+            (r"\a\b\c", r"\tool.exe", r"..\..\..\tool.exe"),
+        ];
+        for (base, target, expected) in cases {
+            let base = Path::new(base);
+            let relative = convert(target, base, true).unwrap();
+            assert_eq!(relative, expected, "{base:?} to {target:?}");
+            assert_eq!(absolute(&relative, base), Path::new(target));
+        }
+    }
+    #[test]
+    fn absolute_resolves_root_relative_and_legacy_paths() {
+        assert!(!Path::new(r"\foo").is_absolute());
+        let base = Path::new(r"C:\Users\12046\Desktop\Raptim");
+        for value in [
+            r"\Program Files\Android\studio64.exe",
+            r".\..\..\..\..\Program Files\Android\studio64.exe",
+        ] {
+            assert_eq!(
+                absolute(value, base),
+                Path::new(r"C:\Program Files\Android\studio64.exe")
+            );
+        }
+        let unc_base = Path::new(r"\\server\share\a\b\c");
+        for root in [r"\", r"\\", "/"] {
+            assert_eq!(absolute(root, base), Path::new(r"C:\"));
+            assert_eq!(absolute(root, unc_base), Path::new(r"\\server\share\"));
+        }
+    }
+    #[test]
+    fn conversion_handles_empty_paths_and_different_drives() {
         let base = Path::new("C:\\Portable\\Raptim");
-        let relative = convert("C:\\Portable\\Tools\\app.exe", base, true).unwrap();
+        for relative in [false, true] {
+            assert_eq!(convert("", base, relative).unwrap(), "");
+        }
         assert_eq!(
-            absolute(&relative, base),
-            Path::new("C:\\Portable\\Tools\\app.exe")
+            convert(r"\Tools\app.exe", base, false).unwrap(),
+            r"C:\Tools\app.exe"
         );
         assert!(convert("D:\\app.exe", base, true).is_err());
-        assert_eq!(absolute(".\\app.exe", base), base.join("app.exe"));
-        assert_eq!(
+        assert!(
             convert(
-                "C:\\Portable\\Raptim\\app.exe",
-                Path::new(r"\\?\C:\Portable\Raptim"),
+                r"\\server\other\app.exe",
+                Path::new(r"\\server\share"),
                 true
             )
-            .unwrap(),
-            r".\app.exe"
+            .is_err()
         );
     }
     #[test]

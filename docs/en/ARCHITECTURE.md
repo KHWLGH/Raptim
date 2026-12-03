@@ -34,7 +34,7 @@ flowchart TB
   end
   subgraph LIB["Core Library · src/lib.rs"]
     CORE["model · storage · paths · search<br/>icons · i18n · menus · policy<br/>docking · gestures · hotkey<br/>importing · launch · session<br/>commands · diagnostics · windowing"]
-    PLAT["platform/windows_impl.rs<br/>autostart · discovery · drop_target<br/>fluent_menu · frame_clock<br/>hotkey_worker · protection<br/>shell_actions · tray · web_icon"]
+    PLAT["platform/windows_impl.rs<br/>autostart · dialogs · discovery<br/>drop_target · fluent_menu · frame_clock<br/>hotkey_worker · protection<br/>shell_actions · tray · web_icon"]
     CORE --> PLAT
   end
   DB[("raptim.db<br/>SQLite WAL<br/>error-log.txt<br/>protection-log.csv")]
@@ -58,10 +58,10 @@ flowchart TB
 | `src/ui_commands.rs` | Context/More menu snapshot building, command dispatch, and path-conversion preview |
 | `src/i18n.rs` | `Locale::{ZhCn, EnUs}`, lock-free `ACTIVE_LOCALE`, BCP-47 tag parsing, and runtime `t()` helpers |
 | `src/model.rs` | Six `Target` variants, URL normalization, `Entry` (Base64 icons in JSON), `Settings`, and `Export` |
-| `src/storage.rs` | SQLite access, WAL transactions, unified `dup_key` checking, and JSON export/restore validation |
-| `src/paths.rs` | Long-path prefix stripping, relative/absolute resolution, tooltip formatting, and same-drive conversion |
-| `src/search.rs` | Incremental search index powered by `pinyin` (tone-less) with multi-keyword, Pinyin, initials, and camelCase scoring |
-| `src/icons.rs` | `STORE_MAX = 128` PNG encoder, bounded image reader, and 24 MiB background LRU decode cache |
+| `src/storage.rs` | SQLite access, WAL transactions, unified `dup_key` checking, lazy metadata/icon reads (`take_initial_state` / `entries_meta` / `icon_bytes`), and JSON export/restore validation |
+| `src/paths.rs` | Long-path prefix stripping, relative/absolute resolution, tooltip formatting, and same-drive / drive-root-relative (`\...`) conversion |
+| `src/search.rs` | Lazy-initialized incremental search index (`u64` fingerprint) powered by `pinyin` (tone-less) with multi-keyword, Pinyin, initials, and camelCase scoring |
+| `src/icons.rs` | `STORE_MAX = 128` PNG encoder, PNG signature fast-path decode, zero-copy worker `SharedPixelBuffer`, and 24 MiB LRU decode cache |
 | `src/menus.rs` | Pure-data localized menu trees (`tree` / `tree_for_locale`) and region validation (`region`) |
 | `src/policy.rs` | Fullscreen/strict app protection decision logic, debounced `DisplayPolicy`, and monotonic `ticket` |
 | `src/docking.rs` | Screen-edge snapping, overhang (`DOCK_OVERHANG_DIP`), critically damped animation, and collapse appearance |
@@ -73,7 +73,7 @@ flowchart TB
 | `src/commands.rs` | Batch path-conversion preview and collection reorder helpers |
 | `src/diagnostics.rs` | Always-on `error-log.txt` and opt-in `protection-log.csv` with path redaction and half-log truncation |
 | `src/windowing.rs` | Slint 1.18.0 software renderer dirty-rect bridge, `ToolTipImpl` border strip, and child focus return |
-| `src/platform/windows_impl.rs` | Win32 HWND subclassing, DWM cloak/rounded-corner attributes, registry locale detection, single-instance event, and platform re-exports |
+| `src/platform/windows_impl.rs` | Win32 HWND subclassing, DWM cloak/rounded-corner attributes, registry locale detection, native clipboard, single-instance event, and platform re-exports (including `dialogs` and `tray`) |
 | `ui/app.slint` · `ui/chrome.slint` | Fluent-styled Main, Editor, and Settings windows plus `I18n` global (`Segoe UI` / `Microsoft YaHei UI`) |
 | `build.rs` · `.cargo/config.toml` | Manifest/icon embedding, `RAPTIM_RUST_VERSION`, and SQLite compile-time `CFLAGS` trimming |
 
@@ -134,7 +134,8 @@ sequenceDiagram
     CLI-->>CLI: Exit second process
   else First instance
     CLI->>UI: Detect Windows UI locale<br/>(system mode)
-    UI->>STORE: Store::open<br/>ensure_categories + take_initial
+    UI->>STORE: Store::open + ensure_categories
+    STORE-->>UI: take_initial_state returns validated metadata and icon-presence flags
     UI->>UI: Apply settings.language<br/>to I18n global & locale
     UI->>BG: Start Hotkey / Tray<br/>ForegroundWatch / FrameClock
     alt --silent and previously edge-docked
@@ -174,7 +175,7 @@ Data and settings live in `<data_dir>/raptim.db` (`WAL` mode, `synchronous = FUL
 ## Context Menus & Command Routing
 
 - `raptim::menus` builds localized pure-data menu trees (`0` More menu, `1` Entry, `2` Group, `3` Category, `4` Blank area) with explicit Fluent glyphs (never falling back to default icon glyphs).
-- `raptim::menus::region(kind, command)` cross-checks command IDs against `src/ui_commands.rs`. Blank-area manage actions (`BATCH_BASE = 30`, `VIEW_BASE = 40..=47`) are reused identically in the title-bar More menu.
+- `raptim::menus::region(kind, command)` cross-checks command IDs against `src/ui_commands.rs`. Blank-area manage actions (`BATCH_BASE = 30`, `VIEW_BASE = 40..=48`) are reused identically in the title-bar More menu.
 - `platform::fluent_menu` renders Win32 owner-drawn popup menus at physical screen coordinates using `Segoe UI` (English) or `Microsoft YaHei UI` (Simplified Chinese) and Light/Dark theme colors; Windows Native Shell menu runs via `IContextMenu` / `IContextMenu2` / `IContextMenu3`.
 
 ## Display Policy & Protection State Machine

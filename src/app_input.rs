@@ -128,8 +128,8 @@ pub(super) fn install_keys(
                     let top = drag_guard
                         .as_ref()
                         .and_then(|w| w.upgrade())
-                        .map_or(44., |ui| {
-                            44. + if ui.get_dock_edge() == 2 {
+                        .map_or(34., |ui| {
+                            34. + if ui.get_dock_edge() == 2 {
                                 f64::from(ui.get_dock_overhang())
                             } else {
                                 0.

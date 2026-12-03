@@ -90,25 +90,31 @@ Built natively with **Rust**, **Slint**, and embedded **SQLite**, Raptim require
 </table>
 
 <details>
-<summary>View More UI Screenshots (List View, Batch Actions, Broken Check & Settings)</summary>
+<summary>View More UI Screenshots (List &amp; Compact List, Batch Actions, Broken Check &amp; Settings)</summary>
 
 <table>
   <tr>
     <td width="50%" align="center">
-      <strong>Main Window · List View</strong><br />
-      <sub>Compact list layout showing item names and target paths</sub><br /><br />
-      <img src="docs/previews/en/light/main-list.png#gh-light-mode-only" alt="Main window list view" width="320" />
-      <img src="docs/previews/en/dark/main-list.png#gh-dark-mode-only" alt="Main window list view" width="320" />
+      <strong>Main Window · Standard List</strong><br />
+      <sub>Two-line list showing remarks first, falling back to target path when notes are empty</sub><br /><br />
+      <img src="docs/previews/en/light/main-list.png#gh-light-mode-only" alt="Main window standard list view" width="320" />
+      <img src="docs/previews/en/dark/main-list.png#gh-dark-mode-only" alt="Main window standard list view" width="320" />
     </td>
+    <td width="50%" align="center">
+      <strong>Main Window · Compact List</strong><br />
+      <sub>Tight single-line list showing icon and name for high density</sub><br /><br />
+      <img src="docs/previews/en/light/main-list-compact.png#gh-light-mode-only" alt="Main window compact list view" width="320" />
+      <img src="docs/previews/en/dark/main-list-compact.png#gh-dark-mode-only" alt="Main window compact list view" width="320" />
+    </td>
+  </tr>
+  <tr>
     <td width="50%" align="center">
       <strong>Batch Multi-Select</strong><br />
       <sub>Select multiple items to move, copy, or delete from the floating action bar</sub><br /><br />
       <img src="docs/previews/en/light/main-batch.png#gh-light-mode-only" alt="Batch multi-select" width="320" />
       <img src="docs/previews/en/dark/main-batch.png#gh-dark-mode-only" alt="Batch multi-select" width="320" />
     </td>
-  </tr>
-  <tr>
-    <td colspan="2" align="center">
+    <td width="50%" align="center">
       <strong>Broken Item Check</strong><br />
       <sub>Offline scan for missing files, folders, and uninstalled apps with quick relocate or remove</sub><br /><br />
       <img src="docs/previews/en/light/main-broken.png#gh-light-mode-only" alt="Broken item check" width="320" />
@@ -133,23 +139,23 @@ Built natively with **Rust**, **Slint**, and embedded **SQLite**, Raptim require
 
 </details>
 
-> To render all 21 UI scenes locally without stealing focus (including batch actions, path conversion, broken item checks, and the standalone HTML gallery), run `powershell -File scripts/preview.ps1 -Preset all -Lang en`. See [Headless UI Preview Generator](docs/en/DEVELOPMENT.md#headless-ui-preview-generator).
+> To render all 22 UI scenes locally, including the compact list, run `powershell -File scripts/preview.ps1 -Preset all -Lang en`. See [Headless UI Preview Generator](docs/en/DEVELOPMENT.md#headless-ui-preview-generator).
 
 ## Tech Stack & Design Rationale
 
 | Layer | Choice | Rationale |
 | --- | --- | --- |
-| Language & build | Rust 1.92+ (Edition 2024) | Ahead-of-time native compilation with no GC pauses or external runtime dependencies; release builds enable `opt-level = "z"`, `lto = "thin"`, and `strip = true` for a compact single `.exe`. |
+| Language & build | Rust 1.92+ (Edition 2024) | Native release builds enable `opt-level = "z"`, `lto = "fat"`, and `strip = true` for a compact single `.exe`. |
 | UI & renderer | Slint 1.18.0 (Fluent style, `winit` backend, software renderer) | `.slint` templates compile directly to native code without WebView/Electron browser overhead; CPU software rendering avoids holding GPU shaders/VRAM resident while idling in the background. |
 | Local storage | `rusqlite` (embedded SQLite, WAL mode) | Single-file database holds all configuration, collections, and icons without external services; `.cargo/config.toml` trims unused FTS/RTree/JSON1 SQLite modules to keep binary size down. |
-| Windows integration | `windows` 0.62 & `tray-icon` | Direct Win32 Shell, DWM, OLE drag-and-drop, global hotkeys, fullscreen detection, and WinHTTP calls enable fine-grained edge animation, window level invariants, and Game DND checks. |
+| Windows integration | `windows` 0.62 | Direct Win32 Shell, DWM, OLE drag-and-drop, global hotkeys, system tray, native dialogs, clipboard, and WinHTTP calls. |
 | Minimal features | `image`, `pinyin`, etc. | Only required crate features are enabled (e.g., PNG/JPEG/ICO for `image`, tone-less dictionary for `pinyin`), with heavy extraction work offloaded to worker threads. |
 
 For internals and measured baselines, see [Architecture](docs/en/ARCHITECTURE.md) and [Performance & Boundaries](docs/en/PERFORMANCE.md).
 
 ## Core Features
 
-- **Two-level organization & views**: Top-level groups and nested categories supporting programs, files, folders, URLs, `.lnk` shortcuts, and Microsoft Store / UWP apps (`shell:AppsFolder`), with drag-and-drop reordering, cross-group moves, 3 icon grid sizes, and list view.
+- **Groups & views**: Two-level groups and categories with drag-and-drop reordering and cross-group moves, supporting Small/Medium/Large icon grids, a two-line standard list, and a single-line compact list.
 - **Instant search & full keyboard flow**: Filters over names, aliases, and notes with multi-keyword matching and Chinese Pinyin / initials; supports optional type-to-search, IME composition protection, and end-to-end keyboard navigation from summon to elevated launch.
 - **Easy import & batch maintenance**: Drag and drop local files or browser URLs, scan Start Menu and installed Store apps, bulk move/copy/delete items, audit broken targets with in-place relocation, and batch-convert paths between relative and absolute.
 - **Edge auto-hide & flexible summon**: Dock to left, right, or top screen edges with configurable 1–12 px visible strip, critically damped slide animation, configurable collapse delay, hide-on-focus-loss, always-on-top, system tray control, global hotkey (`Ctrl+Alt+Space` default), and Windows startup registration.
@@ -193,7 +199,7 @@ The compiled executable is placed at `target/release/raptim.exe`. Supported laun
 | [Architecture](docs/en/ARCHITECTURE.md) | Module layout, threading & events, SQLite schema, `dup_key` deduplication, policy state machine, and Win32/DWM boundaries |
 | [Development & Build](docs/en/DEVELOPMENT.md) | Environment setup, Cargo/SQLite build config, headless verification gate, preview generator, tests, and changelog workflow |
 | [Performance & Boundaries](docs/en/PERFORMANCE.md) | Storage and startup benchmarks, icon cache budget, edge frame-write findings, and rejected optimizations |
-| [Changelog](CHANGELOG.md) | Release index (`zh-CN` & `en-US`; latest [0.1.1](changelog/0.1.1/en-US.md)) |
+| [Changelog](CHANGELOG.md) | Release index (`zh-CN` & `en-US`; latest [0.1.2](changelog/0.1.2/en-US.md)) |
 | [License (GPL-3.0-only)](LICENSE) · [Third-Party Notices](THIRD_PARTY_NOTICES.md) | Full GNU GPLv3 text, direct dependency license review, and asset attribution |
 
 ## Verification

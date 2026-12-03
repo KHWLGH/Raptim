@@ -33,8 +33,8 @@ impl WindowState {
     pub fn valid_geometry(&self) -> bool {
         self.width.is_finite()
             && self.height.is_finite()
-            && (400.0..=10000.0).contains(&self.width)
-            && (450.0..=10000.0).contains(&self.height)
+            && (320.0..=10000.0).contains(&self.width)
+            && (360.0..=10000.0).contains(&self.height)
             && self.edge.is_none_or(|e| e <= 2)
     }
 }
@@ -190,11 +190,17 @@ mod tests {
     #[test]
     fn invalid_geometry_is_not_restored() {
         let mut s = WindowState {
-            width: 440.,
-            height: 640.,
+            width: 320.,
+            height: 360.,
             ..Default::default()
         };
         assert!(s.valid_geometry());
+        s.width = 319.;
+        assert!(!s.valid_geometry());
+        s.width = 320.;
+        s.height = 359.;
+        assert!(!s.valid_geometry());
+        s.height = 360.;
         s.width = f32::NAN;
         assert!(!s.valid_geometry());
     }

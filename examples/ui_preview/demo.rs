@@ -290,21 +290,6 @@ fn default_notice_items(en: bool) -> Vec<NoticeItem> {
             ),
         ),
         (
-            "tray-icon",
-            "0.24.2",
-            "MIT OR Apache-2.0",
-            t("系统托盘图标与托盘菜单", "System tray icon and menu"),
-        ),
-        (
-            "rfd",
-            "0.16.0",
-            "MIT",
-            t(
-                "系统原生文件选择、目录选择与提示框",
-                "Native file, folder, and message dialogs",
-            ),
-        ),
-        (
             "image",
             "0.25.10",
             "MIT OR Apache-2.0",
@@ -321,12 +306,6 @@ fn default_notice_items(en: bool) -> Vec<NoticeItem> {
                 "离线中文全拼与首字母搜索",
                 "Offline Chinese Pinyin and initial-letter search",
             ),
-        ),
-        (
-            "arboard",
-            "3.6.1",
-            "MIT OR Apache-2.0",
-            t("系统剪贴板读写", "System clipboard read/write"),
         ),
         (
             "base64",
@@ -552,7 +531,7 @@ pub fn demo_data(en: bool) -> PreviewData {
             "Everything",
             r"C:\Program Files\Everything\Everything.exe",
             r"C:\Program Files\Everything\Everything.exe",
-            t("本地文件秒级检索", "Instant local file search"),
+            "",
             0,
             search_icon,
             false,
@@ -803,7 +782,16 @@ pub fn demo_data(en: bool) -> PreviewData {
         },
     ];
 
-    let list_items = grid_items.clone();
+    let list_items = grid_items
+        .iter()
+        .cloned()
+        .map(|mut item| {
+            if !item.tooltip_notes.is_empty() {
+                item.detail = item.tooltip_notes.clone();
+            }
+            item
+        })
+        .collect();
 
     PreviewData {
         groups: vec![
@@ -884,10 +872,11 @@ fn preview_from_export(export: Export, base_dir: &Path, en: bool) -> PreviewData
     {
         let icon = raptim::icons::display(&e.icon);
         let tip = raptim::paths::display_target(&e.target, base_dir);
+        let detail = e.list_detail();
         grid_items.push(make_item(
             e.id as i32,
             &e.name,
-            e.target.value(),
+            &detail,
             &tip,
             &e.notes,
             e.target.kind_index(),

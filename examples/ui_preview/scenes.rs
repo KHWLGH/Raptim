@@ -46,8 +46,8 @@ pub const SCENES: &[SceneSpec] = &[
         description: "包含横向分组栏、左侧分类导航与多列项目网格，支持图标缩放与键盘焦点定位。",
         description_en: "Top group tabs, left category sidebar, and multi-column item grid with icon sizing and keyboard navigation.",
         in_showcase: true,
-        width: 440.0,
-        height: 640.0,
+        width: 396.0,
+        height: 540.0,
     },
     SceneSpec {
         id: "main-list",
@@ -55,11 +55,23 @@ pub const SCENES: &[SceneSpec] = &[
         group_en: "Main Window",
         title: "主窗口 · 列表视图",
         title_en: "Main Window · List View",
-        description: "单列列表视图，展示项目名称与完整路径/应用标识，同时演示标题栏图钉固定状态。",
-        description_en: "Single-column list view displaying item names, full paths/AUMIDs, and the pinned title-bar state.",
+        description: "单列双行列表，展示项目名称及备注，无备注时显示目标。",
+        description_en: "Two-line list rows show item names and notes, with targets as the fallback.",
         in_showcase: true,
-        width: 440.0,
-        height: 640.0,
+        width: 396.0,
+        height: 540.0,
+    },
+    SceneSpec {
+        id: "main-list-compact",
+        group: "主窗口",
+        group_en: "Main Window",
+        title: "主窗口 · 紧凑列表",
+        title_en: "Main Window · Compact List",
+        description: "单行列表，集中展示项目图标和名称。",
+        description_en: "Single-line list rows show item icons and names.",
+        in_showcase: true,
+        width: 396.0,
+        height: 540.0,
     },
     SceneSpec {
         id: "main-search",
@@ -70,8 +82,8 @@ pub const SCENES: &[SceneSpec] = &[
         description: "支持按全部/当前分组/当前分类过滤，结合中文全拼、首字母与备注快速定位项目。",
         description_en: "Scoped filtering across All/Group/Category with instant matching over names, aliases, Pinyin, and notes.",
         in_showcase: true,
-        width: 440.0,
-        height: 640.0,
+        width: 396.0,
+        height: 540.0,
     },
     SceneSpec {
         id: "main-batch",
@@ -82,8 +94,8 @@ pub const SCENES: &[SceneSpec] = &[
         description: "勾选多个项目后在底部浮现三等分操作面板，支持批量移动、复制或移除记录。",
         description_en: "Select multiple items to open the bottom action bar for batch move, copy, or removal.",
         in_showcase: true,
-        width: 440.0,
-        height: 640.0,
+        width: 396.0,
+        height: 540.0,
     },
     SceneSpec {
         id: "main-batch-target",
@@ -94,8 +106,8 @@ pub const SCENES: &[SceneSpec] = &[
         description: "批量移动或复制时展开分组/分类树形选择器，支持键盘导航与重复目标预检。",
         description_en: "Expandable group/category tree picker with keyboard navigation and duplicate clash pre-check.",
         in_showcase: false,
-        width: 440.0,
-        height: 640.0,
+        width: 396.0,
+        height: 540.0,
     },
     SceneSpec {
         id: "main-discover",
@@ -106,8 +118,8 @@ pub const SCENES: &[SceneSpec] = &[
         description: "后台扫描系统开始菜单与已安装应用列表，支持关键词筛选并勾选批量导入。",
         description_en: "Background scan of Start Menu shortcuts and installed Store/UWP apps with filter and batch import.",
         in_showcase: true,
-        width: 440.0,
-        height: 640.0,
+        width: 396.0,
+        height: 540.0,
     },
     SceneSpec {
         id: "main-broken",
@@ -118,8 +130,8 @@ pub const SCENES: &[SceneSpec] = &[
         description: "巡检本地路径与已安装应用有效性，针对异常条目提供重定位、编辑或移除入口。",
         description_en: "Audit local paths and installed apps and relocate, edit, or remove missing targets in one place.",
         in_showcase: true,
-        width: 440.0,
-        height: 640.0,
+        width: 396.0,
+        height: 540.0,
     },
     SceneSpec {
         id: "main-convert",
@@ -130,8 +142,8 @@ pub const SCENES: &[SceneSpec] = &[
         description: "支持三态勾选分组/分类树与转换预览，以数据目录为基准批量切换相对或绝对路径。",
         description_en: "Tri-state scope tree and conversion preview to batch-toggle relative and absolute paths.",
         in_showcase: false,
-        width: 440.0,
-        height: 640.0,
+        width: 396.0,
+        height: 540.0,
     },
     SceneSpec {
         id: "main-empty",
@@ -142,8 +154,8 @@ pub const SCENES: &[SceneSpec] = &[
         description: "空分类下提供添加项目、扫描导入与拖入提示，降低新用户的初次配置门槛。",
         description_en: "Onboarding actions for empty categories: add items, scan installed apps, or drop files and URLs.",
         in_showcase: false,
-        width: 440.0,
-        height: 640.0,
+        width: 396.0,
+        height: 540.0,
     },
     SceneSpec {
         id: "main-rename",
@@ -154,8 +166,8 @@ pub const SCENES: &[SceneSpec] = &[
         description: "新建分组、新建子分类或重命名时弹出居中浮层输入框，避免额外窗口切换。",
         description_en: "Centered inline prompt for creating groups/categories or renaming without extra dialogs.",
         in_showcase: false,
-        width: 440.0,
-        height: 640.0,
+        width: 396.0,
+        height: 540.0,
     },
     SceneSpec {
         id: "main-delete",
@@ -166,8 +178,8 @@ pub const SCENES: &[SceneSpec] = &[
         description: "删除非空分类时可选择将原有项目与子分类安全迁移到其他位置，或直接清理。",
         description_en: "Safely migrate items and subcategories to another destination before deleting a container.",
         in_showcase: false,
-        width: 440.0,
-        height: 640.0,
+        width: 396.0,
+        height: 540.0,
     },
     SceneSpec {
         id: "editor-program",
@@ -178,8 +190,8 @@ pub const SCENES: &[SceneSpec] = &[
         description: "支持配置程序路径、启动参数、工作目录、管理员提权、打开方式、别名与备注。",
         description_en: "Configure executable path, arguments, working directory, elevation, run mode, aliases, and notes.",
         in_showcase: true,
-        width: 520.0,
-        height: 650.0,
+        width: 430.0,
+        height: 510.0,
     },
     SceneSpec {
         id: "editor-url",
@@ -190,8 +202,8 @@ pub const SCENES: &[SceneSpec] = &[
         description: "针对网址类型自动精简表单字段，支持抓取网站图标与省略协议自动补全。",
         description_en: "Streamlined URL form with automatic HTTPS completion and on-demand favicon fetching.",
         in_showcase: false,
-        width: 520.0,
-        height: 650.0,
+        width: 430.0,
+        height: 510.0,
     },
     SceneSpec {
         id: "editor-app-picker",
@@ -202,8 +214,8 @@ pub const SCENES: &[SceneSpec] = &[
         description: "在编辑窗口内直接搜索并回填本机 Store / UWP 应用 AUMID，无需手动记忆标识。",
         description_en: "Search and select Store/UWP applications inside the editor to populate their AUMID.",
         in_showcase: false,
-        width: 520.0,
-        height: 650.0,
+        width: 430.0,
+        height: 510.0,
     },
     SceneSpec {
         id: "editor-collection-tree",
@@ -214,8 +226,8 @@ pub const SCENES: &[SceneSpec] = &[
         description: "通过可折叠分组树为项目选择归属分类，键盘方向键与回车即可快速确认。",
         description_en: "Collapsible hierarchy picker with arrow-key and Enter navigation for assigning item category.",
         in_showcase: false,
-        width: 520.0,
-        height: 650.0,
+        width: 430.0,
+        height: 510.0,
     },
     SceneSpec {
         id: "settings-general",
@@ -226,8 +238,8 @@ pub const SCENES: &[SceneSpec] = &[
         description: "配置浅深色外观主题、界面语言、开机静默启动、打开后隐藏、启动方式与悬停切换行为。",
         description_en: "Configure theme, UI language, autostart, hide-after-launch, click mode, and hover switching.",
         in_showcase: true,
-        width: 660.0,
-        height: 480.0,
+        width: 560.0,
+        height: 420.0,
     },
     SceneSpec {
         id: "settings-summon",
@@ -238,8 +250,8 @@ pub const SCENES: &[SceneSpec] = &[
         description: "录制全局呼出热键，调节贴边自动收纳、1–12 px 露边宽度、收起延迟与始终置顶。",
         description_en: "Record global hotkey and tune edge auto-hide, 1–12 px edge strip width, collapse delay, and topmost.",
         in_showcase: true,
-        width: 660.0,
-        height: 480.0,
+        width: 560.0,
+        height: 420.0,
     },
     SceneSpec {
         id: "settings-protection",
@@ -250,8 +262,8 @@ pub const SCENES: &[SceneSpec] = &[
         description: "管理全屏保护、临时旁路开关、脱敏判定日志与最多 100 项严格保护程序列表。",
         description_en: "Manage fullscreen protection, session bypass, redacted decision logs, and up to 100 strict-protected apps.",
         in_showcase: true,
-        width: 660.0,
-        height: 480.0,
+        width: 560.0,
+        height: 420.0,
     },
     SceneSpec {
         id: "settings-data",
@@ -262,8 +274,8 @@ pub const SCENES: &[SceneSpec] = &[
         description: "查看便携数据目录、切换相对路径偏好，以及执行 JSON 导出、恢复与打开目录。",
         description_en: "Inspect data folder, toggle relative-path preference, and run JSON export/restore.",
         in_showcase: false,
-        width: 660.0,
-        height: 480.0,
+        width: 560.0,
+        height: 420.0,
     },
     SceneSpec {
         id: "settings-about",
@@ -274,8 +286,8 @@ pub const SCENES: &[SceneSpec] = &[
         description: "展示应用版本、Rust/Slint/SQLite 构建栈、GPL-3.0-only 许可声明与归属卡片。",
         description_en: "Show version, Rust/Slint/SQLite stack, GPL-3.0-only license, and attribution links.",
         in_showcase: true,
-        width: 660.0,
-        height: 480.0,
+        width: 560.0,
+        height: 420.0,
     },
     SceneSpec {
         id: "settings-notices",
@@ -286,8 +298,8 @@ pub const SCENES: &[SceneSpec] = &[
         description: "窗内离线浏览所有直接依赖 crate 的版本、开源协议与用途说明。",
         description_en: "Inspect versions, licenses, and roles of all direct crate dependencies offline.",
         in_showcase: false,
-        width: 660.0,
-        height: 480.0,
+        width: 560.0,
+        height: 420.0,
     },
 ];
 
@@ -311,6 +323,7 @@ fn configure_main(ui: &MainWindow, data: &PreviewData, batch_checked: bool, en: 
     ui.set_category_id(data.active_category);
     ui.set_icon_size(1);
     ui.set_list_view(false);
+    ui.set_compact_list(false);
     let items: Vec<Item> = data
         .grid_items
         .iter()
@@ -356,11 +369,17 @@ pub fn render_scene(
             }
             platform.render_component(&ui, dark, scale, scene.width, scene.height)
         }
-        "main-list" => {
+        "main-list" | "main-list-compact" => {
             let ui = MainWindow::new().map_err(|e| e.to_string())?;
             configure_main(&ui, data, false, en);
             ui.set_list_view(true);
+            ui.set_compact_list(scene.id == "main-list-compact");
             ui.set_pinned(true);
+            let items = data.list_items.iter().cloned().map(|mut item| {
+                item.checked = false;
+                item
+            });
+            ui.set_items(model(items.collect()));
             if let Some(first) = data.list_items.first() {
                 ui.set_selected_id(first.id);
             }

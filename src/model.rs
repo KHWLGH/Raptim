@@ -188,8 +188,12 @@ impl Target {
                 && bytes[0].is_ascii_alphabetic()
                 && bytes[1] == b':'
                 && matches!(bytes[2], b'\\' | b'/');
+            let unc = value.starts_with("\\\\") && value.len() > 2;
+            let root_relative = (value.starts_with('\\') && !value.starts_with("\\\\"))
+                || (value.starts_with('/') && !value.starts_with("//"));
             if !drive_absolute
-                && !value.starts_with("\\\\")
+                && !unc
+                && !root_relative
                 && !value.starts_with(".\\")
                 && !value.starts_with("..\\")
                 && !value.starts_with("./")
@@ -320,6 +324,20 @@ mod base64_bytes {
     }
 }
 impl Entry {
+    pub fn list_detail(&self) -> String {
+        let mut out = String::new();
+        for line in self.notes.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            if !out.is_empty() {
+                out.push(' ');
+            }
+            out.push_str(line);
+        }
+        if out.is_empty() {
+            self.target.value().to_string()
+        } else {
+            out
+        }
+    }
     pub fn validate(&self) -> Result<()> {
         if self.icon.len() > 256 * 1024 {
             return Err(Error::Invalid(
@@ -360,6 +378,7 @@ pub struct Settings {
     pub type_to_search: bool,
     pub icon_size: u8,
     pub list_view: bool,
+    pub compact_list: bool,
     pub edge_hide: bool,
     pub edge_strip_visible: bool,
     pub edge_strip_width_px: u32,
@@ -385,6 +404,7 @@ impl Default for Settings {
             type_to_search: false,
             icon_size: 1,
             list_view: false,
+            compact_list: false,
             edge_hide: true,
             edge_strip_visible: true,
             edge_strip_width_px: 1,
@@ -416,20 +436,6 @@ mod tests {
     #[test]
     fn validate_without_accessing_targets() {
         assert!(
-            Target::File {
-                path: "\\\\offline\\share\\中文.txt".into()
-            }
-            .validate()
-            .is_ok()
-        );
-        assert!(
-            Target::File {
-                path: "relative.exe".into()
-            }
-            .validate()
-            .is_err()
-        );
-        assert!(
             Target::Url {
                 url: "javascript:alert(1)".into()
             }
@@ -443,6 +449,57 @@ mod tests {
             .validate()
             .is_ok()
         );
+    }
+    #[test]
+    fn validates_supported_windows_path_forms() {
+        let validate = |path: &str| Target::File { path: path.into() }.validate();
+        for path in [
+            r"C:\Apps\app.exe",
+            r"\Program Files\app.exe",
+            r"\",
+            "/Program Files/app.exe",
+            "/",
+            r".\app.exe",
+            r"..\app.exe",
+            "./app.exe",
+            "../app.exe",
+            r"\\server\share\a.txt",
+            r"\\offline\share\中文.txt",
+        ] {
+            assert!(validate(path).is_ok(), "{path:?}");
+        }
+        for path in ["relative.exe", r"sub\app.exe", r"\\", "//"] {
+            assert!(validate(path).is_err(), "{path:?}");
+        }
+    }
+    #[test]
+    fn list_detail_uses_trimmed_notes_or_the_target() {
+        let path = r".\Tools\app.exe";
+        let mut entry = Entry {
+            icon: vec![],
+            id: 1,
+            collection_id: 2,
+            name: "Tool".into(),
+            aliases: String::new(),
+            notes: String::new(),
+            target: Target::File { path: path.into() },
+            position: 0,
+        };
+        for (notes, expected) in [
+            ("  Single remark  ", "Single remark"),
+            ("  First\r\n\t\r\n Second  \n Third ", "First Second Third"),
+            (" \t\n  ", path),
+            ("", path),
+        ] {
+            entry.notes = notes.into();
+            assert_eq!(entry.list_detail(), expected);
+        }
+    }
+    #[test]
+    fn older_settings_default_to_standard_list() {
+        let settings: Settings = serde_json::from_str(r#"{"list_view":true}"#).unwrap();
+        assert!(settings.list_view);
+        assert!(!settings.compact_list);
     }
     /// What a person types in the address box, or drags in from a browser tab, has to be enough on
     /// its own; anything that is not a host must stay None so it is never launched.

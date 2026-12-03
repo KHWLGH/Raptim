@@ -41,7 +41,16 @@ cargo run --release --locked -- --data-dir C:\Temp\RaptimTrial
 cargo build --release --locked
 ```
 
-产物位于 `target/release/raptim.exe`（发布配置启用 `opt-level = "z"`、`lto = "thin"` 与 `strip = true`）。
+产物位于 `target/release/raptim.exe`。发布配置启用 `opt-level = "z"`、`lto = "fat"`、`codegen-units = 1`、`panic = "abort"`、`strip = true` 与 `debug = false`，并在 MSVC 发布链接时启用 `/OPT:REF`、`/OPT:ICF` 与 `/DEBUG:NONE`。
+
+为避免 Slint 生成代码（`app.rs`）在本地开发期制造数 GB 的增量缓存与 PDB 文件，`[profile.dev]` 默认设置 `debug = false`、`incremental = false`（并对全部依赖与构建脚本禁用 `debug`）；清库冷构建完整默认门禁后，`target/debug` 约 **2.01 GiB**（`incremental` 0 B）、`target/release` 约 **1.62 GiB**。如需单次会话开启源码行号调试或增量编译，可通过环境变量按需覆盖：
+
+```powershell
+$env:CARGO_PROFILE_DEV_DEBUG = 'line-tables-only'
+$env:CARGO_INCREMENTAL = '1'
+```
+
+日常仅验证单一 profile 时可运行 `cargo test --locked` 或 `cargo build --release --locked`，定期用 `cargo clean --profile dev` / `cargo clean --profile release` 清理不再需要的构建缓存。
 
 ### 构建配置说明
 
@@ -103,7 +112,7 @@ powershell -File scripts/verify.ps1 -TargetDir C:\Temp\raptim-target -Jobs 1
 # 生成默认精选场景（浅色 + 深色，2x DPI，带 Windows 11 圆角与阴影）及本地图库
 powershell -File scripts/preview.ps1
 
-# 生成全部 21 个场景（含所有浮层、编辑器与设置分页）；加 -Lang en 可渲染英文界面
+# 生成全部 22 个场景（含紧凑列表、浮层、编辑器与设置分页）。加 -Lang en 可渲染英文界面
 powershell -File scripts/preview.ps1 -Preset all -Theme both
 powershell -File scripts/preview.ps1 -Preset all -Lang en -Theme both
 

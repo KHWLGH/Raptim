@@ -459,9 +459,12 @@ fn decode(bytes: &[u8]) -> Option<image::RgbaImage> {
     if bytes.is_empty() {
         return None;
     }
-    let mut reader = image::ImageReader::new(Cursor::new(bytes))
-        .with_guessed_format()
-        .unwrap();
+    let cursor = Cursor::new(bytes);
+    let mut reader = if bytes.starts_with(&PNG_SIGNATURE) {
+        image::ImageReader::with_format(cursor, image::ImageFormat::Png)
+    } else {
+        image::ImageReader::new(cursor).with_guessed_format().ok()?
+    };
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(256);
     limits.max_image_height = Some(256);
@@ -487,11 +490,18 @@ pub struct IconKey {
 }
 
 type Job = (i64, u64, Vec<u8>);
+type PixelBuffer = slint::SharedPixelBuffer<slint::Rgba8Pixel>;
+
+fn to_pixel_buffer(img: image::RgbaImage) -> PixelBuffer {
+    let (width, height) = img.dimensions();
+    PixelBuffer::clone_from_slice(img.as_raw(), width, height)
+}
+
 struct Decoded {
     id: i64,
     key: u64,
-    image: Option<image::RgbaImage>,
-    ghost: Option<image::RgbaImage>,
+    image: Option<PixelBuffer>,
+    ghost: Option<PixelBuffer>,
 }
 struct Cached {
     key: u64,
@@ -526,8 +536,8 @@ impl Cache {
                     .send(Decoded {
                         id,
                         key,
-                        image,
-                        ghost,
+                        image: image.map(to_pixel_buffer),
+                        ghost: ghost.map(to_pixel_buffer),
                     })
                     .is_err()
                 {
@@ -549,16 +559,19 @@ impl Cache {
             bytes: 0,
         }
     }
-    pub fn request(&mut self, id: i64, key: u64, bytes: &[u8]) {
+    pub fn touch_or_pending(&mut self, id: i64, key: u64) -> bool {
         self.clock += 1;
         if let Some(e) = self.entries.get_mut(&id)
             && e.key == key
         {
             e.touched = self.clock;
-            return;
+            return true;
         }
         self.remove(&id);
-        if bytes.is_empty() || self.pending.len() >= 64 || self.pending.contains(&(id, key)) {
+        self.pending.contains(&(id, key))
+    }
+    pub fn request(&mut self, id: i64, key: u64, bytes: &[u8]) {
+        if self.touch_or_pending(id, key) || bytes.is_empty() || self.pending.len() >= 64 {
             return;
         }
         if self
@@ -597,18 +610,10 @@ impl Cache {
             if keys.get(&result.id).map(|k| k.fingerprint) != Some(result.key) {
                 continue;
             }
-            let size = result.image.as_ref().map_or(0, |i| i.as_raw().len())
-                + result.ghost.as_ref().map_or(0, |i| i.as_raw().len());
-            let convert = |rgba: Option<image::RgbaImage>| {
-                rgba.map(|i| {
-                    slint::Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(
-                        i.as_raw(),
-                        i.width(),
-                        i.height(),
-                    ))
-                })
-                .unwrap_or_default()
-            };
+            let size = result.image.as_ref().map_or(0, |buf| buf.as_bytes().len())
+                + result.ghost.as_ref().map_or(0, |buf| buf.as_bytes().len());
+            let convert =
+                |buf: Option<PixelBuffer>| buf.map(slint::Image::from_rgba8).unwrap_or_default();
             self.remove(&result.id);
             self.entries.insert(
                 result.id,
@@ -649,14 +654,10 @@ impl Drop for Cache {
 }
 
 pub fn display(bytes: &[u8]) -> slint::Image {
-    let Some(rgba) = decode(bytes) else {
-        return slint::Image::default();
-    };
-    slint::Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(
-        rgba.as_raw(),
-        rgba.width(),
-        rgba.height(),
-    ))
+    decode(bytes)
+        .map(to_pixel_buffer)
+        .map(slint::Image::from_rgba8)
+        .unwrap_or_default()
 }
 #[cfg(test)]
 mod cache_tests {
@@ -737,6 +738,12 @@ mod cache_tests {
         let png = encode(wide).unwrap();
         let decoded = decode(&png).unwrap();
         assert_eq!((decoded.width(), decoded.height()), (128, 64));
+    }
+
+    #[test]
+    fn bundled_ico_decodes_at_full_resolution() {
+        let icon = decode_best_ico(include_bytes!("../ui/icons/raptim.ico")).unwrap();
+        assert_eq!(icon.dimensions(), (256, 256));
     }
 
     #[test]

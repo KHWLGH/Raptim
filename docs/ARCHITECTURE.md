@@ -34,7 +34,7 @@ flowchart TB
   end
   subgraph LIB["核心库 · src/lib.rs"]
     CORE["model · storage · paths · search<br/>icons · i18n · menus · policy<br/>docking · gestures · hotkey<br/>importing · launch · session<br/>commands · diagnostics · windowing"]
-    PLAT["platform/windows_impl.rs<br/>autostart · discovery · drop_target<br/>fluent_menu · frame_clock<br/>hotkey_worker · protection<br/>shell_actions · tray · web_icon"]
+    PLAT["platform/windows_impl.rs<br/>autostart · dialogs · discovery<br/>drop_target · fluent_menu · frame_clock<br/>hotkey_worker · protection<br/>shell_actions · tray · web_icon"]
     CORE --> PLAT
   end
   DB[("raptim.db<br/>SQLite WAL<br/>error-log.txt<br/>protection-log.csv")]
@@ -58,10 +58,10 @@ flowchart TB
 | `src/ui_commands.rs` | 右键/「更多」菜单上下文快照、命令路由及路径转换预览 |
 | `src/i18n.rs` | `Locale::{ZhCn, EnUs}`、无锁 `ACTIVE_LOCALE`、BCP-47 标签解析与运行时 `t()` 双语文案查找 |
 | `src/model.rs` | 六类 `Target`、网址归一化（`normalize_url`）、`Entry`（base64 图标字段）、`Settings` 与 `Export` |
-| `src/storage.rs` | SQLite 读写、WAL 事务管理、统一 `dup_key` 查重与 JSON 导出恢复校验 |
-| `src/paths.rs` | 长路径前缀剥离、相对/绝对路径解析、展示路径格式化与同盘相对转换 |
-| `src/search.rs` | 基于 `pinyin`（无声调）的增量搜索索引，支持多词、全拼、首字母与驼峰匹配 |
-| `src/icons.rs` | 128 px PNG 编码限幅、文件读取解码限制与后台解码缓存（上限 24 MiB） |
+| `src/storage.rs` | SQLite 读写、WAL 事务管理、统一 `dup_key` 查重、元数据懒加载（`take_initial_state` / `entries_meta` / `icon_bytes`）与 JSON 导出恢复校验 |
+| `src/paths.rs` | 长路径前缀剥离、相对/绝对路径解析、展示路径格式化与同盘相对/盘根相对（`\...`）转换 |
+| `src/search.rs` | 基于 `pinyin`（无声调）的懒初始化增量搜索索引（`u64` 哈希指纹判重），支持多词、全拼、首字母与驼峰匹配 |
+| `src/icons.rs` | 128 px PNG 编码限幅、PNG 签名直通解码、后台构建 `SharedPixelBuffer` 与 24 MiB LRU 缓存 |
 | `src/menus.rs` | 纯数据双语菜单树（`tree` / `tree_for_locale`）与区域归属校验（`region`） |
 | `src/policy.rs` | 全屏/严格应用保护决策、`DisplayPolicy` 延迟释放状态机与单调 `ticket` |
 | `src/docking.rs` | 贴边吸附几何、贴边过伸（`DOCK_OVERHANG_DIP`）、临界阻尼动画与收起外观状态 |
@@ -73,7 +73,7 @@ flowchart TB
 | `src/commands.rs` | 路径转换预览与集合排序命令封装 |
 | `src/diagnostics.rs` | 常开 `error-log.txt` 与按需 `protection-log.csv` 写入、路径脱敏与半段截断 |
 | `src/windowing.rs` | Slint 1.18.0 软件渲染脏区刷新桥接、Tooltip 外框剥离与子窗口焦点的交还管理 |
-| `src/platform/windows_impl.rs` | Win32 HWND 子类化、DWM 属性、单实例命名事件、窗口几何与子模块统一重导出 |
+| `src/platform/windows_impl.rs` | Win32 HWND 子类化、DWM 属性、单实例命名事件、原生剪贴板、窗口几何与子模块（含 `dialogs` / `tray` 等）统一重导出 |
 | `ui/app.slint` · `ui/chrome.slint` | Fluent 风格主窗、编辑窗、设置窗、公共组件及全局 `I18n`（动态切换 `Segoe UI` / `Microsoft YaHei UI`） |
 | `build.rs` · `.cargo/config.toml` | 编译期注入清单/图标资源、`RAPTIM_RUST_VERSION` 及裁剪 SQLite 非必需扩展 |
 
@@ -134,8 +134,8 @@ sequenceDiagram
     INST->>UI: 唤醒命名事件<br/>SecondaryInstanceSummon
     CLI-->>CLI: 直接退出新进程
   else 首个实例启动
-    UI->>STORE: Store::open + validate_export
-    STORE-->>UI: take_initial() 复用已校验快照
+    UI->>STORE: Store::open + ensure_categories
+    STORE-->>UI: take_initial_state() 返回已校验元数据及图标存在标记
     UI->>BG: 启动 Hotkey / Tray<br/>ForegroundWatch / FrameClock
     alt --silent 且已停靠并开启贴边
       UI->>UI: 无焦点恢复露边收纳态
@@ -176,7 +176,7 @@ sequenceDiagram
 应用上下文菜单由纯数据模块 `raptim::menus` 与平台自绘层协作完成：
 
 - `raptim::menus::tree(kind, &MenuContext)` 根据菜单类型（`0` 标题栏「更多」、`1` 项目、`2` 分组、`3` 分类、`4` 空白区）构建菜单项树与图标字形（禁用 `DEFAULT_ICON = '\u{e8a5}'` 漏配）。
-- `raptim::menus::region(kind, command)` 与 `src/ui_commands.rs` 双向核验命令号归属（`Region::{Manage, App, Item, Collection}`）；`MANAGE` 段（批量入口 `BATCH_BASE = 30` 与新增/视图/排序 `VIEW_BASE = 40..=47`）在空白右键与「更多」间共享一份构建与分发逻辑。
+- `raptim::menus::region(kind, command)` 与 `src/ui_commands.rs` 双向核验命令号归属（`Region::{Manage, App, Item, Collection}`）；`MANAGE` 段（批量入口 `BATCH_BASE = 30` 与新增/视图/排序 `VIEW_BASE = 40..=48`）在空白右键与「更多」间共享一份构建与分发逻辑。
 - `platform::fluent_menu` 使用 Win32 Owner-Draw 弹出菜单按屏幕物理坐标呈现自绘图标、浅深色主题、`Segoe UI`/`Microsoft YaHei UI` 自适应字体与悬停圆角，分隔线为 9 逻辑像素高禁用项以保证键盘和鼠标自动跳过；系统负责菜单模态跟踪与多级子菜单翻转；「Windows 原生菜单」单独经 Shell `IContextMenu` / `IContextMenu2` / `IContextMenu3` 弹出。
 
 ## 显示策略与保护状态机
@@ -219,4 +219,4 @@ sequenceDiagram
 
 - **本地优先与按需联网**：除用户显式打开设置关于页点击官网外链、以及对 `Url` 类型项目执行「新增保存 / 外部拖入 / 手动刷新图标缓存」时通过 WinHTTP `GET` 抓取页面图标外，应用不建立任何网络连接；启动阶段对空图标的后台回填明确跳过 `Target::Url`，避免启动暗中联网。
 - **网页抓取限制（`src/platform/web_icon.rs`）**：仅接受 `http`/`https`，严格校验 HTTP `2xx` 响应（拒绝 404 错误页或门户页返回的图片/HTML），页面大小上限 256 KiB、图片下载上限 1 MiB、入库上限 200 KiB、单网址总预算 10 秒、尺寸限制 16 px – 4096 px（输出缩放至最长边 ≤ 128 px PNG）。
-- **路径输入与日志脱敏**：`Target::validate()` 拒绝空字符、超长字符串及非 http(s) 协议或相对格式路径；日志模块（`src/diagnostics.rs`）写入 `error-log.txt` 与 `protection-log.csv` 前自动将用户主目录及数据目录替换为 `<用户>` 与 `<数据目录>`。
+- **路径输入与日志脱敏**：`Target::validate()` 拒绝空字符、超长字符串、非 http(s) 协议及裸相对路径（允许驱动器绝对路径、UNC、同盘根相对 `\...` 与显式 `.\` / `..\` 相对路径）；日志模块（`src/diagnostics.rs`）写入 `error-log.txt` 与 `protection-log.csv` 前自动将用户主目录及数据目录替换为 `<用户>` 与 `<数据目录>`。

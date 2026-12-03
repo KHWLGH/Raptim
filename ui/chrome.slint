@@ -31,16 +31,16 @@ export component HintSurface inherits Rectangle {
     in property <string> title;
     in property <string> detail;
     in property <string> notes;
-    max-width: 360px;
+    max-width: 320px;
     background: Theme.elevated;
     border-width: 1px;
     border-color: Theme.stroke;
     border-radius: Theme.radius-md;
     VerticalLayout {
-        padding: 10px; spacing: 4px; alignment: start;
-        Text { text: root.title; vertical-stretch: 0; max-width: 340px; color: Palette.foreground; font-size: root.detail == "" && root.notes == "" ? 12px : 13px; font-weight: root.detail == "" && root.notes == "" ? 400 : 600; wrap: char-wrap; }
-        if root.detail != "": Text { text: root.detail; vertical-stretch: 0; max-width: 340px; color: Palette.alternate-foreground; font-size: 12px; wrap: char-wrap; }
-        if root.notes != "": Text { text: root.notes; vertical-stretch: 0; max-width: 340px; max-lines: 6; color: Palette.foreground; font-size: 12px; wrap: char-wrap; overflow: elide; }
+        padding: 8px; spacing: 3px; alignment: start;
+        Text { text: root.title; vertical-stretch: 0; max-width: 304px; color: Palette.foreground; font-size: root.detail == "" && root.notes == "" ? 11.5px : 12.5px; font-weight: root.detail == "" && root.notes == "" ? 400 : 600; wrap: char-wrap; }
+        if root.detail != "": Text { text: root.detail; vertical-stretch: 0; max-width: 304px; color: Palette.alternate-foreground; font-size: 11.5px; wrap: char-wrap; }
+        if root.notes != "": Text { text: root.notes; vertical-stretch: 0; max-width: 304px; max-lines: 6; color: Palette.foreground; font-size: 11.5px; wrap: char-wrap; overflow: elide; }
     }
 }
 
@@ -51,20 +51,19 @@ export component IconButton inherits Rectangle {
     in property <bool> enabled: true;
     in property <bool> danger;
     callback clicked;
-    width: 32px; height: 32px;
+    width: 28px; height: 28px;
     horizontal-stretch: 0;
     border-radius: Theme.radius-md;
     background: checked ? Theme.selection : area.pressed ? Theme.active : area.has-hover ? (root.danger ? Theme.danger-hover : Theme.hover) : transparent;
     animate background, border-color { duration: 110ms; easing: ease-out; }
     border-width: focus.has-focus ? 1px : 0px;
     border-color: Palette.accent-background;
-    opacity: enabled ? 1 : 0.4;
     accessible-role: button;
     accessible-label: label;
     accessible-enabled: enabled;
     accessible-action-default => { if root.enabled { root.clicked(); } }
     forward-focus: focus;
-    Image { x: 8px; y: 8px; width: 16px; height: 16px; source: root.icon; colorize: root.checked ? Palette.accent-background : root.danger && area.has-hover ? Theme.danger : Palette.foreground; }
+    Image { x: 7px; y: 7px; width: 14px; height: 14px; source: root.icon; colorize: !root.enabled ? Theme.muted : root.checked ? Palette.accent-background : root.danger && area.has-hover ? Theme.danger : Palette.foreground; }
     focus := FocusScope {
         enabled: root.enabled;
         key-pressed(event) => { if event.text == Key.Return || event.text == " " { root.clicked(); return accept; } return reject; }
@@ -76,16 +75,16 @@ export component IconButton inherits Rectangle {
 export component TitleBar inherits Rectangle {
     in property <string> title;
     callback close;
-    min-height: 44px; max-height: 44px;
+    min-height: 36px; max-height: 36px;
     VerticalLayout {
         padding: 0px; spacing: 0px;
         HorizontalLayout {
-            padding-top: 6px; padding-bottom: 5px;
-            padding-left: 14px; padding-right: 6px; spacing: 2px;
+            padding-top: 4px; padding-bottom: 3px;
+            padding-left: 12px; padding-right: 4px; spacing: 2px;
             WindowMoveArea {
                 min-width: 64px; horizontal-stretch: 1;
-                height: 32px;
-                Text { x: 0px; width: parent.width; height: parent.height; text: root.title; font-weight: 600; font-size: 14px; color: Palette.foreground; vertical-alignment: center; overflow: elide; }
+                height: 28px;
+                Text { x: 0px; width: parent.width; height: parent.height; text: root.title; font-weight: 600; font-size: 13px; color: Palette.foreground; vertical-alignment: center; overflow: elide; }
             }
             @children
             IconButton { icon: @image-url("icons/close.svg"); label: I18n.en ? "Close" : "关闭"; danger: true; clicked => { root.close(); } }
@@ -102,7 +101,7 @@ export component AppWindow inherits Window {
     resize-border-width: 5px;
     background: Palette.background;
     default-font-family: I18n.en ? "Segoe UI" : "Microsoft YaHei UI";
-    default-font-size: 14px;
+    default-font-size: 13px;
     Rectangle {
         x: root.inset-left;
         y: root.inset-top;
@@ -117,32 +116,31 @@ export component SettingRow inherits Rectangle {
     in property <string> description;
     in property <bool> enabled: true;
     in property <bool> divider: true;
-    in property <length> control-width: 150px;
-    min-height: description == "" ? 46px : 62px;
-    opacity: enabled ? 1 : 0.45;
+    in property <length> control-width: 136px;
+    min-height: description == "" ? 38px : 52px;
     VerticalLayout {
-        padding-top: description == "" ? 7px : 10px;
-        padding-bottom: description == "" ? 7px : 10px;
+        padding-top: description == "" ? 5px : 7px;
+        padding-bottom: description == "" ? 5px : 7px;
         padding-left: 0px;
         padding-right: 0px;
         spacing: 0px;
         HorizontalLayout {
-            spacing: 16px;
+            spacing: 12px;
             VerticalLayout {
                 horizontal-stretch: 1;
                 alignment: center;
-                spacing: 3px;
+                spacing: 2px;
                 Text {
                     text: root.label;
-                    color: Palette.foreground;
-                    font-size: 14px;
+                    color: root.enabled ? Palette.foreground : Theme.muted;
+                    font-size: 13px;
                     vertical-alignment: center;
                     wrap: word-wrap;
                 }
                 if root.description != "": Text {
                     text: root.description;
                     color: Theme.muted;
-                    font-size: 12px;
+                    font-size: 11.5px;
                     wrap: word-wrap;
                 }
             }
@@ -151,9 +149,9 @@ export component SettingRow inherits Rectangle {
                 horizontal-stretch: 0;
                 alignment: center;
                 HorizontalLayout {
-                    height: 32px;
+                    height: 28px;
                     alignment: end;
-                    spacing: 8px;
+                    spacing: 6px;
                     @children
                 }
             }
@@ -167,14 +165,13 @@ export component StepperButton inherits Rectangle {
     in property <string> label;
     in property <bool> enabled: true;
     callback clicked;
-    width: 30px;
-    height: 32px;
+    width: 26px;
+    height: 28px;
     horizontal-stretch: 0;
     border-radius: Theme.radius-sm;
     background: !root.enabled ? Theme.navigation : area.pressed ? Theme.selection : area.has-hover ? Theme.navigation : Palette.control-background;
     border-width: 1px;
-    border-color: focus.has-focus && root.enabled ? Palette.accent-background : Theme.stroke;
-    opacity: root.enabled ? 1 : 0.45;
+    border-color: focus.has-focus && root.enabled ? Palette.accent-background : root.enabled ? Theme.stroke : Theme.subtle-stroke;
     accessible-role: button;
     accessible-label: root.label != "" ? root.label : root.text;
     accessible-enabled: root.enabled;
@@ -184,8 +181,8 @@ export component StepperButton inherits Rectangle {
         width: parent.width;
         height: parent.height;
         text: root.text;
-        color: Palette.control-foreground;
-        font-size: 14px;
+        color: root.enabled ? Palette.control-foreground : Theme.muted;
+        font-size: 13px;
         horizontal-alignment: center;
         vertical-alignment: center;
     }
@@ -207,6 +204,35 @@ export component StepperButton inherits Rectangle {
     }
 }
 
+component SelectOption inherits Rectangle {
+    in property <string> text;
+    in property <bool> active;
+    callback clicked;
+    height: 28px;
+    border-radius: Theme.radius-sm;
+    background: root.active ? Theme.selection : opt-touch.has-hover ? Theme.hover : transparent;
+    animate background { duration: 100ms; easing: ease-out; }
+    Rectangle {
+        visible: root.active;
+        x: 2px;
+        y: 6px;
+        width: 3px;
+        height: 16px;
+        border-radius: 1.5px;
+        background: Palette.accent-background;
+    }
+    Text {
+        x: 12px;
+        width: parent.width - 20px;
+        height: parent.height;
+        text: root.text;
+        color: root.active ? Palette.accent-background : Palette.foreground;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    opt-touch := TouchArea { clicked => { root.clicked(); } }
+}
+
 export component SettingsSelect inherits Rectangle {
     in property <[string]> model;
     in property <bool> enabled: true;
@@ -215,17 +241,16 @@ export component SettingsSelect inherits Rectangle {
     in property <string> accessible-name;
     callback selected(string);
     out property <string> current-value: root.current-index >= 0 && root.current-index < root.model.length ? root.model[root.current-index] : "";
-    property <length> list-height: root.model.length * 32px;
-    property <length> popup-height: min(root.model.length, root.max-visible-items) * 32px + 8px;
-    preferred-width: 150px;
-    min-width: 84px;
-    height: 32px;
+    property <length> list-height: root.model.length * 28px;
+    property <length> popup-height: root.list-height + 8px;
+    preferred-width: 136px;
+    min-width: 72px;
+    height: 28px;
     border-radius: Theme.radius-sm;
     background: !root.enabled ? Theme.navigation : area.pressed ? Theme.active : area.has-hover ? Theme.hover : Palette.control-background;
     border-width: 1px;
-    border-color: key-focus.has-focus && root.enabled ? Palette.accent-background : Theme.stroke;
+    border-color: key-focus.has-focus && root.enabled ? Palette.accent-background : root.enabled ? Theme.stroke : Theme.subtle-stroke;
     animate background, border-color { duration: 110ms; easing: ease-out; }
-    opacity: root.enabled ? 1 : 0.45;
     forward-focus: key-focus;
     accessible-role: combobox;
     accessible-label: root.accessible-name;
@@ -240,7 +265,149 @@ export component SettingsSelect inherits Rectangle {
         spacing: 8px;
         Text {
             text: root.current-value;
-            color: Palette.control-foreground;
+            color: root.enabled ? Palette.control-foreground : Theme.muted;
+            vertical-alignment: center;
+            horizontal-alignment: left;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
+        Image {
+            width: 12px;
+            height: 12px;
+            y: (parent.height - self.height) / 2;
+            source: @image-url("icons/chevron-down.svg");
+            colorize: Theme.muted;
+        }
+    }
+
+    key-focus := FocusScope {
+        x: 0px;
+        width: 0px;
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if !root.enabled { return reject; }
+            if event.text == Key.Return || event.text == " " {
+                if root.model.length > 0 { popup.show(); }
+                return accept;
+            }
+            if event.text == Key.UpArrow && root.current-index > 0 {
+                root.current-index -= 1;
+                root.selected(root.current-value);
+                return accept;
+            }
+            if event.text == Key.DownArrow && root.current-index + 1 < root.model.length {
+                root.current-index += 1;
+                root.selected(root.current-value);
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    area := TouchArea {
+        enabled: root.enabled;
+        clicked => {
+            if root.enabled && root.model.length > 0 {
+                popup.show();
+            }
+        }
+    }
+
+    popup := PopupWindow {
+        x: 0px;
+        y: root.height + 4px;
+        width: root.width;
+        height: root.popup-height;
+        close-policy: close-on-click-outside;
+        forward-focus: popup-focus;
+
+        popup-focus := FocusScope {
+            key-pressed(event) => {
+                if event.text == Key.Escape {
+                    popup.close();
+                    return accept;
+                }
+                if event.text == Key.UpArrow && root.current-index > 0 {
+                    root.current-index -= 1;
+                    root.selected(root.current-value);
+                    return accept;
+                }
+                if event.text == Key.DownArrow && root.current-index + 1 < root.model.length {
+                    root.current-index += 1;
+                    root.selected(root.current-value);
+                    return accept;
+                }
+                if event.text == Key.Return || event.text == " " {
+                    popup.close();
+                    return accept;
+                }
+                return reject;
+            }
+
+            Rectangle {
+                width: parent.width;
+                height: parent.height;
+                border-radius: Theme.radius-lg;
+                background: Theme.elevated;
+                border-width: 1px;
+                border-color: Theme.elevated-stroke;
+
+                VerticalLayout {
+                    x: 4px;
+                    y: 4px;
+                    width: parent.width - 8px;
+                    height: root.list-height;
+                    padding: 0px;
+                    spacing: 0px;
+                    alignment: start;
+                    for value[index] in root.model: SelectOption {
+                        text: value;
+                        active: index == root.current-index;
+                        clicked => {
+                            root.current-index = index;
+                            root.selected(value);
+                            popup.close();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component ScrollSelect inherits Rectangle {
+    in property <[string]> model;
+    in property <bool> enabled: true;
+    in property <int> max-visible-items: 6;
+    in-out property <int> current-index: 0;
+    in property <string> accessible-name;
+    callback selected(string);
+    out property <string> current-value: root.current-index >= 0 && root.current-index < root.model.length ? root.model[root.current-index] : "";
+    property <length> list-height: root.model.length * 28px;
+    property <length> popup-height: min(root.model.length, root.max-visible-items) * 28px + 8px;
+    preferred-width: 136px;
+    min-width: 72px;
+    height: 28px;
+    border-radius: Theme.radius-sm;
+    background: !root.enabled ? Theme.navigation : area.pressed ? Theme.active : area.has-hover ? Theme.hover : Palette.control-background;
+    border-width: 1px;
+    border-color: key-focus.has-focus && root.enabled ? Palette.accent-background : root.enabled ? Theme.stroke : Theme.subtle-stroke;
+    animate background, border-color { duration: 110ms; easing: ease-out; }
+    forward-focus: key-focus;
+    accessible-role: combobox;
+    accessible-label: root.accessible-name;
+    accessible-enabled: root.enabled;
+    accessible-expandable: true;
+    accessible-value: root.current-value;
+    accessible-action-expand => { if root.enabled && root.model.length > 0 { popup.show(); } }
+
+    HorizontalLayout {
+        padding-left: 11px;
+        padding-right: 10px;
+        spacing: 8px;
+        Text {
+            text: root.current-value;
+            color: root.enabled ? Palette.control-foreground : Theme.muted;
             vertical-alignment: center;
             horizontal-alignment: left;
             horizontal-stretch: 1;
@@ -339,34 +506,13 @@ export component SettingsSelect inherits Rectangle {
                         padding: 0px;
                         spacing: 0px;
                         alignment: start;
-                        for value[index] in root.model: Rectangle {
-                            height: 32px;
-                            border-radius: Theme.radius-sm;
-                            background: index == root.current-index ? Theme.selection : opt-touch.has-hover ? Theme.hover : transparent;
-                            animate background { duration: 100ms; easing: ease-out; }
-                            if index == root.current-index: Rectangle {
-                                x: 2px;
-                                y: 8px;
-                                width: 3px;
-                                height: 16px;
-                                border-radius: 1.5px;
-                                background: Palette.accent-background;
-                            }
-                            Text {
-                                x: 12px;
-                                width: parent.width - 20px;
-                                height: parent.height;
-                                text: value;
-                                color: index == root.current-index ? Palette.accent-background : Palette.foreground;
-                                vertical-alignment: center;
-                                overflow: elide;
-                            }
-                            opt-touch := TouchArea {
-                                clicked => {
-                                    root.current-index = index;
-                                    root.selected(value);
-                                    popup.close();
-                                }
+                        for value[index] in root.model: SelectOption {
+                            text: value;
+                            active: index == root.current-index;
+                            clicked => {
+                                root.current-index = index;
+                                root.selected(value);
+                                popup.close();
                             }
                         }
                     }
@@ -383,13 +529,12 @@ export component BatchActionButton inherits Rectangle {
     in property <string> tooltip;
     callback clicked;
     horizontal-stretch: 0;
-    height: 30px;
+    height: 26px;
     border-radius: Theme.radius-md;
     background: !root.enabled ? transparent : area.pressed ? (root.danger ? Theme.danger-hover : Theme.active) : area.has-hover ? (root.danger ? Theme.danger-hover : Theme.hover) : transparent;
     border-width: key-focus.has-focus && root.enabled ? 1px : 0px;
     border-color: Palette.accent-background;
-    opacity: root.enabled ? 1 : 0.38;
-    animate background, opacity { duration: 100ms; easing: ease-out; }
+    animate background { duration: 100ms; easing: ease-out; }
     forward-focus: key-focus;
     accessible-role: button;
     accessible-label: root.text;
@@ -397,14 +542,14 @@ export component BatchActionButton inherits Rectangle {
     accessible-action-default => { if root.enabled { root.clicked(); } }
 
     HorizontalLayout {
-        padding-left: 8px;
-        padding-right: 8px;
+        padding-left: 7px;
+        padding-right: 7px;
         alignment: center;
         Text {
             text: root.text;
-            font-size: 12.5px;
+            font-size: 12px;
             font-weight: 500;
-            color: root.danger && root.enabled ? Theme.danger : Palette.foreground;
+            color: !root.enabled ? Theme.muted : root.danger ? Theme.danger : Palette.foreground;
             vertical-alignment: center;
             horizontal-alignment: center;
         }
@@ -453,7 +598,7 @@ export component ToastBar inherits Rectangle {
         }
     }
     visible: root.text != "" || self.opacity > 0.01;
-    height: max(38px, toast-layout.preferred-height);
+    height: max(32px, toast-layout.preferred-height);
     y: root.container-height - self.height - root.bottom-offset + (root.text != "" ? 0px : 10px);
     opacity: root.text != "" ? 1 : 0;
     animate y, opacity { duration: 180ms; easing: ease-out; }
@@ -479,14 +624,14 @@ export component ToastBar inherits Rectangle {
         }
 
         toast-layout := HorizontalLayout {
-            padding-left: 10px;
-            padding-right: 6px;
-            padding-top: 8px;
-            padding-bottom: 8px;
-            spacing: 8px;
+            padding-left: 9px;
+            padding-right: 5px;
+            padding-top: 6px;
+            padding-bottom: 6px;
+            spacing: 6px;
             Rectangle {
                 width: 3px;
-                height: 16px;
+                height: 14px;
                 y: (parent.height - self.height) / 2;
                 border-radius: 1.5px;
                 background: Palette.accent-background;
@@ -495,15 +640,15 @@ export component ToastBar inherits Rectangle {
                 horizontal-stretch: 1;
                 text: root.shown-text;
                 color: Palette.foreground;
-                font-size: 12.5px;
+                font-size: 12px;
                 wrap: word-wrap;
                 max-lines: 2;
                 overflow: elide;
                 vertical-alignment: center;
             }
             Rectangle {
-                width: 26px;
-                height: 26px;
+                width: 22px;
+                height: 22px;
                 y: (parent.height - self.height) / 2;
                 horizontal-stretch: 0;
                 border-radius: Theme.radius-md;
@@ -517,10 +662,10 @@ export component ToastBar inherits Rectangle {
                 accessible-enabled: root.text != "";
                 accessible-action-default => { root.dismiss(); }
                 Image {
-                    x: 7px;
-                    y: 7px;
-                    width: 12px;
-                    height: 12px;
+                    x: 5.5px;
+                    y: 5.5px;
+                    width: 11px;
+                    height: 11px;
                     source: @image-url("icons/close.svg");
                     colorize: Palette.alternate-foreground;
                 }

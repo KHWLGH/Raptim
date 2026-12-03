@@ -25,17 +25,40 @@ Measured before vs. after on the same machine using a **300-item / 7.34 MB synth
 
 On a **300-item / 2.98 MB real-world icon database**, the same design measured **138.8 ms** startup-to-first-frame and **17.2 MB** idle Private memory.
 
+### On-Demand Icon Reads, Lazy Search Index & Binary Size
+
+Building on the dedicated `icon BLOB` column, startup and list refreshes now load **entry metadata and icon-presence flags only** (`Store::take_initial_state` / `entries_meta`), fetching individual BLOBs via `icon_bytes(id)` only on viewport cache misses or when opening the editor. Background decoding builds `SharedPixelBuffer` directly for zero-copy UI handoff, and `SearchIndex` initializes lazily on the first non-empty search using a `u64` hash fingerprint instead of cloning source strings.
+
+Measured on the same machine on a **300-entry / 7.34 MiB synthetic icon fixture** (release build, median of 15 runs):
+
+| Metric | Previous (eager full BLOB read + startup index) | Current (lazy metadata + viewport BLOBs) | Change |
+| --- | ---: | ---: | --- |
+| Refresh all 300 entries | 21.14 ms (7.34 MiB icon BLOBs in RAM) | 0.57 ms (0 B icon BLOBs in RAM) | ↓ 97.3% |
+| Startup store read + 16 visible icons / index | 24.76 ms (incl. 0.88 ms cold search sync) | 2.99 ms (`open` 2.74 ms + 16 icons 0.25 ms) | ↓ 87.9% |
+| Unchanged `SearchIndex::sync` | — | 0.043 ms (`u64` fingerprint check) | — |
+| Multi-word Pinyin `query` (300 entries) | — | 0.052 ms | — |
+
+Binary & asset footprint (`x86_64-pc-windows-msvc` release, after Slint codegen trimming, lossless ICO PNG compression, removing direct `rfd`/`tray-icon`/`arboard`, `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, and MSVC `/OPT:REF` `/OPT:ICF` `/DEBUG:NONE`):
+
+| Artifact | Before | Current | Change |
+| --- | ---: | ---: | --- |
+| `target/release/raptim.exe` | 19,043,328 B (18.16 MiB) | 12,652,032 B (12.07 MiB) | ↓ 33.6% (-6.10 MiB) |
+| `ui/icons/raptim.ico` (all 8 frames lossless) | 137,913 B | 65,537 B | ↓ 52.5% |
+| `Cargo.lock` resolved package count | 625 | 566 | -59 packages |
+
+> Inside the `12.06 MiB` release executable, ~**3.61 MiB** of `.rdata` is the static `icu_segmenter` table bundled via locked `i-slint-core =1.18.0` → `parley`, and ~**2.6 MiB** is core Slint/`parley`/`resvg` runtime code; Raptim's own Slint UI codegen is down to **2.00 MiB** and Rust application logic is **0.56 MiB**.
+
 ## Icon Pipeline & Memory Budget
 
 - **Downscaled storage (`STORE_MAX = 128`)**: Native icon extraction prioritizes the highest-resolution frame directly from PE (`RT_GROUP_ICON`) and `.ico` resources (including `.lnk` icon locations and embedded non-RGBA PNG frames), falls back to `IShellItemImageFactory` at 256 px (including packaged UWP/MSIX app logos), and finally falls back to `SHGetImageList(SHIL_JUMBO)` with automatic cropping of legacy top-left corner padding on 256 px canvases. Before persistence, file extracts, dropped images, and fetched web icons are downscaled via `Lanczos3` to at most **128 px** PNG on the longest edge (grid icons reach 48 logical pixels, leaving ample headroom for high DPI). Even if a legacy/imported database contains larger PNG payloads, decode downsamples them to 128 px via `Lanczos3`.
-- **In-place backfill without full reload**: After background extraction or manual icon refresh, `Store::save_icon` updates only that row's BLOB and swaps the in-memory entry and `IconKey` fingerprint, triggering decode only for visible items instead of reloading the database (cutting per-batch work from O(N × blob) to O(16)).
+- Startup and list refreshes read entry metadata and icon-presence flags. A viewport cache miss reads the corresponding BLOB, and opening the editor loads that item's original icon. Backfill and manual refresh update the row's BLOB, increment its icon revision, and invalidate its cache entry.
 - **Row virtualization & 24 MiB decode cache**:
   - The main grid and search list request background decode only for the active viewport plus surrounding margin (at most 224 item IDs); scrolled-out items drop their Slint image handles to release pixel buffers.
   - `icons::Cache` maintains an LRU cache covering decoded icons and 36 px drag thumbnails (`ghost`) with a **24 MiB** byte limit (~16 MiB for 224 × 128 px icons + drag thumbnails, plus margin). Offscreen entries are evicted first, and hiding the main window shrinks the cache immediately to the current visible band.
 
 ## Event Loop & Render Scheduling
 
-- **Incremental search indexing**: `SearchIndex::sync` checks whether `(name, aliases, notes)` changed before regenerating Pinyin/initial tokens for an entry. Filtered candidate IDs are cached per `(scope, group, collection)` in `eligible` and rebuilt only when collection/item state changes.
+- **Lazy & incremental search indexing**: `SearchIndex` builds Pinyin/initial tokens lazily on the first non-empty query (zero startup cost). `SearchIndex::sync` compares a length-prefixed `u64` hash fingerprint of `(name, aliases, notes)` instead of keeping three cloned source strings per entry, reusing unchanged documents. Filtered candidate IDs are cached per `(scope, group, collection)` in `eligible` and rebuilt only when collection/item state changes.
 - **Signature-diffed model updates**: `ItemSignature` compares visible non-icon fields so unchanged refreshes avoid resetting Slint `VecModel`s.
 - **Adaptive wakeups & zero-polling idle**:
   - When Main, Editor, and Settings windows are hidden and protection state is `Normal`, 500 ms periodic checks and interaction timers stop completely (`should_poll_tick` returns `false`), leaving second-instance wakeups to wait on an OS named event with zero polling.

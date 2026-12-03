@@ -50,6 +50,11 @@ fn main() {
     {
         let dir = std::path::PathBuf::from(dir);
         let manifest = dir.join("raptim.manifest");
+        if std::env::var("PROFILE").as_deref() == Ok("release") {
+            println!("cargo:rustc-link-arg-bin=raptim=/OPT:REF");
+            println!("cargo:rustc-link-arg-bin=raptim=/OPT:ICF");
+            println!("cargo:rustc-link-arg-bin=raptim=/DEBUG:NONE");
+        }
         println!("cargo:rustc-link-arg-bin=raptim=/MANIFEST:EMBED");
         println!(
             "cargo:rustc-link-arg-bin=raptim=/MANIFESTINPUT:{}",

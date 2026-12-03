@@ -1,18 +1,28 @@
 use crate::model::Entry;
 use pinyin::ToPinyin;
-use std::collections::HashMap;
+use std::{
+    collections::{HashMap, hash_map::DefaultHasher},
+    hash::{Hash, Hasher},
+};
 
 #[derive(Default)]
 pub struct SearchIndex {
     documents: HashMap<i64, Document>,
 }
 struct Document {
-    source: (String, String, String),
+    source_hash: u64,
     names: Vec<String>,
     full: Vec<String>,
     initials: Vec<String>,
     notes: String,
 }
+
+fn source_hash(name: &str, aliases: &str, notes: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    (name.len(), name, aliases.len(), aliases, notes.len(), notes).hash(&mut hasher);
+    hasher.finish()
+}
+
 fn romanize(text: &str) -> (String, Vec<String>) {
     let mut full = String::new();
     let mut char_initials = String::new();
@@ -76,16 +86,12 @@ impl SearchIndex {
             self.documents.retain(|id, _| ids.contains(id));
         }
         for e in entries {
-            // Compare before cloning: `source` exists only to detect a change, and building it
-            // up front meant three allocations per entry on every refresh.
+            let hash = source_hash(&e.name, &e.aliases, &e.notes);
             if let Some(d) = self.documents.get(&e.id)
-                && d.source.0 == e.name
-                && d.source.1 == e.aliases
-                && d.source.2 == e.notes
+                && d.source_hash == hash
             {
                 continue;
             }
-            let source = (e.name.clone(), e.aliases.clone(), e.notes.clone());
             let raw_tokens: Vec<&str> = std::iter::once(e.name.as_str())
                 .chain(split_aliases(&e.aliases))
                 .collect();
@@ -104,7 +110,7 @@ impl SearchIndex {
             self.documents.insert(
                 e.id,
                 Document {
-                    source,
+                    source_hash: hash,
                     names,
                     full,
                     initials,
@@ -163,6 +169,34 @@ impl SearchIndex {
 mod tests {
     use super::*;
     use crate::model::Target;
+    #[test]
+    fn source_hash_distinguishes_field_boundaries_on_sync() {
+        assert_ne!(source_hash("ab", "c", ""), source_hash("a", "bc", ""));
+        assert_ne!(source_hash("a", "bc", ""), source_hash("a", "b", "c"));
+        let mut entries = [Entry {
+            id: 1,
+            collection_id: 2,
+            name: "ab".into(),
+            aliases: "c".into(),
+            notes: String::new(),
+            target: Target::Url {
+                url: "https://example.com".into(),
+            },
+            icon: Vec::new(),
+            position: 0,
+        }];
+        let mut index = SearchIndex::default();
+        index.sync(&entries);
+        assert_eq!(index.query("ab", &entries), [1]);
+        assert!(index.query("bc", &entries).is_empty());
+
+        entries[0].name = "a".into();
+        entries[0].aliases = "bc".into();
+        index.sync(&entries);
+        assert!(index.query("ab", &entries).is_empty());
+        assert_eq!(index.query("bc", &entries), [1]);
+    }
+
     #[test]
     fn search_excludes_target_paths() {
         let entries = vec![Entry {

@@ -48,10 +48,7 @@ impl App {
         };
         let mut updated = original.clone();
         updated.target = original.target.with_path(&value)?;
-        // The embedded icon was extracted from the target this entry used to point at.
-        updated.icon = Vec::new();
-        self.store
-            .update_targets_checked(std::slice::from_ref(&updated), &[original])?;
+        self.store.relocate_entry_checked(&updated, &original)?;
         self.relocate_pending = 0;
         self.main.set_relocate_open(false);
         self.broken_items.retain(|item| item.id != id);
@@ -196,7 +193,7 @@ impl App {
                     .iter()
                     .filter(|e| {
                         e.collection_id == self.collection
-                            && e.icon.is_empty()
+                            && !self.has_icon.contains(&e.id)
                             && !matches!(e.target, Target::Url { .. })
                     })
                     .map(|e| {

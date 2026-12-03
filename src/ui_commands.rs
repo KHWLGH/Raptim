@@ -130,6 +130,7 @@ impl App {
         MenuContext {
             target,
             list_view: self.main.get_list_view(),
+            compact_list: self.main.get_compact_list(),
             icon_size: self.main.get_icon_size(),
             batch_blocked: self.editor.is_some() || self.importing || self.file_dialog_open,
             can_move_up,
@@ -357,6 +358,7 @@ fn dispatch_manage(ui: &MainWindow, command: u32) {
         42..=45 => ui.invoke_view_change(command as i32 - 42),
         46 => ui.invoke_global_action(7),
         47 => ui.invoke_discover_apps(),
+        48 => ui.invoke_view_change(4),
         _ => {}
     }
 }
@@ -701,9 +703,7 @@ pub(super) fn bind_ui_commands(app: &Rc<RefCell<App>>) {
                     });
                 }
                 1 => {
-                    if let Err(error) =
-                        arboard::Clipboard::new().and_then(|mut c| c.set_text(e.target.value()))
-                    {
+                    if let Err(error) = platform::set_clipboard_text(e.target.value()) {
                         s.status(error);
                     }
                 }
@@ -772,13 +772,14 @@ pub(super) fn bind_ui_commands(app: &Rc<RefCell<App>>) {
                     let base = s.data_dir.clone();
                     let sink = s.events.clone();
                     let epoch = s.data_epoch;
+                    let old_rev = s.icon_revs.get(&e.id).copied().unwrap_or(0);
                     std::thread::spawn(move || {
                         let new_icon = platform::icon_for(&e.target, &base);
                         sink.send(AppEvent::RefreshIconReady {
                             epoch,
                             id: e.id,
                             key: e.target.duplicate_key(),
-                            old_icon: e.icon,
+                            old_rev,
                             new_icon,
                         });
                     });

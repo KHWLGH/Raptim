@@ -6,12 +6,13 @@ use raptim::{
     model::*,
     platform,
     policy::{DisplayPolicy, Protection, ShowSource, decide},
-    storage::Store,
+    storage::{InitialState, Store},
     windowing,
 };
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::{
     cell::RefCell,
+    collections::{HashMap, HashSet},
     path::PathBuf,
     rc::Rc,
     sync::{
@@ -76,7 +77,7 @@ struct App {
     last_evaluated: Instant,
     notices: std::cell::RefCell<raptim::session::NoticeQueue>,
     _instance: platform::Instance,
-    initial: Option<Export>,
+    initial: Option<InitialState>,
     data_epoch: u64,
     saved_window: raptim::session::WindowState,
     window_candidate: Option<(raptim::session::WindowState, Instant)>,
@@ -100,8 +101,13 @@ struct App {
     edge_hold: raptim::docking::EdgeHold,
     edge_since: Instant,
     search_index: raptim::search::SearchIndex,
+    search_dirty: bool,
     icon_cache: raptim::icons::Cache,
     icon_index: std::collections::HashMap<i64, raptim::icons::IconKey>,
+    has_icon: HashSet<i64>,
+    icon_revs: HashMap<i64, u64>,
+    icon_rev_counter: u64,
+    icon_rows_dirty: bool,
     visible_icons: std::collections::HashSet<i64>,
     items_signature: Vec<ItemSignature>,
     results_signature: Vec<ItemSignature>,
@@ -832,46 +838,73 @@ impl App {
         self.main.set_status(text.into());
     }
 
+    fn bump_icon_rev(&mut self, id: i64) -> u64 {
+        self.icon_rev_counter = self.icon_rev_counter.wrapping_add(1).max(1);
+        self.icon_revs.insert(id, self.icon_rev_counter);
+        self.icon_rev_counter
+    }
+
     fn refresh(&mut self) -> Result<()> {
-        let rehashed: std::collections::HashSet<i64> = if let Some(initial) = self.initial.take() {
+        if let Some(initial) = self.initial.take() {
             self.collections = initial.collections;
             self.entries = initial.entries;
-            self.entries.iter().map(|e| e.id).collect()
+            self.has_icon = initial.has_icon;
+            self.icon_revs
+                .extend(self.has_icon.iter().map(|&id| (id, 1)));
         } else {
-            self.collections = self.store.collections()?;
-            let (entries, rehashed) = self.store.entries_reusing_icons(&mut self.entries)?;
+            let collections = self.store.collections()?;
+            let (entries, has_icon, dirty_icons, all_dirty) = self.store.entries_meta()?;
+            self.collections = collections;
             self.entries = entries;
-            rehashed
-        };
-        self.search_index.sync(&self.entries);
-        let ids: std::collections::HashSet<_> = self.entries.iter().map(|e| e.id).collect();
+            self.has_icon = has_icon;
+            self.icon_rows_dirty |= all_dirty || !dirty_icons.is_disjoint(&self.visible_icons);
+            if all_dirty {
+                self.icon_cache.retain(&HashSet::new());
+                self.icon_revs.clear();
+                self.icon_rev_counter = self.icon_rev_counter.wrapping_add(1).max(1);
+                self.icon_revs
+                    .extend(self.has_icon.iter().map(|&id| (id, self.icon_rev_counter)));
+            } else {
+                for id in dirty_icons {
+                    self.icon_cache.remove(&id);
+                    if self.has_icon.contains(&id) {
+                        self.bump_icon_rev(id);
+                    }
+                }
+                self.icon_revs.retain(|id, _| self.has_icon.contains(id));
+                for &id in &self.has_icon {
+                    self.icon_revs.entry(id).or_insert_with(|| {
+                        self.icon_rev_counter = self.icon_rev_counter.wrapping_add(1).max(1);
+                        self.icon_rev_counter
+                    });
+                }
+            }
+        }
+        self.search_dirty = true;
+        let ids: HashSet<_> = self.entries.iter().map(|e| e.id).collect();
         self.icon_cache.retain(&ids);
-        let prev_index = std::mem::take(&mut self.icon_index);
         self.icon_index = self
             .entries
             .iter()
             .enumerate()
             .map(|(index, e)| {
-                let fingerprint = if !rehashed.contains(&e.id)
-                    && let Some(prev) = prev_index.get(&e.id)
-                {
-                    prev.fingerprint
-                } else {
-                    raptim::icons::fingerprint(&e.icon)
-                };
+                let fingerprint = self.icon_revs.get(&e.id).copied().unwrap_or(0);
                 (e.id, raptim::icons::IconKey { fingerprint, index })
             })
             .collect();
         self.eligible = None;
+        let parents: HashMap<i64, &str> = self
+            .collections
+            .iter()
+            .filter(|c| c.parent_id.is_none())
+            .map(|c| (c.id, c.name.as_str()))
+            .collect();
         self.collection_names = self
             .collections
             .iter()
             .map(|c| {
-                let name = match c
-                    .parent_id
-                    .and_then(|id| self.collections.iter().find(|p| p.id == id))
-                {
-                    Some(p) => format!("{} / {}", p.name, c.name).into(),
+                let name = match c.parent_id.and_then(|id| parents.get(&id)) {
+                    Some(parent) => format!("{parent} / {}", c.name).into(),
                     None => c.name.clone().into(),
                 };
                 (c.id, name)
@@ -961,17 +994,14 @@ impl App {
     }
 
     fn display_item(&self, e: &Entry, search: bool) -> Item {
+        let (icon, drag_icon) = if self.visible_icons.contains(&e.id) {
+            self.icon_cache.get(e.id)
+        } else {
+            Default::default()
+        };
         Item {
-            drag_icon: if self.visible_icons.contains(&e.id) {
-                self.icon_cache.get(e.id).1
-            } else {
-                Default::default()
-            },
-            icon: if self.visible_icons.contains(&e.id) {
-                self.icon_cache.get(e.id).0
-            } else {
-                Default::default()
-            },
+            drag_icon,
+            icon,
             checked: self.browsing.selected.contains(&e.id),
             tooltip_path: raptim::paths::display_target(&e.target, &self.data_dir).into(),
             tooltip_notes: e.notes.clone().into(),
@@ -980,13 +1010,18 @@ impl App {
             detail: if search {
                 self.collection_name(e.collection_id)
             } else {
-                e.target.value().into()
+                e.list_detail().into()
             },
             kind: e.target.kind_index(),
         }
     }
 
     fn render_search(&mut self) {
+        let query = self.main.get_query();
+        if self.search_dirty && !query.trim().is_empty() {
+            self.search_index.sync(&self.entries);
+            self.search_dirty = false;
+        }
         let scope = self.main.get_search_scope();
         let scope_key = (scope, self.group, self.collection);
         if self
@@ -1012,7 +1047,7 @@ impl App {
         let matches: Vec<_> = {
             let (_, eligible) = self.eligible.as_ref().expect("scope just resolved");
             self.search_index
-                .query(&self.main.get_query(), &self.entries)
+                .query(&query, &self.entries)
                 .into_iter()
                 .filter(|id| eligible.contains(id))
                 .collect()
@@ -1404,34 +1439,31 @@ impl App {
         self.dialog_collection = self.collection;
         let sink = self.events.clone();
         std::thread::spawn(move || {
-            let dialog = rfd::FileDialog::new();
             if kind == DialogKind::AddFiles {
-                let paths = dialog.pick_files().unwrap_or_default();
-                sink.send(AppEvent::FilesPicked(paths));
+                sink.send(AppEvent::FilesPicked(platform::pick_files()));
                 return;
             }
             let path = match kind {
-                DialogKind::EditorTarget if folder => dialog.pick_folder(),
-                DialogKind::EditorTarget => dialog.pick_file(),
-                DialogKind::EditorIcon => dialog
-                    .add_filter(
-                        raptim::i18n::t("图标", "Images"),
-                        &["png", "jpg", "jpeg", "ico"],
-                    )
-                    .pick_file(),
-                DialogKind::ProtectedApp => dialog
-                    .add_filter(raptim::i18n::t("程序", "Programs"), &["exe"])
-                    .pick_file(),
-                DialogKind::ExportJson => dialog
-                    .add_filter(raptim::i18n::t("Raptim 导出", "Raptim Export"), &["json"])
-                    .set_file_name("raptim-export.json")
-                    .save_file(),
-                DialogKind::RelocateTarget if folder => dialog.pick_folder(),
-                DialogKind::RelocateTarget => dialog.pick_file(),
-                DialogKind::EditorWorkingDir => dialog.pick_folder(),
-                DialogKind::RestoreJson => dialog
-                    .add_filter(raptim::i18n::t("Raptim 导出", "Raptim Export"), &["json"])
-                    .pick_file(),
+                DialogKind::EditorTarget | DialogKind::RelocateTarget if folder => {
+                    platform::pick_folder()
+                }
+                DialogKind::EditorTarget | DialogKind::RelocateTarget => platform::pick_file(None),
+                DialogKind::EditorIcon => platform::pick_file(Some((
+                    raptim::i18n::t("图标", "Images"),
+                    &["png", "jpg", "jpeg", "ico"],
+                ))),
+                DialogKind::ProtectedApp => {
+                    platform::pick_file(Some((raptim::i18n::t("程序", "Programs"), &["exe"])))
+                }
+                DialogKind::ExportJson => platform::save_file(
+                    Some((raptim::i18n::t("Raptim 导出", "Raptim Export"), &["json"])),
+                    "raptim-export.json",
+                ),
+                DialogKind::EditorWorkingDir => platform::pick_folder(),
+                DialogKind::RestoreJson => platform::pick_file(Some((
+                    raptim::i18n::t("Raptim 导出", "Raptim Export"),
+                    &["json"],
+                ))),
                 DialogKind::AddFiles => unreachable!(),
             };
             let value = path
@@ -1857,13 +1889,17 @@ fn run_at_with_mode(
             .unwrap_or_else(|| raptim::i18n::t("<非字符串 panic>", "<non-string panic>").into());
         eprintln!("panic at {location}: {payload}");
         raptim::diagnostics::error("panic", &format!("{location} {payload}"));
+        platform::error_message_box(
+            raptim::i18n::t("Raptim 运行中断", "Raptim stopped unexpectedly"),
+            &format!("{payload}{}", error_log_detail()),
+        );
     }));
     let Some(mut instance) = platform::Instance::acquire(&data_dir).map_err(Error::Invalid)? else {
         return Ok(());
     };
     let mut store = Store::open(&data_dir.join("raptim.db"))?;
     store.ensure_categories()?;
-    let initial = store.take_initial()?;
+    let initial = store.take_initial_state()?;
     let settings = initial.settings.clone();
     raptim::i18n::apply_language_mode(settings.language);
     raptim::diagnostics::set_protection_log(settings.protection_log);
@@ -1963,10 +1999,15 @@ fn run_at_with_mode(
         edge_hold: Default::default(),
         edge_since: Instant::now(),
         search_index: Default::default(),
+        search_dirty: true,
         icon_cache: raptim::icons::Cache::new(move || {
             cache_sink.send(AppEvent::ViewportChanged);
         }),
         icon_index: Default::default(),
+        has_icon: Default::default(),
+        icon_revs: Default::default(),
+        icon_rev_counter: 1,
+        icon_rows_dirty: false,
         visible_icons: Default::default(),
         items_signature: Default::default(),
         results_signature: Default::default(),
@@ -2143,13 +2184,16 @@ fn run_at_with_mode(
     });
     bind!(main, on_view_change, |s, mode| {
         let mut settings = s.settings.clone();
-        if mode == 3 {
-            settings.list_view = true;
-        } else if (0..=2).contains(&mode) {
-            settings.icon_size = mode as u8;
-            settings.list_view = false;
-        } else {
-            return;
+        match mode {
+            3 | 4 => {
+                settings.list_view = true;
+                settings.compact_list = mode == 4;
+            }
+            0..=2 => {
+                settings.icon_size = mode as u8;
+                settings.list_view = false;
+            }
+            _ => return,
         }
         match s.store.save_settings(&settings) {
             Ok(()) => {
@@ -2178,11 +2222,16 @@ fn run_at_with_mode(
             s.status(raptim::i18n::t("请先完成当前编辑", "Finish editing first"));
             return;
         }
-        if let Some(mut entry) = s.entries.iter().find(|e| e.id == i64::from(id)).cloned() {
-            match raptim::paths::convert_target(&entry.target, &s.data_dir, relative) {
+        let s = &mut *s;
+        if let Some(original) = s.entries.iter().find(|e| e.id == i64::from(id)) {
+            match raptim::paths::convert_target(&original.target, &s.data_dir, relative) {
                 Ok(target) => {
+                    let mut entry = original.clone();
                     entry.target = target;
-                    if let Err(e) = s.store.save_entry(&entry) {
+                    if let Err(e) = s
+                        .store
+                        .update_targets_checked(&[entry], std::slice::from_ref(original))
+                    {
                         s.status(e);
                     }
                     s.report_refresh();
@@ -2421,7 +2470,7 @@ fn run_at_with_mode(
         let wanted: Vec<_> = s
             .entries
             .iter()
-            .filter(|e| e.icon.is_empty() && !matches!(e.target, Target::Url { .. }))
+            .filter(|e| !s.has_icon.contains(&e.id) && !matches!(e.target, Target::Url { .. }))
             .map(|e| (e.id, e.target.clone()))
             .collect();
         s.fill_icons(wanted);
@@ -2432,35 +2481,8 @@ fn run_at_with_mode(
     Ok(())
 }
 
-fn main() {
-    unsafe {
-        std::env::set_var("SLINT_NO_MUDA", "1");
-    }
-    let message = match std::panic::catch_unwind(run) {
-        Ok(Ok(())) => return,
-        Ok(Err(error)) => {
-            eprintln!("Raptim: {error}");
-            (
-                raptim::i18n::t("Raptim 无法启动", "Raptim could not start"),
-                error.to_string(),
-            )
-        }
-        Err(payload) => {
-            let text = payload
-                .downcast_ref::<&str>()
-                .map(|s| s.to_string())
-                .or_else(|| payload.downcast_ref::<String>().cloned())
-                .unwrap_or_else(|| {
-                    raptim::i18n::t("发生意外错误", "An unexpected error occurred").into()
-                });
-            raptim::diagnostics::error("fatal", &text);
-            (
-                raptim::i18n::t("Raptim 运行中断", "Raptim stopped unexpectedly"),
-                text,
-            )
-        }
-    };
-    let detail = raptim::diagnostics::error_log_path()
+fn error_log_detail() -> String {
+    raptim::diagnostics::error_log_path()
         .map(|path| {
             format!(
                 "\n{}: {}",
@@ -2468,20 +2490,29 @@ fn main() {
                 path.display()
             )
         })
-        .unwrap_or_default();
-    let permission_hint = if is_permission_error(&message.1) {
-        raptim::i18n::t(
-            "\n\n提示：当前数据目录可能只读或缺少写入权限，可通过 `--data-dir <可写目录>` 指定数据位置，或将程序放到用户有写入权限的文件夹。",
-            "\n\nTip: The data folder may be read-only or lack write permissions. Pass `--data-dir <writable-dir>` or move Raptim to a writable folder.",
-        )
-    } else {
-        ""
-    };
-    rfd::MessageDialog::new()
-        .set_title(message.0)
-        .set_description(format!("{}{detail}{permission_hint}", message.1))
-        .set_level(rfd::MessageLevel::Error)
-        .show();
+        .unwrap_or_default()
+}
+
+fn main() {
+    unsafe {
+        std::env::set_var("SLINT_NO_MUDA", "1");
+    }
+    if let Err(error) = run() {
+        eprintln!("Raptim: {error}");
+        let message = error.to_string();
+        let permission_hint = if is_permission_error(&message) {
+            raptim::i18n::t(
+                "\n\n提示：当前数据目录可能只读或缺少写入权限，可通过 `--data-dir <可写目录>` 指定数据位置，或将程序放到用户有写入权限的文件夹。",
+                "\n\nTip: The data folder may be read-only or lack write permissions. Pass `--data-dir <writable-dir>` or move Raptim to a writable folder.",
+            )
+        } else {
+            ""
+        };
+        platform::error_message_box(
+            raptim::i18n::t("Raptim 无法启动", "Raptim could not start"),
+            &format!("{message}{}{permission_hint}", error_log_detail()),
+        );
+    }
 }
 
 #[cfg(test)]
