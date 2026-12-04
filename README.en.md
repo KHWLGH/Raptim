@@ -47,7 +47,7 @@ Raptim gathers your frequently used programs, files, folders, URLs, and installe
 Built natively with **Rust**, **Slint**, and embedded **SQLite**, Raptim requires no WebView or external runtime and never performs background whole-disk indexing. All settings, groups, entries, and cached icons live offline in a local database directory; the only network requests happen when you add or refresh a web URL icon (or click external links in About).
 
 > [!NOTE]
-> Ships with built-in **English** and **Simplified Chinese (`简体中文`)** UI and docs (auto-matching Windows UI language with live switching in **Settings → General**), plus live **`90%–150%` UI size scaling** (also accessible via `Ctrl+=` / `Ctrl+-` / `Ctrl+0`).
+> Ships with built-in **English** and **Simplified Chinese (`简体中文`)** UI and docs (auto-matching Windows UI language with live switching in **Settings → General**), plus live **`80%–150%` fine-grained UI size scaling** (`5%` steps, also accessible via `Ctrl+=` / `Ctrl+-` / `Ctrl+0` in Main and Settings windows).
 
 ## Core Features
 
@@ -85,7 +85,7 @@ Built natively with **Rust**, **Slint**, and embedded **SQLite**, Raptim require
     <td width="50%" valign="top">
       <strong>💾 Portable Storage &amp; Display Customization</strong><br />
       <sub><code>SQLITE WAL · UI SCALE · I18N</code></sub><br /><br />
-      Stores everything in <code>raptim.db</code> beside the executable or under <code>--data-dir</code>, supports validated JSON export/restore, Light/Dark themes, live bilingual switching, and <code>90%–150%</code> global UI scaling.
+      Stores everything in <code>raptim.db</code> beside the executable or under <code>--data-dir</code>, supports validated JSON export/restore, Light/Dark themes, live bilingual switching, and <code>80%–150%</code> fine-grained UI scaling.
     </td>
   </tr>
 </table>
@@ -211,7 +211,7 @@ Built natively with **Rust**, **Slint**, and embedded **SQLite**, Raptim require
     </td>
     <td width="50%" align="center">
       <strong>Settings · About</strong><br />
-      <sub>Version info, one-click diagnostics copy, GPLv3 license, and third-party attributions</sub><br /><br />
+      <sub>Version info, manual update check, one-click diagnostics copy, GPLv3 license, and third-party attributions</sub><br /><br />
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/previews/en/dark/settings-about.png" />
         <source media="(prefers-color-scheme: light)" srcset="docs/previews/en/light/settings-about.png" />

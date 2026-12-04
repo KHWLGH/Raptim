@@ -47,7 +47,7 @@ Raptim 可以把常用的程序、文件、文件夹、网址和系统应用集�
 程序使用 **Rust**、**Slint** 和内置 **SQLite** 原生构建，不依赖 WebView 或外部运行库，也不做后台全盘扫描。所有配置、分组和图标都离线保存在本地目录里，只在添加或刷新网址时联网获取网站图标。
 
 > [!NOTE]
-> 支持 **简体中文** 与 **English** 双语界面及文档（首次启动自动匹配系统语言，可在「设置 → 常规」中实时切换），并提供 `90%–150%` 全局**界面大小缩放**（主窗口支持 `Ctrl+=` / `Ctrl+-` / `Ctrl+0` 快捷调节）。
+> 支持 **简体中文** 与 **English** 双语界面及文档（首次启动自动匹配系统语言，可在「设置 → 常规」中实时切换），并提供 `80%–150%` 精细**界面大小缩放**（`5%` 步进，主窗口与设置窗口均支持 `Ctrl+=` / `Ctrl+-` / `Ctrl+0` 快捷调节）。
 
 ## 核心功能
 
@@ -85,7 +85,7 @@ Raptim 可以把常用的程序、文件、文件夹、网址和系统应用集�
     <td width="50%" valign="top">
       <strong>💾 单库离线便携与外观定制</strong><br />
       <sub><code>SQLITE WAL · UI SCALE · I18N</code></sub><br /><br />
-      数据保存在同级目录 <code>raptim.db</code>（或由 <code>--data-dir</code> 指定），支持校验型 JSON 导出恢复、浅深色主题、中英文热切换与 <code>90%–150%</code> 全局界面缩放。
+      数据保存在同级目录 <code>raptim.db</code>（或由 <code>--data-dir</code> 指定），支持校验型 JSON 导出恢复、浅深色主题、中英文热切换与 <code>80%–150%</code> 精细界面缩放。
     </td>
   </tr>
 </table>
@@ -211,7 +211,7 @@ Raptim 可以把常用的程序、文件、文件夹、网址和系统应用集�
     </td>
     <td width="50%" align="center">
       <strong>设置 · 关于</strong><br />
-      <sub>版本号、环境信息一键复制、GPLv3 许可与第三方组件归属</sub><br /><br />
+      <sub>版本号、手动检查更新、环境信息一键复制、GPLv3 许可与第三方组件归属</sub><br /><br />
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/previews/dark/settings-about.png" />
         <source media="(prefers-color-scheme: light)" srcset="docs/previews/light/settings-about.png" />
