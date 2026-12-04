@@ -3,7 +3,7 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner-dark.svg" />
   <source media="(prefers-color-scheme: light)" srcset="docs/assets/banner-light.svg" />
-  <img src="docs/assets/banner-light.svg" width="100%" alt="Raptim — 面向 Windows 的轻量原生本地启动器" />
+  <img src="docs/assets/banner-light.svg" width="100%" alt="Raptim — 停靠屏边 · 一键呼出 · 轻量原生本地启动器" />
 </picture>
 
 <p>
@@ -20,10 +20,10 @@
 </p>
 
 <p>
-  <a href="https://github.com/KHWLGH/Raptim/releases"><img src="https://img.shields.io/github/v/release/KHWLGH/Raptim?style=flat-square&color=006EC8" alt="Release" /></a>
-  <a href="#快速开始"><img src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20x64-0078D4?style=flat-square&logo=windows11&logoColor=white" alt="Platform" /></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--only-4B5563?style=flat-square" alt="License" /></a>
-  <a href="https://github.com/KHWLGH/Raptim/stargazers"><img src="https://img.shields.io/github/stars/KHWLGH/Raptim?style=flat-square&color=1F6FEB" alt="Stars" /></a>
+  <a href="https://github.com/KHWLGH/Raptim/releases"><img src="https://img.shields.io/github/v/release/KHWLGH/Raptim?style=flat-square&labelColor=1E293B&color=006EC8" alt="Release" /></a>
+  <a href="#快速开始"><img src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20x64-0078D4?style=flat-square&labelColor=1E293B&logo=windows11&logoColor=white" alt="Platform" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--only-334155?style=flat-square&labelColor=1E293B" alt="License" /></a>
+  <a href="https://github.com/KHWLGH/Raptim/stargazers"><img src="https://img.shields.io/github/stars/KHWLGH/Raptim?style=flat-square&labelColor=1E293B&color=0284C7" alt="Stars" /></a>
 </p>
 
 <br />
@@ -38,7 +38,13 @@
 
 </div>
 
----
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/divider-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/divider-light.svg" />
+    <img src="docs/assets/divider-light.svg" width="100%" alt="" />
+  </picture>
+</p>
 
 ## 项目简介
 
@@ -47,9 +53,15 @@ Raptim 可以把常用的程序、文件、文件夹、网址和系统应用集�
 程序使用 **Rust**、**Slint** 和内置 **SQLite** 原生构建，不依赖 WebView 或外部运行库，也不做后台全盘扫描。所有配置、分组和图标都离线保存在本地目录里，只在添加或刷新网址时联网获取网站图标。
 
 > [!NOTE]
-> 当前版本 `0.1.2`，内置 **简体中文** 与 **English** 双语界面及文档（首次启动自动匹配 Windows 系统语言，也可在「设置 → 常规 → 界面语言」中实时切换）。
+> 支持 **简体中文** 与 **English** 双语界面及文档（首次启动自动匹配系统语言，可在「设置 → 常规」中实时切换），并提供 `90%–150%` 全局**界面大小缩放**（主窗口支持 `Ctrl+=` / `Ctrl+-` / `Ctrl+0` 快捷调节）。
 
----
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/divider-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/divider-light.svg" />
+    <img src="docs/assets/divider-light.svg" width="100%" alt="" />
+  </picture>
+</p>
 
 ## 核心功能
 
@@ -57,36 +69,48 @@ Raptim 可以把常用的程序、文件、文件夹、网址和系统应用集�
   <tr>
     <td width="50%" valign="top">
       <strong>🗂️ 分组组织与多视图浏览</strong><br />
+      <sub><code>GRID · LIST · COMPACT</code></sub><br /><br />
       支持一级分组与二级分类、拖拽排序和跨组移动；提供小/中/大图标网格、双行常规列表与单行紧凑列表。
     </td>
     <td width="50%" valign="top">
       <strong>🔍 即时检索与全键盘流</strong><br />
+      <sub><code>PINYIN · KEYBOARD</code></sub><br /><br />
       按名称、别名和备注过滤，支持中文全拼、首字母与多关键词匹配，获焦即可直接打字搜索并全程键盘操作启动。
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
       <strong>📥 批量导入与维护整理</strong><br />
+      <sub><code>DRAG-DROP · BATCH</code></sub><br /><br />
       支持拖入本地文件与浏览器网址，可扫描开始菜单与系统应用批量导入；内置多选整理、失效巡检重定位与相对/绝对路径转换。
     </td>
     <td width="50%" valign="top">
       <strong>📌 贴边自动收纳与随时呼出</strong><br />
+      <sub><code>EDGE DOCK · HOTKEY</code></sub><br /><br />
       可吸附屏幕左/右/上边缘自动收起，支持自定义露边宽度、临界阻尼滑动动画、全局热键（默认 <code>Ctrl+Alt+Space</code>）与托盘呼出。
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <strong>🎮 游戏勿扰保护</strong><br />
+      <strong>🎮 全屏游戏勿扰保护</strong><br />
+      <sub><code>FULLSCREEN DND</code></sub><br /><br />
       自动检测全屏应用并支持手动配置严格保护程序列表，游戏期间拦截热键与鼠标贴边弹出，需要时可在托盘中临时暂停。
     </td>
     <td width="50%" valign="top">
-      <strong>💾 单库离线便携与双语界面</strong><br />
-      所有数据保存在程序同级目录的 <code>raptim.db</code> 中（或由 <code>--data-dir</code> 指定目录），支持校验型 JSON 导出恢复与中英文热切换。
+      <strong>💾 单库离线便携与外观定制</strong><br />
+      <sub><code>SQLITE WAL · UI SCALE · I18N</code></sub><br /><br />
+      数据保存在同级目录 <code>raptim.db</code>（或由 <code>--data-dir</code> 指定），支持校验型 JSON 导出恢复、浅深色主题、中英文热切换与 <code>90%–150%</code> 全局界面缩放。
     </td>
   </tr>
 </table>
 
----
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/divider-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/divider-light.svg" />
+    <img src="docs/assets/divider-light.svg" width="100%" alt="" />
+  </picture>
+</p>
 
 ## 界面预览
 
@@ -200,7 +224,7 @@ Raptim 可以把常用的程序、文件、文件夹、网址和系统应用集�
   <tr>
     <td width="50%" align="center">
       <strong>设置 · 常规</strong><br />
-      <sub>外观主题、双语界面切换、开机启动、单双击启动与悬停切换分类</sub><br /><br />
+      <sub>外观主题、双语界面、界面大小缩放、开机启动、单双击与悬停切换</sub><br /><br />
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/previews/dark/settings-general.png" />
         <source media="(prefers-color-scheme: light)" srcset="docs/previews/light/settings-general.png" />
@@ -224,11 +248,38 @@ Raptim 可以把常用的程序、文件、文件夹、网址和系统应用集�
 > [!TIP]
 > 如需本地无头生成全部 22 个界面（含紧凑列表、批量整理、路径转换、失效检查及图库页），可运行 `powershell -File scripts/preview.ps1 -Preset all`。详见[界面预览生成工具](docs/DEVELOPMENT.md#界面预览生成工具)。
 
----
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/divider-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/divider-light.svg" />
+    <img src="docs/assets/divider-light.svg" width="100%" alt="" />
+  </picture>
+</p>
 
 ## 性能与轻量化实测
 
 基于独立 `icon BLOB`、视口按需解码（24 MiB LRU 缓存）、懒初始化搜索索引与 LTO 裁剪构建，在 **300 条项目** 实测数据集下保持轻量级响应与低内存常驻：
+
+<table width="100%">
+  <tr>
+    <td width="25%" align="center">
+      <h3>12.07 MiB</h3>
+      <sub>单文件发布体积 · 无 WebView</sub>
+    </td>
+    <td width="25%" align="center">
+      <h3>138.8 ms</h3>
+      <sub>冷启动到首帧呈现</sub>
+    </td>
+    <td width="25%" align="center">
+      <h3>17.2 MB</h3>
+      <sub>空闲 Private 内存 · 无显存常驻</sub>
+    </td>
+    <td width="25%" align="center">
+      <h3>0.052 ms</h3>
+      <sub>300 条拼音多词检索</sub>
+    </td>
+  </tr>
+</table>
 
 | 指标 | 实测基线 | 关键机制 |
 | --- | ---: | --- |
@@ -249,17 +300,23 @@ xychart-beta
 
 > 完整对比基线（含 7.34 MiB 合成数据集）、图标管线细节及已验证并否决的优化方向，见[性能基准与边界](docs/PERFORMANCE.md)。
 
----
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/divider-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/divider-light.svg" />
+    <img src="docs/assets/divider-light.svg" width="100%" alt="" />
+  </picture>
+</p>
 
 ## 技术栈与架构概览
 
 <div align="center">
 
-[![Rust](https://img.shields.io/badge/Rust-1.92%2B%20%7C%20Edition%202024-CE422B?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
-[![Slint](https://img.shields.io/badge/UI-Slint%201.18.0%20Fluent-2379F4?style=flat-square)](https://slint.dev/)
-[![SQLite](https://img.shields.io/badge/storage-SQLite%20WAL-003B57?style=flat-square&logo=sqlite&logoColor=white)](docs/ARCHITECTURE.md#数据存储与兼容边界)
-[![Native](https://img.shields.io/badge/native-Win32%20%7C%20No%20WebView-4B5563?style=flat-square)](docs/ARCHITECTURE.md)
-[![Portable](https://img.shields.io/badge/mode-Portable%20%7C%20Offline--first-10B981?style=flat-square)](docs/USAGE.md#开始使用与启动参数)
+[![Rust](https://img.shields.io/badge/Rust-1.92%2B%20%7C%20Ed.%202024-CE422B?style=for-the-badge&labelColor=1E293B&logo=rust&logoColor=white)](https://www.rust-lang.org/)
+[![Slint](https://img.shields.io/badge/UI-Slint%201.18%20Fluent-2379F4?style=for-the-badge&labelColor=1E293B)](https://slint.dev/)
+[![SQLite](https://img.shields.io/badge/Storage-SQLite%20WAL-005EB0?style=for-the-badge&labelColor=1E293B&logo=sqlite&logoColor=white)](docs/ARCHITECTURE.md#数据存储与兼容边界)
+[![Native](https://img.shields.io/badge/Native-Win32%20No%20WebView-334155?style=for-the-badge&labelColor=1E293B)](docs/ARCHITECTURE.md)
+[![Portable](https://img.shields.io/badge/Mode-Offline--First-0D9488?style=for-the-badge&labelColor=1E293B)](docs/USAGE.md#开始使用与启动参数)
 
 </div>
 
@@ -282,7 +339,13 @@ flowchart LR
 
 更多模块分工、线程模型与 Win32 窗口边界见[技术架构](docs/ARCHITECTURE.md)。
 
----
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/divider-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/divider-light.svg" />
+    <img src="docs/assets/divider-light.svg" width="100%" alt="" />
+  </picture>
+</p>
 
 ## 快速开始
 
@@ -314,7 +377,13 @@ cargo run --release --locked
 > [!IMPORTANT]
 > **备份提示**：软件不提供内置自动备份。如需备份或迁移数据，请先退出 Raptim，再将整个数据目录（包含 `raptim.db`、`raptim.db-wal` 与 `raptim.db-shm`）一并复制。详见[使用指南](docs/USAGE.md#数据备份导出恢复与故障排查)。
 
----
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/divider-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/divider-light.svg" />
+    <img src="docs/assets/divider-light.svg" width="100%" alt="" />
+  </picture>
+</p>
 
 ## 文档导航
 
@@ -341,7 +410,13 @@ powershell -File scripts/verify.ps1 -Release  # 在 release 模式下执行完�
 
 </details>
 
----
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/divider-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/divider-light.svg" />
+    <img src="docs/assets/divider-light.svg" width="100%" alt="" />
+  </picture>
+</p>
 
 ## 许可证与仓库信息
 
@@ -363,15 +438,21 @@ Slint 1.18.0 同步采用 `GPL-3.0-only` 许可路径（「设置 → 关于」�
   </a>
 </div>
 
-<br />
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/divider-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/divider-light.svg" />
+    <img src="docs/assets/divider-light.svg" width="100%" alt="" />
+  </picture>
+</p>
 
 <div align="center">
 
-[![Downloads](https://img.shields.io/github/downloads/KHWLGH/Raptim/total?style=flat-square)](https://github.com/KHWLGH/Raptim/releases)
-[![Issues](https://img.shields.io/github/issues/KHWLGH/Raptim?style=flat-square)](https://github.com/KHWLGH/Raptim/issues)
-[![Last commit](https://img.shields.io/github/last-commit/KHWLGH/Raptim?style=flat-square)](https://github.com/KHWLGH/Raptim/commits/main)
-[![Repo size](https://img.shields.io/github/repo-size/KHWLGH/Raptim?style=flat-square)](https://github.com/KHWLGH/Raptim)
-[![Top language](https://img.shields.io/github/languages/top/KHWLGH/Raptim?style=flat-square&color=CE422B)](https://github.com/KHWLGH/Raptim)
+[![Downloads](https://img.shields.io/github/downloads/KHWLGH/Raptim/total?style=flat-square&labelColor=1E293B&color=006EC8)](https://github.com/KHWLGH/Raptim/releases)
+[![Issues](https://img.shields.io/github/issues/KHWLGH/Raptim?style=flat-square&labelColor=1E293B&color=0284C7)](https://github.com/KHWLGH/Raptim/issues)
+[![Last commit](https://img.shields.io/github/last-commit/KHWLGH/Raptim?style=flat-square&labelColor=1E293B&color=0D9488)](https://github.com/KHWLGH/Raptim/commits/main)
+[![Repo size](https://img.shields.io/github/repo-size/KHWLGH/Raptim?style=flat-square&labelColor=1E293B&color=475569)](https://github.com/KHWLGH/Raptim)
+[![Top language](https://img.shields.io/github/languages/top/KHWLGH/Raptim?style=flat-square&labelColor=1E293B&color=CE422B)](https://github.com/KHWLGH/Raptim)
 
 <p>
   <a href="https://github.com/KHWLGH/Raptim/issues">提交 Issue 或建议</a> ·

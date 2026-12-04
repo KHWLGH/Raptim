@@ -1,35 +1,43 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="280" viewBox="0 0 1280 280" role="img" aria-label="Raptim — A lightweight native local launcher for Windows">
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="280" viewBox="0 0 1280 280" role="img" aria-label="Raptim — Edge-docked · Instant summon · Native Windows launcher">
   <defs>
     <clipPath id="card-clip">
       <rect x="1" y="1" width="1278" height="278" rx="20"/>
     </clipPath>
+    <clipPath id="mini-win-clip">
+      <rect x="834" y="34" width="374" height="212" rx="14"/>
+    </clipPath>
 
     <linearGradient id="bg-grad" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#111826"/>
-      <stop offset="52%" stop-color="#182334"/>
+      <stop offset="0%" stop-color="#101725"/>
+      <stop offset="50%" stop-color="#172233"/>
       <stop offset="100%" stop-color="#0E1522"/>
     </linearGradient>
 
     <radialGradient id="glow-left" cx="0.11" cy="0.48" r="0.34">
-      <stop offset="0%" stop-color="#38A8FF" stop-opacity="0.18"/>
+      <stop offset="0%" stop-color="#38A8FF" stop-opacity="0.19"/>
       <stop offset="100%" stop-color="#38A8FF" stop-opacity="0"/>
     </radialGradient>
 
-    <radialGradient id="glow-right" cx="0.88" cy="0.86" r="0.38">
-      <stop offset="0%" stop-color="#006EC8" stop-opacity="0.16"/>
-      <stop offset="100%" stop-color="#006EC8" stop-opacity="0"/>
+    <radialGradient id="glow-right" cx="0.86" cy="0.50" r="0.36">
+      <stop offset="0%" stop-color="#0078D4" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#0078D4" stop-opacity="0"/>
     </radialGradient>
 
+    <linearGradient id="dock-handle" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#7AD9FF"/>
+      <stop offset="100%" stop-color="#0078D4"/>
+    </linearGradient>
+
     <pattern id="dot-grid" width="22" height="22" patternUnits="userSpaceOnUse">
-      <circle cx="3" cy="3" r="1.35" fill="#60A5FA" fill-opacity="0.06"/>
+      <circle cx="3" cy="3" r="1.35" fill="#60A5FA" fill-opacity="0.065"/>
     </pattern>
 
-    <filter id="tile-shadow" x="-12%" y="-12%" width="124%" height="132%">
-      <feDropShadow dx="0" dy="8" stdDeviation="14" flood-color="#000A18" flood-opacity="0.45"/>
+    <filter id="tile-shadow" x="-14%" y="-14%" width="128%" height="134%">
+      <feDropShadow dx="0" dy="8" stdDeviation="14" flood-color="#000A18" flood-opacity="0.46"/>
     </filter>
 
-    <filter id="card-shadow" x="-8%" y="-10%" width="116%" height="126%">
-      <feDropShadow dx="0" dy="6" stdDeviation="12" flood-color="#000A18" flood-opacity="0.38"/>
+    <filter id="win-shadow" x="-10%" y="-12%" width="120%" height="128%">
+      <feDropShadow dx="0" dy="10" stdDeviation="16" flood-color="#000712" flood-opacity="0.55"/>
     </filter>
 
     <!-- Embedded Raptim Brand Logo (from ui/icons/raptim.svg) -->
@@ -72,14 +80,14 @@
     <rect x="0" y="0" width="1280" height="280" fill="url(#bg-grad)"/>
     <rect x="0" y="0" width="1280" height="280" fill="url(#glow-left)"/>
     <rect x="0" y="0" width="1280" height="280" fill="url(#glow-right)"/>
-    <rect x="780" y="16" width="484" height="248" fill="url(#dot-grid)"/>
+    <rect x="756" y="14" width="508" height="252" fill="url(#dot-grid)"/>
 
-    <!-- Subtle Decorative Edge Lines -->
-    <path d="M0 244 C310 214 540 278 860 238 C1040 215 1170 245 1280 226" fill="none" stroke="#60A5FA" stroke-opacity="0.08" stroke-width="1.5"/>
+    <!-- Subtle Decorative Mica Wave -->
+    <path d="M0 246 C300 214 540 274 840 240 C1020 218 1150 248 1280 226" fill="none" stroke="#60A5FA" stroke-opacity="0.09" stroke-width="1.5"/>
 
     <!-- Frosted App Icon Tile -->
     <g filter="url(#tile-shadow)">
-      <rect x="52" y="64" width="152" height="152" rx="34" fill="#1B2638" fill-opacity="0.90" stroke="#2F405B" stroke-width="1.2"/>
+      <rect x="52" y="64" width="152" height="152" rx="34" fill="#1B2638" fill-opacity="0.92" stroke="#2F405B" stroke-width="1.2"/>
     </g>
     <g transform="translate(70, 82) scale(0.9)" filter="url(#raptim-shMain)">
       <path d="M36 98 C56 80 80 73 107 77 Q115 78 109 86 C94 106 67 117 44 111 C34 108 31 102 36 98 Z" fill="url(#raptim-g3)"/>
@@ -97,57 +105,132 @@
       </g>
     </g>
 
-    <!-- Brand Identity & Value Proposition -->
+    <!-- Timeless Brand Identity -->
     <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Microsoft YaHei UI', 'PingFang SC', 'Helvetica Neue', Arial, sans-serif">
-      <text x="236" y="114" font-size="50" font-weight="700" letter-spacing="-0.8" fill="#F8FAFC">Raptim</text>
+      <text x="236" y="80" font-size="11.5" font-weight="700" letter-spacing="1.6" fill="#4CC2FF">WINDOWS NATIVE LAUNCHER</text>
+      <text x="236" y="132" font-size="52" font-weight="700" letter-spacing="-1" fill="#F8FAFC">Raptim</text>
+      <text x="236" y="166" font-size="18.5" font-weight="500" fill="#94A3B8">Edge-docked · Instant summon · Native Windows launcher</text>
 
-      <!-- Version Pill -->
-      <rect x="412" y="80" width="76" height="28" rx="14" fill="#163252" stroke="#255385" stroke-width="1"/>
-      <text x="450" y="99" text-anchor="middle" font-size="13.5" font-weight="600" fill="#60CDFF">v0.1.2</text>
-
-      <!-- Subtitle -->
-      <text x="236" y="154" font-size="19.5" font-weight="500" fill="#94A3B8">A lightweight native local launcher for Windows</text>
-
-      <!-- Feature Pills Row -->
+      <!-- Timeless Feature Pills -->
       <g>
-        <rect x="236" y="180" width="150" height="32" rx="16" fill="#1D293B" fill-opacity="0.88" stroke="#31425B" stroke-width="1"/>
-        <text x="311" y="201" text-anchor="middle" font-size="13" font-weight="500" fill="#E2E8F0">Native Rust + Slint</text>
+        <rect x="236" y="190" width="150" height="32" rx="16" fill="#1D293B" fill-opacity="0.90" stroke="#31425B" stroke-width="1"/>
+        <text x="311" y="211" text-anchor="middle" font-size="13" font-weight="500" fill="#E2E8F0">Native Rust + Slint</text>
 
-        <rect x="396" y="180" width="126" height="32" rx="16" fill="#1D293B" fill-opacity="0.88" stroke="#31425B" stroke-width="1"/>
-        <text x="459" y="201" text-anchor="middle" font-size="13" font-weight="500" fill="#E2E8F0">Edge Auto-Hide</text>
+        <rect x="396" y="190" width="126" height="32" rx="16" fill="#1D293B" fill-opacity="0.90" stroke="#31425B" stroke-width="1"/>
+        <text x="459" y="211" text-anchor="middle" font-size="13" font-weight="500" fill="#E2E8F0">Edge Auto-Hide</text>
 
-        <rect x="532" y="180" width="118" height="32" rx="16" fill="#1D293B" fill-opacity="0.88" stroke="#31425B" stroke-width="1"/>
-        <text x="591" y="201" text-anchor="middle" font-size="13" font-weight="500" fill="#E2E8F0">Pinyin Search</text>
+        <rect x="532" y="190" width="118" height="32" rx="16" fill="#1D293B" fill-opacity="0.90" stroke="#31425B" stroke-width="1"/>
+        <text x="591" y="211" text-anchor="middle" font-size="13" font-weight="500" fill="#E2E8F0">Pinyin Search</text>
 
-        <rect x="660" y="180" width="136" height="32" rx="16" fill="#1D293B" fill-opacity="0.88" stroke="#31425B" stroke-width="1"/>
-        <text x="728" y="201" text-anchor="middle" font-size="13" font-weight="500" fill="#E2E8F0">Offline &amp; Portable</text>
+        <rect x="660" y="190" width="136" height="32" rx="16" fill="#1D293B" fill-opacity="0.90" stroke="#31425B" stroke-width="1"/>
+        <text x="728" y="211" text-anchor="middle" font-size="13" font-weight="500" fill="#E2E8F0">Offline &amp; Portable</text>
+      </g>
+    </g>
+
+    <!-- Right Fluent Edge-Docked Mini-Launcher Schematic -->
+    <g>
+      <!-- Screen-Edge Dock Strip Motif -->
+      <rect x="1224" y="42" width="10" height="196" rx="5" fill="#1A2940" fill-opacity="0.95" stroke="#2D4669" stroke-width="1"/>
+      <rect x="1227" y="104" width="4" height="72" rx="2" fill="url(#dock-handle)"/>
+
+      <!-- Floating Mini Fluent Window -->
+      <g filter="url(#win-shadow)">
+        <rect x="834" y="34" width="374" height="212" rx="14" fill="#1E2532"/>
       </g>
 
-      <!-- Right Telemetry Card -->
-      <g filter="url(#card-shadow)">
-        <rect x="884" y="42" width="344" height="196" rx="16" fill="#172131" fill-opacity="0.90" stroke="#2B3B54" stroke-width="1.1"/>
+      <g clip-path="url(#mini-win-clip)">
+        <!-- Titlebar & Group Strip Backdrop -->
+        <rect x="834" y="34" width="374" height="54" fill="#19202C"/>
+        <!-- Sidebar Backdrop -->
+        <rect x="834" y="88" width="76" height="158" fill="#161C27"/>
+        <!-- Subtle Dividers -->
+        <rect x="834" y="87" width="374" height="1" fill="#2A3548"/>
+        <rect x="910" y="88" width="1" height="158" fill="#263143"/>
+
+        <!-- Mini Search Pill -->
+        <rect x="846" y="42" width="164" height="18" rx="9" fill="#232C3B" stroke="#33435C" stroke-width="1"/>
+        <circle cx="857" cy="50.5" r="3.2" fill="none" stroke="#4CC2FF" stroke-width="1.4"/>
+        <line x1="859.4" y1="52.9" x2="862" y2="55.5" stroke="#4CC2FF" stroke-width="1.4" stroke-linecap="round"/>
+        <rect x="869" y="49.5" width="66" height="3" rx="1.5" fill="#94A3B8" fill-opacity="0.55"/>
+
+        <!-- Mini Titlebar Action Controls -->
+        <rect x="1146" y="45" width="12" height="12" rx="4" fill="#273244"/>
+        <rect x="1164" y="45" width="12" height="12" rx="4" fill="#273244"/>
+        <rect x="1182" y="45" width="12" height="12" rx="4" fill="#273244"/>
+
+        <!-- Mini Group Tabs -->
+        <rect x="846" y="68" width="46" height="14" rx="5" fill="#183352"/>
+        <rect x="854" y="73.5" width="30" height="3" rx="1.5" fill="#60CDFF"/>
+        <rect x="854" y="85" width="30" height="2" rx="1" fill="#4CC2FF"/>
+        <rect x="902" y="73" width="34" height="4" rx="2" fill="#3B4961"/>
+        <rect x="946" y="73" width="30" height="4" rx="2" fill="#3B4961"/>
+        <rect x="986" y="73" width="32" height="4" rx="2" fill="#3B4961"/>
+
+        <!-- Mini Category Rail -->
+        <rect x="842" y="98" width="60" height="20" rx="6" fill="#183352"/>
+        <rect x="842" y="102" width="2.5" height="12" rx="1.25" fill="#4CC2FF"/>
+        <rect x="851" y="106.5" width="38" height="3.2" rx="1.6" fill="#60CDFF"/>
+        <rect x="851" y="130" width="34" height="3.2" rx="1.6" fill="#3B4961"/>
+        <rect x="851" y="152" width="42" height="3.2" rx="1.6" fill="#3B4961"/>
+        <rect x="851" y="174" width="30" height="3.2" rx="1.6" fill="#3B4961"/>
+        <rect x="846" y="224" width="12" height="12" rx="4" fill="#232E40"/>
+
+        <!-- 4x2 App Icon Grid -->
+        <!-- Row 1, Col 1 (Active Selection) -->
+        <rect x="926" y="100" width="60" height="62" rx="10" fill="#1A324D" stroke="#4CC2FF" stroke-width="1.4"/>
+        <rect x="942" y="109" width="28" height="28" rx="7" fill="#0078D4"/>
+        <path d="M952 119 L948 123 L952 127 M960 119 L964 123 L960 127" fill="none" stroke="#FFFFFF" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+        <rect x="940" y="146" width="32" height="3.2" rx="1.6" fill="#E2E8F0" fill-opacity="0.88"/>
+
+        <!-- Row 1, Col 2 -->
+        <rect x="994" y="100" width="60" height="62" rx="10" fill="#232B3A"/>
+        <rect x="1010" y="109" width="28" height="28" rx="7" fill="#334155"/>
+        <path d="M1017 119 L1021 123 L1017 127 M1024 127 L1030 127" fill="none" stroke="#FFFFFF" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+        <rect x="1007" y="146" width="34" height="3.2" rx="1.6" fill="#94A3B8" fill-opacity="0.60"/>
+
+        <!-- Row 1, Col 3 -->
+        <rect x="1062" y="100" width="60" height="62" rx="10" fill="#232B3A"/>
+        <rect x="1078" y="109" width="28" height="28" rx="7" fill="#F59E0B"/>
+        <circle cx="1091" cy="122" r="4.5" fill="none" stroke="#FFFFFF" stroke-width="1.8"/>
+        <line x1="1094.5" y1="125.5" x2="1098" y2="129" stroke="#FFFFFF" stroke-width="1.8" stroke-linecap="round"/>
+        <rect x="1076" y="146" width="32" height="3.2" rx="1.6" fill="#94A3B8" fill-opacity="0.60"/>
+
+        <!-- Row 1, Col 4 -->
+        <rect x="1130" y="100" width="60" height="62" rx="10" fill="#232B3A"/>
+        <rect x="1146" y="109" width="28" height="28" rx="7" fill="#8B5CF6"/>
+        <polygon points="1160,116 1166,123 1160,130 1154,123" fill="#FFFFFF" fill-opacity="0.92"/>
+        <rect x="1146" y="146" width="28" height="3.2" rx="1.6" fill="#94A3B8" fill-opacity="0.60"/>
+
+        <!-- Row 2, Col 1 -->
+        <rect x="926" y="172" width="60" height="62" rx="10" fill="#232B3A"/>
+        <rect x="942" y="181" width="28" height="28" rx="7" fill="#22C55E"/>
+        <circle cx="956" cy="195" r="5.5" fill="#FFFFFF" fill-opacity="0.92"/>
+        <rect x="942" y="218" width="28" height="3.2" rx="1.6" fill="#94A3B8" fill-opacity="0.60"/>
+
+        <!-- Row 2, Col 2 -->
+        <rect x="994" y="172" width="60" height="62" rx="10" fill="#232B3A"/>
+        <rect x="1010" y="181" width="28" height="28" rx="7" fill="#EAB308"/>
+        <path d="M1017 191 H1022 L1024 193 H1031 V201 H1017 Z" fill="#FFFFFF" fill-opacity="0.92"/>
+        <rect x="1006" y="218" width="36" height="3.2" rx="1.6" fill="#94A3B8" fill-opacity="0.60"/>
+
+        <!-- Row 2, Col 3 -->
+        <rect x="1062" y="172" width="60" height="62" rx="10" fill="#232B3A"/>
+        <rect x="1078" y="181" width="28" height="28" rx="7" fill="#0EA5E9"/>
+        <rect x="1086" y="189" width="12" height="12" rx="2.5" fill="#FFFFFF" fill-opacity="0.92"/>
+        <rect x="1077" y="218" width="30" height="3.2" rx="1.6" fill="#94A3B8" fill-opacity="0.60"/>
+
+        <!-- Row 2, Col 4 -->
+        <rect x="1130" y="172" width="60" height="62" rx="10" fill="#232B3A"/>
+        <rect x="1146" y="181" width="28" height="28" rx="7" fill="#64748B"/>
+        <rect x="1154" y="189" width="5" height="5" rx="1" fill="#FFFFFF" fill-opacity="0.92"/>
+        <rect x="1161" y="189" width="5" height="5" rx="1" fill="#FFFFFF" fill-opacity="0.92"/>
+        <rect x="1154" y="196" width="5" height="5" rx="1" fill="#FFFFFF" fill-opacity="0.92"/>
+        <rect x="1161" y="196" width="5" height="5" rx="1" fill="#FFFFFF" fill-opacity="0.92"/>
+        <rect x="1144" y="218" width="32" height="3.2" rx="1.6" fill="#94A3B8" fill-opacity="0.60"/>
       </g>
-      <circle cx="906" cy="62" r="4" fill="#38A8FF"/>
-      <text x="918" y="67" font-size="12.5" font-weight="600" fill="#94A3B8">Windows 10 / 11 x64 · Zero WebView</text>
 
-      <!-- 2x2 Metric Sub-Tiles -->
-      <g>
-        <rect x="900" y="84" width="150" height="62" rx="10" fill="#1D293C" stroke="#2C3C56" stroke-width="1"/>
-        <text x="914" y="113" font-size="21" font-weight="700" fill="#4CC2FF">12.07 MiB</text>
-        <text x="914" y="133" font-size="11.5" font-weight="500" fill="#94A3B8">Single EXE Size</text>
-
-        <rect x="1062" y="84" width="150" height="62" rx="10" fill="#1D293C" stroke="#2C3C56" stroke-width="1"/>
-        <text x="1076" y="113" font-size="21" font-weight="700" fill="#4CC2FF">138.8 ms</text>
-        <text x="1076" y="133" font-size="11.5" font-weight="500" fill="#94A3B8">Cold Start Frame</text>
-
-        <rect x="900" y="158" width="150" height="62" rx="10" fill="#1D293C" stroke="#2C3C56" stroke-width="1"/>
-        <text x="914" y="187" font-size="21" font-weight="700" fill="#4CC2FF">17.2 MB</text>
-        <text x="914" y="207" font-size="11.5" font-weight="500" fill="#94A3B8">Idle Private RAM</text>
-
-        <rect x="1062" y="158" width="150" height="62" rx="10" fill="#1D293C" stroke="#2C3C56" stroke-width="1"/>
-        <text x="1076" y="187" font-size="21" font-weight="700" fill="#4CC2FF">0.052 ms</text>
-        <text x="1076" y="207" font-size="11.5" font-weight="500" fill="#94A3B8">300-Item Query</text>
-      </g>
+      <!-- Mini Window Crisp Border -->
+      <rect x="834" y="34" width="374" height="212" rx="14" fill="none" stroke="#2F405B" stroke-width="1.2"/>
     </g>
   </g>
 

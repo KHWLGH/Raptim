@@ -3,7 +3,7 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner-en-dark.svg" />
   <source media="(prefers-color-scheme: light)" srcset="docs/assets/banner-en-light.svg" />
-  <img src="docs/assets/banner-en-light.svg" width="100%" alt="Raptim — A lightweight native local launcher for Windows" />
+  <img src="docs/assets/banner-en-light.svg" width="100%" alt="Raptim — Edge-docked · Instant summon · Native Windows launcher" />
 </picture>
 
 <p>
@@ -20,10 +20,10 @@
 </p>
 
 <p>
-  <a href="https://github.com/KHWLGH/Raptim/releases"><img src="https://img.shields.io/github/v/release/KHWLGH/Raptim?style=flat-square&color=006EC8" alt="Release" /></a>
-  <a href="#quick-start"><img src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20x64-0078D4?style=flat-square&logo=windows11&logoColor=white" alt="Platform" /></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--only-4B5563?style=flat-square" alt="License" /></a>
-  <a href="https://github.com/KHWLGH/Raptim/stargazers"><img src="https://img.shields.io/github/stars/KHWLGH/Raptim?style=flat-square&color=1F6FEB" alt="Stars" /></a>
+  <a href="https://github.com/KHWLGH/Raptim/releases"><img src="https://img.shields.io/github/v/release/KHWLGH/Raptim?style=flat-square&labelColor=1E293B&color=006EC8" alt="Release" /></a>
+  <a href="#quick-start"><img src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20x64-0078D4?style=flat-square&labelColor=1E293B&logo=windows11&logoColor=white" alt="Platform" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--only-334155?style=flat-square&labelColor=1E293B" alt="License" /></a>
+  <a href="https://github.com/KHWLGH/Raptim/stargazers"><img src="https://img.shields.io/github/stars/KHWLGH/Raptim?style=flat-square&labelColor=1E293B&color=0284C7" alt="Stars" /></a>
 </p>
 
 <br />
@@ -38,7 +38,13 @@
 
 </div>
 
----
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/divider-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/divider-light.svg" />
+    <img src="docs/assets/divider-light.svg" width="100%" alt="" />
+  </picture>
+</p>
 
 ## Overview
 
@@ -47,9 +53,15 @@ Raptim gathers your frequently used programs, files, folders, URLs, and installe
 Built natively with **Rust**, **Slint**, and embedded **SQLite**, Raptim requires no WebView or external runtime and never performs background whole-disk indexing. All settings, groups, entries, and cached icons live offline in a local database directory; the only network requests happen when you add or refresh a web URL icon (or click external links in About).
 
 > [!NOTE]
-> Current release `0.1.2` ships with built-in **English** and **Simplified Chinese (`简体中文`)** UI and documentation, automatically matching your Windows UI language out of the box with live switching in **Settings → General → Language**.
+> Ships with built-in **English** and **Simplified Chinese (`简体中文`)** UI and docs (auto-matching Windows UI language with live switching in **Settings → General**), plus live **`90%–150%` UI size scaling** (also accessible via `Ctrl+=` / `Ctrl+-` / `Ctrl+0`).
 
----
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/divider-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/divider-light.svg" />
+    <img src="docs/assets/divider-light.svg" width="100%" alt="" />
+  </picture>
+</p>
 
 ## Core Features
 
@@ -57,36 +69,48 @@ Built natively with **Rust**, **Slint**, and embedded **SQLite**, Raptim require
   <tr>
     <td width="50%" valign="top">
       <strong>🗂️ Groups &amp; Flexible Views</strong><br />
+      <sub><code>GRID · LIST · COMPACT</code></sub><br /><br />
       Two-level groups and categories with drag-and-drop reordering and cross-group moves, supporting Small/Medium/Large icon grids, a two-line standard list, and a single-line compact list.
     </td>
     <td width="50%" valign="top">
       <strong>🔍 Instant Search &amp; Full Keyboard Flow</strong><br />
+      <sub><code>PINYIN · KEYBOARD</code></sub><br /><br />
       Filters names, aliases, and notes with multi-keyword matching and Chinese Pinyin / initials; supports optional type-to-search, IME composition protection, and end-to-end keyboard navigation.
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
       <strong>📥 Easy Import &amp; Batch Maintenance</strong><br />
+      <sub><code>DRAG-DROP · BATCH</code></sub><br /><br />
       Drag and drop local files or browser URLs, scan Start Menu and Store apps, bulk move/copy/delete items, audit broken targets with in-place relocation, and batch-convert paths between relative and absolute.
     </td>
     <td width="50%" valign="top">
       <strong>📌 Edge Auto-Hide &amp; Flexible Summon</strong><br />
+      <sub><code>EDGE DOCK · HOTKEY</code></sub><br /><br />
       Dock to left, right, or top screen edges with configurable 1–12 px visible strip, critically damped slide animation, hide-on-focus-loss, always-on-top, system tray, and global hotkey (<code>Ctrl+Alt+Space</code> default).
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
       <strong>🎮 Game Do Not Disturb (DND)</strong><br />
+      <sub><code>FULLSCREEN DND</code></sub><br /><br />
       Automatically detects fullscreen geometry and <code>SHQueryUserNotificationState</code> plus up to 100 strict protected executables to block accidental popups while gaming, with an instant session bypass toggle.
     </td>
     <td width="50%" valign="top">
-      <strong>💾 Portable Storage &amp; Bilingual UI</strong><br />
-      Stores everything in <code>raptim.db</code> beside the executable or under <code>--data-dir</code>, supports validated JSON export/restore, and speaks English and Simplified Chinese with live language switching.
+      <strong>💾 Portable Storage &amp; Display Customization</strong><br />
+      <sub><code>SQLITE WAL · UI SCALE · I18N</code></sub><br /><br />
+      Stores everything in <code>raptim.db</code> beside the executable or under <code>--data-dir</code>, supports validated JSON export/restore, Light/Dark themes, live bilingual switching, and <code>90%–150%</code> global UI scaling.
     </td>
   </tr>
 </table>
 
----
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/divider-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/divider-light.svg" />
+    <img src="docs/assets/divider-light.svg" width="100%" alt="" />
+  </picture>
+</p>
 
 ## UI Previews
 
@@ -200,7 +224,7 @@ Built natively with **Rust**, **Slint**, and embedded **SQLite**, Raptim require
   <tr>
     <td width="50%" align="center">
       <strong>Settings · General</strong><br />
-      <sub>Theme, bilingual UI language, autostart, click mode, and hover-to-switch delay</sub><br /><br />
+      <sub>Theme, bilingual language, UI size scaling, autostart, click mode, and hover-to-switch</sub><br /><br />
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/previews/en/dark/settings-general.png" />
         <source media="(prefers-color-scheme: light)" srcset="docs/previews/en/light/settings-general.png" />
@@ -224,11 +248,38 @@ Built natively with **Rust**, **Slint**, and embedded **SQLite**, Raptim require
 > [!TIP]
 > To render all 22 UI scenes locally, including the compact list, run `powershell -File scripts/preview.ps1 -Preset all -Lang en`. See [Headless UI Preview Generator](docs/en/DEVELOPMENT.md#headless-ui-preview-generator).
 
----
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/divider-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/divider-light.svg" />
+    <img src="docs/assets/divider-light.svg" width="100%" alt="" />
+  </picture>
+</p>
 
 ## Performance & Lightweight Benchmarks
 
 With dedicated `icon BLOB` storage, viewport on-demand icon decoding (24 MiB LRU cache), lazy search indexing, and LTO size-optimized builds, Raptim maintains low latency and minimal idle footprint on a **300-item** dataset:
+
+<table width="100%">
+  <tr>
+    <td width="25%" align="center">
+      <h3>12.07 MiB</h3>
+      <sub>Single EXE · Zero WebView</sub>
+    </td>
+    <td width="25%" align="center">
+      <h3>138.8 ms</h3>
+      <sub>Cold Start to First Frame</sub>
+    </td>
+    <td width="25%" align="center">
+      <h3>17.2 MB</h3>
+      <sub>Idle Private RAM · Zero VRAM</sub>
+    </td>
+    <td width="25%" align="center">
+      <h3>0.052 ms</h3>
+      <sub>300-Item Pinyin Query</sub>
+    </td>
+  </tr>
+</table>
 
 | Metric | Measured Baseline | Key Mechanism |
 | --- | ---: | --- |
@@ -249,17 +300,23 @@ xychart-beta
 
 > Full before/after comparisons (including the 7.34 MiB synthetic icon fixture), icon pipeline budgeting, and tested/rejected optimizations are documented in [Performance & Boundaries](docs/en/PERFORMANCE.md).
 
----
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/divider-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/divider-light.svg" />
+    <img src="docs/assets/divider-light.svg" width="100%" alt="" />
+  </picture>
+</p>
 
 ## Tech Stack & Architecture
 
 <div align="center">
 
-[![Rust](https://img.shields.io/badge/Rust-1.92%2B%20%7C%20Edition%202024-CE422B?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
-[![Slint](https://img.shields.io/badge/UI-Slint%201.18.0%20Fluent-2379F4?style=flat-square)](https://slint.dev/)
-[![SQLite](https://img.shields.io/badge/storage-SQLite%20WAL-003B57?style=flat-square&logo=sqlite&logoColor=white)](docs/en/ARCHITECTURE.md#data-storage--compatibility-boundaries)
-[![Native](https://img.shields.io/badge/native-Win32%20%7C%20No%20WebView-4B5563?style=flat-square)](docs/en/ARCHITECTURE.md)
-[![Portable](https://img.shields.io/badge/mode-Portable%20%7C%20Offline--first-10B981?style=flat-square)](docs/en/USAGE.md#getting-started-and-cli-flags)
+[![Rust](https://img.shields.io/badge/Rust-1.92%2B%20%7C%20Ed.%202024-CE422B?style=for-the-badge&labelColor=1E293B&logo=rust&logoColor=white)](https://www.rust-lang.org/)
+[![Slint](https://img.shields.io/badge/UI-Slint%201.18%20Fluent-2379F4?style=for-the-badge&labelColor=1E293B)](https://slint.dev/)
+[![SQLite](https://img.shields.io/badge/Storage-SQLite%20WAL-005EB0?style=for-the-badge&labelColor=1E293B&logo=sqlite&logoColor=white)](docs/en/ARCHITECTURE.md#data-storage--compatibility-boundaries)
+[![Native](https://img.shields.io/badge/Native-Win32%20No%20WebView-334155?style=for-the-badge&labelColor=1E293B)](docs/en/ARCHITECTURE.md)
+[![Portable](https://img.shields.io/badge/Mode-Offline--First-0D9488?style=for-the-badge&labelColor=1E293B)](docs/en/USAGE.md#getting-started-and-cli-flags)
 
 </div>
 
@@ -282,7 +339,13 @@ flowchart LR
 
 For module layout, threading model, and Win32/DWM boundaries, see [Architecture](docs/en/ARCHITECTURE.md).
 
----
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/divider-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/divider-light.svg" />
+    <img src="docs/assets/divider-light.svg" width="100%" alt="" />
+  </picture>
+</p>
 
 ## Quick Start
 
@@ -314,7 +377,13 @@ The compiled executable is placed at `target/release/raptim.exe`. Supported laun
 > [!IMPORTANT]
 > **Backup tip**: Raptim does not maintain automatic internal database backups. Before backing up or replacing data, exit Raptim cleanly and copy the entire data directory (including `raptim.db`, `raptim.db-wal`, and `raptim.db-shm`). See [Usage Guide](docs/en/USAGE.md#backups-exportrestore-and-troubleshooting).
 
----
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/divider-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/divider-light.svg" />
+    <img src="docs/assets/divider-light.svg" width="100%" alt="" />
+  </picture>
+</p>
 
 ## Documentation
 
@@ -341,7 +410,13 @@ See [Development & Build](docs/en/DEVELOPMENT.md#quality-checks-and-verification
 
 </details>
 
----
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/divider-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/divider-light.svg" />
+    <img src="docs/assets/divider-light.svg" width="100%" alt="" />
+  </picture>
+</p>
 
 ## License & Repository
 
@@ -363,15 +438,21 @@ Slint 1.18.0 uses the `GPL-3.0-only` license path (with the official `AboutSlint
   </a>
 </div>
 
-<br />
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/divider-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/divider-light.svg" />
+    <img src="docs/assets/divider-light.svg" width="100%" alt="" />
+  </picture>
+</p>
 
 <div align="center">
 
-[![Downloads](https://img.shields.io/github/downloads/KHWLGH/Raptim/total?style=flat-square)](https://github.com/KHWLGH/Raptim/releases)
-[![Issues](https://img.shields.io/github/issues/KHWLGH/Raptim?style=flat-square)](https://github.com/KHWLGH/Raptim/issues)
-[![Last commit](https://img.shields.io/github/last-commit/KHWLGH/Raptim?style=flat-square)](https://github.com/KHWLGH/Raptim/commits/main)
-[![Repo size](https://img.shields.io/github/repo-size/KHWLGH/Raptim?style=flat-square)](https://github.com/KHWLGH/Raptim)
-[![Top language](https://img.shields.io/github/languages/top/KHWLGH/Raptim?style=flat-square&color=CE422B)](https://github.com/KHWLGH/Raptim)
+[![Downloads](https://img.shields.io/github/downloads/KHWLGH/Raptim/total?style=flat-square&labelColor=1E293B&color=006EC8)](https://github.com/KHWLGH/Raptim/releases)
+[![Issues](https://img.shields.io/github/issues/KHWLGH/Raptim?style=flat-square&labelColor=1E293B&color=0284C7)](https://github.com/KHWLGH/Raptim/issues)
+[![Last commit](https://img.shields.io/github/last-commit/KHWLGH/Raptim?style=flat-square&labelColor=1E293B&color=0D9488)](https://github.com/KHWLGH/Raptim/commits/main)
+[![Repo size](https://img.shields.io/github/repo-size/KHWLGH/Raptim?style=flat-square&labelColor=1E293B&color=475569)](https://github.com/KHWLGH/Raptim)
+[![Top language](https://img.shields.io/github/languages/top/KHWLGH/Raptim?style=flat-square&labelColor=1E293B&color=CE422B)](https://github.com/KHWLGH/Raptim)
 
 <p>
   <a href="https://github.com/KHWLGH/Raptim/issues">Report Issues or Suggestions</a> ·

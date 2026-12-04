@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="24" viewBox="0 0 1280 24" aria-hidden="true">
+  <defs>
+    <linearGradient id="div-line-dark" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#4CC2FF" stop-opacity="0"/>
+      <stop offset="22%" stop-color="#2D3E58" stop-opacity="0.90"/>
+      <stop offset="47%" stop-color="#4CC2FF" stop-opacity="0.55"/>
+      <stop offset="50%" stop-color="#4CC2FF" stop-opacity="0"/>
+      <stop offset="53%" stop-color="#4CC2FF" stop-opacity="0.55"/>
+      <stop offset="78%" stop-color="#2D3E58" stop-opacity="0.90"/>
+      <stop offset="100%" stop-color="#4CC2FF" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="div-gem-dark" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#7AD9FF"/>
+      <stop offset="100%" stop-color="#0078D4"/>
+    </linearGradient>
+  </defs>
+  <rect x="0" y="11.5" width="1280" height="1.2" fill="url(#div-line-dark)"/>
+  <circle cx="622" cy="12" r="2" fill="#4CC2FF" fill-opacity="0.50"/>
+  <rect x="636" y="8" width="8" height="8" rx="1.5" transform="rotate(45 640 12)" fill="url(#div-gem-dark)"/>
+  <circle cx="658" cy="12" r="2" fill="#4CC2FF" fill-opacity="0.50"/>
+</svg>
