@@ -367,6 +367,42 @@ pub fn validate_name(name: &str) -> Result<()> {
     }
 }
 
+pub const DEFAULT_UI_SCALE_PERCENT: u16 = 100;
+pub const UI_SCALE_MIN_PERCENT: u16 = 80;
+pub const UI_SCALE_MAX_PERCENT: u16 = 175;
+pub const UI_SCALE_PRESETS: [u16; 5] = [90, 100, 115, 125, 150];
+
+pub fn ui_scale_preset_index(percent: u16) -> usize {
+    if percent <= 95 {
+        0
+    } else if percent <= 107 {
+        1
+    } else if percent <= 120 {
+        2
+    } else if percent <= 137 {
+        3
+    } else {
+        4
+    }
+}
+
+pub fn step_ui_scale_percent(current: u16, delta: i32) -> u16 {
+    if delta == 0 {
+        DEFAULT_UI_SCALE_PERCENT
+    } else if delta > 0 {
+        UI_SCALE_PRESETS
+            .into_iter()
+            .find(|&p| p > current)
+            .unwrap_or(*UI_SCALE_PRESETS.last().unwrap())
+    } else {
+        UI_SCALE_PRESETS
+            .into_iter()
+            .rev()
+            .find(|&p| p < current)
+            .unwrap_or(UI_SCALE_PRESETS[0])
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
@@ -374,6 +410,7 @@ pub struct Settings {
     pub autostart: bool,
     pub theme_mode: u8,
     pub language: u8,
+    pub ui_scale_percent: u16,
     pub double_click: bool,
     pub type_to_search: bool,
     pub icon_size: u8,
@@ -400,6 +437,7 @@ impl Default for Settings {
             autostart: false,
             theme_mode: 0,
             language: 0,
+            ui_scale_percent: DEFAULT_UI_SCALE_PERCENT,
             double_click: false,
             type_to_search: false,
             icon_size: 1,
@@ -500,6 +538,27 @@ mod tests {
         let settings: Settings = serde_json::from_str(r#"{"list_view":true}"#).unwrap();
         assert!(settings.list_view);
         assert!(!settings.compact_list);
+        assert_eq!(settings.ui_scale_percent, DEFAULT_UI_SCALE_PERCENT);
+    }
+    #[test]
+    fn ui_scale_presets_map_and_step_cleanly() {
+        assert_eq!(ui_scale_preset_index(80), 0);
+        assert_eq!(ui_scale_preset_index(90), 0);
+        assert_eq!(ui_scale_preset_index(100), 1);
+        assert_eq!(ui_scale_preset_index(115), 2);
+        assert_eq!(ui_scale_preset_index(125), 3);
+        assert_eq!(ui_scale_preset_index(150), 4);
+        assert_eq!(ui_scale_preset_index(175), 4);
+
+        assert_eq!(step_ui_scale_percent(100, 1), 115);
+        assert_eq!(step_ui_scale_percent(150, 1), 150);
+        assert_eq!(step_ui_scale_percent(100, -1), 90);
+        assert_eq!(step_ui_scale_percent(90, -1), 90);
+        assert_eq!(step_ui_scale_percent(125, 0), 100);
+        assert_eq!(step_ui_scale_percent(110, 1), 115);
+        assert_eq!(step_ui_scale_percent(130, -1), 125);
+        assert_eq!(step_ui_scale_percent(80, -1), 90);
+        assert_eq!(step_ui_scale_percent(175, 1), 150);
     }
     /// What a person types in the address box, or drags in from a browser tab, has to be enough on
     /// its own; anything that is not a host must stay None so it is never launched.

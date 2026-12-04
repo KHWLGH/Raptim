@@ -25,6 +25,8 @@ fn apply_common_winit_event(
     events: &EventSink,
     full_frame_pending: &mut bool,
     modifiers: &mut slint::winit_030::winit::keyboard::ModifiersState,
+    min_logical: (f32, f32),
+    notify_scale_event: bool,
 ) -> Option<slint::winit_030::EventResult> {
     use slint::winit_030::{EventResult, winit::event::WindowEvent};
     match event {
@@ -33,9 +35,33 @@ fn apply_common_winit_event(
             events.send(AppEvent::ThemeChanged);
             return Some(EventResult::PreventDefault);
         }
-        WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+        WindowEvent::Resized(_) => {
             platform::refresh_geometry(window);
             *full_frame_pending = true;
+        }
+        WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+            platform::refresh_geometry(window);
+            *full_frame_pending = true;
+            if std::env::var_os("SLINT_SCALE_FACTOR").is_none() {
+                let eff = windowing::effective_scale_factor(
+                    *scale_factor as f32,
+                    windowing::ui_scale_percent(),
+                );
+                window.dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged {
+                    scale_factor: eff,
+                });
+                let (min_w, min_h) = windowing::scaled_min_physical_size(
+                    min_logical.0,
+                    min_logical.1,
+                    eff,
+                    platform::geometry(window).map(|(_, w)| w),
+                );
+                platform::set_min_physical_size(window, min_w, min_h);
+                if notify_scale_event {
+                    events.send(AppEvent::ScaleChanged);
+                }
+                return Some(EventResult::PreventDefault);
+            }
         }
         WindowEvent::Occluded(false) => {
             *full_frame_pending = true;
@@ -97,6 +123,12 @@ pub(super) fn install_keys(
         },
     };
     let guard_drag = drag_guard.is_some();
+    let min_logical = if guard_drag {
+        (320.0, 360.0)
+    } else {
+        (380.0, 420.0)
+    };
+    let notify_scale_event = guard_drag;
     let mut gesture = raptim::gestures::DragGuard::default();
     let mut pointer = (0., 0.);
     // Force a full repaint on the first RedrawRequested after register_window; Slint's
@@ -156,6 +188,8 @@ pub(super) fn install_keys(
             &events,
             &mut full_frame_pending,
             &mut modifiers,
+            min_logical,
+            notify_scale_event,
         ) {
             return result;
         }
@@ -208,6 +242,8 @@ pub(super) fn install_settings_keys(ui: &SettingsWindow, events: EventSink) {
             &events,
             &mut full_frame_pending,
             &mut modifiers,
+            (490.0, 360.0),
+            false,
         ) {
             return result;
         }
@@ -375,6 +411,25 @@ pub(super) fn bind_main_input(main: &MainWindow, events: EventSink) {
             {
                 ui.invoke_settings();
                 return true;
+            }
+            if control
+                && !alt
+                && !super_key
+                && ui.get_inline_kind() == 0
+                && let Key::Character(c) = key.logical
+            {
+                if matches!(c.as_str(), "=" | "+") {
+                    step_events.send(AppEvent::StepUiScale(1));
+                    return true;
+                }
+                if c.as_str() == "-" {
+                    step_events.send(AppEvent::StepUiScale(-1));
+                    return true;
+                }
+                if c.as_str() == "0" {
+                    step_events.send(AppEvent::StepUiScale(0));
+                    return true;
+                }
             }
             if control
                 && !alt

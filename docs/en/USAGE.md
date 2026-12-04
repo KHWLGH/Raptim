@@ -102,6 +102,7 @@ Click the search icon or press `Ctrl+F` to open the live search overlay. When **
 | `Ctrl+F` | Main window | Open and focus search bar |
 | `Ctrl+N` | Main window | Open Add item window |
 | `Ctrl+,` | Main window | Open Settings window |
+| `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Main window | Zoom in / zoom out / reset UI size across presets and save |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Main window | Switch to next / previous category |
 | `↑` `↓` `←` `→` / `Home` `End` | Main window | Navigate items or search results |
 | `Enter` | Item / Search result | Launch item (or toggle checkbox in batch mode) |
@@ -144,6 +145,7 @@ With **Auto-hide at screen edge** enabled, dragging the main window within ~14 D
 | --- | --- | --- |
 | **General** | Theme | `Follow system` (default) / `Light` / `Dark` |
 | | Language | `Follow system` (default, matches Windows UI language) / `简体中文` / `English`; applies live without restarting |
+| | UI size | `90% Compact` / `100% Default` / `115% Comfort` / `125% Large` / `150% X-Large` (validates `80%–175%`); scales main, settings, and editor windows plus owner-drawn context menus live |
 | | Launch at startup | Writes HKCU `CurrentVersion\Run` with `--data-dir` & `--silent` (off by default); warns if path moved or disabled in Task Manager |
 | | Hide after launch | Automatically hides main window after launching an item (off) |
 | | Launch click | `Single click` (default) / `Double click` |
@@ -205,6 +207,7 @@ With **Auto-hide at screen edge** enabled, dragging the main window within ~14 D
     "hotkey": "Ctrl+Alt+Space",
     "theme_mode": 0,
     "language": 0,
+    "ui_scale_percent": 100,
     "edge_hide": true
   }
 }

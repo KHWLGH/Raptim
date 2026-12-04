@@ -26,6 +26,8 @@ pub(super) enum AppEvent {
     },
     ExternalDrop(raptim::importing::ExternalDrop),
     StepCategory(i32),
+    StepUiScale(i32),
+    ScaleChanged,
     EditorIconReady {
         epoch: u64,
         requested_target: String,
@@ -157,6 +159,11 @@ impl App {
             }
             AppEvent::ExternalDrop(drop_data) => self.handle_external_drop(drop_data),
             AppEvent::StepCategory(step) => self.step_category(step),
+            AppEvent::StepUiScale(delta) => self.step_ui_scale(delta),
+            AppEvent::ScaleChanged => {
+                self.sync_dock_overhang();
+                self.sync_edge_ui();
+            }
             AppEvent::EditorIconReady {
                 epoch,
                 requested_target,

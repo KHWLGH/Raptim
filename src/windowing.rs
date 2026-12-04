@@ -4,6 +4,130 @@
 //! hide/show without a dirty region. request_redraw alone then presents no pixels.
 //! Keep this small bridge pinned to the exact Slint version, and remove it once
 //! upstream guarantees a full redraw on remapping (see the native regression case).
+use std::sync::atomic::{AtomicU16, Ordering};
+
+static ACTIVE_UI_SCALE_PERCENT: AtomicU16 = AtomicU16::new(crate::model::DEFAULT_UI_SCALE_PERCENT);
+
+pub fn set_ui_scale_percent(percent: u16) {
+    let clamped = percent.clamp(
+        crate::model::UI_SCALE_MIN_PERCENT,
+        crate::model::UI_SCALE_MAX_PERCENT,
+    );
+    ACTIVE_UI_SCALE_PERCENT.store(clamped, Ordering::Relaxed);
+}
+
+pub fn ui_scale_percent() -> u16 {
+    ACTIVE_UI_SCALE_PERCENT.load(Ordering::Relaxed)
+}
+
+pub fn effective_scale_factor(os_scale: f32, ui_scale_percent: u16) -> f32 {
+    let base = if os_scale.is_finite() && os_scale > 0. {
+        os_scale
+    } else {
+        1.0
+    };
+    let clamped = ui_scale_percent.clamp(
+        crate::model::UI_SCALE_MIN_PERCENT,
+        crate::model::UI_SCALE_MAX_PERCENT,
+    );
+    (base * f32::from(clamped) / 100.0).max(0.5)
+}
+
+pub fn scaled_physical_size(logical_w: f32, logical_h: f32, scale: f32, work: Rect) -> (u32, u32) {
+    let scale = if scale.is_finite() && scale > 0. {
+        scale
+    } else {
+        1.0
+    };
+    let w = (logical_w * scale)
+        .round()
+        .clamp(1.0, work.width.max(1) as f32) as u32;
+    let h = (logical_h * scale)
+        .round()
+        .clamp(1.0, work.height.max(1) as f32) as u32;
+    (w, h)
+}
+
+pub fn scaled_min_physical_size(
+    min_w: f32,
+    min_h: f32,
+    scale: f32,
+    work: Option<Rect>,
+) -> (u32, u32) {
+    let scale = if scale.is_finite() && scale > 0. {
+        scale
+    } else {
+        1.0
+    };
+    let mut w = (min_w * scale).ceil().max(1.0) as u32;
+    let mut h = (min_h * scale).ceil().max(1.0) as u32;
+    if let Some(work) = work {
+        w = w.min(work.width.max(1) as u32);
+        h = h.min(work.height.max(1) as u32);
+    }
+    (w, h)
+}
+
+pub fn recentered_rect(old: Rect, new_w: i32, new_h: i32, work: Rect) -> Rect {
+    let w = new_w.clamp(1, work.width.max(1));
+    let h = new_h.clamp(1, work.height.max(1));
+    let cx = old.x + old.width / 2;
+    let cy = old.y + old.height / 2;
+    let x = (cx - w / 2).clamp(work.x, work.x + (work.width - w).max(0));
+    let y = (cy - h / 2).clamp(work.y, work.y + (work.height - h).max(0));
+    Rect {
+        x,
+        y,
+        width: w,
+        height: h,
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ChildScale {
+    pub initial: Option<(f32, f32)>,
+    pub min: (f32, f32),
+}
+
+pub fn apply_window_scale(
+    window: &slint::Window,
+    base_logical: Option<(f32, f32)>,
+    min_logical: (f32, f32),
+    preserve_center: bool,
+) -> bool {
+    if std::env::var_os("SLINT_SCALE_FACTOR").is_some() || !crate::platform::native_ready(window) {
+        return false;
+    }
+    let Some((rect, work)) = crate::platform::geometry(window) else {
+        return false;
+    };
+    let old_sf = window.scale_factor().max(0.5);
+    let os_sf = crate::platform::os_scale_factor(window);
+    let target_sf = effective_scale_factor(os_sf, ui_scale_percent());
+    let (min_w, min_h) =
+        scaled_min_physical_size(min_logical.0, min_logical.1, target_sf, Some(work));
+    crate::platform::set_min_physical_size(window, min_w, min_h);
+    if (old_sf - target_sf).abs() <= 0.001 && base_logical.is_none() {
+        return false;
+    }
+    let (logical_w, logical_h) = base_logical.unwrap_or((
+        (rect.width as f32 / old_sf).max(min_logical.0),
+        (rect.height as f32 / old_sf).max(min_logical.1),
+    ));
+    window.dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged {
+        scale_factor: target_sf,
+    });
+    let (new_w, new_h) = scaled_physical_size(logical_w, logical_h, target_sf, work);
+    window.set_size(slint::PhysicalSize::new(new_w, new_h));
+    if preserve_center {
+        let new_rect = recentered_rect(rect, new_w as i32, new_h as i32, work);
+        window.set_position(slint::PhysicalPosition::new(new_rect.x, new_rect.y));
+    }
+    mark_full_frame(window);
+    invalidate(window);
+    true
+}
+
 pub fn invalidate(window: &slint::Window) {
     mark_full_frame(window);
     if !crate::platform::request_redraw_now(window) {
@@ -219,9 +343,10 @@ pub fn hit_test_drag_area(window: &slint::Window, x: f32, y: f32) -> bool {
     hit_drag
 }
 
-fn finish_child_show(child: &slint::Window, parent: &slint::Window) {
+fn finish_child_show(child: &slint::Window, parent: &slint::Window, scale: ChildScale) {
     crate::platform::skip_taskbar(child);
     crate::platform::decorate(child);
+    apply_window_scale(child, scale.initial, scale.min, false);
     clamp_to_work_area(child);
     crate::platform::set_owner(child, parent);
     crate::platform::center_child(child, parent);
@@ -232,6 +357,7 @@ fn finish_child_show(child: &slint::Window, parent: &slint::Window) {
 fn schedule_child_finish(
     child_adapter: std::rc::Weak<dyn i_slint_core::window::WindowAdapter>,
     parent_adapter: std::rc::Weak<dyn i_slint_core::window::WindowAdapter>,
+    scale: ChildScale,
     delay: std::time::Duration,
     attempts_left: u8,
     on_async_ready: impl FnOnce() + 'static,
@@ -248,12 +374,13 @@ fn schedule_child_finish(
             return;
         }
         if crate::platform::native_ready(child) {
-            finish_child_show(child, parent);
+            finish_child_show(child, parent, scale);
             on_async_ready();
         } else if attempts_left > 0 {
             schedule_child_finish(
                 child_adapter,
                 parent_adapter,
+                scale,
                 std::time::Duration::from_millis(16),
                 attempts_left - 1,
                 on_async_ready,
@@ -265,12 +392,14 @@ fn schedule_child_finish(
 pub fn show_child_with(
     child: &slint::Window,
     parent: &slint::Window,
+    scale: ChildScale,
     on_async_ready: impl FnOnce() + 'static,
 ) -> Result<(), slint::PlatformError> {
     crate::platform::center_child(child, parent);
     crate::platform::set_owner(child, parent);
     show(child)?;
     if crate::platform::native_ready(child) {
+        apply_window_scale(child, None, scale.min, false);
         crate::platform::set_owner(child, parent);
         crate::platform::center_child(child, parent);
         crate::platform::focus(child);
@@ -284,6 +413,7 @@ pub fn show_child_with(
     schedule_child_finish(
         child_adapter,
         parent_adapter,
+        scale,
         std::time::Duration::ZERO,
         20,
         on_async_ready,
@@ -462,5 +592,74 @@ mod tests {
         assert!(strip_tooltip_outline(item));
         assert_eq!(outline.as_ref().background(), Brush::default());
         assert_eq!(outline.as_ref().border_color(), Brush::default());
+    }
+
+    #[test]
+    fn effective_scale_and_size_math_clamp_cleanly() {
+        assert!((effective_scale_factor(1.0, 100) - 1.0).abs() < 1e-5);
+        assert!((effective_scale_factor(1.5, 125) - 1.875).abs() < 1e-5);
+        assert!((effective_scale_factor(1.0, 40) - 0.8).abs() < 1e-5);
+        assert!((effective_scale_factor(1.0, 300) - 1.75).abs() < 1e-5);
+        assert!((effective_scale_factor(f32::NAN, 125) - 1.25).abs() < 1e-5);
+        assert!((effective_scale_factor(0.5, 80) - 0.5).abs() < 1e-5);
+
+        let work = Rect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1040,
+        };
+        assert_eq!(scaled_physical_size(396.0, 540.0, 1.25, work), (495, 675));
+        assert_eq!(
+            scaled_physical_size(2000.0, 1500.0, 1.5, work),
+            (1920, 1040)
+        );
+        assert_eq!(
+            scaled_min_physical_size(320.0, 360.0, 1.25, Some(work)),
+            (400, 450)
+        );
+        assert_eq!(
+            scaled_min_physical_size(2000.0, 2000.0, 1.5, Some(work)),
+            (1920, 1040)
+        );
+
+        assert_eq!(
+            recentered_rect(
+                Rect {
+                    x: 100,
+                    y: 100,
+                    width: 400,
+                    height: 500
+                },
+                600,
+                700,
+                work
+            ),
+            Rect {
+                x: 0,
+                y: 0,
+                width: 600,
+                height: 700
+            }
+        );
+        assert_eq!(
+            recentered_rect(
+                Rect {
+                    x: 1600,
+                    y: 500,
+                    width: 300,
+                    height: 400
+                },
+                500,
+                700,
+                work
+            ),
+            Rect {
+                x: 1420,
+                y: 340,
+                width: 500,
+                height: 700
+            }
+        );
     }
 }

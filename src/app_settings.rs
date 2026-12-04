@@ -25,7 +25,8 @@ impl App {
             return;
         }
         self.user_summon_edge();
-        if self.settings_ui.get().is_none() {
+        let created = self.settings_ui.get().is_none();
+        if created {
             match create_settings(
                 &self.weak_self.upgrade().expect("live application"),
                 self.events.clone(),
@@ -44,7 +45,13 @@ impl App {
         self.show_main(ShowSource::Settings);
         self.settings_open = true;
         self.settings_ui.set_topmost_window(self.child_topmost());
-        if let Err(error) = self.show_child_window(self.settings_ui.window()) {
+        if let Err(error) = self.show_child_window(
+            self.settings_ui.window(),
+            windowing::ChildScale {
+                initial: created.then_some((560.0, 420.0)),
+                min: (490.0, 360.0),
+            },
+        ) {
             self.settings_open = false;
             self.status(error);
         } else {
@@ -94,6 +101,8 @@ impl App {
             .set_theme_mode(i32::from(self.settings.theme_mode));
         self.settings_ui
             .set_language_mode(i32::from(self.settings.language));
+        self.settings_ui
+            .set_ui_scale_percent(i32::from(self.settings.ui_scale_percent));
         self.settings_ui.set_autostart(self.settings.autostart);
         self.settings_ui.set_autostart_warning(
             platform::autostart_mismatch(&self.data_dir, self.settings.autostart)
@@ -139,6 +148,10 @@ impl App {
         draft.hotkey = self.settings_ui.get_hotkey_text().to_string();
         draft.theme_mode = self.settings_ui.get_theme_mode().clamp(0, 2) as u8;
         draft.language = self.settings_ui.get_language_mode().clamp(0, 2) as u8;
+        draft.ui_scale_percent = self.settings_ui.get_ui_scale_percent().clamp(
+            i32::from(UI_SCALE_MIN_PERCENT),
+            i32::from(UI_SCALE_MAX_PERCENT),
+        ) as u16;
         draft.autostart = self.settings_ui.get_autostart();
         draft.double_click = self.settings_ui.get_double_click();
         draft.type_to_search = self.settings_ui.get_type_to_search();
@@ -232,9 +245,13 @@ impl App {
                     self.edge_hold.clear();
                 }
                 let lang_changed = draft.language != self.settings.language;
+                let scale_changed = draft.ui_scale_percent != self.settings.ui_scale_percent;
                 self.settings = draft;
                 if lang_changed {
                     self.apply_language();
+                }
+                if scale_changed {
+                    self.apply_ui_scale();
                 }
                 self.sync_dock_overhang();
                 if !self.settings.edge_hide {

@@ -110,7 +110,16 @@ impl App {
             return;
         }
         if !self.position_restored {
-            platform::restore_saved(self.main.window(), &self.saved_window);
+            if self.saved_window.valid_geometry() {
+                platform::restore_saved(self.main.window(), &self.saved_window);
+            } else {
+                windowing::apply_window_scale(
+                    self.main.window(),
+                    Some((396.0, 540.0)),
+                    (320.0, 360.0),
+                    true,
+                );
+            }
             if self.settings.edge_hide
                 && let Some((r, work)) = platform::geometry(self.main.window())
             {

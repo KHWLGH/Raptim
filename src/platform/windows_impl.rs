@@ -592,6 +592,27 @@ pub fn center_child(child: &slint::Window, parent: &slint::Window) {
         child.set_position(slint::PhysicalPosition::new(x, y));
     }
 }
+pub fn os_scale_factor(window: &slint::Window) -> f32 {
+    use slint::winit_030::WinitWindowAccessor;
+    window
+        .with_winit_window(|w| w.scale_factor() as f32)
+        .filter(|s| s.is_finite() && *s > 0.)
+        .unwrap_or_else(|| {
+            let s = window.scale_factor();
+            if s.is_finite() && s > 0. { s } else { 1. }
+        })
+}
+
+pub fn set_min_physical_size(window: &slint::Window, width: u32, height: u32) {
+    use slint::winit_030::{WinitWindowAccessor, winit};
+    let _ = window.with_winit_window(|w| {
+        w.set_min_inner_size(Some(winit::dpi::PhysicalSize::new(
+            width.max(1),
+            height.max(1),
+        )));
+    });
+}
+
 pub fn set_bounds(window: &slint::Window, rect: crate::windowing::Rect) {
     let width = rect.width.max(1);
     let height = rect.height.max(1);
@@ -1776,17 +1797,37 @@ pub fn restore_saved(window: &slint::Window, state: &crate::session::WindowState
             .find(|m| m.name().as_deref() == Some(&state.monitor))
     });
     let monitor = monitor.flatten();
-    let target_scale = monitor
+    let os_scale = monitor
         .as_ref()
-        .map_or(window.scale_factor(), |m| m.scale_factor() as f32);
+        .map_or_else(|| os_scale_factor(window), |m| m.scale_factor() as f32);
+    let target_scale =
+        crate::windowing::effective_scale_factor(os_scale, crate::windowing::ui_scale_percent());
+    let effective_scale = if std::env::var_os("SLINT_SCALE_FACTOR").is_some() {
+        window.scale_factor().max(0.5)
+    } else {
+        target_scale
+    };
     let origin = monitor.map(|m| m.position());
     let work = origin
         .and_then(|p| work_area_at((p.x, p.y)))
         .or_else(|| work_area_at((state.x, state.y)));
     if let Some(work) = work {
-        let scale = target_scale;
-        let width = (state.width * scale).round().min(work.width as f32) as i32;
-        let height = (state.height * scale).round().min(work.height as f32) as i32;
+        if std::env::var_os("SLINT_SCALE_FACTOR").is_none() {
+            window.dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged {
+                scale_factor: effective_scale,
+            });
+        }
+        let (width_u, height_u) = crate::windowing::scaled_physical_size(
+            state.width,
+            state.height,
+            effective_scale,
+            work,
+        );
+        let (min_w, min_h) =
+            crate::windowing::scaled_min_physical_size(320.0, 360.0, effective_scale, Some(work));
+        set_min_physical_size(window, min_w, min_h);
+        let width = width_u as i32;
+        let height = height_u as i32;
         let mut x = state.x.clamp(work.x, work.x + (work.width - width).max(0));
         let mut y = state
             .y

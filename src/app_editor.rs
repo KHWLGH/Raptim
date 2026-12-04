@@ -279,7 +279,13 @@ pub(super) fn open_editor(app: &Rc<RefCell<App>>, id: i64) {
             );
         }
         session.window.set_topmost_window(state.child_topmost());
-        let _ = state.show_child_window(session.window.window());
+        let _ = state.show_child_window(
+            session.window.window(),
+            windowing::ChildScale {
+                initial: None,
+                min: (380.0, 420.0),
+            },
+        );
         state.apply_theme();
         return;
     }
@@ -471,7 +477,13 @@ pub(super) fn open_editor(app: &Rc<RefCell<App>>, id: i64) {
         original: entry,
         collections,
     });
-    if let Err(e) = state.show_child_window(ui.window()) {
+    if let Err(e) = state.show_child_window(
+        ui.window(),
+        windowing::ChildScale {
+            initial: Some((430.0, 510.0)),
+            min: (380.0, 420.0),
+        },
+    ) {
         state.status(e);
     } else {
         state.apply_theme();

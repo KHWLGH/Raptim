@@ -217,10 +217,11 @@ impl App {
     fn show_child_window(
         &self,
         child: &slint::Window,
+        scale: windowing::ChildScale,
     ) -> std::result::Result<(), slint::PlatformError> {
         let weak = self.weak_self.clone();
         let sink = self.events.clone();
-        windowing::show_child_with(child, self.main.window(), move || {
+        windowing::show_child_with(child, self.main.window(), scale, move || {
             if let Some(app) = weak.upgrade()
                 && let Ok(s) = app.try_borrow()
             {
@@ -362,6 +363,125 @@ impl App {
         }
         if let Some(editor) = &self.editor {
             windowing::invalidate(editor.window.window());
+        }
+    }
+
+    fn apply_ui_scale(&mut self) {
+        windowing::set_ui_scale_percent(self.settings.ui_scale_percent);
+        if std::env::var_os("SLINT_SCALE_FACTOR").is_none()
+            && platform::native_ready(self.main.window())
+            && let Some((_, work)) = platform::geometry(self.main.window())
+        {
+            let old_sf = self.main.window().scale_factor().max(0.5);
+            let os_sf = platform::os_scale_factor(self.main.window());
+            let new_sf = windowing::effective_scale_factor(os_sf, self.settings.ui_scale_percent);
+            if (old_sf - new_sf).abs() > 0.001 {
+                if let Some((edge, vis)) = self.dock {
+                    let logical_w = (vis.width as f32 / old_sf).max(320.0);
+                    let logical_h = (vis.height as f32 / old_sf).max(360.0);
+                    self.main.window().dispatch_event(
+                        slint::platform::WindowEvent::ScaleFactorChanged {
+                            scale_factor: new_sf,
+                        },
+                    );
+                    let (new_w, new_h) =
+                        windowing::scaled_physical_size(logical_w, logical_h, new_sf, work);
+                    let new_vis = raptim::docking::align_to_edge(
+                        edge,
+                        windowing::Rect {
+                            x: vis.x,
+                            y: vis.y,
+                            width: new_w as i32,
+                            height: new_h as i32,
+                        },
+                        work,
+                    );
+                    self.dock = Some((edge, new_vis));
+                    self.dock_work = Some(work);
+                    let pad = if self.settings.edge_hide {
+                        raptim::docking::overhang_px(new_sf)
+                    } else {
+                        0
+                    };
+                    let overhang_dip = pad as f32 / new_sf;
+                    let min_w = 320.0
+                        + if matches!(
+                            edge,
+                            raptim::docking::Edge::Left | raptim::docking::Edge::Right
+                        ) {
+                            overhang_dip
+                        } else {
+                            0.0
+                        };
+                    let min_h = 360.0
+                        + if edge == raptim::docking::Edge::Top {
+                            overhang_dip
+                        } else {
+                            0.0
+                        };
+                    let (min_px_w, min_px_h) =
+                        windowing::scaled_min_physical_size(min_w, min_h, new_sf, Some(work));
+                    platform::set_min_physical_size(self.main.window(), min_px_w, min_px_h);
+                    self.sync_dock_overhang();
+                    let hwnd = raptim::docking::docked_hwnd_rect(
+                        edge,
+                        new_vis,
+                        self.dock_overhang_for(edge),
+                    );
+                    self.main.window().set_size(slint::PhysicalSize::new(
+                        hwnd.width.max(1) as u32,
+                        hwnd.height.max(1) as u32,
+                    ));
+                    if self.edge_hidden {
+                        let strip = self.edge_strip_px();
+                        let pos = raptim::docking::hidden_hwnd_position(
+                            edge,
+                            new_vis,
+                            strip,
+                            self.dock_overhang_for(edge),
+                        );
+                        platform::move_clipped(self.main.window(), pos, work);
+                    } else {
+                        platform::set_bounds(self.main.window(), hwnd);
+                        platform::move_clipped(self.main.window(), (hwnd.x, hwnd.y), work);
+                    }
+                    windowing::invalidate(self.main.window());
+                } else {
+                    windowing::apply_window_scale(self.main.window(), None, (320.0, 360.0), true);
+                    self.sync_edge_ui();
+                }
+                self.save_window(true);
+            }
+        }
+        if let Some(ui) = self.settings_ui.get()
+            && platform::native_ready(ui.window())
+        {
+            windowing::apply_window_scale(ui.window(), None, (490.0, 360.0), true);
+        }
+        if let Some(editor) = &self.editor
+            && platform::native_ready(editor.window.window())
+        {
+            windowing::apply_window_scale(editor.window.window(), None, (380.0, 420.0), true);
+        }
+    }
+
+    fn step_ui_scale(&mut self, delta: i32) {
+        let next = step_ui_scale_percent(self.settings.ui_scale_percent, delta);
+        let label = format!("{}{next}%", raptim::i18n::t("界面大小：", "UI size: "));
+        if next == self.settings.ui_scale_percent {
+            self.status(label);
+            return;
+        }
+        let mut draft = self.settings.clone();
+        draft.ui_scale_percent = next;
+        match self.store.save_settings(&draft) {
+            Ok(()) => {
+                self.settings = draft;
+                self.apply_ui_scale();
+                self.sync_settings_ui();
+                self.status(label);
+            }
+            Err(e) => self.status(e),
         }
     }
 
@@ -1296,11 +1416,23 @@ impl App {
         }
         if self.settings_open {
             self.settings_ui.set_topmost_window(self.child_topmost());
-            let _ = self.show_child_window(self.settings_ui.window());
+            let _ = self.show_child_window(
+                self.settings_ui.window(),
+                windowing::ChildScale {
+                    initial: None,
+                    min: (490.0, 360.0),
+                },
+            );
         }
         if let Some(editor) = &self.editor {
             editor.window.set_topmost_window(self.child_topmost());
-            let _ = self.show_child_window(editor.window.window());
+            let _ = self.show_child_window(
+                editor.window.window(),
+                windowing::ChildScale {
+                    initial: None,
+                    min: (380.0, 420.0),
+                },
+            );
         }
         self.apply_theme();
         self.sync_poll_timer();
@@ -1404,7 +1536,13 @@ impl App {
                 let editor = self.editor.as_ref().unwrap();
                 editor.window.set_topmost_window(topmost);
                 editor.window.set_discard_confirm(true);
-                let _ = self.show_child_window(editor.window.window());
+                let _ = self.show_child_window(
+                    editor.window.window(),
+                    windowing::ChildScale {
+                        initial: None,
+                        min: (380.0, 420.0),
+                    },
+                );
             }
             return;
         }
@@ -1681,6 +1819,7 @@ impl App {
         self.browsing.group_categories.clear();
         self.settings = self.store.settings()?;
         self.apply_language();
+        self.apply_ui_scale();
         self.sync_settings_ui();
         self.apply_theme();
         self.refresh()?;
@@ -1901,6 +2040,7 @@ fn run_at_with_mode(
     store.ensure_categories()?;
     let initial = store.take_initial_state()?;
     let settings = initial.settings.clone();
+    windowing::set_ui_scale_percent(settings.ui_scale_percent);
     raptim::i18n::apply_language_mode(settings.language);
     raptim::diagnostics::set_protection_log(settings.protection_log);
     let saved_window = store.window_state()?;

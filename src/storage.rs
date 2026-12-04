@@ -1424,6 +1424,15 @@ pub fn validate_settings(settings: &Settings) -> Result<()> {
             .into(),
         ));
     }
+    if !(UI_SCALE_MIN_PERCENT..=UI_SCALE_MAX_PERCENT).contains(&settings.ui_scale_percent) {
+        return Err(Error::Invalid(
+            crate::i18n::t(
+                "界面大小应在 80%–175% 之间",
+                "UI size must be between 80% and 175%.",
+            )
+            .into(),
+        ));
+    }
     if settings.icon_size > 2 {
         return Err(Error::Invalid(
             crate::i18n::t(
@@ -1852,6 +1861,7 @@ mod tests {
 
         let mut settings = store.settings().unwrap();
         settings.hotkey = "Ctrl+Shift+F12".into();
+        settings.ui_scale_percent = 125;
         store.save_settings(&settings).unwrap();
 
         let state = crate::session::WindowState {
@@ -1870,7 +1880,31 @@ mod tests {
             .restore(&serde_json::from_slice(&exported).unwrap())
             .unwrap();
         assert_eq!(store.entries().unwrap()[0].icon, vec![1, 2, 3, 4]);
-        assert_eq!(store.settings().unwrap().hotkey, "Ctrl+Shift+F12");
+        let restored_settings = store.settings().unwrap();
+        assert_eq!(restored_settings.hotkey, "Ctrl+Shift+F12");
+        assert_eq!(restored_settings.ui_scale_percent, 125);
         assert_eq!(store.window_state().unwrap(), state);
+    }
+
+    #[test]
+    fn ui_scale_setting_validation_and_legacy_json_defaults() {
+        for valid in [80, 90, 100, 115, 125, 150, 175] {
+            let s = Settings {
+                ui_scale_percent: valid,
+                ..Settings::default()
+            };
+            assert!(validate_settings(&s).is_ok(), "{valid}");
+        }
+        for invalid in [0, 79, 176] {
+            let s = Settings {
+                ui_scale_percent: invalid,
+                ..Settings::default()
+            };
+            assert!(validate_settings(&s).is_err(), "{invalid}");
+        }
+
+        let legacy: Settings = serde_json::from_str(r#"{"hotkey":"Ctrl+Alt+Space"}"#).unwrap();
+        assert_eq!(legacy.ui_scale_percent, DEFAULT_UI_SCALE_PERCENT);
+        assert!(validate_settings(&legacy).is_ok());
     }
 }
