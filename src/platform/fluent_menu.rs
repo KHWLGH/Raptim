@@ -73,8 +73,8 @@ unsafe extern "system" fn arrow_proc(
                         };
                         r.left = r.right - paint.px(20);
                         r.right -= paint.px(4);
-                        r.top += paint.px(3);
-                        r.bottom -= paint.px(3);
+                        r.top += paint.px(2);
+                        r.bottom -= paint.px(2);
                         let selected = item.fState.0 & MFS_HILITE.0 != 0;
                         FillRect(
                             dc,
@@ -154,8 +154,8 @@ unsafe fn paint_frame(hwnd: HWND, paint: &Paint) {
                 0,
                 bounds.right,
                 bounds.bottom,
-                paint.px(16),
-                paint.px(16),
+                paint.frame_px(16),
+                paint.frame_px(16),
             );
             SelectObject(dc, old_brush);
             SelectObject(dc, old_pen);
@@ -254,6 +254,7 @@ unsafe extern "system" fn menu_created(code: i32, wp: WPARAM, lp: LPARAM) -> LRE
 
 struct Paint {
     scale: f32,
+    frame_scale: f32,
     background: HBRUSH,
     hover: HBRUSH,
     divider: HBRUSH,
@@ -266,6 +267,9 @@ struct Paint {
 impl Paint {
     fn px(&self, n: i32) -> i32 {
         (n as f32 * self.scale).round() as i32
+    }
+    fn frame_px(&self, n: i32) -> i32 {
+        (n as f32 * self.frame_scale).round() as i32
     }
 }
 impl Drop for Paint {
@@ -284,7 +288,7 @@ impl Drop for Paint {
     }
 }
 
-fn new_paint(scale: f32, dark: bool) -> Paint {
+fn new_paint(scale: f32, frame_scale: f32, dark: bool) -> Paint {
     unsafe {
         let font = |name, size| {
             CreateFontW(
@@ -306,6 +310,7 @@ fn new_paint(scale: f32, dark: bool) -> Paint {
         };
         Paint {
             scale,
+            frame_scale,
             background: CreateSolidBrush(COLORREF(if dark { 0x282828 } else { 0xfcfcfc })),
             hover: CreateSolidBrush(COLORREF(if dark { 0x3c3c3c } else { 0xeeeeee })),
             divider: CreateSolidBrush(COLORREF(if dark { 0x3f3f3f } else { 0xe6e6e6 })),
@@ -320,7 +325,7 @@ fn new_paint(scale: f32, dark: bool) -> Paint {
                 },
                 13,
             ),
-            icons: font(w!("Segoe Fluent Icons"), 16),
+            icons: font(w!("Segoe Fluent Icons"), 15),
         }
     }
 }
@@ -329,11 +334,11 @@ fn new_paint(scale: f32, dark: bool) -> Paint {
 /// a single line through it, so adding a section to a menu costs 18 physical pixels at 200% DPI.
 fn measure_item(paint: &Paint, item: &MenuItem, label_px: i32) -> (i32, i32) {
     if item.separator {
-        return (paint.px(206), paint.px(9));
+        return (paint.px(196), paint.px(9));
     }
     (
-        (label_px + paint.px(60)).clamp(paint.px(206), paint.px(340)),
-        paint.px(34),
+        (label_px + paint.px(62)).clamp(paint.px(196), paint.px(320)),
+        paint.px(32),
     )
 }
 
@@ -343,11 +348,12 @@ unsafe fn draw_item(dc: HDC, paint: &Paint, r: &RECT, item: &MenuItem, selected:
         FillRect(dc, r, paint.background);
         if item.separator {
             let y = (r.top + r.bottom) / 2;
+            let thickness = paint.frame_px(1).max(1);
             let line = RECT {
                 left: r.left + paint.px(10),
-                top: y - paint.px(1) / 2,
+                top: y - thickness / 2,
                 right: r.right - paint.px(10),
-                bottom: y + paint.px(1) - paint.px(1) / 2,
+                bottom: y + thickness - thickness / 2,
             };
             FillRect(dc, &line, paint.divider);
             return;
@@ -357,9 +363,9 @@ unsafe fn draw_item(dc: HDC, paint: &Paint, r: &RECT, item: &MenuItem, selected:
             let old_pen = SelectObject(dc, GetStockObject(NULL_PEN));
             let _ = RoundRect(
                 dc,
-                r.left + paint.px(3),
+                r.left + paint.px(4),
                 r.top + paint.px(2),
-                r.right - paint.px(3),
+                r.right - paint.px(4),
                 r.bottom - paint.px(2),
                 paint.px(8),
                 paint.px(8),
@@ -379,7 +385,7 @@ unsafe fn draw_item(dc: HDC, paint: &Paint, r: &RECT, item: &MenuItem, selected:
         let old = SelectObject(dc, paint.font.into());
         let mut label: Vec<_> = item.label.encode_utf16().collect();
         let mut text_rect = RECT {
-            left: r.left + paint.px(38),
+            left: r.left + paint.px(37),
             right: r.right - paint.px(22),
             ..*r
         };
@@ -529,9 +535,10 @@ pub fn show(window: &slint::Window, items: &[MenuItem], background: slint::Color
     let dark =
         u32::from(background.red()) + u32::from(background.green()) + u32::from(background.blue())
             < 384;
-    let scale = window.scale_factor();
+    let os_scale = os_scale_factor(window);
+    let scale = crate::windowing::menu_scale_factor(window);
     unsafe {
-        let paint = new_paint(scale, dark);
+        let paint = new_paint(scale, os_scale, dark);
         let menu = build(items, &paint).ok()?;
         if !SetWindowSubclass(
             hwnd,

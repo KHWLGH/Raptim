@@ -238,8 +238,8 @@ pub const SCENES: &[SceneSpec] = &[
         description: "配置浅深色外观主题、界面语言、界面大小缩放、开机静默启动、打开后隐藏、启动方式与悬停切换行为。",
         description_en: "Configure theme, UI language, UI size scaling, autostart, hide-after-launch, click mode, and hover switching.",
         in_showcase: true,
-        width: 560.0,
-        height: 420.0,
+        width: 520.0,
+        height: 400.0,
     },
     SceneSpec {
         id: "settings-summon",
@@ -250,8 +250,8 @@ pub const SCENES: &[SceneSpec] = &[
         description: "录制全局呼出热键，调节贴边自动收纳、1–12 px 露边宽度、收起延迟与始终置顶。",
         description_en: "Record global hotkey and tune edge auto-hide, 1–12 px edge strip width, collapse delay, and topmost.",
         in_showcase: true,
-        width: 560.0,
-        height: 420.0,
+        width: 520.0,
+        height: 400.0,
     },
     SceneSpec {
         id: "settings-protection",
@@ -262,8 +262,8 @@ pub const SCENES: &[SceneSpec] = &[
         description: "管理全屏保护、临时旁路开关、脱敏判定日志与最多 100 项严格保护程序列表。",
         description_en: "Manage fullscreen protection, session bypass, redacted decision logs, and up to 100 strict-protected apps.",
         in_showcase: true,
-        width: 560.0,
-        height: 420.0,
+        width: 520.0,
+        height: 400.0,
     },
     SceneSpec {
         id: "settings-data",
@@ -274,8 +274,8 @@ pub const SCENES: &[SceneSpec] = &[
         description: "查看便携数据目录、切换相对路径偏好，以及执行 JSON 导出、恢复与打开目录。",
         description_en: "Inspect data folder, toggle relative-path preference, and run JSON export/restore.",
         in_showcase: false,
-        width: 560.0,
-        height: 420.0,
+        width: 520.0,
+        height: 400.0,
     },
     SceneSpec {
         id: "settings-about",
@@ -286,8 +286,8 @@ pub const SCENES: &[SceneSpec] = &[
         description: "展示应用版本、Rust/Slint/SQLite 构建栈、GPL-3.0-only 许可声明与归属卡片。",
         description_en: "Show version, Rust/Slint/SQLite stack, GPL-3.0-only license, and attribution links.",
         in_showcase: true,
-        width: 560.0,
-        height: 420.0,
+        width: 520.0,
+        height: 400.0,
     },
     SceneSpec {
         id: "settings-notices",
@@ -298,8 +298,8 @@ pub const SCENES: &[SceneSpec] = &[
         description: "窗内离线浏览所有直接依赖 crate 的版本、开源协议与用途说明。",
         description_en: "Inspect versions, licenses, and roles of all direct crate dependencies offline.",
         in_showcase: false,
-        width: 560.0,
-        height: 420.0,
+        width: 520.0,
+        height: 400.0,
     },
 ];
 

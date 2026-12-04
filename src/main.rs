@@ -1,7 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 use raptim::{
     AppOption, BrokenOption, DestinationNode, DiscoverOption, EditorWindow, I18n, Item, MainWindow,
-    NavItem, NoticeItem, Palette, ScopeNode, SettingsWindow,
+    NavItem, NoticeItem, Palette, ScopeNode, SettingsWindow, Theme,
     launch::Failure,
     model::*,
     platform,
@@ -80,13 +80,21 @@ struct App {
     initial: Option<InitialState>,
     data_epoch: u64,
     saved_window: raptim::session::WindowState,
+    main_base_logical: Option<(f32, f32)>,
+    settings_base_logical: (f32, f32),
+    editor_base_logical: (f32, f32),
     window_candidate: Option<(raptim::session::WindowState, Instant)>,
     browsing: raptim::session::Browsing,
     editor: Option<EditorSession>,
     settings_ui: Deferred<SettingsWindow>,
     settings_open: bool,
+    update_check_generation: u64,
+    update_release_url: Option<String>,
+    update_notice_timer: slint::Timer,
     installed_apps: Vec<(String, String)>,
     drag: Option<((i32, i32), (i32, i32))>,
+    was_sizing: bool,
+    resize_grace_until: Option<Instant>,
     dock: Option<(raptim::docking::Edge, windowing::Rect)>,
     dock_overhang: Option<(raptim::docking::Edge, i32)>,
     edge_hidden: bool,
@@ -225,8 +233,10 @@ impl App {
             if let Some(app) = weak.upgrade()
                 && let Ok(s) = app.try_borrow()
             {
+                s.sync_all_scale_themes();
                 s.apply_theme();
             } else {
+                sink.send(AppEvent::ScaleChanged);
                 sink.send(AppEvent::ThemeChanged);
             }
         })
@@ -248,6 +258,7 @@ impl App {
             interaction: self.main.get_interacting()
                 || self.main.get_drop_hover()
                 || self.drag.is_some()
+                || platform::is_sizing(self.main.window())
                 || windowing::has_popup(self.main.window()),
         }
     }
@@ -259,11 +270,24 @@ impl App {
         }
     }
 
+    fn main_resize_mask(&self) -> u8 {
+        raptim::docking::allowed_resize_edges(
+            self.dock.map(|(edge, _)| edge),
+            self.edge_hidden,
+            self.edge_motion.is_some(),
+        )
+    }
+
+    fn sync_main_resize_edges(&self) {
+        platform::set_resize_edges(self.main.window(), self.main_resize_mask());
+    }
+
     fn sync_dock_overhang(&mut self) {
-        let scale = self.main.window().scale_factor();
+        let scale = self.main.window().scale_factor().max(0.5);
+        let os_scale = platform::os_scale_factor(self.main.window());
         let wanted = if self.settings.edge_hide {
             self.dock
-                .map(|(edge, _)| (edge, raptim::docking::overhang_px(scale)))
+                .map(|(edge, _)| (edge, raptim::docking::overhang_px(os_scale)))
         } else {
             None
         };
@@ -277,10 +301,29 @@ impl App {
             (None, _) => prev.is_none(),
             _ => false,
         };
+        self.sync_main_resize_edges();
         if wanted == prev && size_matches {
             return;
         }
         self.dock_overhang = wanted;
+        let min_w = 320.0
+            + match wanted {
+                Some((raptim::docking::Edge::Left | raptim::docking::Edge::Right, pad)) => {
+                    pad as f32 / scale
+                }
+                _ => 0.0,
+            };
+        let min_h = 360.0
+            + match wanted {
+                Some((raptim::docking::Edge::Top, pad)) => pad as f32 / scale,
+                _ => 0.0,
+            };
+        let min_work = self
+            .dock_work
+            .or_else(|| platform::geometry(self.main.window()).map(|(_, w)| w));
+        let (min_px_w, min_px_h) =
+            windowing::scaled_min_physical_size(min_w, min_h, scale, min_work);
+        platform::set_min_physical_size(self.main.window(), min_px_w, min_px_h);
         self.main.set_dock_edge(match wanted {
             Some((raptim::docking::Edge::Left, _)) => 0,
             Some((raptim::docking::Edge::Right, _)) => 1,
@@ -366,26 +409,71 @@ impl App {
         }
     }
 
+    fn sync_theme_scale_for(window: &slint::Window, theme: &Theme<'_>) {
+        let user_scale = if platform::native_ready(window) {
+            let os_sf = platform::os_scale_factor(window);
+            let eff_sf = window.scale_factor().max(0.5);
+            windowing::user_scale_ratio(eff_sf, os_sf)
+        } else {
+            f32::from(windowing::ui_scale_percent()) / 100.0
+        };
+        let popup_scale = windowing::dropdown_scale_ratio(user_scale);
+        let tooltip_scale = windowing::menu_scale_ratio(user_scale);
+        if (theme.get_ui_scale() - user_scale).abs() > 0.001
+            || (theme.get_popup_scale() - popup_scale).abs() > 0.001
+            || (theme.get_tooltip_scale() - tooltip_scale).abs() > 0.001
+        {
+            theme.set_ui_scale(user_scale);
+            theme.set_popup_scale(popup_scale);
+            theme.set_tooltip_scale(tooltip_scale);
+            if window.is_visible() {
+                windowing::invalidate(window);
+            }
+        }
+    }
+
+    fn sync_all_scale_themes(&self) {
+        Self::sync_theme_scale_for(self.main.window(), &self.main.global::<Theme>());
+        if let Some(ui) = self.settings_ui.get() {
+            Self::sync_theme_scale_for(ui.window(), &ui.global::<Theme>());
+        }
+        if let Some(editor) = &self.editor {
+            Self::sync_theme_scale_for(editor.window.window(), &editor.window.global::<Theme>());
+        }
+    }
+
     fn apply_ui_scale(&mut self) {
         windowing::set_ui_scale_percent(self.settings.ui_scale_percent);
         if std::env::var_os("SLINT_SCALE_FACTOR").is_none()
             && platform::native_ready(self.main.window())
-            && let Some((_, work)) = platform::geometry(self.main.window())
+            && let Some((actual_rect, work)) = platform::geometry(self.main.window())
         {
             let old_sf = self.main.window().scale_factor().max(0.5);
             let os_sf = platform::os_scale_factor(self.main.window());
-            let new_sf = windowing::effective_scale_factor(os_sf, self.settings.ui_scale_percent);
+            let new_sf = windowing::effective_scale_factor_for_work(
+                os_sf,
+                self.settings.ui_scale_percent,
+                Some(work),
+            );
+            let vis_rect = self.dock.map_or(actual_rect, |(_, vis)| vis);
+            let base = windowing::reconcile_base_logical(
+                self.main_base_logical,
+                vis_rect,
+                work,
+                old_sf,
+                (320.0, 360.0),
+            );
+            self.main_base_logical = Some(base);
             if (old_sf - new_sf).abs() > 0.001 {
                 if let Some((edge, vis)) = self.dock {
-                    let logical_w = (vis.width as f32 / old_sf).max(320.0);
-                    let logical_h = (vis.height as f32 / old_sf).max(360.0);
+                    windowing::close_popups(self.main.window());
                     self.main.window().dispatch_event(
                         slint::platform::WindowEvent::ScaleFactorChanged {
                             scale_factor: new_sf,
                         },
                     );
                     let (new_w, new_h) =
-                        windowing::scaled_physical_size(logical_w, logical_h, new_sf, work);
+                        windowing::scaled_physical_size(base.0, base.1, new_sf, work);
                     let new_vis = raptim::docking::align_to_edge(
                         edge,
                         windowing::Rect {
@@ -399,7 +487,7 @@ impl App {
                     self.dock = Some((edge, new_vis));
                     self.dock_work = Some(work);
                     let pad = if self.settings.edge_hide {
-                        raptim::docking::overhang_px(new_sf)
+                        raptim::docking::overhang_px(os_sf)
                     } else {
                         0
                     };
@@ -428,10 +516,12 @@ impl App {
                         new_vis,
                         self.dock_overhang_for(edge),
                     );
-                    self.main.window().set_size(slint::PhysicalSize::new(
-                        hwnd.width.max(1) as u32,
-                        hwnd.height.max(1) as u32,
-                    ));
+                    let hwnd_w = hwnd.width.max(1) as u32;
+                    let hwnd_h = hwnd.height.max(1) as u32;
+                    self.main
+                        .window()
+                        .set_size(slint::PhysicalSize::new(hwnd_w, hwnd_h));
+                    windowing::sync_logical_size(self.main.window(), hwnd_w, hwnd_h, new_sf);
                     if self.edge_hidden {
                         let strip = self.edge_strip_px();
                         let pos = raptim::docking::hidden_hwnd_position(
@@ -447,7 +537,12 @@ impl App {
                     }
                     windowing::invalidate(self.main.window());
                 } else {
-                    windowing::apply_window_scale(self.main.window(), None, (320.0, 360.0), true);
+                    windowing::apply_window_scale(
+                        self.main.window(),
+                        Some(base),
+                        (320.0, 360.0),
+                        true,
+                    );
                     self.sync_edge_ui();
                 }
                 self.save_window(true);
@@ -456,13 +551,44 @@ impl App {
         if let Some(ui) = self.settings_ui.get()
             && platform::native_ready(ui.window())
         {
-            windowing::apply_window_scale(ui.window(), None, (490.0, 360.0), true);
+            if let Some((rect, work)) = platform::geometry(ui.window()) {
+                let old_sf = ui.window().scale_factor().max(0.5);
+                self.settings_base_logical = windowing::reconcile_base_logical(
+                    Some(self.settings_base_logical),
+                    rect,
+                    work,
+                    old_sf,
+                    (470.0, 340.0),
+                );
+            }
+            windowing::apply_window_scale(
+                ui.window(),
+                Some(self.settings_base_logical),
+                (470.0, 340.0),
+                true,
+            );
         }
         if let Some(editor) = &self.editor
             && platform::native_ready(editor.window.window())
         {
-            windowing::apply_window_scale(editor.window.window(), None, (380.0, 420.0), true);
+            if let Some((rect, work)) = platform::geometry(editor.window.window()) {
+                let old_sf = editor.window.window().scale_factor().max(0.5);
+                self.editor_base_logical = windowing::reconcile_base_logical(
+                    Some(self.editor_base_logical),
+                    rect,
+                    work,
+                    old_sf,
+                    (380.0, 420.0),
+                );
+            }
+            windowing::apply_window_scale(
+                editor.window.window(),
+                Some(self.editor_base_logical),
+                (380.0, 420.0),
+                true,
+            );
         }
+        self.sync_all_scale_themes();
     }
 
     fn step_ui_scale(&mut self, delta: i32) {
@@ -495,6 +621,7 @@ impl App {
             self.edge_strip_px(),
         );
         platform::set_collapsed_appearance(self.main.window(), appearance);
+        self.sync_main_resize_edges();
     }
 
     /// Appearance only: un-fade and slide the window back to its docked rectangle. Refuses to
@@ -620,10 +747,39 @@ impl App {
         // auto_hide_guard's interaction flag forever.
         if !self.main.window().is_visible() || self.policy.protection() != Protection::Normal {
             self.drag = None;
+            self.was_sizing = false;
+            self.resize_grace_until = None;
             self.edge_motion = None;
             self.edge_hold.clear();
             self.focus_hide.reset();
             return;
+        }
+        let sizing = platform::is_sizing(self.main.window());
+        if sizing {
+            self.was_sizing = true;
+            self.edge_hold.refresh_pending(now);
+            self.edge_since = now;
+            return;
+        }
+        if self.was_sizing {
+            self.was_sizing = false;
+            self.resize_grace_until = Some(now + Duration::from_millis(700));
+            self.edge_since = now;
+            if let Some((edge, _)) = self.dock
+                && let Some((actual, work)) = platform::geometry(self.main.window())
+            {
+                let pad = self.dock_overhang_for(edge);
+                let visible = raptim::docking::visible_rect_from_hwnd(edge, actual, pad);
+                let aligned = raptim::docking::align_to_edge(edge, visible, work);
+                self.dock = Some((edge, aligned));
+                self.dock_work = Some(work);
+                self.sync_dock_overhang();
+                let hwnd =
+                    raptim::docking::docked_hwnd_rect(edge, aligned, self.dock_overhang_for(edge));
+                platform::set_bounds(self.main.window(), hwnd);
+                platform::move_clipped(self.main.window(), (hwnd.x, hwnd.y), work);
+            }
+            self.save_window(true);
         }
         // A launcher drag turns every WM_MOUSEMOVE into a Moved event, so this path runs far
         // more often than the interaction timer. Only the button state matters until it ends;
@@ -736,6 +892,28 @@ impl App {
                     self.edge_since = now;
                 }
             } else {
+                let os_scale = platform::os_scale_factor(self.main.window());
+                let near_edge = raptim::docking::near_expanded_edge(
+                    r,
+                    edge,
+                    cursor,
+                    raptim::docking::edge_near_margin_px(os_scale),
+                );
+                let on_resize_border = platform::cursor_on_resize_border(
+                    self.main.window(),
+                    cursor,
+                    self.main_resize_mask(),
+                );
+                let in_resize_grace = self
+                    .resize_grace_until
+                    .is_some_and(|until| now < until && (pointer_inside || near_edge));
+                if !in_resize_grace
+                    && self
+                        .resize_grace_until
+                        .is_some_and(|until| now >= until || (!pointer_inside && !near_edge))
+                {
+                    self.resize_grace_until = None;
+                }
                 let holding = self.edge_hold.is_active()
                     && self.edge_hold.hold(
                         pointer_inside,
@@ -743,13 +921,22 @@ impl App {
                         platform::app_has_focus(),
                         now,
                     );
-                if pointer_inside || holding || self.edge_motion.is_some() {
-                    self.edge_since = now;
-                } else if self.edge_since.elapsed()
-                    >= Duration::from_millis(u64::from(self.settings.edge_collapse_delay_ms))
+                if pointer_inside
+                    || on_resize_border
+                    || in_resize_grace
+                    || holding
+                    || self.edge_motion.is_some()
                 {
-                    self.animate_edge(true);
                     self.edge_since = now;
+                } else {
+                    let delay_ms = raptim::docking::effective_collapse_delay_ms(
+                        self.settings.edge_collapse_delay_ms,
+                        near_edge,
+                    );
+                    if self.edge_since.elapsed() >= Duration::from_millis(delay_ms) {
+                        self.animate_edge(true);
+                        self.edge_since = now;
+                    }
                 }
             }
             if advance_motion && let Some(motion) = self.edge_motion {
@@ -808,14 +995,20 @@ impl App {
         let Some((edge, old)) = self.dock else {
             return;
         };
-        let Some(work) = platform::work_area_at((old.x + old.width / 2, old.y + old.height / 2))
+        if platform::is_sizing(self.main.window()) {
+            return;
+        }
+        let live_geom = platform::geometry(self.main.window());
+        let Some(work) = live_geom
+            .map(|(_, w)| w)
+            .or_else(|| platform::work_area_at((old.x + old.width / 2, old.y + old.height / 2)))
         else {
             return;
         };
         let size = self.main.window().size();
         let applied_pad = self.dock_overhang_for(edge);
         let wanted_pad = if self.settings.edge_hide {
-            raptim::docking::overhang_px(self.main.window().scale_factor())
+            raptim::docking::overhang_px(platform::os_scale_factor(self.main.window()))
         } else {
             0
         };
@@ -831,15 +1024,16 @@ impl App {
         if !stay_hidden {
             self.reveal_edge();
         }
-        let visible = raptim::docking::visible_rect_from_hwnd(
-            edge,
+        let source_hwnd = if !stay_hidden && let Some((actual, _)) = live_geom {
+            actual
+        } else {
             windowing::Rect {
                 width: size.width as i32,
                 height: size.height as i32,
-                ..old
-            },
-            applied_pad,
-        );
+                ..expected
+            }
+        };
+        let visible = raptim::docking::visible_rect_from_hwnd(edge, source_hwnd, applied_pad);
         let rect = raptim::docking::align_to_edge(edge, visible, work);
         self.dock = Some((edge, rect));
         self.dock_work = Some(work);
@@ -1351,6 +1545,7 @@ impl App {
                 })
             {
                 platform::restore_saved(self.main.window(), &self.saved_window);
+                self.sync_all_scale_themes();
                 if let Some((rect, work)) = platform::geometry(self.main.window()) {
                     self.dock = Some((edge, rect));
                     self.dock_work = Some(work);
@@ -1420,7 +1615,7 @@ impl App {
                 self.settings_ui.window(),
                 windowing::ChildScale {
                     initial: None,
-                    min: (490.0, 360.0),
+                    min: (470.0, 340.0),
                 },
             );
         }
@@ -1434,6 +1629,7 @@ impl App {
                 },
             );
         }
+        self.sync_all_scale_themes();
         self.apply_theme();
         self.sync_poll_timer();
     }
@@ -2064,6 +2260,7 @@ fn run_at_with_mode(
     selector.select()?;
     let main = MainWindow::new()?;
     main.global::<I18n>().set_en(raptim::i18n::is_en());
+    App::sync_theme_scale_for(main.window(), &main.global::<Theme>());
     let mut policy = DisplayPolicy::default();
     let signals = platform::collect_signals(&settings, &mut platform::ProtectionCache::default());
     policy.update(decide(signals), Instant::now(), signals.hold_release());
@@ -2119,6 +2316,11 @@ fn run_at_with_mode(
         data_epoch: 0,
         group: saved_window.group,
         collection: saved_window.category,
+        main_base_logical: saved_window
+            .valid_geometry()
+            .then_some((saved_window.width, saved_window.height)),
+        settings_base_logical: (520.0, 400.0),
+        editor_base_logical: (430.0, 510.0),
         saved_window,
         window_candidate: None,
         browsing: Default::default(),
@@ -2126,7 +2328,12 @@ fn run_at_with_mode(
         installed_apps: Vec::new(),
         settings_ui: Deferred::default(),
         settings_open: false,
+        update_check_generation: 0,
+        update_release_url: None,
+        update_notice_timer: Default::default(),
         drag: None,
+        was_sizing: false,
+        resize_grace_until: None,
         dock: None,
         dock_overhang: None,
         edge_hidden: false,

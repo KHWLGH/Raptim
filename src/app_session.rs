@@ -111,8 +111,10 @@ impl App {
         }
         if !self.position_restored {
             if self.saved_window.valid_geometry() {
+                self.main_base_logical = Some((self.saved_window.width, self.saved_window.height));
                 platform::restore_saved(self.main.window(), &self.saved_window);
             } else {
+                self.main_base_logical = Some((396.0, 540.0));
                 windowing::apply_window_scale(
                     self.main.window(),
                     Some((396.0, 540.0)),
@@ -120,6 +122,7 @@ impl App {
                     true,
                 );
             }
+            self.sync_all_scale_themes();
             if self.settings.edge_hide
                 && let Some((r, work)) = platform::geometry(self.main.window())
             {
@@ -350,7 +353,10 @@ impl App {
             // The focus fade only runs in the undocked branch of tick_window, so a docked
             // launcher must not ask for the animation rate just because it lacks focus.
             self.dock.is_none() && self.focus_hide_active(),
-            self.dock.is_some() || self.drag.is_some(),
+            self.dock.is_some()
+                || self.drag.is_some()
+                || self.was_sizing
+                || platform::is_sizing(self.main.window()),
             self.collapsed_far,
         ) else {
             self.interaction_timer.stop();
@@ -382,22 +388,33 @@ impl App {
             && !self.auto_hide_guard().paused()
     }
     pub(super) fn save_window(&mut self, force: bool) {
-        if (!force && (self.drag.is_some() || self.edge_motion.is_some()))
+        if (!force
+            && (self.drag.is_some()
+                || self.edge_motion.is_some()
+                || platform::is_sizing(self.main.window())))
             || !self.main.window().is_visible()
         {
             return;
         }
-        let Some((actual, _)) = platform::geometry(self.main.window()) else {
+        let Some((actual, work)) = platform::geometry(self.main.window()) else {
             return;
         };
         let rect = self.dock.map_or(actual, |(_, r)| r);
-        let scale = self.main.window().scale_factor();
+        let scale = self.main.window().scale_factor().max(0.5);
+        let base = windowing::reconcile_base_logical(
+            self.main_base_logical,
+            rect,
+            work,
+            scale,
+            (320.0, 360.0),
+        );
+        self.main_base_logical = Some(base);
         let candidate = raptim::session::WindowState {
             always_on_top: self.saved_window.always_on_top,
             x: rect.x,
             y: rect.y,
-            width: rect.width as f32 / scale,
-            height: rect.height as f32 / scale,
+            width: base.0,
+            height: base.1,
             monitor: platform::monitor_name(self.main.window()),
             edge: self.dock.map(|(e, _)| match e {
                 raptim::docking::Edge::Left => 0,

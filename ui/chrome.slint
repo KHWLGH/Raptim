@@ -22,25 +22,41 @@ export global Theme {
     out property <color> shadow-key: Palette.color-scheme == ColorScheme.dark ? #00000066 : #0000001c;
     out property <color> danger: Palette.color-scheme == ColorScheme.dark ? #ff99a4 : #c42b1c;
     out property <color> danger-hover: Palette.color-scheme == ColorScheme.dark ? #c42b1c36 : #c42b1c18;
+    in-out property <float> ui-scale: 1.0;
+    in-out property <float> popup-scale: 1.0;
+    in-out property <float> tooltip-scale: 1.0;
+    out property <float> popup-ratio: popup-scale / max(0.5, ui-scale);
+    out property <float> tooltip-ratio: tooltip-scale / max(0.5, ui-scale);
+    out property <float> chrome-ratio: min(1.0, 1.0 / max(0.5, ui-scale));
+    out property <length> hairline: ui-scale == 1.0 ? 1px : 1.01px / max(0.5, ui-scale);
     out property <length> radius-sm: 4px;
     out property <length> radius-md: 6px;
-    out property <length> radius-lg: 8px;
+    out property <length> radius-lg: 8px * chrome-ratio;
+    out property <length> popup-option-height: 28px * popup-ratio;
+    out property <length> popup-pad: 4px * popup-ratio;
+    out property <length> popup-font: 13px * popup-ratio;
+    out property <length> tip-max-width: 320px * tooltip-ratio;
+    out property <length> tip-text-width: 304px * tooltip-ratio;
+    out property <length> tip-pad: 8px * tooltip-ratio;
+    out property <length> tip-gap: 3px * tooltip-ratio;
+    out property <length> tip-font: 11.5px * tooltip-ratio;
+    out property <length> tip-title-font: 12.5px * tooltip-ratio;
 }
 
 export component HintSurface inherits Rectangle {
     in property <string> title;
     in property <string> detail;
     in property <string> notes;
-    max-width: 320px;
+    max-width: Theme.tip-max-width;
     background: Theme.elevated;
-    border-width: 1px;
+    border-width: Theme.hairline;
     border-color: Theme.stroke;
     border-radius: Theme.radius-md;
     VerticalLayout {
-        padding: 8px; spacing: 3px; alignment: start;
-        Text { text: root.title; vertical-stretch: 0; max-width: 304px; color: Palette.foreground; font-size: root.detail == "" && root.notes == "" ? 11.5px : 12.5px; font-weight: root.detail == "" && root.notes == "" ? 400 : 600; wrap: char-wrap; }
-        if root.detail != "": Text { text: root.detail; vertical-stretch: 0; max-width: 304px; color: Palette.alternate-foreground; font-size: 11.5px; wrap: char-wrap; }
-        if root.notes != "": Text { text: root.notes; vertical-stretch: 0; max-width: 304px; max-lines: 6; color: Palette.foreground; font-size: 11.5px; wrap: char-wrap; overflow: elide; }
+        padding: Theme.tip-pad; spacing: Theme.tip-gap; alignment: start;
+        Text { text: root.title; vertical-stretch: 0; max-width: Theme.tip-text-width; color: Palette.foreground; font-size: root.detail == "" && root.notes == "" ? Theme.tip-font : Theme.tip-title-font; font-weight: root.detail == "" && root.notes == "" ? 400 : 600; wrap: char-wrap; }
+        if root.detail != "": Text { text: root.detail; vertical-stretch: 0; max-width: Theme.tip-text-width; color: Palette.alternate-foreground; font-size: Theme.tip-font; wrap: char-wrap; }
+        if root.notes != "": Text { text: root.notes; vertical-stretch: 0; max-width: Theme.tip-text-width; max-lines: 6; color: Palette.foreground; font-size: Theme.tip-font; wrap: char-wrap; overflow: elide; }
     }
 }
 
@@ -80,7 +96,7 @@ export component TitleBar inherits Rectangle {
         padding: 0px; spacing: 0px;
         HorizontalLayout {
             padding-top: 4px; padding-bottom: 3px;
-            padding-left: 12px; padding-right: 4px; spacing: 2px;
+            padding-left: 12px; padding-right: 6px; spacing: 2px;
             WindowMoveArea {
                 min-width: 64px; horizontal-stretch: 1;
                 height: 28px;
@@ -89,7 +105,7 @@ export component TitleBar inherits Rectangle {
             @children
             IconButton { icon: @image-url("icons/close.svg"); label: I18n.en ? "Close" : "关闭"; danger: true; clicked => { root.close(); } }
         }
-        Rectangle { height: 1px; background: Theme.stroke; }
+        Rectangle { height: Theme.hairline; background: Theme.stroke; }
     }
 }
 
@@ -98,7 +114,7 @@ export component AppWindow inherits Window {
     in property <length> inset-right: 0px;
     in property <length> inset-top: 0px;
     no-frame: true;
-    resize-border-width: 5px;
+    resize-border-width: 0px;
     background: Palette.background;
     default-font-family: I18n.en ? "Segoe UI" : "Microsoft YaHei UI";
     default-font-size: 13px;
@@ -149,7 +165,7 @@ export component SettingRow inherits Rectangle {
                 horizontal-stretch: 0;
                 alignment: center;
                 HorizontalLayout {
-                    height: 28px;
+                    min-height: 28px;
                     alignment: end;
                     spacing: 6px;
                     @children
@@ -157,7 +173,7 @@ export component SettingRow inherits Rectangle {
             }
         }
     }
-    if root.divider: Rectangle { y: parent.height - 1px; width: 100%; height: 1px; background: Theme.stroke; }
+    if root.divider: Rectangle { y: parent.height - Theme.hairline; width: 100%; height: Theme.hairline; background: Theme.stroke; }
 }
 
 export component StepperButton inherits Rectangle {
@@ -208,24 +224,25 @@ component SelectOption inherits Rectangle {
     in property <string> text;
     in property <bool> active;
     callback clicked;
-    height: 28px;
+    height: Theme.popup-option-height;
     border-radius: Theme.radius-sm;
     background: root.active ? Theme.selection : opt-touch.has-hover ? Theme.hover : transparent;
     animate background { duration: 100ms; easing: ease-out; }
     Rectangle {
         visible: root.active;
         x: 2px;
-        y: 6px;
+        y: (parent.height - self.height) / 2;
         width: 3px;
-        height: 16px;
+        height: parent.height * 0.54;
         border-radius: 1.5px;
         background: Palette.accent-background;
     }
     Text {
-        x: 12px;
-        width: parent.width - 20px;
+        x: 11px;
+        width: parent.width - 19px;
         height: parent.height;
         text: root.text;
+        font-size: Theme.popup-font;
         color: root.active ? Palette.accent-background : Palette.foreground;
         vertical-alignment: center;
         overflow: elide;
@@ -236,13 +253,19 @@ component SelectOption inherits Rectangle {
 export component SettingsSelect inherits Rectangle {
     in property <[string]> model;
     in property <bool> enabled: true;
-    in property <int> max-visible-items: 6;
+    in property <length> viewport-height: 0px;
+    in property <length> popup-min-width: 120px;
+    in property <bool> align-right: false;
     in-out property <int> current-index: 0;
     in property <string> accessible-name;
     callback selected(string);
     out property <string> current-value: root.current-index >= 0 && root.current-index < root.model.length ? root.model[root.current-index] : "";
-    property <length> list-height: root.model.length * 28px;
-    property <length> popup-height: root.list-height + 8px;
+    property <length> list-height: root.model.length * Theme.popup-option-height;
+    property <length> popup-height: root.list-height + Theme.popup-pad * 2;
+    property <length> popup-width: max(root.width, root.popup-min-width * Theme.popup-ratio);
+    property <bool> open-upward: root.viewport-height > 0px
+        && root.popup-height > (root.viewport-height - root.absolute-position.y - root.height - Theme.popup-pad * 2)
+        && root.absolute-position.y > (root.viewport-height - root.absolute-position.y - root.height);
     preferred-width: 136px;
     min-width: 72px;
     height: 28px;
@@ -314,9 +337,9 @@ export component SettingsSelect inherits Rectangle {
     }
 
     popup := PopupWindow {
-        x: 0px;
-        y: root.height + 4px;
-        width: root.width;
+        x: root.align-right ? root.width - root.popup-width : 0px;
+        y: root.open-upward ? -(root.popup-height + Theme.popup-pad) : (root.height + Theme.popup-pad);
+        width: root.popup-width;
         height: root.popup-height;
         close-policy: close-on-click-outside;
         forward-focus: popup-focus;
@@ -349,13 +372,13 @@ export component SettingsSelect inherits Rectangle {
                 height: parent.height;
                 border-radius: Theme.radius-lg;
                 background: Theme.elevated;
-                border-width: 1px;
+                border-width: Theme.hairline;
                 border-color: Theme.elevated-stroke;
 
                 VerticalLayout {
-                    x: 4px;
-                    y: 4px;
-                    width: parent.width - 8px;
+                    x: Theme.popup-pad;
+                    y: Theme.popup-pad;
+                    width: parent.width - Theme.popup-pad * 2;
                     height: root.list-height;
                     padding: 0px;
                     spacing: 0px;
@@ -379,12 +402,21 @@ export component ScrollSelect inherits Rectangle {
     in property <[string]> model;
     in property <bool> enabled: true;
     in property <int> max-visible-items: 6;
+    in property <length> viewport-height: 0px;
+    in property <length> popup-min-width: 120px;
     in-out property <int> current-index: 0;
     in property <string> accessible-name;
     callback selected(string);
     out property <string> current-value: root.current-index >= 0 && root.current-index < root.model.length ? root.model[root.current-index] : "";
-    property <length> list-height: root.model.length * 28px;
-    property <length> popup-height: min(root.model.length, root.max-visible-items) * 28px + 8px;
+    property <length> list-height: root.model.length * Theme.popup-option-height;
+    property <length> preferred-popup-height: min(root.model.length, root.max-visible-items) * Theme.popup-option-height + Theme.popup-pad * 2;
+    property <length> space-below: root.viewport-height - root.absolute-position.y - root.height - Theme.popup-pad * 2;
+    property <length> space-above: root.absolute-position.y - Theme.popup-pad * 2;
+    property <bool> open-upward: root.viewport-height > 0px && root.preferred-popup-height > root.space-below && root.space-above > root.space-below;
+    property <length> popup-height: root.viewport-height > 0px
+        ? min(root.preferred-popup-height, max(Theme.popup-option-height + Theme.popup-pad * 2, root.open-upward ? root.space-above : root.space-below))
+        : root.preferred-popup-height;
+    property <length> popup-width: max(root.width, root.popup-min-width * Theme.popup-ratio);
     preferred-width: 136px;
     min-width: 72px;
     height: 28px;
@@ -457,8 +489,8 @@ export component ScrollSelect inherits Rectangle {
 
     popup := PopupWindow {
         x: 0px;
-        y: root.height + 4px;
-        width: root.width;
+        y: root.open-upward ? -(root.popup-height + Theme.popup-pad) : (root.height + Theme.popup-pad);
+        width: root.popup-width;
         height: root.popup-height;
         close-policy: close-on-click-outside;
         forward-focus: popup-focus;
@@ -491,14 +523,14 @@ export component ScrollSelect inherits Rectangle {
                 height: parent.height;
                 border-radius: Theme.radius-lg;
                 background: Theme.elevated;
-                border-width: 1px;
+                border-width: Theme.hairline;
                 border-color: Theme.elevated-stroke;
 
                 ScrollView {
-                    x: 4px;
-                    y: 4px;
-                    width: parent.width - 8px;
-                    height: parent.height - 8px;
+                    x: Theme.popup-pad;
+                    y: Theme.popup-pad;
+                    width: parent.width - Theme.popup-pad * 2;
+                    height: parent.height - Theme.popup-pad * 2;
                     content-width: self.visible-width;
                     content-height: root.list-height;
 
@@ -580,9 +612,9 @@ export component BatchActionButton inherits Rectangle {
 // layered translucent rounded frames to create crisp elevation.
 export component ElevationShadow inherits Rectangle {
     in property <length> radius: Theme.radius-lg;
-    Rectangle { x: -3px; y: 2px; width: parent.width + 6px; height: parent.height + 6px; border-radius: root.radius + 3px; background: Theme.shadow-ambient; }
-    Rectangle { x: -1px; y: 3px; width: parent.width + 2px; height: parent.height + 2px; border-radius: root.radius + 1px; background: Theme.shadow-mid; }
-    Rectangle { x: 0px; y: 1px; width: parent.width; height: parent.height + 1px; border-radius: root.radius; background: Theme.shadow-key; }
+    Rectangle { x: -3px * Theme.chrome-ratio; y: 2px * Theme.chrome-ratio; width: parent.width + 6px * Theme.chrome-ratio; height: parent.height + 6px * Theme.chrome-ratio; border-radius: root.radius + 3px * Theme.chrome-ratio; background: Theme.shadow-ambient; }
+    Rectangle { x: -1px * Theme.chrome-ratio; y: 3px * Theme.chrome-ratio; width: parent.width + 2px * Theme.chrome-ratio; height: parent.height + 2px * Theme.chrome-ratio; border-radius: root.radius + 1px * Theme.chrome-ratio; background: Theme.shadow-mid; }
+    Rectangle { x: 0px; y: 1px * Theme.chrome-ratio; width: parent.width; height: parent.height + 1px * Theme.chrome-ratio; border-radius: root.radius; background: Theme.shadow-key; }
 }
 
 export component ToastBar inherits Rectangle {
@@ -616,7 +648,7 @@ export component ToastBar inherits Rectangle {
         height: parent.height;
         border-radius: Theme.radius-lg;
         background: Theme.elevated;
-        border-width: 1px;
+        border-width: Theme.hairline;
         border-color: Theme.elevated-stroke;
 
         toast-hover := TouchArea {

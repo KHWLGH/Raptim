@@ -20,6 +20,10 @@ pub fn ui_scale_percent() -> u16 {
     ACTIVE_UI_SCALE_PERCENT.load(Ordering::Relaxed)
 }
 
+const WORK_FIT_REF_WIDTH: f32 = 470.0;
+const WORK_FIT_REF_HEIGHT: f32 = 420.0;
+const WORK_FIT_RATIO: f32 = 0.95;
+
 pub fn effective_scale_factor(os_scale: f32, ui_scale_percent: u16) -> f32 {
     let base = if os_scale.is_finite() && os_scale > 0. {
         os_scale
@@ -31,6 +35,124 @@ pub fn effective_scale_factor(os_scale: f32, ui_scale_percent: u16) -> f32 {
         crate::model::UI_SCALE_MAX_PERCENT,
     );
     (base * f32::from(clamped) / 100.0).max(0.5)
+}
+
+/// Computes the effective window scale factor while preventing large UI presets from
+/// pushing minimum window layouts past the active monitor's work area.
+pub fn effective_scale_factor_for_work(
+    os_scale: f32,
+    ui_scale_percent: u16,
+    work: Option<Rect>,
+) -> f32 {
+    let base = if os_scale.is_finite() && os_scale > 0. {
+        os_scale
+    } else {
+        1.0
+    };
+    let desired = effective_scale_factor(base, ui_scale_percent);
+    let Some(work) = work else {
+        return desired;
+    };
+    if desired <= base || work.width <= 0 || work.height <= 0 {
+        return desired;
+    }
+    let max_w = (work.width as f32 * WORK_FIT_RATIO) / WORK_FIT_REF_WIDTH;
+    let max_h = (work.height as f32 * WORK_FIT_RATIO) / WORK_FIT_REF_HEIGHT;
+    let cap = max_w.min(max_h).max(base);
+    desired.min(cap).max(0.5)
+}
+
+pub fn user_scale_ratio(effective_scale: f32, os_scale: f32) -> f32 {
+    let eff = if effective_scale.is_finite() && effective_scale > 0. {
+        effective_scale
+    } else {
+        1.0
+    };
+    let os = if os_scale.is_finite() && os_scale > 0. {
+        os_scale
+    } else {
+        1.0
+    };
+    (eff / os).clamp(0.5, 2.5)
+}
+
+/// Context menus and hover tooltips stay anchored to OS DPI with gentle damping so
+/// scaling the UI up or down never produces tiny illegible text or oversized menus.
+pub fn menu_scale_ratio(user_scale: f32) -> f32 {
+    let u = if user_scale.is_finite() && user_scale > 0. {
+        user_scale
+    } else {
+        1.0
+    };
+    (1.0 + (u - 1.0) * 0.30).clamp(0.95, 1.12)
+}
+
+/// In-window dropdown popups use a closely matched OS-anchored damping curve so
+/// dropdown options remain crisp, readable, and proportionate to their triggers.
+pub fn dropdown_scale_ratio(user_scale: f32) -> f32 {
+    let u = if user_scale.is_finite() && user_scale > 0. {
+        user_scale
+    } else {
+        1.0
+    };
+    (1.0 + (u - 1.0) * 0.35).clamp(0.96, 1.16)
+}
+
+pub fn menu_scale_factor(window: &slint::Window) -> f32 {
+    let os_sf = crate::platform::os_scale_factor(window);
+    let eff_sf = window.scale_factor().max(0.5);
+    let u = user_scale_ratio(eff_sf, os_sf);
+    (os_sf * menu_scale_ratio(u)).max(0.5)
+}
+
+/// Updates the stored un-clamped logical size only on axes that are not currently
+/// clamped to the monitor work area, preventing irreversible shrinkage after scaling up.
+pub fn reconcile_base_logical(
+    stored: Option<(f32, f32)>,
+    rect: Rect,
+    work: Rect,
+    old_scale: f32,
+    min_logical: (f32, f32),
+) -> (f32, f32) {
+    let scale = if old_scale.is_finite() && old_scale > 0. {
+        old_scale
+    } else {
+        1.0
+    };
+    let live_w = (rect.width as f32 / scale).max(min_logical.0);
+    let live_h = (rect.height as f32 / scale).max(min_logical.1);
+    let Some((prev_w, prev_h)) = stored else {
+        return (live_w, live_h);
+    };
+    let clamped_w = rect.width >= work.width - 2 && prev_w > live_w + 1.0;
+    let clamped_h = rect.height >= work.height - 2 && prev_h > live_h + 1.0;
+    (
+        if clamped_w {
+            prev_w.max(min_logical.0)
+        } else {
+            live_w
+        },
+        if clamped_h {
+            prev_h.max(min_logical.1)
+        } else {
+            live_h
+        },
+    )
+}
+
+pub fn sync_logical_size(
+    window: &slint::Window,
+    physical_w: u32,
+    physical_h: u32,
+    scale_factor: f32,
+) {
+    let sf = if scale_factor.is_finite() && scale_factor > 0. {
+        scale_factor
+    } else {
+        1.0
+    };
+    let logical = slint::PhysicalSize::new(physical_w.max(1), physical_h.max(1)).to_logical(sf);
+    window.dispatch_event(slint::platform::WindowEvent::Resized { size: logical });
 }
 
 pub fn scaled_physical_size(logical_w: f32, logical_h: f32, scale: f32, work: Rect) -> (u32, u32) {
@@ -103,13 +225,14 @@ pub fn apply_window_scale(
     };
     let old_sf = window.scale_factor().max(0.5);
     let os_sf = crate::platform::os_scale_factor(window);
-    let target_sf = effective_scale_factor(os_sf, ui_scale_percent());
+    let target_sf = effective_scale_factor_for_work(os_sf, ui_scale_percent(), Some(work));
     let (min_w, min_h) =
         scaled_min_physical_size(min_logical.0, min_logical.1, target_sf, Some(work));
     crate::platform::set_min_physical_size(window, min_w, min_h);
     if (old_sf - target_sf).abs() <= 0.001 && base_logical.is_none() {
         return false;
     }
+    close_popups(window);
     let (logical_w, logical_h) = base_logical.unwrap_or((
         (rect.width as f32 / old_sf).max(min_logical.0),
         (rect.height as f32 / old_sf).max(min_logical.1),
@@ -119,6 +242,7 @@ pub fn apply_window_scale(
     });
     let (new_w, new_h) = scaled_physical_size(logical_w, logical_h, target_sf, work);
     window.set_size(slint::PhysicalSize::new(new_w, new_h));
+    sync_logical_size(window, new_w, new_h, target_sf);
     if preserve_center {
         let new_rect = recentered_rect(rect, new_w as i32, new_h as i32, work);
         window.set_position(slint::PhysicalPosition::new(new_rect.x, new_rect.y));
@@ -399,7 +523,7 @@ pub fn show_child_with(
     crate::platform::set_owner(child, parent);
     show(child)?;
     if crate::platform::native_ready(child) {
-        apply_window_scale(child, None, scale.min, false);
+        apply_window_scale(child, scale.initial, scale.min, false);
         crate::platform::set_owner(child, parent);
         crate::platform::center_child(child, parent);
         crate::platform::focus(child);
@@ -661,5 +785,84 @@ mod tests {
                 height: 700
             }
         );
+    }
+
+    #[test]
+    fn damped_transient_scales_and_work_area_fitting_stay_bounded() {
+        // 100% UI scale stays identity across all tiers.
+        assert!((menu_scale_ratio(1.0) - 1.0).abs() < 1e-5);
+        assert!((dropdown_scale_ratio(1.0) - 1.0).abs() < 1e-5);
+
+        // Downscaling guards the legibility floor; upscaling prevents giant menus.
+        assert!((menu_scale_ratio(0.80) - 0.95).abs() < 1e-5);
+        assert!((menu_scale_ratio(0.90) - 0.97).abs() < 1e-5);
+        assert!((menu_scale_ratio(1.50) - 1.12).abs() < 1e-5);
+        assert!((menu_scale_ratio(1.75) - 1.12).abs() < 1e-5);
+
+        assert!((dropdown_scale_ratio(0.80) - 0.96).abs() < 1e-5);
+        assert!((dropdown_scale_ratio(0.90) - 0.965).abs() < 1e-5);
+        assert!((dropdown_scale_ratio(1.50) - 1.16).abs() < 1e-5);
+        assert!((dropdown_scale_ratio(1.75) - 1.16).abs() < 1e-5);
+
+        // 1080p@100% keeps full 150%, while 768p@100% caps safely so min layouts fit.
+        let fhd = Rect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1040,
+        };
+        let hd = Rect {
+            x: 0,
+            y: 0,
+            width: 1366,
+            height: 728,
+        };
+        assert!((effective_scale_factor_for_work(1.0, 150, Some(fhd)) - 1.5).abs() < 1e-5);
+        assert!((effective_scale_factor_for_work(1.25, 150, Some(fhd)) - 1.875).abs() < 1e-5);
+        assert!((effective_scale_factor_for_work(1.5, 150, Some(fhd)) - 2.25).abs() < 1e-5);
+        let hd_150 = effective_scale_factor_for_work(1.25, 150, Some(hd));
+        assert!(hd_150 < 1.875 && hd_150 > 1.5, "hd_150={hd_150}");
+        // 100% always equals pure OS scale even on tight displays.
+        assert!((effective_scale_factor_for_work(1.5, 100, Some(hd)) - 1.5).abs() < 1e-5);
+
+        // Work-area clamping on height preserves the un-clamped logical height.
+        let fhd_150 = Rect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1032,
+        };
+        let clamped_rect = Rect {
+            x: 100,
+            y: 0,
+            width: 816,
+            height: 1032,
+        };
+        let restored = reconcile_base_logical(
+            Some((396.0, 540.0)),
+            clamped_rect,
+            fhd_150,
+            2.06,
+            (320.0, 360.0),
+        );
+        assert!((restored.0 - 396.1).abs() < 0.2);
+        assert!((restored.1 - 540.0).abs() < 1e-4);
+
+        // Manual resize below work area updates the stored base logical size.
+        let manual_rect = Rect {
+            x: 100,
+            y: 50,
+            width: 900,
+            height: 800,
+        };
+        let resized = reconcile_base_logical(
+            Some((396.0, 540.0)),
+            manual_rect,
+            fhd_150,
+            2.0,
+            (320.0, 360.0),
+        );
+        assert!((resized.0 - 450.0).abs() < 1e-4);
+        assert!((resized.1 - 400.0).abs() < 1e-4);
     }
 }

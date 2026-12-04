@@ -107,6 +107,146 @@ pub fn contains(r: Rect, p: (i32, i32)) -> bool {
     p.0 >= r.x && p.0 < r.x + r.width && p.1 >= r.y && p.1 < r.y + r.height
 }
 
+pub const RESIZE_LEFT: u8 = 1 << 0;
+pub const RESIZE_RIGHT: u8 = 1 << 1;
+pub const RESIZE_TOP: u8 = 1 << 2;
+pub const RESIZE_BOTTOM: u8 = 1 << 3;
+pub const RESIZE_ALL: u8 = RESIZE_LEFT | RESIZE_RIGHT | RESIZE_TOP | RESIZE_BOTTOM;
+
+pub const RESIZE_BORDER_DIP: f32 = 8.0;
+pub const RESIZE_TOP_BORDER_DIP: f32 = 6.0;
+pub const RESIZE_CORNER_DIP: f32 = 18.0;
+pub const EDGE_NEAR_MARGIN_DIP: f32 = 16.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResizeHit {
+    Client,
+    Left,
+    Right,
+    Top,
+    Bottom,
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+pub fn allowed_resize_edges(dock: Option<Edge>, hidden: bool, moving: bool) -> u8 {
+    if hidden || moving {
+        return 0;
+    }
+    match dock {
+        None => RESIZE_ALL,
+        Some(Edge::Left) => RESIZE_RIGHT | RESIZE_TOP | RESIZE_BOTTOM,
+        Some(Edge::Right) => RESIZE_LEFT | RESIZE_TOP | RESIZE_BOTTOM,
+        Some(Edge::Top) => RESIZE_LEFT | RESIZE_RIGHT | RESIZE_BOTTOM,
+    }
+}
+
+pub fn resize_border_px(os_scale: f32) -> i32 {
+    (RESIZE_BORDER_DIP * os_scale.max(1.0)).round().max(8.0) as i32
+}
+
+pub fn resize_top_border_px(os_scale: f32) -> i32 {
+    (RESIZE_TOP_BORDER_DIP * os_scale.max(1.0)).round().max(6.0) as i32
+}
+
+pub fn resize_corner_px(os_scale: f32) -> i32 {
+    (RESIZE_CORNER_DIP * os_scale.max(1.0)).round().max(18.0) as i32
+}
+
+pub fn edge_near_margin_px(os_scale: f32) -> i32 {
+    (EDGE_NEAR_MARGIN_DIP * os_scale.max(1.0)).round().max(16.0) as i32
+}
+
+/// Hit-tests native resize edges using an L-shaped corner region so edges and corners are
+/// easy to grab without encroaching on interior controls beyond `border_px`.
+pub fn resize_hit_test(
+    rect: Rect,
+    point: (i32, i32),
+    border_px: i32,
+    top_border_px: i32,
+    corner_px: i32,
+    allowed_mask: u8,
+) -> ResizeHit {
+    if allowed_mask == 0 || !contains(rect, point) {
+        return ResizeHit::Client;
+    }
+    let border = border_px.max(1);
+    let top_border = top_border_px.max(1);
+    let corner = corner_px.max(border).max(top_border);
+    let dl = point.0 - rect.x;
+    let dr = rect.x + rect.width - 1 - point.0;
+    let dt = point.1 - rect.y;
+    let db = rect.y + rect.height - 1 - point.1;
+
+    let allow_l = allowed_mask & RESIZE_LEFT != 0;
+    let allow_r = allowed_mask & RESIZE_RIGHT != 0;
+    let allow_t = allowed_mask & RESIZE_TOP != 0;
+    let allow_b = allowed_mask & RESIZE_BOTTOM != 0;
+
+    let on_l = allow_l && dl < border;
+    let on_r = allow_r && dr < border;
+    let on_t = allow_t && dt < top_border;
+    let on_b = allow_b && db < border;
+    if !(on_l || on_r || on_t || on_b) {
+        return ResizeHit::Client;
+    }
+
+    let near_l = allow_l && dl < corner;
+    let near_r = allow_r && dr < corner;
+    let near_t = allow_t && dt < corner;
+    let near_b = allow_b && db < corner;
+    let horz = match (near_l, near_r) {
+        (true, true) => Some(if dl <= dr { -1 } else { 1 }),
+        (true, false) => Some(-1),
+        (false, true) => Some(1),
+        (false, false) => None,
+    };
+    let vert = match (near_t, near_b) {
+        (true, true) => Some(if dt <= db { -1 } else { 1 }),
+        (true, false) => Some(-1),
+        (false, true) => Some(1),
+        (false, false) => None,
+    };
+    match (horz, vert) {
+        (Some(-1), Some(-1)) => ResizeHit::TopLeft,
+        (Some(1), Some(-1)) => ResizeHit::TopRight,
+        (Some(-1), Some(1)) => ResizeHit::BottomLeft,
+        (Some(1), Some(1)) => ResizeHit::BottomRight,
+        (Some(-1), None) => ResizeHit::Left,
+        (Some(1), None) => ResizeHit::Right,
+        (None, Some(-1)) => ResizeHit::Top,
+        (None, Some(1)) => ResizeHit::Bottom,
+        _ => ResizeHit::Client,
+    }
+}
+
+/// Returns true when `point` sits just outside an expanded docked window's free edges
+/// (within `margin_px`), giving the pointer room to aim at resize handles without
+/// triggering an immediate auto-collapse.
+pub fn near_expanded_edge(rect: Rect, edge: Edge, point: (i32, i32), margin_px: i32) -> bool {
+    if contains(rect, point) {
+        return false;
+    }
+    let m = margin_px.max(0);
+    let left_pad = if edge == Edge::Left { 0 } else { m };
+    let right_pad = if edge == Edge::Right { 0 } else { m };
+    let top_pad = if edge == Edge::Top { 0 } else { m };
+    let expanded = Rect {
+        x: rect.x - left_pad,
+        y: rect.y - top_pad,
+        width: rect.width + left_pad + right_pad,
+        height: rect.height + top_pad + m,
+    };
+    contains(expanded, point)
+}
+
+pub fn effective_collapse_delay_ms(base_delay_ms: u32, near_edge: bool) -> u64 {
+    let base = u64::from(base_delay_ms);
+    if near_edge { base.max(250) + 450 } else { base }
+}
+
 /// Clip only pixels that would actually be visible outside the chosen work area.
 /// Off-desktop pixels need no HRGN, so DWM can keep anti-aliased corners while sliding.
 pub fn needs_work_clip(window: Rect, work: Rect, monitors: impl IntoIterator<Item = Rect>) -> bool {
@@ -465,5 +605,80 @@ mod tests {
             fade.opacity(true, true, true, now + Duration::from_secs(1)),
             1.
         );
+    }
+
+    #[test]
+    fn resize_hit_test_and_docked_edge_grace_behave_cleanly() {
+        let rect = Rect {
+            x: 100,
+            y: 200,
+            width: 400,
+            height: 500,
+        };
+        // Center and interior beyond border_px stay client even inside corner_px x corner_px.
+        assert_eq!(
+            resize_hit_test(rect, (112, 212), 8, 6, 18, RESIZE_ALL),
+            ResizeHit::Client
+        );
+        // Top title-bar area below top_border_px (y=206) stays client so buttons remain crisp.
+        assert_eq!(
+            resize_hit_test(rect, (250, 206), 8, 6, 18, RESIZE_ALL),
+            ResizeHit::Client
+        );
+        // L-shaped corners trigger when within border_px of one edge and corner_px of the other.
+        assert_eq!(
+            resize_hit_test(rect, (112, 202), 8, 6, 18, RESIZE_ALL),
+            ResizeHit::TopLeft
+        );
+        assert_eq!(
+            resize_hit_test(rect, (497, 212), 8, 6, 18, RESIZE_ALL),
+            ResizeHit::TopRight
+        );
+        assert_eq!(
+            resize_hit_test(rect, (103, 688), 8, 6, 18, RESIZE_ALL),
+            ResizeHit::BottomLeft
+        );
+        assert_eq!(
+            resize_hit_test(rect, (486, 696), 8, 6, 18, RESIZE_ALL),
+            ResizeHit::BottomRight
+        );
+        // Mid-edges trigger single-axis resize.
+        assert_eq!(
+            resize_hit_test(rect, (104, 450), 8, 6, 18, RESIZE_ALL),
+            ResizeHit::Left
+        );
+        assert_eq!(
+            resize_hit_test(rect, (495, 450), 8, 6, 18, RESIZE_ALL),
+            ResizeHit::Right
+        );
+        // Docked left disables the off-screen left edge and promotes top-left to Top only.
+        let left_mask = allowed_resize_edges(Some(Edge::Left), false, false);
+        assert_eq!(
+            resize_hit_test(rect, (102, 450), 8, 6, 18, left_mask),
+            ResizeHit::Client
+        );
+        assert_eq!(
+            resize_hit_test(rect, (102, 202), 8, 6, 18, left_mask),
+            ResizeHit::Top
+        );
+        // Hidden or sliding windows disable resize completely.
+        assert_eq!(allowed_resize_edges(Some(Edge::Left), true, false), 0);
+        assert_eq!(allowed_resize_edges(Some(Edge::Left), false, true), 0);
+
+        // Outer edge-grab cushion extends collapse delay near free edges only.
+        let docked = Rect {
+            x: 0,
+            y: 100,
+            width: 400,
+            height: 500,
+        };
+        assert!(!near_expanded_edge(docked, Edge::Left, (399, 300), 16));
+        assert!(near_expanded_edge(docked, Edge::Left, (408, 300), 16));
+        assert!(near_expanded_edge(docked, Edge::Left, (200, 90), 16));
+        assert!(near_expanded_edge(docked, Edge::Left, (200, 610), 16));
+        assert!(!near_expanded_edge(docked, Edge::Left, (430, 300), 16));
+        assert_eq!(effective_collapse_delay_ms(150, false), 150);
+        assert_eq!(effective_collapse_delay_ms(150, true), 700);
+        assert_eq!(effective_collapse_delay_ms(450, true), 900);
     }
 }

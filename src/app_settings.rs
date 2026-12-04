@@ -48,19 +48,31 @@ impl App {
         if let Err(error) = self.show_child_window(
             self.settings_ui.window(),
             windowing::ChildScale {
-                initial: created.then_some((560.0, 420.0)),
-                min: (490.0, 360.0),
+                initial: created.then_some(self.settings_base_logical),
+                min: (470.0, 340.0),
             },
         ) {
             self.settings_open = false;
             self.status(error);
         } else {
+            self.sync_all_scale_themes();
             self.apply_theme();
         }
         self.sync_poll_timer();
     }
 
     pub(super) fn close_settings(&mut self) {
+        if let Some((rect, work)) = platform::geometry(self.settings_ui.window()) {
+            let sf = self.settings_ui.window().scale_factor().max(0.5);
+            self.settings_base_logical = windowing::reconcile_base_logical(
+                Some(self.settings_base_logical),
+                rect,
+                work,
+                sf,
+                (470.0, 340.0),
+            );
+        }
+        self.dismiss_update_notice(true);
         self.settings_ui.set_recording_hotkey(false);
         self.settings_ui.set_legal_open(false);
         self.settings_ui.set_status("".into());
@@ -73,6 +85,119 @@ impl App {
         }
         self.settings_open = false;
         self.evaluate();
+    }
+
+    pub(super) fn start_update_check(&mut self) {
+        if self.settings_ui.get().is_none() || self.settings_ui.get_checking_update() {
+            return;
+        }
+        self.dismiss_update_notice(true);
+        let generation = self.update_check_generation;
+        self.settings_ui.set_checking_update(true);
+        self.settings_ui.set_status("".into());
+        let sink = self.events.clone();
+        std::thread::spawn(move || {
+            let status = platform::check_github_release(env!("CARGO_PKG_VERSION"));
+            sink.send(AppEvent::UpdateCheckReady { generation, status });
+        });
+    }
+
+    pub(super) fn dismiss_update_notice(&mut self, cancel_in_flight: bool) {
+        if cancel_in_flight {
+            self.update_check_generation = self.update_check_generation.wrapping_add(1);
+        }
+        self.update_notice_timer.stop();
+        self.update_release_url = None;
+        if let Some(ui) = self.settings_ui.get() {
+            if cancel_in_flight {
+                ui.set_checking_update(false);
+            }
+            ui.set_update_version("".into());
+        }
+    }
+
+    pub(super) fn open_update_release(&mut self) {
+        let Some(url) = self.update_release_url.clone() else {
+            return;
+        };
+        self.dismiss_update_notice(false);
+        let weak = self.settings_ui.get().map(SettingsWindow::as_weak);
+        std::thread::spawn(move || {
+            if let Err(e) = platform::launch(&Target::Url { url })
+                && let Some(weak) = weak
+            {
+                let message = e.message();
+                let _ = weak.upgrade_in_event_loop(move |ui| {
+                    ui.set_status(message.into());
+                });
+            }
+        });
+    }
+
+    pub(super) fn finish_update_check(&mut self, generation: u64, status: platform::UpdateStatus) {
+        if generation != self.update_check_generation {
+            return;
+        }
+        let Some(ui) = self.settings_ui.get() else {
+            return;
+        };
+        ui.set_checking_update(false);
+        if !self.settings_open || !ui.window().is_visible() || ui.get_page() != 4 {
+            return;
+        }
+        match status {
+            platform::UpdateStatus::Available(info) => {
+                self.update_release_url = Some(info.html_url);
+                ui.set_update_version(info.version.into());
+                ui.set_status("".into());
+                let weak = self.weak_self.clone();
+                self.update_notice_timer.start(
+                    slint::TimerMode::SingleShot,
+                    Duration::from_secs(15),
+                    move || {
+                        if let Some(app) = weak.upgrade() {
+                            app.borrow_mut().dismiss_update_notice(false);
+                        }
+                    },
+                );
+            }
+            platform::UpdateStatus::UpToDate { latest } => {
+                ui.set_status(
+                    format!(
+                        "{} (v{latest})",
+                        raptim::i18n::t("当前已是最新版本", "You are up to date")
+                    )
+                    .into(),
+                );
+            }
+            platform::UpdateStatus::NoRelease => {
+                ui.set_status(
+                    raptim::i18n::t(
+                        "未找到已发布的 GitHub Release",
+                        "No published GitHub Release found",
+                    )
+                    .into(),
+                );
+            }
+            platform::UpdateStatus::RateLimited => {
+                ui.set_status(
+                    raptim::i18n::t(
+                        "GitHub 接口请求受限，请稍后再试",
+                        "GitHub API rate limit reached; try again later",
+                    )
+                    .into(),
+                );
+            }
+            platform::UpdateStatus::Failed(_) => {
+                ui.set_status(
+                    raptim::i18n::t(
+                        "检查更新失败，请检查网络连接",
+                        "Update check failed; check your network connection",
+                    )
+                    .into(),
+                );
+            }
+        }
     }
 
     pub(super) fn sync_main_settings(&self) {
@@ -459,6 +584,7 @@ fn create_settings(
 ) -> std::result::Result<SettingsWindow, slint::PlatformError> {
     let settings_ui = SettingsWindow::new()?;
     settings_ui.global::<I18n>().set_en(raptim::i18n::is_en());
+    App::sync_theme_scale_for(settings_ui.window(), &settings_ui.global::<Theme>());
     settings_ui.set_app_version(env!("CARGO_PKG_VERSION").into());
     settings_ui.set_rust_version(env!("RAPTIM_RUST_VERSION").into());
     settings_ui.set_license_lines(strings(LICENSE_TEXT.lines().map(str::to_string)));
@@ -471,7 +597,7 @@ fn create_settings(
     );
     settings_ui
         .window()
-        .set_size(slint::LogicalSize::new(560., 420.));
+        .set_size(slint::LogicalSize::new(520., 400.));
     install_settings_keys(&settings_ui, events);
     macro_rules! bind {
         ($ui:ident, $callback:ident, |$s:ident $(,$arg:ident)*| $body:block) => {{
@@ -507,6 +633,15 @@ fn create_settings(
     settings_ui.on_open_changelog(bind_url(
         "https://github.com/KHWLGH/Raptim/blob/main/CHANGELOG.md",
     ));
+    bind!(settings_ui, on_check_updates, |s| {
+        s.start_update_check();
+    });
+    bind!(settings_ui, on_open_update_release, |s| {
+        s.open_update_release();
+    });
+    bind!(settings_ui, on_dismiss_update, |s| {
+        s.dismiss_update_notice(true);
+    });
     let copy_text =
         |ui: &SettingsWindow, text: String, ok_zh: &'static str, ok_en: &'static str| {
             match platform::set_clipboard_text(&text) {

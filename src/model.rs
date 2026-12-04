@@ -370,36 +370,34 @@ pub fn validate_name(name: &str) -> Result<()> {
 pub const DEFAULT_UI_SCALE_PERCENT: u16 = 100;
 pub const UI_SCALE_MIN_PERCENT: u16 = 80;
 pub const UI_SCALE_MAX_PERCENT: u16 = 175;
-pub const UI_SCALE_PRESETS: [u16; 5] = [90, 100, 115, 125, 150];
-
-pub fn ui_scale_preset_index(percent: u16) -> usize {
-    if percent <= 95 {
-        0
-    } else if percent <= 107 {
-        1
-    } else if percent <= 120 {
-        2
-    } else if percent <= 137 {
-        3
-    } else {
-        4
-    }
-}
+pub const UI_SCALE_UI_MIN_PERCENT: u16 = 80;
+pub const UI_SCALE_UI_MAX_PERCENT: u16 = 150;
+pub const UI_SCALE_STEP_PERCENT: u16 = 5;
 
 pub fn step_ui_scale_percent(current: u16, delta: i32) -> u16 {
     if delta == 0 {
-        DEFAULT_UI_SCALE_PERCENT
-    } else if delta > 0 {
-        UI_SCALE_PRESETS
-            .into_iter()
-            .find(|&p| p > current)
-            .unwrap_or(*UI_SCALE_PRESETS.last().unwrap())
+        return DEFAULT_UI_SCALE_PERCENT;
+    }
+    let step = UI_SCALE_STEP_PERCENT;
+    if delta > 0 {
+        if current >= UI_SCALE_UI_MAX_PERCENT {
+            return UI_SCALE_UI_MAX_PERCENT;
+        }
+        let clamped = current.max(UI_SCALE_UI_MIN_PERCENT);
+        (((clamped / step) + 1) * step).min(UI_SCALE_UI_MAX_PERCENT)
     } else {
-        UI_SCALE_PRESETS
-            .into_iter()
-            .rev()
-            .find(|&p| p < current)
-            .unwrap_or(UI_SCALE_PRESETS[0])
+        if current <= UI_SCALE_UI_MIN_PERCENT {
+            return UI_SCALE_UI_MIN_PERCENT;
+        }
+        if current > UI_SCALE_UI_MAX_PERCENT {
+            return UI_SCALE_UI_MAX_PERCENT;
+        }
+        let prev = if current.is_multiple_of(step) {
+            current.saturating_sub(step)
+        } else {
+            (current / step) * step
+        };
+        prev.max(UI_SCALE_UI_MIN_PERCENT)
     }
 }
 
@@ -541,24 +539,18 @@ mod tests {
         assert_eq!(settings.ui_scale_percent, DEFAULT_UI_SCALE_PERCENT);
     }
     #[test]
-    fn ui_scale_presets_map_and_step_cleanly() {
-        assert_eq!(ui_scale_preset_index(80), 0);
-        assert_eq!(ui_scale_preset_index(90), 0);
-        assert_eq!(ui_scale_preset_index(100), 1);
-        assert_eq!(ui_scale_preset_index(115), 2);
-        assert_eq!(ui_scale_preset_index(125), 3);
-        assert_eq!(ui_scale_preset_index(150), 4);
-        assert_eq!(ui_scale_preset_index(175), 4);
-
-        assert_eq!(step_ui_scale_percent(100, 1), 115);
+    fn ui_scale_steps_cleanly_in_five_percent_increments() {
+        assert_eq!(step_ui_scale_percent(100, 1), 105);
+        assert_eq!(step_ui_scale_percent(105, 1), 110);
         assert_eq!(step_ui_scale_percent(150, 1), 150);
-        assert_eq!(step_ui_scale_percent(100, -1), 90);
-        assert_eq!(step_ui_scale_percent(90, -1), 90);
+        assert_eq!(step_ui_scale_percent(100, -1), 95);
+        assert_eq!(step_ui_scale_percent(85, -1), 80);
+        assert_eq!(step_ui_scale_percent(80, -1), 80);
         assert_eq!(step_ui_scale_percent(125, 0), 100);
-        assert_eq!(step_ui_scale_percent(110, 1), 115);
-        assert_eq!(step_ui_scale_percent(130, -1), 125);
-        assert_eq!(step_ui_scale_percent(80, -1), 90);
+        assert_eq!(step_ui_scale_percent(103, 1), 105);
+        assert_eq!(step_ui_scale_percent(103, -1), 100);
         assert_eq!(step_ui_scale_percent(175, 1), 150);
+        assert_eq!(step_ui_scale_percent(175, -1), 150);
     }
     /// What a person types in the address box, or drags in from a browser tab, has to be enough on
     /// its own; anything that is not a host must stay None so it is never launched.

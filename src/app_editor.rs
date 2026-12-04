@@ -244,6 +244,16 @@ impl App {
         self.saving_editor = false;
         self.editor_generation = self.editor_generation.wrapping_add(1);
         if let Some(mut session) = self.editor.take() {
+            if let Some((rect, work)) = platform::geometry(session.window.window()) {
+                let sf = session.window.window().scale_factor().max(0.5);
+                self.editor_base_logical = windowing::reconcile_base_logical(
+                    Some(self.editor_base_logical),
+                    rect,
+                    work,
+                    sf,
+                    (380.0, 420.0),
+                );
+            }
             session._drop.take();
             let _ = windowing::close_child(session.window.window(), self.main.window());
         }
@@ -286,6 +296,7 @@ pub(super) fn open_editor(app: &Rc<RefCell<App>>, id: i64) {
                 min: (380.0, 420.0),
             },
         );
+        state.sync_all_scale_themes();
         state.apply_theme();
         return;
     }
@@ -322,6 +333,7 @@ pub(super) fn open_editor(app: &Rc<RefCell<App>>, id: i64) {
         }
     };
     ui.global::<I18n>().set_en(raptim::i18n::is_en());
+    App::sync_theme_scale_for(ui.window(), &ui.global::<Theme>());
     ui.set_entry_icon(raptim::icons::display(&entry.icon));
     ui.set_entry_name(entry.name.clone().into());
     ui.set_target(entry.target.value().into());
@@ -466,7 +478,9 @@ pub(super) fn open_editor(app: &Rc<RefCell<App>>, id: i64) {
         None,
     );
     ui.set_topmost_window(state.child_topmost());
-    ui.window().set_size(slint::LogicalSize::new(430., 510.));
+    let editor_initial = state.editor_base_logical;
+    ui.window()
+        .set_size(slint::LogicalSize::new(editor_initial.0, editor_initial.1));
     state.editor = Some(EditorSession {
         _drop: None,
         drop_failed: false,
@@ -480,12 +494,13 @@ pub(super) fn open_editor(app: &Rc<RefCell<App>>, id: i64) {
     if let Err(e) = state.show_child_window(
         ui.window(),
         windowing::ChildScale {
-            initial: Some((430.0, 510.0)),
+            initial: Some(editor_initial),
             min: (380.0, 420.0),
         },
     ) {
         state.status(e);
     } else {
+        state.sync_all_scale_themes();
         state.apply_theme();
     }
     state.sync_poll_timer();

@@ -34,7 +34,7 @@ flowchart TB
   end
   subgraph LIB["核心库 · src/lib.rs"]
     CORE["model · storage · paths · search<br/>icons · i18n · menus · policy<br/>docking · gestures · hotkey<br/>importing · launch · session<br/>commands · diagnostics · windowing"]
-    PLAT["platform/windows_impl.rs<br/>autostart · dialogs · discovery<br/>drop_target · fluent_menu · frame_clock<br/>hotkey_worker · protection<br/>shell_actions · tray · web_icon"]
+    PLAT["platform/windows_impl.rs<br/>autostart · dialogs · discovery<br/>drop_target · fluent_menu · frame_clock<br/>hotkey_worker · protection · release_check<br/>shell_actions · tray · web_icon"]
     CORE --> PLAT
   end
   DB[("raptim.db<br/>SQLite WAL<br/>error-log.txt<br/>protection-log.csv")]
@@ -57,7 +57,7 @@ flowchart TB
 | `src/app_tools.rs` | 已安装软件扫描导入、失效项目巡检与就地重定位 |
 | `src/ui_commands.rs` | 右键/「更多」菜单上下文快照、命令路由及路径转换预览 |
 | `src/i18n.rs` | `Locale::{ZhCn, EnUs}`、无锁 `ACTIVE_LOCALE`、BCP-47 标签解析与运行时 `t()` 双语文案查找 |
-| `src/model.rs` | 六类 `Target`、网址归一化（`normalize_url`）、`Entry`（base64 图标字段）、界面缩放档位与步进（`UI_SCALE_PRESETS` / `step_ui_scale_percent`）、`Settings` 与 `Export` |
+| `src/model.rs` | 六类 `Target`、网址归一化（`normalize_url`）、`Entry`（base64 图标字段）、界面缩放精细步进（`UI_SCALE_STEP_PERCENT = 5` / `step_ui_scale_percent`）、`Settings` 与 `Export` |
 | `src/storage.rs` | SQLite 读写、WAL 事务管理、统一 `dup_key` 查重、元数据懒加载（`take_initial_state` / `entries_meta` / `icon_bytes`）与 JSON 导出恢复校验 |
 | `src/paths.rs` | 长路径前缀剥离、相对/绝对路径解析、展示路径格式化与同盘相对/盘根相对（`\...`）转换 |
 | `src/search.rs` | 基于 `pinyin`（无声调）的懒初始化增量搜索索引（`u64` 哈希指纹判重），支持多词、全拼、首字母与驼峰匹配 |
@@ -72,9 +72,9 @@ flowchart TB
 | `src/session.rs` | 本机窗口状态（`WindowState`）、搜索范围、交互轮询间隔与 `NoticeQueue` |
 | `src/commands.rs` | 路径转换预览与集合排序命令封装 |
 | `src/diagnostics.rs` | 常开 `error-log.txt` 与按需 `protection-log.csv` 写入、路径脱敏与半段截断 |
-| `src/windowing.rs` | Slint 1.18.0 软件渲染脏区刷新桥接、全局界面缩放计算与应用（`ACTIVE_UI_SCALE_PERCENT` / `effective_scale_factor` / `apply_window_scale` / `ChildScale`）、Tooltip 外框剥离与子窗口焦点交还 |
+| `src/windowing.rs` | Slint 1.18.0 软件渲染脏区刷新桥接、分层界面缩放计算与应用（`ACTIVE_UI_SCALE_PERCENT` / `effective_scale_factor_for_work` / `menu_scale_factor` / `dropdown_scale_ratio` / `reconcile_base_logical` / `sync_logical_size` / `apply_window_scale` / `ChildScale`）、Tooltip 外框剥离与子窗口焦点交还 |
 | `src/platform/windows_impl.rs` | Win32 HWND 子类化、DWM 属性、显示器原生缩放与最小物理尺寸更新（`os_scale_factor` / `set_min_physical_size`）、单实例命名事件、原生剪贴板、窗口几何与子模块（含 `dialogs` / `tray` 等）统一重导出 |
-| `ui/app.slint` · `ui/chrome.slint` | Fluent 风格主窗、编辑窗、设置窗、公共组件及全局 `I18n`（动态切换 `Segoe UI` / `Microsoft YaHei UI`） |
+| `ui/app.slint` · `ui/chrome.slint` | Fluent 风格主窗、编辑窗、设置窗、公共组件、全局 `I18n`（动态切换 `Segoe UI` / `Microsoft YaHei UI`）与 `Theme` 分层缩放令牌（`ui-scale` / `popup-scale` / `tooltip-scale` / `hairline` / 同心圆角） |
 | `build.rs` · `.cargo/config.toml` | 编译期注入清单/图标资源、`RAPTIM_RUST_VERSION` 及裁剪 SQLite 非必需扩展 |
 
 ## 线程与事件模型
@@ -177,7 +177,7 @@ sequenceDiagram
 
 - `raptim::menus::tree(kind, &MenuContext)` 根据菜单类型（`0` 标题栏「更多」、`1` 项目、`2` 分组、`3` 分类、`4` 空白区）构建菜单项树与图标字形（禁用 `DEFAULT_ICON = '\u{e8a5}'` 漏配）。
 - `raptim::menus::region(kind, command)` 与 `src/ui_commands.rs` 双向核验命令号归属（`Region::{Manage, App, Item, Collection}`）；`MANAGE` 段（批量入口 `BATCH_BASE = 30` 与新增/视图/排序 `VIEW_BASE = 40..=48`）在空白右键与「更多」间共享一份构建与分发逻辑。
-- `platform::fluent_menu` 使用 Win32 Owner-Draw 弹出菜单按屏幕物理坐标呈现自绘图标、浅深色主题、`Segoe UI`/`Microsoft YaHei UI` 自适应字体与悬停圆角，分隔线为 9 逻辑像素高禁用项以保证键盘和鼠标自动跳过；系统负责菜单模态跟踪与多级子菜单翻转；「Windows 原生菜单」单独经 Shell `IContextMenu` / `IContextMenu2` / `IContextMenu3` 弹出。
+- `platform::fluent_menu` 使用 Win32 Owner-Draw 弹出菜单按屏幕物理坐标呈现自绘图标、浅深色主题、`Segoe UI`/`Microsoft YaHei UI` 自适应字体与悬停圆角；内容字号与行高采用锚定 OS DPI 的阻尼缩放（`windowing::menu_scale_factor`），边框与分隔线厚度保持 OS DPI 比例，分隔线为 9 逻辑像素高禁用项以保证键盘和鼠标自动跳过；系统负责菜单模态跟踪与多级子菜单翻转；「Windows 原生菜单」单独经 Shell `IContextMenu` / `IContextMenu2` / `IContextMenu3` 弹出。
 
 ## 显示策略与保护状态机
 
@@ -195,29 +195,29 @@ sequenceDiagram
 
 - **Slint 1.18.0 渲染桥接与全局缩放（`src/windowing.rs`）**：
   - 精确锁定 `slint` / `i-slint-core` / `slint-build = "=1.18.0"`。在 Windows 下，winit 软件渲染表面在窗口隐藏再重显或切换分层属性后可能复用了已清空的像素缓冲，因此通过 `WindowInner` + `mark_dirty_region` 在显示、缩放、DWM 合成/DPI 变化及 `WM_PAINT` 时同步补标逻辑脏区。
-  - 全局界面缩放由原子状态 `ACTIVE_UI_SCALE_PERCENT`（`80%–175%` 校验范围，UI 预设 `90% / 100% / 115% / 125% / 150%`）驱动，经 `effective_scale_factor(os_scale, percent)` 计算有效缩放因子并派发 Slint `ScaleFactorChanged`，同时按显示器工作区限幅调整窗口物理尺寸与最小尺寸（主窗口通过 `apply_ui_scale` 同步重算贴边过伸与停靠矩形，设置/编辑子窗口通过 `ChildScale` + `apply_window_scale` 同步缩放，`app_input.rs` 拦截系统 `ScaleFactorChanged` 并改写为有效缩放，自绘菜单读取 `window.scale_factor()` 保持等比缩放）；若外部显式设置 `SLINT_SCALE_FACTOR` 环境变量则尊重外部覆盖。
+  - 全局界面缩放采用**主界面与瞬态浮层分层缩放**设计：原子状态 `ACTIVE_UI_SCALE_PERCENT`（`80%–175%` 校验范围，UI 精细调节 `80%–150%` 步进 `5%`）经 `effective_scale_factor_for_work(os_scale, percent, work)` 计算有效缩放因子（自动适配当前显示器工作区，避免大档位把最小布局顶出屏幕），派发 Slint `ScaleFactorChanged` 后同步关闭过期弹出层并显式派发 `WindowEvent::Resized`（`sync_logical_size`），确保工作区贴边限幅时逻辑几何不滞后；各窗口通过 `reconcile_base_logical` 保留未被工作区裁切的基线逻辑尺寸，使放大后切回默认档位无损还原。对于瞬态浮层，`platform::fluent_menu` 与 `HintSurface` 锚定系统原生 DPI 并施加阻尼（`menu_scale_ratio`，相对 OS DPI 限幅在 `0.95×–1.12×`），`SettingsSelect` / `ScrollSelect` 下拉弹层采用 `dropdown_scale_ratio`（`0.96×–1.16×`）并支持按视口自动向上翻转与右对齐（长列表由 `ScrollSelect` 提供滚动回退）；`Theme.hairline` 与 `chrome-ratio` 将主要分割线/浮层描边稳定在 1 OS-DIP、将大卡片圆角与阴影压回 DWM 8 DIP 同心视觉边界，窄窗下的设置页同步启用紧凑双行排布；若外部显式设置 `SLINT_SCALE_FACTOR` 环境变量则尊重外部覆盖。
   - `prepare_tooltips` 在绘制前移除 Slint 1.18 `ToolTipImpl` 外部冗余边框矩形，使全局提示统一由 `HintSurface` 控制表面与紧凑圆角。
   - `close_child` 关闭前台子窗口时先将焦点返还主窗口并刷新重绘，后台关闭则不抢焦点也不唤出已隐藏主窗口。
 - **贴边过伸与不重建框原则（`src/docking.rs`、`src/platform/windows_impl.rs`）**：
-  - 贴边窗口通过 `DOCK_OVERHANG_DIP = 10.0` 将紧贴屏幕边缘一侧的窗口矩形延伸出工作区，配合 Slint `inset-left/right/top`，确保该侧系统圆角在整个停靠和滑动过程中始终位于屏幕外，而内侧保留完整系统圆角与阴影。
-  - 窗口子类化 `frame_proc` 拦截 `WM_STYLECHANGING` 阻止 winit 重写覆盖 `WS_CAPTION` / `WS_EX_TOOLWINDOW`，`decorate()` 与 `topmost()` 在每次写入前检查当前 HWND 真实状态（绝不调用会抹除工具窗口属性的 `winit::set_window_level`），只在真正切换 `TOP` 层级或确实装有自定义区域时操作。
+  - 贴边窗口通过 `DOCK_OVERHANG_DIP = 10.0` 按显示器原生缩放（`os_scale_factor`）将紧贴屏幕边缘一侧的窗口矩形延伸出工作区，配合 Slint `inset-left/right/top` 与按原生 DPI 计算的裁切圆角，确保该侧固定的 8 DIP 系统圆角在整个停靠和滑动过程中始终位于屏幕外，而内侧保留完整系统圆角与阴影。
+  - 窗口子类化 `frame_proc` 拦截 `WM_STYLECHANGING` 阻止 winit 重写覆盖 `WS_CAPTION` / `WS_EX_TOOLWINDOW`，并直接接管 `WM_NCHITTEST`（按原生 DPI 提供 `8 OS-DIP` 侧/底边、`6 OS-DIP` 顶边与 `18 OS-DIP` L 形角落缩放命中，按停靠边/收起态动态屏蔽无效边）与 `WM_ENTERSIZEMOVE` / `WM_EXITSIZEMOVE` 追踪；缩放期间暂停贴边自动收起与动态矩形回写，松手后基于实时 HWND 坐标提交新尺寸并给予短暂缓冲，贴边展开态还在自由边缘外侧保留 `16 OS-DIP` 防误收起外扩缓冲带。`decorate()` 与 `topmost()` 在每次写入前检查当前 HWND 真实状态（绝不调用会抹除工具窗口属性的 `winit::set_window_level`），只在真正切换 `TOP` 层级或确实装有自定义区域时操作。
 - **Shell 子 PIDL 内存安全（`src/platform/shell_actions.rs`）**：
   - Windows 11 上实测 `SHBindToParent` 输出的 `ppidlLast`（`child`）为父级 `ITEMIDLIST` 块内的偏移指针，而非独立堆分配；对其调用 `CoTaskMemFree` 会触发 `STATUS_HEAP_CORRUPTION`。代码中刻意保留父级 `Pidl` 生命周期覆盖整个上下文菜单查询过程，不对 `child` 执行单独释放。
 
 ## 单元测试分布
 
-全仓库共在 **27 个源文件**（`src/` 24 个、`examples/ui_preview/` 3 个）中维护了 **29 个 `#[cfg(test)]` 单元测试模块**（`src/` 26 个、`examples/ui_preview/` 3 个），全部聚焦于不依赖真机图形窗口的纯逻辑与核心不变量：
+全仓库共在 **28 个源文件**（`src/` 25 个、`examples/ui_preview/` 3 个）中维护了 **30 个 `#[cfg(test)]` 单元测试模块**（`src/` 27 个、`examples/ui_preview/` 3 个），全部聚焦于不依赖真机图形窗口的纯逻辑与核心不变量：
 
 | 范围 | 模块路径 | 核心验证点 |
 | --- | --- | --- |
 | 模型、路径与存储 | `src/model.rs`、`src/paths.rs`、`src/storage.rs` | 网址规范化、窗口模式参与 `dup_key`、界面缩放档位步进、无文件系统探测校验、跨盘与相对路径往返、条目 CRUD/查重/排序/迁移删除、`ui_scale_percent` 校验与旧版 JSON 默认值、JSON 导出恢复事务及冲突库兼容打开 |
 | 检索、导入与启动 | `src/search.rs`、`src/icons.rs`、`src/importing.rs`、`src/launch.rs` | 全拼/首字母/驼峰/多词排序、排除文件路径、缓存 LRU 淘汰与过期解码丢弃、拖拽文件与网址分类、OS 错误码映射与可重定位性分类 |
-| 双语、菜单、策略与窗口几何 | `src/i18n.rs`、`src/menus.rs`、`src/policy.rs`、`src/docking.rs`、`src/windowing.rs` | BCP-47 语言标签解析与无全局副作用解析、五类双语菜单树命令号唯一性及与 `Region` 双向映射、`bypass`/`Strict`/`Fullscreen` 优先级与延迟降级、`ticket` 过期过滤、停靠过伸与阻尼动画、物理脏区逻辑坐标转换及缩放尺寸限幅/居中计算 |
+| 双语、菜单、策略与窗口几何 | `src/i18n.rs`、`src/menus.rs`、`src/policy.rs`、`src/docking.rs`、`src/windowing.rs` | BCP-47 语言标签解析与无全局副作用解析、五类双语菜单树命令号唯一性及与 `Region` 双向映射、`bypass`/`Strict`/`Fullscreen` 优先级与延迟降级、`ticket` 过期过滤、停靠过伸与阻尼动画、L 形角落缩放命中与贴边外扩缓冲、物理脏区逻辑坐标转换、阻尼浮层缩放、工作区限幅与基线逻辑尺寸保持 |
 | 输入、会话与诊断 | `src/gestures.rs`、`src/hotkey.rs`、`src/session.rs`、`src/diagnostics.rs`、`src/main.rs` | 180 ms/12 DIP 拖拽防误触与快滑取消、IME preedit 组合状态、热键解析规范化、搜索范围与跨平台 `NoticeQueue` 合并/截断、日志脱敏与行边界半段截断、可打印搜索字符过滤 |
-| Windows 原生平台与预览工具 | `src/platform/{discovery,drop_target,frame_clock,protection,shell_actions,web_icon,windows_impl}.rs`、`examples/ui_preview/{main,compose,scenes}.rs` | 已安装软件图标提取与过滤、模拟 `IDataObject` 解析 Unicode/`text/x-moz-url`/取消不入库、`FrameClock` 帧同步代际、全屏/严格保护判定、`.lnk`/`.url` 往返读写、`<link>` 大小写与 PNG 缩略解析、工作目录回退、子窗口 Z 序与 OS 脏区合并、无头预览 CLI 与窗口画框合成 |
+| Windows 原生平台与预览工具 | `src/platform/{discovery,drop_target,frame_clock,protection,release_check,shell_actions,web_icon,windows_impl}.rs`、`examples/ui_preview/{main,compose,scenes}.rs` | 已安装软件图标提取与过滤、模拟 `IDataObject` 解析 Unicode/`text/x-moz-url`/取消不入库、`FrameClock` 帧同步代际、全屏/严格保护判定、GitHub Releases 语义版本比对与发布链接校验、`.lnk`/`.url` 往返读写、`<link>` 大小写与 PNG 缩略解析、工作目录回退、子窗口 Z 序与 OS 脏区合并、无头预览 CLI 与窗口画框合成 |
 
 ## 安全与网络边界
 
-- **本地优先与按需联网**：除用户显式打开设置关于页点击官网外链、以及对 `Url` 类型项目执行「新增保存 / 外部拖入 / 手动刷新图标缓存」时通过 WinHTTP `GET` 抓取页面图标外，应用不建立任何网络连接；启动阶段对空图标的后台回填明确跳过 `Target::Url`，避免启动暗中联网。
+- **本地优先与按需联网**：除用户显式打开设置关于页点击官网外链或手动点击「检查更新」（只读 `GET https://api.github.com/repos/KHWLGH/Raptim/releases/latest`，响应上限 256 KiB，严格校验返回链接归属本仓库 Releases 命名空间，绝不自动/强制更新，新版本提示不落库且随点击/切页/关窗/15 秒自动消退）、以及对 `Url` 类型项目执行「新增保存 / 外部拖入 / 手动刷新图标缓存」时通过 WinHTTP `GET` 抓取页面图标外，应用不建立任何网络连接；启动阶段对空图标的后台回填明确跳过 `Target::Url`，避免启动暗中联网。
 - **网页抓取限制（`src/platform/web_icon.rs`）**：仅接受 `http`/`https`，严格校验 HTTP `2xx` 响应（拒绝 404 错误页或门户页返回的图片/HTML），页面大小上限 256 KiB、图片下载上限 1 MiB、入库上限 200 KiB、单网址总预算 10 秒、尺寸限制 16 px – 4096 px（输出缩放至最长边 ≤ 128 px PNG）。
 - **路径输入与日志脱敏**：`Target::validate()` 拒绝空字符、超长字符串、非 http(s) 协议及裸相对路径（允许驱动器绝对路径、UNC、同盘根相对 `\...` 与显式 `.\` / `..\` 相对路径）；日志模块（`src/diagnostics.rs`）写入 `error-log.txt` 与 `protection-log.csv` 前自动将用户主目录及数据目录替换为 `<用户>` 与 `<数据目录>`。

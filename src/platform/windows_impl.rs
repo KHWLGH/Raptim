@@ -831,6 +831,81 @@ pub fn begin_launcher_drag(window: &slint::Window) {
         }
     }
 }
+fn resize_mask_for_hwnd(hwnd: HWND) -> u8 {
+    unsafe {
+        let raw = prop_value(hwnd, w!("Raptim.ResizeMask"));
+        if raw == 0 {
+            crate::docking::RESIZE_ALL
+        } else {
+            (raw - 1) as u8
+        }
+    }
+}
+
+fn hwnd_os_scale(hwnd: HWND) -> f32 {
+    unsafe {
+        let dpi = windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd);
+        if dpi > 0 { dpi as f32 / 96.0 } else { 1.0 }
+    }
+}
+
+fn resize_hit_for_hwnd(
+    hwnd: HWND,
+    point: (i32, i32),
+    allowed_mask: u8,
+) -> Option<crate::docking::ResizeHit> {
+    let mut r = RECT::default();
+    if unsafe { GetWindowRect(hwnd, &mut r) }.is_err() {
+        return None;
+    }
+    let rect = crate::windowing::Rect {
+        x: r.left,
+        y: r.top,
+        width: r.right - r.left,
+        height: r.bottom - r.top,
+    };
+    if !crate::docking::contains(rect, point) {
+        return None;
+    }
+    if allowed_mask == 0 {
+        return Some(crate::docking::ResizeHit::Client);
+    }
+    let os_scale = hwnd_os_scale(hwnd);
+    Some(crate::docking::resize_hit_test(
+        rect,
+        point,
+        crate::docking::resize_border_px(os_scale),
+        crate::docking::resize_top_border_px(os_scale),
+        crate::docking::resize_corner_px(os_scale),
+        allowed_mask,
+    ))
+}
+
+pub fn set_resize_edges(window: &slint::Window, allowed_mask: u8) {
+    if let Some(hwnd) = native_handle(window) {
+        unsafe {
+            set_prop_value(hwnd, w!("Raptim.ResizeMask"), usize::from(allowed_mask) + 1);
+        }
+    }
+}
+
+pub fn is_sizing(window: &slint::Window) -> bool {
+    native_handle(window).is_some_and(|hwnd| unsafe { prop_value(hwnd, w!("Raptim.Sizing")) != 0 })
+}
+
+pub fn cursor_on_resize_border(
+    window: &slint::Window,
+    cursor: (i32, i32),
+    allowed_mask: u8,
+) -> bool {
+    native_handle(window).is_some_and(|hwnd| {
+        matches!(
+            resize_hit_for_hwnd(hwnd, cursor, allowed_mask),
+            Some(hit) if hit != crate::docking::ResizeHit::Client
+        )
+    })
+}
+
 unsafe extern "system" fn frame_proc(
     hwnd: HWND,
     message: u32,
@@ -846,7 +921,9 @@ unsafe extern "system" fn frame_proc(
                 WM_SYSCOMMAND if matches!(wparam.0 as u32 & 0xfff0, SC_MAXIMIZE | SC_MOVE) => {
                     return LRESULT(0);
                 }
-                WM_NCLBUTTONDBLCLK if wparam.0 as u32 == HTCAPTION => return LRESULT(0),
+                WM_NCLBUTTONDBLCLK if matches!(wparam.0 as u32, HTCAPTION | HTTOP | HTBOTTOM) => {
+                    return LRESULT(0);
+                }
                 WM_MOUSEMOVE => {
                     let pointer = GetPropW(hwnd, w!("Raptim.Drag")).0 as *const LauncherDrag;
                     if !pointer.is_null() {
@@ -882,6 +959,33 @@ unsafe extern "system" fn frame_proc(
             WM_NCCALCSIZE | WM_NCPAINT => LRESULT(0),
             WM_NCACTIVATE => LRESULT(1),
             WM_ERASEBKGND => LRESULT(1),
+            WM_ENTERSIZEMOVE => {
+                set_prop_value(hwnd, w!("Raptim.Sizing"), 1);
+                DefSubclassProc(hwnd, message, wparam, lparam)
+            }
+            WM_EXITSIZEMOVE => {
+                set_prop_value(hwnd, w!("Raptim.Sizing"), 0);
+                DefSubclassProc(hwnd, message, wparam, lparam)
+            }
+            WM_NCHITTEST => {
+                if launcher && !GetPropW(hwnd, w!("Raptim.Drag")).is_invalid() {
+                    return LRESULT(HTCLIENT as isize);
+                }
+                let x = (lparam.0 & 0xffff) as i16 as i32;
+                let y = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
+                match resize_hit_for_hwnd(hwnd, (x, y), resize_mask_for_hwnd(hwnd)) {
+                    Some(crate::docking::ResizeHit::Client) => LRESULT(HTCLIENT as isize),
+                    Some(crate::docking::ResizeHit::Left) => LRESULT(HTLEFT as isize),
+                    Some(crate::docking::ResizeHit::Right) => LRESULT(HTRIGHT as isize),
+                    Some(crate::docking::ResizeHit::Top) => LRESULT(HTTOP as isize),
+                    Some(crate::docking::ResizeHit::Bottom) => LRESULT(HTBOTTOM as isize),
+                    Some(crate::docking::ResizeHit::TopLeft) => LRESULT(HTTOPLEFT as isize),
+                    Some(crate::docking::ResizeHit::TopRight) => LRESULT(HTTOPRIGHT as isize),
+                    Some(crate::docking::ResizeHit::BottomLeft) => LRESULT(HTBOTTOMLEFT as isize),
+                    Some(crate::docking::ResizeHit::BottomRight) => LRESULT(HTBOTTOMRIGHT as isize),
+                    None => DefSubclassProc(hwnd, message, wparam, lparam),
+                }
+            }
             WM_SHOWWINDOW => {
                 if wparam.0 != 0 {
                     record_os_dirty_full(hwnd);
@@ -958,6 +1062,8 @@ unsafe extern "system" fn frame_proc(
                     w!("Raptim.ShadowMuted"),
                     w!("Raptim.Cloaked"),
                     w!("Raptim.Alpha"),
+                    w!("Raptim.Sizing"),
+                    w!("Raptim.ResizeMask"),
                 ] {
                     let _ = RemovePropW(hwnd, name);
                 }
@@ -1048,7 +1154,7 @@ pub fn decorate(window: &slint::Window) {
                 set_prop_value(hwnd, w!("Raptim.Frame"), 1);
             } else {
                 let size = window.size();
-                let diameter = (16. * window.scale_factor()).round() as i32;
+                let diameter = (16. * os_scale_factor(window)).round() as i32;
                 let region = CreateRoundRectRgn(
                     0,
                     0,
@@ -1357,7 +1463,8 @@ fn clip_to_work_area(window: &slint::Window, work: crate::windowing::Rect) {
         if right > left && bottom > top {
             // A slide translates a fixed shape. Scaling its radius by the visible
             // fraction makes corners inflate and snap when DWM takes over again.
-            let diameter = (16. * window.scale_factor()).round() as i32;
+            // Use OS scale so the fallback/clip radius matches Windows' 8-DIP DWM rounding.
+            let diameter = (16. * os_scale_factor(window)).round() as i32;
             let rounded = CreateRoundRectRgn(
                 0,
                 0,
@@ -1749,6 +1856,8 @@ mod frame_clock;
 mod hotkey_worker;
 #[path = "protection.rs"]
 mod protection;
+#[path = "release_check.rs"]
+mod release_check;
 #[path = "shell_actions.rs"]
 mod shell_actions;
 #[path = "tray.rs"]
@@ -1764,6 +1873,7 @@ pub use discovery::{
 pub use frame_clock::FrameClock;
 pub use hotkey_worker::Hotkey;
 pub use protection::{ForegroundWatch, ProtectionCache, collect_signals, protection};
+pub use release_check::{ReleaseInfo, UpdateStatus, check_github_release};
 pub use shell_actions::{
     create_shortcut_in, desktop_shortcut, resolve_lnk_file, resolve_url_file, shell_context_menu,
 };
@@ -1800,17 +1910,20 @@ pub fn restore_saved(window: &slint::Window, state: &crate::session::WindowState
     let os_scale = monitor
         .as_ref()
         .map_or_else(|| os_scale_factor(window), |m| m.scale_factor() as f32);
-    let target_scale =
-        crate::windowing::effective_scale_factor(os_scale, crate::windowing::ui_scale_percent());
+    let origin = monitor.map(|m| m.position());
+    let work = origin
+        .and_then(|p| work_area_at((p.x, p.y)))
+        .or_else(|| work_area_at((state.x, state.y)));
+    let target_scale = crate::windowing::effective_scale_factor_for_work(
+        os_scale,
+        crate::windowing::ui_scale_percent(),
+        work,
+    );
     let effective_scale = if std::env::var_os("SLINT_SCALE_FACTOR").is_some() {
         window.scale_factor().max(0.5)
     } else {
         target_scale
     };
-    let origin = monitor.map(|m| m.position());
-    let work = origin
-        .and_then(|p| work_area_at((p.x, p.y)))
-        .or_else(|| work_area_at((state.x, state.y)));
     if let Some(work) = work {
         if std::env::var_os("SLINT_SCALE_FACTOR").is_none() {
             window.dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged {
@@ -1842,6 +1955,7 @@ pub fn restore_saved(window: &slint::Window, state: &crate::session::WindowState
         // before resizing across monitors with different scale factors.
         window.set_position(slint::PhysicalPosition::new(x, y));
         window.set_size(slint::PhysicalSize::new(width as u32, height as u32));
+        crate::windowing::sync_logical_size(window, width as u32, height as u32, effective_scale);
         window.set_position(slint::PhysicalPosition::new(x, y));
     }
 }

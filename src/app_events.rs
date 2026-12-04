@@ -57,6 +57,10 @@ pub(super) enum AppEvent {
         epoch: u64,
         items: Vec<BrokenEntry>,
     },
+    UpdateCheckReady {
+        generation: u64,
+        status: platform::UpdateStatus,
+    },
 }
 
 #[derive(Clone)]
@@ -163,6 +167,7 @@ impl App {
             AppEvent::ScaleChanged => {
                 self.sync_dock_overhang();
                 self.sync_edge_ui();
+                self.sync_all_scale_themes();
             }
             AppEvent::EditorIconReady {
                 epoch,
@@ -325,6 +330,9 @@ impl App {
                     self.main.set_broken_loading(false);
                     self.sync_broken_ui();
                 }
+            }
+            AppEvent::UpdateCheckReady { generation, status } => {
+                self.finish_update_check(generation, status);
             }
         }
     }

@@ -26,7 +26,6 @@ fn apply_common_winit_event(
     full_frame_pending: &mut bool,
     modifiers: &mut slint::winit_030::winit::keyboard::ModifiersState,
     min_logical: (f32, f32),
-    notify_scale_event: bool,
 ) -> Option<slint::winit_030::EventResult> {
     use slint::winit_030::{EventResult, winit::event::WindowEvent};
     match event {
@@ -36,6 +35,7 @@ fn apply_common_winit_event(
             return Some(EventResult::PreventDefault);
         }
         WindowEvent::Resized(_) => {
+            windowing::close_popups(window);
             platform::refresh_geometry(window);
             *full_frame_pending = true;
         }
@@ -43,23 +43,22 @@ fn apply_common_winit_event(
             platform::refresh_geometry(window);
             *full_frame_pending = true;
             if std::env::var_os("SLINT_SCALE_FACTOR").is_none() {
-                let eff = windowing::effective_scale_factor(
+                let work = platform::geometry(window).map(|(_, w)| w);
+                let eff = windowing::effective_scale_factor_for_work(
                     *scale_factor as f32,
                     windowing::ui_scale_percent(),
+                    work,
                 );
+                windowing::close_popups(window);
                 window.dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged {
                     scale_factor: eff,
                 });
-                let (min_w, min_h) = windowing::scaled_min_physical_size(
-                    min_logical.0,
-                    min_logical.1,
-                    eff,
-                    platform::geometry(window).map(|(_, w)| w),
-                );
+                let phys = platform::surface_size(window);
+                windowing::sync_logical_size(window, phys.width, phys.height, eff);
+                let (min_w, min_h) =
+                    windowing::scaled_min_physical_size(min_logical.0, min_logical.1, eff, work);
                 platform::set_min_physical_size(window, min_w, min_h);
-                if notify_scale_event {
-                    events.send(AppEvent::ScaleChanged);
-                }
+                events.send(AppEvent::ScaleChanged);
                 return Some(EventResult::PreventDefault);
             }
         }
@@ -128,7 +127,6 @@ pub(super) fn install_keys(
     } else {
         (380.0, 420.0)
     };
-    let notify_scale_event = guard_drag;
     let mut gesture = raptim::gestures::DragGuard::default();
     let mut pointer = (0., 0.);
     // Force a full repaint on the first RedrawRequested after register_window; Slint's
@@ -189,7 +187,6 @@ pub(super) fn install_keys(
             &mut full_frame_pending,
             &mut modifiers,
             min_logical,
-            notify_scale_event,
         ) {
             return result;
         }
@@ -242,8 +239,7 @@ pub(super) fn install_settings_keys(ui: &SettingsWindow, events: EventSink) {
             &events,
             &mut full_frame_pending,
             &mut modifiers,
-            (490.0, 360.0),
-            false,
+            (470.0, 340.0),
         ) {
             return result;
         }
@@ -293,6 +289,27 @@ pub(super) fn install_settings_keys(ui: &SettingsWindow, events: EventSink) {
                         parts.push(name);
                         ui.invoke_captured_hotkey(parts.join("+").into());
                         return EventResult::PreventDefault;
+                    }
+                    if !composition.active()
+                        && modifiers.control_key()
+                        && !modifiers.alt_key()
+                        && !modifiers.super_key()
+                        && !ui.get_legal_open()
+                        && !ui.get_restore_confirm()
+                        && let Key::Character(c) = &event.logical_key
+                    {
+                        if matches!(c.as_str(), "=" | "+") {
+                            events.send(AppEvent::StepUiScale(1));
+                            return EventResult::PreventDefault;
+                        }
+                        if c.as_str() == "-" {
+                            events.send(AppEvent::StepUiScale(-1));
+                            return EventResult::PreventDefault;
+                        }
+                        if c.as_str() == "0" {
+                            events.send(AppEvent::StepUiScale(0));
+                            return EventResult::PreventDefault;
+                        }
                     }
                     if !composition.active()
                         && event.logical_key == Key::Named(NamedKey::Escape)

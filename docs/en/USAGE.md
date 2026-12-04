@@ -102,7 +102,7 @@ Click the search icon or press `Ctrl+F` to open the live search overlay. When **
 | `Ctrl+F` | Main window | Open and focus search bar |
 | `Ctrl+N` | Main window | Open Add item window |
 | `Ctrl+,` | Main window | Open Settings window |
-| `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Main window | Zoom in / zoom out / reset UI size across presets and save |
+| `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Main / Settings | Zoom in / zoom out by 5% (`80%–150%`) or reset UI size to `100%` and save |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Main window | Switch to next / previous category |
 | `↑` `↓` `←` `→` / `Home` `End` | Main window | Navigate items or search results |
 | `Enter` | Item / Search result | Launch item (or toggle checkbox in batch mode) |
@@ -127,7 +127,7 @@ All context menus are owner-drawn in Light/Dark theme with icons and semantic se
 
 With **Auto-hide at screen edge** enabled, dragging the main window within ~14 DIP of the left, right, or top screen edge snaps it there:
 
-- **Hover expand & collapse delay**: Resting the pointer on the edge strip for **24 ms** expands the window; moving out waits **150 / 250 / 450 ms** (default 250 ms) before sliding shut. Summoning via hotkey, tray, or second instance keeps the window open until pointer/focus leaves so it doesn't collapse immediately.
+- **Hover expand, edge resizing & collapse delay**: Resting the pointer on the edge strip for **24 ms** expands the window; moving out waits **150 / 250 / 450 ms** (default 250 ms) before sliding shut. Native `WM_NCHITTEST` provides wider resize edges and L-shaped corners; hovering a resize border, actively dragging to resize, just finishing a resize, or aiming within ~16 DIP outside a free edge pauses or gently extends auto-collapse so docked windows are easy to resize without immediately snapping shut (moving farther away still collapses at the exact configured delay). Summoning via hotkey, tray, or second instance keeps the window open until pointer/focus leaves so it doesn't collapse immediately.
 - **Edge strip & cloak**: Configure strip visibility and **1–12 physical pixels** width (default 1 px). Disabling **Show edge strip** cloaks the hidden window with DWM while still responding to hover at the edge or hotkeys.
 - **Auxiliary & focus protection**: Opening Settings, Editor, inline rename, or file dialogs pauses focus-loss hide, edge collapse, and normal fullscreen hiding, returning focus cleanly when an active child window closes.
 - **Always on top vs. Pin**: Title-bar **Pin** temporarily keeps the window visible without saving; **Always on top** in Settings persists across restarts and coexists with edge docking.
@@ -145,7 +145,7 @@ With **Auto-hide at screen edge** enabled, dragging the main window within ~14 D
 | --- | --- | --- |
 | **General** | Theme | `Follow system` (default) / `Light` / `Dark` |
 | | Language | `Follow system` (default, matches Windows UI language) / `简体中文` / `English`; applies live without restarting |
-| | UI size | `90% Compact` / `100% Default` / `115% Comfort` / `125% Large` / `150% X-Large` (validates `80%–175%`); scales main, settings, and editor windows plus owner-drawn context menus live |
+| | UI size | Fine-grained `80%–150%` slider and `−` / `+` steppers in `5%` increments (click percentage pill to reset to `100%`; validates `80%–175%`); scales Main, Settings, and Editor windows uniformly with work-area fitting and non-destructive size recovery, while context menus, dropdown popups, and tooltips use OS-DPI-anchored damped scaling (with viewport-aware upward flip and right alignment for dropdowns) |
 | | Launch at startup | Writes HKCU `CurrentVersion\Run` with `--data-dir` & `--silent` (off by default); warns if path moved or disabled in Task Manager |
 | | Hide after launch | Automatically hides main window after launching an item (off) |
 | | Launch click | `Single click` (default) / `Double click` |
@@ -164,7 +164,7 @@ With **Auto-hide at screen edge** enabled, dragging the main window within ~14 D
 | **Data** | Data directory | Displays active database folder |
 | | Prefer relative paths for new items | Stores paths relative to the data folder for portable setups (off) |
 | | Data management | **Export**, **Restore**, **Open data folder**, **View error log** (shown when log exists) |
-| **About** | Version, links & legal | Shows version/toolchain/engine/storage, GitHub/Issues/Changelog/Copy env info, GPL-3.0-only & third-party notices viewer, Rust & `AboutSlint` links |
+| **About** | Version, updates & legal | Shows version/toolchain/engine/storage, manual **Check updates** (read-only GitHub Releases query with a dismissible, auto-expiring non-persistent banner that opens the matching Release URL in your browser—never forced or automatic), GitHub/Issues/Changelog/Copy env info, GPL-3.0-only & third-party notices viewer, Rust & `AboutSlint` links |
 
 ## Backups, Export/Restore, and Troubleshooting
 

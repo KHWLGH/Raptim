@@ -365,6 +365,109 @@ fn get(
     }
 }
 
+/// Plain HTTPS GET for small JSON API responses (e.g. GitHub Releases) with hard timeouts
+/// and a strict byte cap; never follows writes or modifies local state.
+pub(super) fn get_json(
+    url: &str,
+    user_agent: &str,
+    headers: &str,
+    limit: usize,
+) -> Result<(u16, Vec<u8>), String> {
+    let parsed = Url::parse(url).map_err(|e| e.to_string())?;
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| "missing host".to_string())?;
+    let secure = parsed.scheme() == "https";
+    let port = parsed
+        .port_or_known_default()
+        .ok_or_else(|| "missing port".to_string())?;
+    let mut object = parsed.path().to_string();
+    if let Some(query) = parsed.query() {
+        object.push('?');
+        object.push_str(query);
+    }
+    let agent = super::wide(user_agent);
+    let server = super::wide(host);
+    let verb = super::wide("GET");
+    let path = super::wide(&object);
+    let extra: Vec<u16> = headers.encode_utf16().collect();
+    unsafe {
+        let session = WinHttpOpen(
+            PCWSTR(agent.as_ptr()),
+            if is_loopback(host) {
+                WINHTTP_ACCESS_TYPE_NO_PROXY
+            } else {
+                WINHTTP_ACCESS_TYPE_DEFAULT_PROXY
+            },
+            PCWSTR::null(),
+            PCWSTR::null(),
+            0,
+        );
+        if session.is_null() {
+            return Err("WinHttpOpen failed".into());
+        }
+        let _session = Handle(session);
+        let _ = WinHttpSetTimeouts(session, 3000, 5000, 5000, 5000);
+        let connect = WinHttpConnect(session, PCWSTR(server.as_ptr()), port, 0);
+        if connect.is_null() {
+            return Err("WinHttpConnect failed".into());
+        }
+        let _connect = Handle(connect);
+        let request = WinHttpOpenRequest(
+            connect,
+            PCWSTR(verb.as_ptr()),
+            PCWSTR(path.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            std::ptr::null(),
+            if secure {
+                WINHTTP_FLAG_SECURE
+            } else {
+                WINHTTP_OPEN_REQUEST_FLAGS(0)
+            },
+        );
+        if request.is_null() {
+            return Err("WinHttpOpenRequest failed".into());
+        }
+        let _request = Handle(request);
+        if !extra.is_empty() {
+            let _ = WinHttpAddRequestHeaders(request, &extra, WINHTTP_ADDREQ_FLAG_ADD);
+        }
+        WinHttpSendRequest(request, None, None, 0, 0, 0).map_err(|e| e.to_string())?;
+        WinHttpReceiveResponse(request, std::ptr::null_mut()).map_err(|e| e.to_string())?;
+        let status = header(request, WINHTTP_QUERY_STATUS_CODE)
+            .trim()
+            .parse()
+            .unwrap_or(0);
+        let mut body = Vec::new();
+        let mut buffer = vec![0u8; 16 * 1024];
+        loop {
+            let mut available = 0u32;
+            WinHttpQueryDataAvailable(request, &mut available).map_err(|e| e.to_string())?;
+            if available == 0 {
+                break;
+            }
+            let want = (available as usize).min(buffer.len());
+            let mut read = 0u32;
+            WinHttpReadData(
+                request,
+                buffer.as_mut_ptr() as *mut c_void,
+                want as u32,
+                &mut read,
+            )
+            .map_err(|e| e.to_string())?;
+            if read == 0 {
+                break;
+            }
+            body.extend_from_slice(&buffer[..read as usize]);
+            if body.len() > limit {
+                return Err("response too large".into());
+            }
+        }
+        Ok((status, body))
+    }
+}
+
 fn is_loopback(host: &str) -> bool {
     host == "localhost"
         || host == "::1"
