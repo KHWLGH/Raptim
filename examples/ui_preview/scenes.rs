@@ -91,7 +91,7 @@ pub const SCENES: &[SceneSpec] = &[
         group_en: "Main Window",
         title: "主窗口 · 多选整理",
         title_en: "Main Window · Batch Selection",
-        description: "勾选多个项目后在底部浮现三等分操作面板，支持批量移动、复制或移除记录。",
+        description: "勾选多个项目后在底部浮现悬浮操作栏，支持批量移动、复制或移除记录。",
         description_en: "Select multiple items to open the bottom action bar for batch move, copy, or removal.",
         in_showcase: true,
         width: 396.0,

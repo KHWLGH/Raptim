@@ -48,16 +48,16 @@ flowchart TB
 | Path | Responsibility |
 | --- | --- |
 | `src/lib.rs` | Exports core/platform modules and expands `slint::include_modules!()` once |
-| `src/main.rs` | CLI parsing, single-instance lock, `App` state machine, Slint loop, `apply_language`, and 500 ms periodic checks |
+| `src/main.rs` | CLI parsing, single-instance lock, `App` state machine, Slint loop, `apply_language`, live UI scaling (`apply_ui_scale` / `step_ui_scale`), and 500 ms periodic checks |
 | `src/app_editor.rs` | Add/Edit window session, async icon extraction generation checks, and unsaved-changes guard |
-| `src/app_events.rs` | Strongly typed `AppEvent` dispatch between workers, native hooks, and UI thread |
-| `src/app_input.rs` | `winit` event hook, OS dirty-rect consumption, IME composition guard, drag guard, and keyboard shortcuts |
+| `src/app_events.rs` | Strongly typed `AppEvent` dispatch between workers, native hooks, and UI thread (including `StepUiScale` / `ScaleChanged`) |
+| `src/app_input.rs` | `winit` event hook, effective `ScaleFactorChanged` override, OS dirty-rect consumption, IME composition guard, drag guard, and keyboard shortcuts |
 | `src/app_session.rs` | Protection edge resume, OLE drop-target setup, visible icon refresh, tree pickers, and batch ops |
 | `src/app_settings.rs` | Lazy `SettingsWindow` creation, bilingual `notice_items`, settings sync/validation, and Windows autostart sync |
 | `src/app_tools.rs` | Installed software discovery/import, broken-target checker, and in-place relocation |
 | `src/ui_commands.rs` | Context/More menu snapshot building, command dispatch, and path-conversion preview |
 | `src/i18n.rs` | `Locale::{ZhCn, EnUs}`, lock-free `ACTIVE_LOCALE`, BCP-47 tag parsing, and runtime `t()` helpers |
-| `src/model.rs` | Six `Target` variants, URL normalization, `Entry` (Base64 icons in JSON), `Settings`, and `Export` |
+| `src/model.rs` | Six `Target` variants, URL normalization, `Entry` (Base64 icons in JSON), UI scale presets/stepping (`UI_SCALE_PRESETS` / `step_ui_scale_percent`), `Settings`, and `Export` |
 | `src/storage.rs` | SQLite access, WAL transactions, unified `dup_key` checking, lazy metadata/icon reads (`take_initial_state` / `entries_meta` / `icon_bytes`), and JSON export/restore validation |
 | `src/paths.rs` | Long-path prefix stripping, relative/absolute resolution, tooltip formatting, and same-drive / drive-root-relative (`\...`) conversion |
 | `src/search.rs` | Lazy-initialized incremental search index (`u64` fingerprint) powered by `pinyin` (tone-less) with multi-keyword, Pinyin, initials, and camelCase scoring |
@@ -72,8 +72,8 @@ flowchart TB
 | `src/session.rs` | Per-machine `WindowState`, search scope, polling intervals, and `NoticeQueue` |
 | `src/commands.rs` | Batch path-conversion preview and collection reorder helpers |
 | `src/diagnostics.rs` | Always-on `error-log.txt` and opt-in `protection-log.csv` with path redaction and half-log truncation |
-| `src/windowing.rs` | Slint 1.18.0 software renderer dirty-rect bridge, `ToolTipImpl` border strip, and child focus return |
-| `src/platform/windows_impl.rs` | Win32 HWND subclassing, DWM cloak/rounded-corner attributes, registry locale detection, native clipboard, single-instance event, and platform re-exports (including `dialogs` and `tray`) |
+| `src/windowing.rs` | Slint 1.18.0 software renderer dirty-rect bridge, global UI scaling (`ACTIVE_UI_SCALE_PERCENT` / `effective_scale_factor` / `apply_window_scale` / `ChildScale`), `ToolTipImpl` border strip, and child focus return |
+| `src/platform/windows_impl.rs` | Win32 HWND subclassing, DWM cloak/rounded-corner attributes, OS scale & min-size helpers (`os_scale_factor` / `set_min_physical_size`), registry locale detection, native clipboard, single-instance event, and platform re-exports (including `dialogs` and `tray`) |
 | `ui/app.slint` · `ui/chrome.slint` | Fluent-styled Main, Editor, and Settings windows plus `I18n` global (`Segoe UI` / `Microsoft YaHei UI`) |
 | `build.rs` · `.cargo/config.toml` | Manifest/icon embedding, `RAPTIM_RUST_VERSION`, and SQLite compile-time `CFLAGS` trimming |
 
@@ -158,7 +158,7 @@ Data and settings live in `<data_dir>/raptim.db` (`WAL` mode, `synchronous = FUL
 | --- | --- |
 | `collections` | `id`, `parent_id` (self-referencing FK `ON DELETE RESTRICT`), `name`, `position` |
 | `entries` | `id`, `collection_id`, `payload` (entry JSON without icon bytes), `position`, `icon BLOB`, `dup_key TEXT` |
-| `settings` | Single-row config (`id=1`), JSON `Settings` (including optional `language: u8`); missing fields default safely, unknown fields rejected |
+| `settings` | Single-row config (`id=1`), JSON `Settings` (including optional `language: u8` and `ui_scale_percent: u16`); missing fields default safely, unknown fields rejected |
 | `local_state` | Single-row host state (`id=1`): window geometry, display name, dock edge, `always_on_top`, last group/category; **excluded from JSON exports** |
 
 ### Unified `dup_key` & Indexing
@@ -185,28 +185,28 @@ Every show or summon entry passes through `DisplayPolicy::allows(source, ticket)
 1. `bypass == true` (session Game DND bypass) → `Normal`
 2. `strict_rule == true` (foreground exe matches strict-protected list) → `Strict`
 3. `auxiliary_open == true` (Settings, Editor, inline input, or file dialog open) → `Normal`
-4. `fullscreen_geometry` or `SHQueryUserNotificationState` (`RunningD3dFullScreen` / `PresentationMode`) → `Fullscreen`
+4. `fullscreen_geometry`, `SHQueryUserNotificationState` `PresentationMode`, or `RunningD3dFullScreen` when the foreground window is not a regular maximized window (`!signals.maximized_window`) → `Fullscreen`
 5. Otherwise → `Normal`
 
 Protection escalates immediately (bumping `generation` and invalidating stale `ticket`s) and debounces relaxation (3000 ms when `QUNS_BUSY` is active, 900 ms otherwise). `ProtectionResume` only restores an unpinned, previously visible docked window back to its collapsed edge strip via `show_without_activation`.
 
 ## Windowing & Software Renderer Bridge
 
-- **Slint 1.18.0 (`src/windowing.rs`)**: `slint`, `i-slint-core`, and `slint-build` stay strictly pinned to `=1.18.0`. Because winit's software renderer on Windows may reuse stale buffers across hide/show and attribute transitions, `WindowInner::mark_dirty_region` marks logical dirty bounds on show, DPI/scale/DWM changes, and `WM_PAINT`. `prepare_tooltips` removes outer border artifacts on `ToolTipImpl`, and `close_child` restores focus to the main window only when closing an active child window.
+- **Slint 1.18.0 bridge & global UI scaling (`src/windowing.rs`)**: `slint`, `i-slint-core`, and `slint-build` stay strictly pinned to `=1.18.0`. Because winit's software renderer on Windows may reuse stale buffers across hide/show and attribute transitions, `WindowInner::mark_dirty_region` marks logical dirty bounds on show, DPI/scale/DWM changes, and `WM_PAINT`. Global UI scaling is tracked via atomic `ACTIVE_UI_SCALE_PERCENT` (validates `80%–175%`, UI presets `90% / 100% / 115% / 125% / 150%`), multiplying native display scale in `effective_scale_factor()` and dispatching Slint `ScaleFactorChanged` while clamping physical sizes and minimum sizes to the monitor work area (`apply_ui_scale` recalculates docked overhangs/rects for the main window, `ChildScale` + `apply_window_scale` scale Settings/Editor, `app_input.rs` intercepts OS `ScaleFactorChanged`, and owner-drawn menus read `window.scale_factor()`; setting `SLINT_SCALE_FACTOR` explicitly overrides this behavior). `prepare_tooltips` removes outer border artifacts on `ToolTipImpl`, and `close_child` restores focus to the main window only when closing an active child window.
 - **Overhang docking & frame preservation (`src/docking.rs`, `src/platform/windows_impl.rs`)**: Docked edges extend off-screen by `DOCK_OVERHANG_DIP = 10.0` paired with Slint insets to hide edge-side OS corner rounding. `WM_STYLECHANGING` stops winit from stripping `WS_EX_TOOLWINDOW`, and neither `decorate()` nor `topmost()` ever calls `winit::set_window_level`; every native write checks current HWND state first.
 - **Shell PIDL lifetime (`src/platform/shell_actions.rs`)**: `SHBindToParent`'s `ppidlLast` is an interior pointer inside the parent `ITEMIDLIST`; Raptim never passes `child` to `CoTaskMemFree` and keeps the parent `Pidl` alive until `GetUIObjectOf` finishes.
 
 ## Unit Test Distribution
 
-Across the workspace, unit tests live in inline `#[cfg(test)]` modules focused on pure logic and core data invariants that require no real desktop windows:
+Across the workspace, **29 inline `#[cfg(test)]` modules** across **27 source files** (24 files / 26 modules under `src/`, plus 3 under `examples/ui_preview/`) focus on pure logic and core data invariants that require no real desktop windows:
 
 | Scope | Module paths | Key verified invariants |
 | --- | --- | --- |
-| Models, paths & storage | `src/model.rs`, `src/paths.rs`, `src/storage.rs` | URL normalization, show-mode in `dup_key`, non-I/O target validation, cross-drive & relative path roundtrips, CRUD/clash checks/reordering/migration delete, transactional JSON export/restore, legacy duplicate DB loading |
+| Models, paths & storage | `src/model.rs`, `src/paths.rs`, `src/storage.rs` | URL normalization, show-mode in `dup_key`, UI scale preset stepping, non-I/O target validation, cross-drive & relative path roundtrips, CRUD/clash checks/reordering/migration delete, `ui_scale_percent` validation & legacy JSON defaults, transactional JSON export/restore, legacy duplicate DB loading |
 | Search, import & launch | `src/search.rs`, `src/icons.rs`, `src/importing.rs`, `src/launch.rs` | Pinyin/initials/camelCase/multi-word ranking, path exclusion, 24 MiB LRU eviction & stale decode rejection, file/URL classification, OS error mapping & relocatability |
-| i18n, menus, policy & geometry | `src/i18n.rs`, `src/menus.rs`, `src/policy.rs`, `src/docking.rs`, `src/windowing.rs` | BCP-47 locale parsing & non-mutating resolution, bilingual menu uniqueness & `region()` routing, `bypass`/`Strict`/`Fullscreen` precedence & debounce, stale `ticket` drop, overhang docking & damping, physical dirty-rect conversion |
+| i18n, menus, policy & geometry | `src/i18n.rs`, `src/menus.rs`, `src/policy.rs`, `src/docking.rs`, `src/windowing.rs` | BCP-47 locale parsing & non-mutating resolution, bilingual menu uniqueness & `region()` routing, `bypass`/`Strict`/`Fullscreen` precedence & debounce, stale `ticket` drop, overhang docking & damping, physical dirty-rect conversion & UI scale clamping/recentering math |
 | Input, session & diagnostics | `src/gestures.rs`, `src/hotkey.rs`, `src/session.rs`, `src/diagnostics.rs`, `src/main.rs` | 180 ms / 12 DIP drag guard & fast-flick cancellation, IME composition guard, hotkey validation, search scopes, polling intervals & `NoticeQueue`, log redaction & half-log truncation, printable-char search filter |
-| Windows native & preview tools | `src/platform/{drop_target,frame_clock,shell_actions,web_icon}.rs`, `src/platform/windows_impl.rs`, `examples/ui_preview/{main,compose,scenes}.rs` | Mock `IDataObject` parsing, `FrameClock` idle/generation checks, `.lnk`/`.url` roundtrip, `<link>` case-insensitive & HTTP `2xx` checks, working-dir fallback, fullscreen rect matching, Z-order/dirty rects, preview CLI & frame composition |
+| Windows native & preview tools | `src/platform/{discovery,drop_target,frame_clock,protection,shell_actions,web_icon,windows_impl}.rs`, `examples/ui_preview/{main,compose,scenes}.rs` | Installed-app discovery & icon extraction, mock `IDataObject` parsing, `FrameClock` idle/generation checks, fullscreen/strict protection evaluation, `.lnk`/`.url` roundtrip, `<link>` case-insensitive & HTTP `2xx` checks, working-dir fallback, Z-order/dirty rects, preview CLI & frame composition |
 
 ## Security & Network Boundaries
 

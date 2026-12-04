@@ -135,11 +135,11 @@ cargo run --release --locked --example ui_preview -- --help
 Automated tests focus on **core pure logic and data invariants**, avoiding fragile UI pixel, coordinate, or static copy snapshots:
 
 - **Covered by automated unit tests**:
-  - `model` / `paths` / `storage`: target validation, URL completion, relative/absolute path roundtrips, unified `dup_key` checking, opening legacy duplicate DBs safely, transactional JSON export/restore, and settings validation.
+  - `model` / `paths` / `storage`: target validation, URL completion, UI scale preset stepping & `ui_scale_percent` validation, relative/absolute path roundtrips, unified `dup_key` checking, opening legacy duplicate DBs safely, transactional JSON export/restore, and settings validation.
   - `search`: target-path exclusion, Pinyin/initials/camelCase/multi-word ranking, incremental index sync.
   - `i18n` / `menus`: BCP-47 locale tag parsing, lock-free locale resolution (tests never mutate global `ACTIVE_LOCALE`), menu command uniqueness & bidirectional `region()` routing across Chinese and English trees.
-  - `docking` / `windowing` / `policy` / `session`: edge overhang geometry, critically damped motion, focus-loss fade, physical-to-logical dirty rect conversion, protection rule precedence, polling intervals, and `NoticeQueue` coalescing.
-  - `gestures` / `diagnostics` / `platform` / `main`: 180 ms / 12 DIP drag guard, IME composition guard, log redaction and half-log line-boundary truncation, `.lnk`/`.url` roundtrip, `<link>` favicon tag parsing and HTTP status check, launch failure classification, and printable character filtering.
+  - `docking` / `windowing` / `policy` / `session`: edge overhang geometry, critically damped motion, focus-loss fade, physical-to-logical dirty rect conversion & UI scale clamping/recentering math, protection rule precedence, polling intervals, and `NoticeQueue` coalescing.
+  - `gestures` / `diagnostics` / `platform` / `main` / `examples/ui_preview`: 180 ms / 12 DIP drag guard, IME composition guard, log redaction and half-log line-boundary truncation, app discovery/icon extraction & protection checks, `.lnk`/`.url` roundtrip, `<link>` favicon tag parsing and HTTP status check, launch failure classification, printable character filtering, and headless preview CLI/frame composition.
 - **Requires manual testing on real hardware**:
   - Browser OLE drag-and-drop (Edge / Chrome / Firefox) and URL clipboard flavors.
   - Multi-monitor hotplug, mixed-DPI dragging, and DWM compositor visual behavior during edge slides.
@@ -162,7 +162,7 @@ Raptim uses a single root index (`CHANGELOG.md`) pointing to per-version and unr
 - **Preparing a release**:
   1. Finalize `changelog/unreleased/{zh-CN,en-US}.md` and archive them to `changelog/<version>/{zh-CN,en-US}.md` (top heading `# <version> - YYYY-MM-DD`).
   2. Insert the new version under `<!-- releases:start -->` in [CHANGELOG.md](../../CHANGELOG.md), keep `[Unreleased]`, and reset `changelog/unreleased/{zh-CN,en-US}.md`.
-  3. Update `version` in [Cargo.toml](../../Cargo.toml) and [Cargo.lock](../../Cargo.lock) (`Settings → About` reads `CARGO_PKG_VERSION` automatically).
+  3. Update `version` in [Cargo.toml](../../Cargo.toml), [Cargo.lock](../../Cargo.lock), [raptim.manifest](../../raptim.manifest) (`assemblyIdentity version`), and [docs/USAGE.md](../USAGE.md) (`Settings → About` reads `CARGO_PKG_VERSION` automatically).
   4. Run `powershell -File scripts/verify.ps1 -Release` and verify all documentation links before committing or tagging.
 
 > Routine feature/docs work does not bump versions or archive releases.

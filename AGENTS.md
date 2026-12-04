@@ -16,13 +16,13 @@ Raptim 是面向 Windows 的本地快速启动器，基于 **Rust（Edition 2024
 
 | 路径 | 职责 |
 | --- | --- |
-| `src/lib.rs` | 核心库入口，导出 17 个业务/平台模块并集中展开 `slint::include_modules!()` |
+| `src/lib.rs` | 核心库入口，导出 18 个业务/平台模块并集中展开 `slint::include_modules!()` |
 | `src/main.rs` · `src/app_*.rs` · `src/ui_commands.rs` | 二进制入口、`App` 状态机、编辑器/输入/设置/工具会话与命令路由适配器 |
-| `src/platform/` | Windows 原生平台实现（`windows_impl.rs` 及自启动、软件发现、OLE 拖放、自绘菜单、帧时钟、热键、保护判定、Shell 操作、托盘、网页图标抓取） |
+| `src/platform/` | Windows 原生平台实现（`windows_impl.rs` 及自启动、原生对话框、软件发现、OLE 拖放、自绘菜单、帧时钟、热键、保护判定、Shell 操作、托盘、网页图标抓取） |
 | `ui/app.slint` · `ui/chrome.slint` · `ui/icons/` | Slint 界面组件与内置矢量/托盘图标资源 |
-| `scripts/verify.ps1` | 默认无头门禁脚本（`fmt` + `clippy` + `test` + `release build`） |
+| `scripts/verify.ps1` · `scripts/preview.ps1` · `examples/ui_preview/` | 无头门禁脚本（`fmt` + `clippy` + `test` + `release build`）与离屏双语界面预览生成器 |
 | `.cargo/config.toml` · `build.rs` | SQLite 编译裁剪 `CFLAGS`、manifest/图标嵌入与编译期 `RAPTIM_RUST_VERSION` 注入 |
-| `docs/` · `changelog/` | 专题中文文档、版本索引与分版本更新日志 |
+| `docs/` · `docs/en/` · `changelog/` | 中英文专题文档、界面预览截图、版本索引与分版本双语更新日志 |
 | `LICENSE` · `THIRD_PARTY_NOTICES.md` | GNU GPLv3（`GPL-3.0-only`）许可证原文与第三方依赖/图标资产归属清单 |
 
 ## 环境与验证命令
@@ -42,7 +42,7 @@ powershell -File scripts/verify.ps1 -TargetDir C:\Temp\raptim-target -Jobs 1
 
 ## 实现约定与硬性不变量
 
-1. **版本锁定与渲染桥接**：`Cargo.toml` 中 `slint`、`i-slint-core` 与 `slint-build` 严格锁定 `=1.18.0`。`src/windowing.rs` 针对 Slint 1.18 软件渲染器实现了隐藏重显脏区标记与 `ToolTipImpl` 轮廓剥离，未经实测验证不要升级或解除版本锁定。
+1. **版本锁定与渲染桥接**：`Cargo.toml` 中 `slint`、`i-slint-core` 与 `slint-build` 严格锁定 `=1.18.0`。`src/windowing.rs` 针对 Slint 1.18 软件渲染器实现了隐藏重显脏区标记、全局界面缩放桥接（`ACTIVE_UI_SCALE_PERCENT` / `effective_scale_factor` / `apply_window_scale` / `ChildScale`）与 `ToolTipImpl` 轮廓剥离，未经实测验证不要升级或解除版本锁定。
 2. **构建配置保护**：不要删除或修改 `.cargo/config.toml` 中的 SQLite `CFLAGS`（关闭了 FTS/RTree/JSON1 等未使用模块）；`scripts/verify.ps1` 必须保持纯 ASCII，确保 Windows PowerShell 5.1 读取时不乱码。
 3. **存储与去重统一口径（`dup_key`）**：
    - 数据库与导出格式当前固定校验内部 schema 标记（`user_version = 2` / `format_version = 2`）；所有改写目标的写入路径（含 `update_targets_checked`、编辑保存、拖入、批量移动/复制与恢复预检）必须共用 `storage_key` / `slots_of` / `first_clash` 判定。
@@ -65,6 +65,6 @@ powershell -File scripts/verify.ps1 -TargetDir C:\Temp\raptim-target -Jobs 1
 
 ## 文档与更新日志维护
 
-- 仓库文档与更新日志以简体中文维护；开发期间只追加维护 `changelog/unreleased/zh-CN.md`（按 `新增`、`变更`、`修复`、`性能与维护` 分组）。
-- 行为、设置项、快捷键、存储契约或构建流程发生变化时，同步更新 `docs/` 对应文档与 `README.md`；修改版本号需同步 `Cargo.toml` 与 `Cargo.lock`（关于页已自动读取 `CARGO_PKG_VERSION`）。
+- 仓库文档与更新日志以简体中文与英文双语同步维护；开发期间同步追加维护 `changelog/unreleased/zh-CN.md` 与 `changelog/unreleased/en-US.md`（按 `新增` / `Added`、`变更` / `Changed`、`修复` / `Fixed`、`性能与维护` / `Performance & Maintenance` 分组）。
+- 行为、设置项、快捷键、存储契约或构建流程发生变化时，同步更新 `docs/` 与 `docs/en/` 对应文档及 `README.md` / `README.en.md`；修改版本号需同步 `Cargo.toml`、`Cargo.lock`、`raptim.manifest` 与 `docs/USAGE.md`（关于页已自动读取 `CARGO_PKG_VERSION`）。
 - 普通功能改动或文档整理**不自动升版、不归档历史日志、不自动提交或打 Git Tag**，仅在用户明确要求发布时执行发版归档流程。

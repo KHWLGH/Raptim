@@ -139,11 +139,11 @@ cargo run --release --locked --example ui_preview -- --help
 当前自动化测试聚焦于**核心纯逻辑与关键数据不变量**，不在 CI/常规提交中维护脆弱的界面坐标、像素色值或静态文案断言：
 
 - **自动化单元测试覆盖范围**：
-  - `model` / `paths` / `storage`：目标校验、网址补全、相对路径往返、`dup_key` 统一查重、已含撞车库兼容打开、JSON 导出/恢复事务与设置校验。
+  - `model` / `paths` / `storage`：目标校验、网址补全、界面缩放档位步进与 `ui_scale_percent` 校验、相对路径往返、`dup_key` 统一查重、已含撞车库兼容打开、JSON 导出/恢复事务与设置校验。
   - `search`：排除文件路径、全拼/首字母/驼峰/多词匹配与增量更新。
-  - `docking` / `windowing` / `policy` / `session`：停靠过伸几何、阻尼动画与失焦淡出曲线、物理更新矩形转换、保护决策优先级、轮询间隔与 `NoticeQueue` 合并规则。
+  - `docking` / `windowing` / `policy` / `session`：停靠过伸几何、阻尼动画与失焦淡出曲线、物理更新矩形转换与界面缩放尺寸限幅/居中计算、保护决策优先级、轮询间隔与 `NoticeQueue` 合并规则。
   - `menus` / `i18n`：五类双语菜单树命令号唯一性及与 `region()` 双向路由一致性；BCP-47 语言标签解析与无全局状态副作用的语言解析测试。
-  - `gestures` / `diagnostics` / `platform` / `main`：180 ms/12 DIP 拖拽防误触、IME 组合保护、日志脱敏与按行半段截断、`.lnk`/`.url` 读写、网页图标标签解析与状态校验、`AppOption`/等待结果分类、字符搜索按键过滤等。
+  - `gestures` / `diagnostics` / `platform` / `main` / `examples/ui_preview`：180 ms/12 DIP 拖拽防误触、IME 组合保护、日志脱敏与按行半段截断、软件发现/图标提取与保护判定、`.lnk`/`.url` 读写、网页图标标签解析与状态校验、`AppOption`/等待结果分类、字符搜索按键过滤及无头预览 CLI/画框合成。
 - **需人工真机验收的边界**：
   - 真实浏览器（Edge / Chrome / Firefox 等）OLE 拖入交互与各种 URL 剪贴板格式。
   - 多显示器热插拔、混合 DPI 跨屏移动以及贴边滑出时的合成器视觉观感。
@@ -155,7 +155,7 @@ cargo run --release --locked --example ui_preview -- --help
 - **提交前缀**：沿用 `feat:`、`fix:`、`docs:`、`perf:`、`refactor:`、`test:`、`chore:` 简洁前缀描述改动意图。
 - **交付前自检**：
   - 核对 `git diff` 与 `git status`，确保未误提交测试数据或 `target/` 之外的临时产物（`.gitignore` 仅忽略 `/target`）。
-  - 行为、设置项、快捷键、存储结构或验证方式发生变化时，同步更新 `docs/` 对应文档与 `changelog/unreleased/zh-CN.md`。
+  - 行为、设置项、快捷键、存储结构或验证方式发生变化时，同步更新 `docs/` 与 `docs/en/` 对应文档、`README.md` / `README.en.md` 以及 `changelog/unreleased/{zh-CN,en-US}.md`。
   - 遵循「先改原因或边界再交付」，交付报告中明确区分已运行的自动化检查与尚未真机实测的路径。
 
 ## 版本与更新日志流程
@@ -164,9 +164,9 @@ cargo run --release --locked --example ui_preview -- --help
 
 - **日常开发**：同时更新 [changelog/unreleased/zh-CN.md](../changelog/unreleased/zh-CN.md) 与 [changelog/unreleased/en-US.md](../changelog/unreleased/en-US.md)，按 `新增` / `Added`、`变更` / `Changed`、`修复` / `Fixed`、`性能与维护` / `Performance & Maintenance` 记录用户可感知的变更及重大技术边界调整；正文中的仓库内链接以文件所在目录为基准（例如 `../../docs/USAGE.md`）。
 - **准备正式版本**：
-  1. 整理校对 `changelog/unreleased/zh-CN.md`，将其归档至 `changelog/<version>/zh-CN.md`（首行标题使用 `# <version> - YYYY-MM-DD`）。
-  2. 在根目录 [CHANGELOG.md](../CHANGELOG.md) 的 `<!-- releases:start -->` 下方插入新版本入口并链接到归档文件，同时保留 `[Unreleased]` 入口并将 `changelog/unreleased/zh-CN.md` 重置为 `# Unreleased`。
-  3. 同步更新版本号：同步修改 [Cargo.toml](../Cargo.toml) 的 `version` 与 [Cargo.lock](../Cargo.lock) 中的包版本（「设置 → 关于」与环境信息复制已自动读取 `CARGO_PKG_VERSION`，无需再手工改动 `ui/app.slint`）。
+  1. 整理校对 `changelog/unreleased/{zh-CN,en-US}.md`，将其分别归档至 `changelog/<version>/{zh-CN,en-US}.md`（首行标题使用 `# <version> - YYYY-MM-DD`）。
+  2. 在根目录 [CHANGELOG.md](../CHANGELOG.md) 的 `<!-- releases:start -->` 下方插入新版本入口并链接到双语归档文件，同时保留 `[Unreleased]` 入口并将 `changelog/unreleased/{zh-CN,en-US}.md` 重置为 `# Unreleased`。
+  3. 同步更新版本号：同步修改 [Cargo.toml](../Cargo.toml) 的 `version`、[Cargo.lock](../Cargo.lock) 中的包版本、[raptim.manifest](../raptim.manifest) 的 `assemblyIdentity version` 以及 [docs/USAGE.md](USAGE.md) 顶部版本标注（「设置 → 关于」与环境信息复制已自动读取 `CARGO_PKG_VERSION`，无需再手工改动 `ui/app.slint`）。
   4. 运行 `powershell -File scripts/verify.ps1 -Release` 验证全套门禁通过并复核相关文档链接后，再提交发布或打 Tag。
 
 > 普通功能开发与文档整理不自动升版或归档日志，仅在明确准备发版时执行上述归档步骤。

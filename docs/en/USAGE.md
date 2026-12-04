@@ -50,7 +50,7 @@ The main window uses Fluent styling and Windows 11 rounded corners, keeping rena
 | Top group bar | Horizontally scrollable top-level groups, plus a trailing **+** button to create a group (no background context menu). |
 | Left category sidebar | Subcategories under the selected group with wrapping labels, vertical scrolling, and a bottom **+** button (no background context menu). |
 | Item view | Grid view (Small 26 px ≤ 5 cols / Medium 34 px ≤ 4 cols / Large 44 px ≤ 3 cols, dropping to ≥ 2 cols on narrow windows) and two single-column list layouts: Standard shows name plus trimmed notes (falling back to target when notes are empty), and Compact shows icon and name on a single tight row. Clicking shows focus outlines during keyboard navigation without sticky highlight boxes. |
-| Hover tooltip & status bar | Hovering reveals name, full target path/URL, and up to 6 lines of notes. Bottom status messages auto-dismiss after 6 seconds and coalesce identical messages. |
+| Hover tooltip & status bar | Hovering reveals name, full target path/URL, and up to 6 lines of notes. Bottom status messages auto-dismiss after 4.2 seconds (pausing while hovered) and coalesce identical messages. |
 
 Empty categories offer direct **Add item** and **Scan & import** buttons plus drag-and-drop hints.
 
@@ -76,13 +76,13 @@ Click **+** or press `Ctrl+N` to open the editor window:
 ### Drag-and-Drop & Bulk Import
 
 - **Explorer / Browser drop**: Drop up to 500 local files/folders/shortcuts or browser URLs at once. Dropping onto a sidebar category imports directly into that category; duplicates within the destination category are skipped automatically.
-- **Scan & import apps**: Open from **More → Scan & import apps…**, blank-space context menu, or the empty-category card. Scans Start Menu shortcuts (up to 4 levels deep, filtering uninstallers/readme/help entries) and `AppsFolder` packaged apps, lets you filter by keyword, and imports checked items excluding existing duplicates.
+- **Scan & import apps**: Open from **More → Scan Installed Apps…**, blank-space context menu, or the empty-category card. Scans Start Menu shortcuts (up to 4 levels deep, filtering uninstallers/readme/help entries) and `AppsFolder` packaged apps, lets you filter by keyword, and imports checked items excluding existing duplicates.
 
 ### Reordering, Collections & Batch Mode
 
 - **Drag guard**: Holding left mouse button for **≥ 180 ms** and moving **≥ 12 DIP** starts drag-reordering with half-card/half-row insertion lines, preventing accidental triggers on quick flicks.
 - **Groups & categories**: Support drag-reordering among siblings, `F2` inline rename, **Move to group** for categories, and safe **Move & delete** or **Delete items without moving** (at least one top-level group is always retained).
-- **Batch selection**: Open **Batch edit** from **More** or blank-space menu; click, `Shift+Click`, `Space`, and `Ctrl+A` to select items, then use **Move to…**, **Copy to…**, or **Delete** (removes launcher records only; original files remain intact). Duplicate clashes cancel the batch atomically without partial changes.
+- **Batch selection**: Open **Select Multiple** from **More** or blank-space menu; click, `Shift+Click`, `Space`, and `Ctrl+A` to select items, then use **Move**, **Copy**, or **Delete** from the floating action bar (removes launcher records only; original files remain intact). Duplicate clashes cancel the batch atomically without partial changes.
 
 ### Path Conversion & Broken Item Audit
 
@@ -119,9 +119,9 @@ Click the search icon or press `Ctrl+F` to open the live search overlay. When **
 
 All context menus are owner-drawn in Light/Dark theme with icons and semantic separators:
 
-- Choose **Standard** or **Compact** under **List View** in either the title-bar **More** menu or the blank-area context menu. Both menus also offer batch edit, add item/files, scan and import, icon size, and sort by name. **More** adds data operations, path conversion, reset window position, settings, and exit.
+- Choose **Standard · 2 Lines** or **Compact · 1 Line** under **List View** in either the title-bar **More** menu or the blank-area context menu. Both menus also offer **Select Multiple**, **Add Item…** / **Add Files…**, **Scan Installed Apps…**, **Icon Size**, and **Sort by Name**. **More** adds **Data**, **Convert Paths**, **Restore Window Position**, **Settings…**, and **Quit**.
 - **Item context menu**: Open / Open file location / Copy target → Edit / Relocate → Run as administrator / Windows native menu / Create desktop shortcut / Refresh icon → Move to / Copy to → Reorder / Path conversion → Delete. Unsupported actions (like elevation or path conversion on URLs) and out-of-bounds moves are disabled automatically.
-- **System tray menu**: Right-click exposes **Show Raptim** / **Reset window position**, session toggles (**Pause auto-hide**, **Pause Game DND** synced bi-directionally with pin & settings), **Settings…**, and **Exit**. Left-clicking the tray icon shows the window.
+- **System tray menu**: Right-click exposes **Show Raptim** / **Restore Window Position**, session toggles (**Pause Auto-Hide**, **Pause Game DND** synced bi-directionally with pin & settings), **Settings**, and **Quit**. Left-clicking the tray icon shows the window.
 
 ## Edge Auto-Hide & Window Controls
 
@@ -220,8 +220,8 @@ With **Auto-hide at screen edge** enabled, dragging the main window within ~14 D
 
 ## FAQ
 
-- **Why didn't clicking the top-right × close the process?** As a resident launcher, `×` hides the window cleanly. Use **Tray → Exit** or **More → Exit** to quit.
+- **Why didn't clicking the top-right × close the process?** As a resident launcher, `×` hides the window cleanly. Use **Tray → Quit** or **More → Quit** to exit.
 - **Why isn't the hotkey responding during a game?** Either another app claimed the hotkey (check Settings warning) or Game DND blocked it; use **Pause Game DND** in the tray for the current session or enable **Log protection decisions** to diagnose.
-- **Window lost after unplugging an external monitor?** Click **Reset position** in Tray, More, or Settings → Summon & Hide.
+- **Window lost after unplugging an external monitor?** Click **Restore Window Position** in Tray / More, or **Reset position** in Settings → Summon & Hide.
 - **Startup red warning in Settings?** Your `.exe` moved, `--data-dir` changed, or startup was disabled in Windows Task Manager. Toggle **Launch at startup** off and on again (or re-enable in Task Manager).
 - **Web URL added without an icon on restart?** To keep startup offline-first, startup backfill skips URLs; right-click the item and choose **Refresh icon**.

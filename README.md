@@ -233,7 +233,7 @@ Raptim 可以把常用的程序、文件、文件夹、网址和系统应用集�
 <table width="100%">
   <tr>
     <td width="25%" align="center">
-      <h3>12.07 MiB</h3>
+      <h3>12.11 MiB</h3>
       <sub>单文件发布体积 · 无 WebView</sub>
     </td>
     <td width="25%" align="center">
@@ -253,7 +253,7 @@ Raptim 可以把常用的程序、文件、文件夹、网址和系统应用集�
 
 | 指标 | 实测基线 | 关键机制 |
 | --- | ---: | --- |
-| Release 单文件体积 | **12.07 MiB** | `opt-level = "z"` + `lto = "fat"` + `strip = true` + SQLite 模块裁剪 |
+| Release 单文件体积 | **12.11 MiB** | `opt-level = "z"` + `lto = "fat"` + `strip = true` + SQLite 模块裁剪 |
 | 冷启动到首帧呈现 | **138.8 ms** | 元数据懒加载，仅读取视口可见图标（300 条 / 2.98 MB 真实图标样本） |
 | 空闲状态 Private 内存 | **17.2 MB** | CPU 软件渲染器（无 GPU 显存/着色器常驻）+ 隐藏态缓存收缩 |
 | 刷新全部 300 条元数据 | **0.57 ms** | 不加载图标 BLOB，比对差异后再更新 Slint 模型 |

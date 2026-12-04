@@ -48,16 +48,16 @@ flowchart TB
 | 路径 | 职责 |
 | --- | --- |
 | `src/lib.rs` | 导出 18 个核心/平台模块并集中展开 `slint::include_modules!()` |
-| `src/main.rs` | 启动参数解析、单实例接入、`App` 状态机、语言热切换（`apply_language`）与 500 ms 常规巡检 |
+| `src/main.rs` | 启动参数解析、单实例接入、`App` 状态机、语言热切换（`apply_language`）、全局界面缩放同步（`apply_ui_scale` / `step_ui_scale`）与 500 ms 常规巡检 |
 | `src/app_editor.rs` | 添加/编辑窗口会话生命周期、图标提取防过期与未保存保护 |
-| `src/app_events.rs` | 后台工作线程、原生钩子与 UI 线程之间的强类型事件分发（`AppEvent`） |
-| `src/app_input.rs` | winit 事件钩子、OS 脏区消费、IME 组合态保护、拖拽防误触与键盘导航 |
+| `src/app_events.rs` | 后台工作线程、原生钩子与 UI 线程之间的强类型事件分发（`AppEvent`，含 `StepUiScale` / `ScaleChanged`） |
+| `src/app_input.rs` | winit 事件钩子、`ScaleFactorChanged` 有效缩放改写、OS 脏区消费、IME 组合态保护、拖拽防误触与键盘导航 |
 | `src/app_session.rs` | 贴边保护恢复、外部拖放注册、可见带图标刷新、树形目标选择与批量整理 |
 | `src/app_settings.rs` | 设置窗口按需创建、双语 `notice_items`、配置同步校验与注册表开机启动联动 |
 | `src/app_tools.rs` | 已安装软件扫描导入、失效项目巡检与就地重定位 |
 | `src/ui_commands.rs` | 右键/「更多」菜单上下文快照、命令路由及路径转换预览 |
 | `src/i18n.rs` | `Locale::{ZhCn, EnUs}`、无锁 `ACTIVE_LOCALE`、BCP-47 标签解析与运行时 `t()` 双语文案查找 |
-| `src/model.rs` | 六类 `Target`、网址归一化（`normalize_url`）、`Entry`（base64 图标字段）、`Settings` 与 `Export` |
+| `src/model.rs` | 六类 `Target`、网址归一化（`normalize_url`）、`Entry`（base64 图标字段）、界面缩放档位与步进（`UI_SCALE_PRESETS` / `step_ui_scale_percent`）、`Settings` 与 `Export` |
 | `src/storage.rs` | SQLite 读写、WAL 事务管理、统一 `dup_key` 查重、元数据懒加载（`take_initial_state` / `entries_meta` / `icon_bytes`）与 JSON 导出恢复校验 |
 | `src/paths.rs` | 长路径前缀剥离、相对/绝对路径解析、展示路径格式化与同盘相对/盘根相对（`\...`）转换 |
 | `src/search.rs` | 基于 `pinyin`（无声调）的懒初始化增量搜索索引（`u64` 哈希指纹判重），支持多词、全拼、首字母与驼峰匹配 |
@@ -69,11 +69,11 @@ flowchart TB
 | `src/hotkey.rs` | 全局热键字符串与物理键名解析校验 |
 | `src/importing.rs` | 外部拖入文件路径展开与文本网址批量构造 |
 | `src/launch.rs` | 启动错误分类映射（`LaunchError`）与可重定位性判定 |
-| `src/session.rs` | 本机窗口状态（`WindowState`）、搜索范围、缩放档位轮询间隔与 `NoticeQueue` |
+| `src/session.rs` | 本机窗口状态（`WindowState`）、搜索范围、交互轮询间隔与 `NoticeQueue` |
 | `src/commands.rs` | 路径转换预览与集合排序命令封装 |
 | `src/diagnostics.rs` | 常开 `error-log.txt` 与按需 `protection-log.csv` 写入、路径脱敏与半段截断 |
-| `src/windowing.rs` | Slint 1.18.0 软件渲染脏区刷新桥接、Tooltip 外框剥离与子窗口焦点的交还管理 |
-| `src/platform/windows_impl.rs` | Win32 HWND 子类化、DWM 属性、单实例命名事件、原生剪贴板、窗口几何与子模块（含 `dialogs` / `tray` 等）统一重导出 |
+| `src/windowing.rs` | Slint 1.18.0 软件渲染脏区刷新桥接、全局界面缩放计算与应用（`ACTIVE_UI_SCALE_PERCENT` / `effective_scale_factor` / `apply_window_scale` / `ChildScale`）、Tooltip 外框剥离与子窗口焦点交还 |
+| `src/platform/windows_impl.rs` | Win32 HWND 子类化、DWM 属性、显示器原生缩放与最小物理尺寸更新（`os_scale_factor` / `set_min_physical_size`）、单实例命名事件、原生剪贴板、窗口几何与子模块（含 `dialogs` / `tray` 等）统一重导出 |
 | `ui/app.slint` · `ui/chrome.slint` | Fluent 风格主窗、编辑窗、设置窗、公共组件及全局 `I18n`（动态切换 `Segoe UI` / `Microsoft YaHei UI`） |
 | `build.rs` · `.cargo/config.toml` | 编译期注入清单/图标资源、`RAPTIM_RUST_VERSION` 及裁剪 SQLite 非必需扩展 |
 
@@ -157,7 +157,7 @@ sequenceDiagram
 | --- | --- |
 | `collections` | `id`, `parent_id`（外键自引用 `ON DELETE RESTRICT`）, `name`, `position` |
 | `entries` | `id`, `collection_id`, `payload`（不含图标的条目 JSON）, `position`, `icon BLOB`, `dup_key TEXT` |
-| `settings` | 单行配置表（`id=1`），存储 `Settings` JSON；缺失字段按默认值补齐，拒绝未知字段 |
+| `settings` | 单行配置表（`id=1`），存储 `Settings` JSON（含 `language`、`ui_scale_percent` 等）；缺失字段按默认值补齐，拒绝未知字段 |
 | `local_state` | 单行本机状态表（`id=1`），存储窗口坐标、尺寸、显示器名、贴边方向、`always_on_top` 及最后分组/分类；**不随 JSON 导出** |
 
 ### `dup_key` 统一去重与索引设计
@@ -193,8 +193,9 @@ sequenceDiagram
 
 ## 窗口管理与渲染桥接
 
-- **Slint 1.18.0 渲染桥接（`src/windowing.rs`）**：
+- **Slint 1.18.0 渲染桥接与全局缩放（`src/windowing.rs`）**：
   - 精确锁定 `slint` / `i-slint-core` / `slint-build = "=1.18.0"`。在 Windows 下，winit 软件渲染表面在窗口隐藏再重显或切换分层属性后可能复用了已清空的像素缓冲，因此通过 `WindowInner` + `mark_dirty_region` 在显示、缩放、DWM 合成/DPI 变化及 `WM_PAINT` 时同步补标逻辑脏区。
+  - 全局界面缩放由原子状态 `ACTIVE_UI_SCALE_PERCENT`（`80%–175%` 校验范围，UI 预设 `90% / 100% / 115% / 125% / 150%`）驱动，经 `effective_scale_factor(os_scale, percent)` 计算有效缩放因子并派发 Slint `ScaleFactorChanged`，同时按显示器工作区限幅调整窗口物理尺寸与最小尺寸（主窗口通过 `apply_ui_scale` 同步重算贴边过伸与停靠矩形，设置/编辑子窗口通过 `ChildScale` + `apply_window_scale` 同步缩放，`app_input.rs` 拦截系统 `ScaleFactorChanged` 并改写为有效缩放，自绘菜单读取 `window.scale_factor()` 保持等比缩放）；若外部显式设置 `SLINT_SCALE_FACTOR` 环境变量则尊重外部覆盖。
   - `prepare_tooltips` 在绘制前移除 Slint 1.18 `ToolTipImpl` 外部冗余边框矩形，使全局提示统一由 `HintSurface` 控制表面与紧凑圆角。
   - `close_child` 关闭前台子窗口时先将焦点返还主窗口并刷新重绘，后台关闭则不抢焦点也不唤出已隐藏主窗口。
 - **贴边过伸与不重建框原则（`src/docking.rs`、`src/platform/windows_impl.rs`）**：
@@ -205,15 +206,15 @@ sequenceDiagram
 
 ## 单元测试分布
 
-全仓库共在 **21 个源文件** 中维护了 **23 个 `#[cfg(test)]` 单元测试模块**，全部聚焦于不依赖真机图形窗口的纯逻辑与核心不变量：
+全仓库共在 **27 个源文件**（`src/` 24 个、`examples/ui_preview/` 3 个）中维护了 **29 个 `#[cfg(test)]` 单元测试模块**（`src/` 26 个、`examples/ui_preview/` 3 个），全部聚焦于不依赖真机图形窗口的纯逻辑与核心不变量：
 
 | 范围 | 模块路径 | 核心验证点 |
 | --- | --- | --- |
-| 模型、路径与存储 | `src/model.rs`、`src/paths.rs`、`src/storage.rs` | 网址规范化、窗口模式参与 `dup_key`、无文件系统探测校验、跨盘与相对路径往返、条目 CRUD/查重/排序/迁移删除、JSON 导出恢复事务及冲突库兼容打开 |
+| 模型、路径与存储 | `src/model.rs`、`src/paths.rs`、`src/storage.rs` | 网址规范化、窗口模式参与 `dup_key`、界面缩放档位步进、无文件系统探测校验、跨盘与相对路径往返、条目 CRUD/查重/排序/迁移删除、`ui_scale_percent` 校验与旧版 JSON 默认值、JSON 导出恢复事务及冲突库兼容打开 |
 | 检索、导入与启动 | `src/search.rs`、`src/icons.rs`、`src/importing.rs`、`src/launch.rs` | 全拼/首字母/驼峰/多词排序、排除文件路径、缓存 LRU 淘汰与过期解码丢弃、拖拽文件与网址分类、OS 错误码映射与可重定位性分类 |
-| 菜单、策略与窗口几何 | `src/menus.rs`、`src/policy.rs`、`src/docking.rs`、`src/windowing.rs` | 五类菜单树命令号唯一性及与 `Region` 双向映射、`bypass`/`Strict`/`Fullscreen` 优先级与延迟降级、`ticket` 过期过滤、停靠过伸与阻尼动画、物理脏区逻辑坐标转换 |
+| 双语、菜单、策略与窗口几何 | `src/i18n.rs`、`src/menus.rs`、`src/policy.rs`、`src/docking.rs`、`src/windowing.rs` | BCP-47 语言标签解析与无全局副作用解析、五类双语菜单树命令号唯一性及与 `Region` 双向映射、`bypass`/`Strict`/`Fullscreen` 优先级与延迟降级、`ticket` 过期过滤、停靠过伸与阻尼动画、物理脏区逻辑坐标转换及缩放尺寸限幅/居中计算 |
 | 输入、会话与诊断 | `src/gestures.rs`、`src/hotkey.rs`、`src/session.rs`、`src/diagnostics.rs`、`src/main.rs` | 180 ms/12 DIP 拖拽防误触与快滑取消、IME preedit 组合状态、热键解析规范化、搜索范围与跨平台 `NoticeQueue` 合并/截断、日志脱敏与行边界半段截断、可打印搜索字符过滤 |
-| Windows 原生平台模块 | `src/platform/drop_target.rs`、`frame_clock.rs`、`shell_actions.rs`、`web_icon.rs`、`windows_impl.rs` | 模拟 `IDataObject` 解析 Unicode/`text/x-moz-url`/取消不入库、`FrameClock` 帧同步代际、`.lnk`/`.url` 往返读写、`<link>` 大小写与 PNG 缩略解析、工作目录回退、全屏矩形匹配、子窗口 Z 序及 OS 脏区合并 |
+| Windows 原生平台与预览工具 | `src/platform/{discovery,drop_target,frame_clock,protection,shell_actions,web_icon,windows_impl}.rs`、`examples/ui_preview/{main,compose,scenes}.rs` | 已安装软件图标提取与过滤、模拟 `IDataObject` 解析 Unicode/`text/x-moz-url`/取消不入库、`FrameClock` 帧同步代际、全屏/严格保护判定、`.lnk`/`.url` 往返读写、`<link>` 大小写与 PNG 缩略解析、工作目录回退、子窗口 Z 序与 OS 脏区合并、无头预览 CLI 与窗口画框合成 |
 
 ## 安全与网络边界
 

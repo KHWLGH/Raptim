@@ -4,6 +4,7 @@
 
 ## 新增
 
+- **常规设置**新增**界面大小**缩放选项（`90% 紧凑` / `100% 默认` / `115% 舒适` / `125% 较大` / `150% 超大`），并支持在主窗口使用 `Ctrl+=` / `Ctrl+-` / `Ctrl+0` 实时切换与重置；所有窗口、内置控件与自绘右键菜单均同步等比缩放。
 - 列表视图新增**紧凑列表 · 单行**小间距模式（在标题栏「更多」或空白区右键的「列表查看」子菜单中切换），同屏可展示更多条目；离线预览工具同步新增 `main-list-compact` 场景。
 
 ## 变更
@@ -21,5 +22,5 @@
 ## 性能与维护
 
 - 启动与元数据刷新改为按需读取图标 BLOB（`Store::take_initial_state` / `entries_meta` / `icon_bytes`），不再将全库原始图标常驻内存；后台解码线程直接构建 `SharedPixelBuffer` 零拷贝回传 UI；搜索索引改为首次非空检索时懒构建并用 `u64` 哈希指纹替代源字符串克隆。
-- 精简 Slint 组件代码生成结构、无损 PNG 压缩 `ui/icons/raptim.ico` 高分帧，并在发布构建启用 `lto = "fat"`、`codegen-units = 1`、`panic = "abort"` 与 MSVC `/OPT:REF` `/OPT:ICF` `/DEBUG:NONE`，将单文件发布体积由 `18.16 MiB` 缩减至 `12.07 MiB`（↓ 33.6%）。
+- 精简 Slint 组件代码生成结构、无损 PNG 压缩 `ui/icons/raptim.ico` 高分帧，并在发布构建启用 `lto = "fat"`、`codegen-units = 1`、`panic = "abort"` 与 MSVC `/OPT:REF` `/OPT:ICF` `/DEBUG:NONE`，将单文件发布体积由 `18.16 MiB` 缩减至 `12.11 MiB`（↓ 33.3%）。
 - 开发配置 `[profile.dev]` 默认关闭调试符号与增量缓存（`debug = false`、`incremental = false`）并关闭依赖/构建脚本调试信息，大幅降低本地 `target/` 开发目录磁盘占用；无损重压 `docs/previews/` 界面预览图。

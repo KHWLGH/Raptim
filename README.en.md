@@ -233,7 +233,7 @@ With dedicated `icon BLOB` storage, viewport on-demand icon decoding (24 MiB LRU
 <table width="100%">
   <tr>
     <td width="25%" align="center">
-      <h3>12.07 MiB</h3>
+      <h3>12.11 MiB</h3>
       <sub>Single EXE · Zero WebView</sub>
     </td>
     <td width="25%" align="center">
@@ -253,7 +253,7 @@ With dedicated `icon BLOB` storage, viewport on-demand icon decoding (24 MiB LRU
 
 | Metric | Measured Baseline | Key Mechanism |
 | --- | ---: | --- |
-| Release binary size | **12.07 MiB** | `opt-level = "z"` + `lto = "fat"` + `strip = true` + SQLite module trimming |
+| Release binary size | **12.11 MiB** | `opt-level = "z"` + `lto = "fat"` + `strip = true` + SQLite module trimming |
 | Cold start to first frame | **138.8 ms** | Metadata-only startup; decodes visible viewport icons only (300 items / 2.98 MB real icons) |
 | Idle Private memory | **17.2 MB** | CPU software renderer (zero resident GPU textures/shaders) + cache shrink when hidden |
 | Refresh all 300 entries | **0.57 ms** | Skips reading icon BLOBs; diff-checks item signatures before updating Slint models |

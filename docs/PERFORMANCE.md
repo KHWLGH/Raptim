@@ -42,15 +42,15 @@
 
 | 产物 | 优化前 | 当前实现 | 变化 |
 | --- | ---: | ---: | --- |
-| `target/release/raptim.exe` | 19,043,328 B（18.16 MiB） | 12,652,032 B（12.07 MiB） | ↓ 33.6%（-6.10 MiB） |
+| `target/release/raptim.exe` | 19,043,328 B（18.16 MiB） | 12,696,576 B（12.11 MiB） | ↓ 33.3%（-6.05 MiB） |
 | `ui/icons/raptim.ico`（8 帧全无损） | 137,913 B | 65,537 B | ↓ 52.5% |
 | `Cargo.lock` 锁定包总数 | 625 | 566 | -59 个包 |
 
-> 当前 `12.06 MiB` 发布二进制中，约 **3.61 MiB** `.rdata` 来自锁定版 `i-slint-core =1.18.0` → `parley` 内置的 `icu_segmenter` 静态数据表，约 **2.6 MiB** 来自 `parley`/`swash`/`resvg`/`i-slint-core` 核心运行库，项目自身 UI 生成代码已压降至 **2.00 MiB**、业务代码仅 **0.56 MiB**。
+> 按 0.1.2 节区剖分基线（当前发布体积 `12.11 MiB`），约 **3.61 MiB** `.rdata` 来自锁定版 `i-slint-core =1.18.0` → `parley` 内置的 `icu_segmenter` 静态数据表，约 **2.6 MiB** 来自 `parley`/`swash`/`resvg`/`i-slint-core` 核心运行库，项目自身 UI 生成代码约 **2.00 MiB**、业务代码约 **0.56 MiB**。
 
 ## 图标管线与内存控制
 
-- **缩略入库（`STORE_MAX = 128`）**：本地图标提取按优先级依次从 PE（`.exe` / `.dll` 等）`RT_GROUP_ICON` 与 `.ico` 文件直取最高分辨率帧（包含 `.lnk` 自定义图标定位，并兼容嵌入 RGB/调色板 PNG 帧）、通过 `IShellItemImageFactory` 请求 256 px 壳层图像（含 UWP / MSIX 应用高分 Logo），最后回退 `SHGetImageList(SHIL_JUMBO)` 并自动裁去小图标左上角 256 px 透明留白；无论是文件提取、自定义图片还是网页图标抓取，落库前都会通过 `Lanczos3` 降采样至最大边 **128 px** 的 PNG（项目网格最大逻辑尺寸 48 px，足够覆盖高 DPI 显示）。即使库中存在大于 128 px 的图标数据，解码阶段也会统一缩放到 128 px。
+- **缩略入库（`STORE_MAX = 128`）**：本地图标提取按优先级依次从 PE（`.exe` / `.dll` 等）`RT_GROUP_ICON` 与 `.ico` 文件直取最高分辨率帧（包含 `.lnk` 自定义图标定位，并兼容嵌入 RGB/调色板 PNG 帧）、通过 `IShellItemImageFactory` 请求 256 px 壳层图像（含 UWP / MSIX 应用高分 Logo），最后回退 `SHGetImageList(SHIL_JUMBO)` 并自动裁去小图标左上角 256 px 透明留白；无论是文件提取、自定义图片还是网页图标抓取，落库前都会通过 `Lanczos3` 降采样至最大边 **128 px** 的 PNG（项目网格最大逻辑尺寸 44 px，足够覆盖高 DPI 显示）。即使库中存在大于 128 px 的图标数据，解码阶段也会统一缩放到 128 px。
 - 启动和列表刷新只读取项目元数据与图标存在标记。视口缓存缺失时才读取对应 BLOB，打开编辑器时读取该项目的原始图标。回填或手动刷新仅写入该行 BLOB、递增图标版本并使该行缓存失效。
 - **按行虚拟化与 24 MiB 解码缓存**：
   - 主网格与搜索结果列表仅对当前视口及上下预留带（最多收集 224 个可见条目 ID）请求后台解码；离开视口的条目在网格模型中清空图片引用以释放纹理/像素占用。

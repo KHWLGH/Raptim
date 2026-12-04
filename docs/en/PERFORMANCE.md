@@ -42,15 +42,15 @@ Binary & asset footprint (`x86_64-pc-windows-msvc` release, after Slint codegen 
 
 | Artifact | Before | Current | Change |
 | --- | ---: | ---: | --- |
-| `target/release/raptim.exe` | 19,043,328 B (18.16 MiB) | 12,652,032 B (12.07 MiB) | ↓ 33.6% (-6.10 MiB) |
+| `target/release/raptim.exe` | 19,043,328 B (18.16 MiB) | 12,696,576 B (12.11 MiB) | ↓ 33.3% (-6.05 MiB) |
 | `ui/icons/raptim.ico` (all 8 frames lossless) | 137,913 B | 65,537 B | ↓ 52.5% |
 | `Cargo.lock` resolved package count | 625 | 566 | -59 packages |
 
-> Inside the `12.06 MiB` release executable, ~**3.61 MiB** of `.rdata` is the static `icu_segmenter` table bundled via locked `i-slint-core =1.18.0` → `parley`, and ~**2.6 MiB** is core Slint/`parley`/`resvg` runtime code; Raptim's own Slint UI codegen is down to **2.00 MiB** and Rust application logic is **0.56 MiB**.
+> On the 0.1.2 section-profile baseline (current release executable: `12.11 MiB`), ~**3.61 MiB** of `.rdata` is the static `icu_segmenter` table bundled via locked `i-slint-core =1.18.0` → `parley`, and ~**2.6 MiB** is core Slint/`parley`/`resvg` runtime code; Raptim's own Slint UI codegen is ~**2.00 MiB** and Rust application logic is ~**0.56 MiB**.
 
 ## Icon Pipeline & Memory Budget
 
-- **Downscaled storage (`STORE_MAX = 128`)**: Native icon extraction prioritizes the highest-resolution frame directly from PE (`RT_GROUP_ICON`) and `.ico` resources (including `.lnk` icon locations and embedded non-RGBA PNG frames), falls back to `IShellItemImageFactory` at 256 px (including packaged UWP/MSIX app logos), and finally falls back to `SHGetImageList(SHIL_JUMBO)` with automatic cropping of legacy top-left corner padding on 256 px canvases. Before persistence, file extracts, dropped images, and fetched web icons are downscaled via `Lanczos3` to at most **128 px** PNG on the longest edge (grid icons reach 48 logical pixels, leaving ample headroom for high DPI). Even if a legacy/imported database contains larger PNG payloads, decode downsamples them to 128 px via `Lanczos3`.
+- **Downscaled storage (`STORE_MAX = 128`)**: Native icon extraction prioritizes the highest-resolution frame directly from PE (`RT_GROUP_ICON`) and `.ico` resources (including `.lnk` icon locations and embedded non-RGBA PNG frames), falls back to `IShellItemImageFactory` at 256 px (including packaged UWP/MSIX app logos), and finally falls back to `SHGetImageList(SHIL_JUMBO)` with automatic cropping of legacy top-left corner padding on 256 px canvases. Before persistence, file extracts, dropped images, and fetched web icons are downscaled via `Lanczos3` to at most **128 px** PNG on the longest edge (grid icons reach 44 logical pixels, leaving ample headroom for high DPI). Even if a legacy/imported database contains larger PNG payloads, decode downsamples them to 128 px via `Lanczos3`.
 - Startup and list refreshes read entry metadata and icon-presence flags. A viewport cache miss reads the corresponding BLOB, and opening the editor loads that item's original icon. Backfill and manual refresh update the row's BLOB, increment its icon revision, and invalidate its cache entry.
 - **Row virtualization & 24 MiB decode cache**:
   - The main grid and search list request background decode only for the active viewport plus surrounding margin (at most 224 item IDs); scrolled-out items drop their Slint image handles to release pixel buffers.
