@@ -24,6 +24,8 @@
   <a href="#快速开始"><img src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20x64-0078D4?style=flat-square&labelColor=1E293B&logo=windows11&logoColor=white" alt="Platform" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--only-334155?style=flat-square&labelColor=1E293B" alt="License" /></a>
   <a href="https://github.com/KHWLGH/Raptim/stargazers"><img src="https://img.shields.io/github/stars/KHWLGH/Raptim?style=flat-square&labelColor=1E293B&color=0284C7" alt="Stars" /></a>
+  <a href="https://github.com/KHWLGH/Raptim/releases"><img src="https://img.shields.io/github/downloads/KHWLGH/Raptim/total?style=flat-square&labelColor=1E293B&color=006EC8" alt="Downloads" /></a>
+  <a href="https://github.com/KHWLGH/Raptim/issues"><img src="https://img.shields.io/github/issues/KHWLGH/Raptim?style=flat-square&labelColor=1E293B&color=0284C7" alt="Issues" /></a>
 </p>
 
 <br />
@@ -38,14 +40,6 @@
 
 </div>
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/divider-dark.svg" />
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/divider-light.svg" />
-    <img src="docs/assets/divider-light.svg" width="100%" alt="" />
-  </picture>
-</p>
-
 ## 项目简介
 
 Raptim 可以把常用的程序、文件、文件夹、网址和系统应用集中收在一起。平时停靠在屏幕边缘自动隐藏，需要时按快捷键或把鼠标移到屏边就能呼出，敲名字或拼音就能打开目标。
@@ -54,14 +48,6 @@ Raptim 可以把常用的程序、文件、文件夹、网址和系统应用集�
 
 > [!NOTE]
 > 支持 **简体中文** 与 **English** 双语界面及文档（首次启动自动匹配系统语言，可在「设置 → 常规」中实时切换），并提供 `90%–150%` 全局**界面大小缩放**（主窗口支持 `Ctrl+=` / `Ctrl+-` / `Ctrl+0` 快捷调节）。
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/divider-dark.svg" />
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/divider-light.svg" />
-    <img src="docs/assets/divider-light.svg" width="100%" alt="" />
-  </picture>
-</p>
 
 ## 核心功能
 
@@ -103,14 +89,6 @@ Raptim 可以把常用的程序、文件、文件夹、网址和系统应用集�
     </td>
   </tr>
 </table>
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/divider-dark.svg" />
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/divider-light.svg" />
-    <img src="docs/assets/divider-light.svg" width="100%" alt="" />
-  </picture>
-</p>
 
 ## 界面预览
 
@@ -248,14 +226,6 @@ Raptim 可以把常用的程序、文件、文件夹、网址和系统应用集�
 > [!TIP]
 > 如需本地无头生成全部 22 个界面（含紧凑列表、批量整理、路径转换、失效检查及图库页），可运行 `powershell -File scripts/preview.ps1 -Preset all`。详见[界面预览生成工具](docs/DEVELOPMENT.md#界面预览生成工具)。
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/divider-dark.svg" />
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/divider-light.svg" />
-    <img src="docs/assets/divider-light.svg" width="100%" alt="" />
-  </picture>
-</p>
-
 ## 性能与轻量化实测
 
 基于独立 `icon BLOB`、视口按需解码（24 MiB LRU 缓存）、懒初始化搜索索引与 LTO 裁剪构建，在 **300 条项目** 实测数据集下保持轻量级响应与低内存常驻：
@@ -300,14 +270,6 @@ xychart-beta
 
 > 完整对比基线（含 7.34 MiB 合成数据集）、图标管线细节及已验证并否决的优化方向，见[性能基准与边界](docs/PERFORMANCE.md)。
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/divider-dark.svg" />
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/divider-light.svg" />
-    <img src="docs/assets/divider-light.svg" width="100%" alt="" />
-  </picture>
-</p>
-
 ## 技术栈与架构概览
 
 <div align="center">
@@ -339,14 +301,6 @@ flowchart LR
 
 更多模块分工、线程模型与 Win32 窗口边界见[技术架构](docs/ARCHITECTURE.md)。
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/divider-dark.svg" />
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/divider-light.svg" />
-    <img src="docs/assets/divider-light.svg" width="100%" alt="" />
-  </picture>
-</p>
-
 ## 快速开始
 
 ### 下载使用
@@ -377,14 +331,6 @@ cargo run --release --locked
 > [!IMPORTANT]
 > **备份提示**：软件不提供内置自动备份。如需备份或迁移数据，请先退出 Raptim，再将整个数据目录（包含 `raptim.db`、`raptim.db-wal` 与 `raptim.db-shm`）一并复制。详见[使用指南](docs/USAGE.md#数据备份导出恢复与故障排查)。
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/divider-dark.svg" />
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/divider-light.svg" />
-    <img src="docs/assets/divider-light.svg" width="100%" alt="" />
-  </picture>
-</p>
-
 ## 文档导航
 
 | 文档 | 内容 |
@@ -410,14 +356,6 @@ powershell -File scripts/verify.ps1 -Release  # 在 release 模式下执行完�
 
 </details>
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/divider-dark.svg" />
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/divider-light.svg" />
-    <img src="docs/assets/divider-light.svg" width="100%" alt="" />
-  </picture>
-</p>
-
 ## 许可证与仓库信息
 
 Copyright (C) 2026 KHWLGH
@@ -438,28 +376,12 @@ Slint 1.18.0 同步采用 `GPL-3.0-only` 许可路径（「设置 → 关于」�
   </a>
 </div>
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/divider-dark.svg" />
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/divider-light.svg" />
-    <img src="docs/assets/divider-light.svg" width="100%" alt="" />
-  </picture>
-</p>
+<br />
 
 <div align="center">
 
-[![Downloads](https://img.shields.io/github/downloads/KHWLGH/Raptim/total?style=flat-square&labelColor=1E293B&color=006EC8)](https://github.com/KHWLGH/Raptim/releases)
-[![Issues](https://img.shields.io/github/issues/KHWLGH/Raptim?style=flat-square&labelColor=1E293B&color=0284C7)](https://github.com/KHWLGH/Raptim/issues)
 [![Last commit](https://img.shields.io/github/last-commit/KHWLGH/Raptim?style=flat-square&labelColor=1E293B&color=0D9488)](https://github.com/KHWLGH/Raptim/commits/main)
 [![Repo size](https://img.shields.io/github/repo-size/KHWLGH/Raptim?style=flat-square&labelColor=1E293B&color=475569)](https://github.com/KHWLGH/Raptim)
 [![Top language](https://img.shields.io/github/languages/top/KHWLGH/Raptim?style=flat-square&labelColor=1E293B&color=CE422B)](https://github.com/KHWLGH/Raptim)
-
-<p>
-  <a href="https://github.com/KHWLGH/Raptim/issues">提交 Issue 或建议</a> ·
-  <a href="https://github.com/KHWLGH/Raptim/releases">Releases</a> ·
-  <a href="https://slint.dev/">Slint</a> ·
-  <a href="https://www.rust-lang.org/">Rust</a> ·
-  <a href="#">返回顶部 ↑</a>
-</p>
 
 </div>

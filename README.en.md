@@ -24,6 +24,8 @@
   <a href="#quick-start"><img src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20x64-0078D4?style=flat-square&labelColor=1E293B&logo=windows11&logoColor=white" alt="Platform" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--only-334155?style=flat-square&labelColor=1E293B" alt="License" /></a>
   <a href="https://github.com/KHWLGH/Raptim/stargazers"><img src="https://img.shields.io/github/stars/KHWLGH/Raptim?style=flat-square&labelColor=1E293B&color=0284C7" alt="Stars" /></a>
+  <a href="https://github.com/KHWLGH/Raptim/releases"><img src="https://img.shields.io/github/downloads/KHWLGH/Raptim/total?style=flat-square&labelColor=1E293B&color=006EC8" alt="Downloads" /></a>
+  <a href="https://github.com/KHWLGH/Raptim/issues"><img src="https://img.shields.io/github/issues/KHWLGH/Raptim?style=flat-square&labelColor=1E293B&color=0284C7" alt="Issues" /></a>
 </p>
 
 <br />
@@ -38,14 +40,6 @@
 
 </div>
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/divider-dark.svg" />
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/divider-light.svg" />
-    <img src="docs/assets/divider-light.svg" width="100%" alt="" />
-  </picture>
-</p>
-
 ## Overview
 
 Raptim gathers your frequently used programs, files, folders, URLs, and installed Windows Store apps into a single compact launcher. It docks cleanly to a screen edge and hides out of the way until summoned by a global hotkey or a hover at the edge, then lets you launch anything by name, alias, or Pinyin.
@@ -54,14 +48,6 @@ Built natively with **Rust**, **Slint**, and embedded **SQLite**, Raptim require
 
 > [!NOTE]
 > Ships with built-in **English** and **Simplified Chinese (`简体中文`)** UI and docs (auto-matching Windows UI language with live switching in **Settings → General**), plus live **`90%–150%` UI size scaling** (also accessible via `Ctrl+=` / `Ctrl+-` / `Ctrl+0`).
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/divider-dark.svg" />
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/divider-light.svg" />
-    <img src="docs/assets/divider-light.svg" width="100%" alt="" />
-  </picture>
-</p>
 
 ## Core Features
 
@@ -103,14 +89,6 @@ Built natively with **Rust**, **Slint**, and embedded **SQLite**, Raptim require
     </td>
   </tr>
 </table>
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/divider-dark.svg" />
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/divider-light.svg" />
-    <img src="docs/assets/divider-light.svg" width="100%" alt="" />
-  </picture>
-</p>
 
 ## UI Previews
 
@@ -248,14 +226,6 @@ Built natively with **Rust**, **Slint**, and embedded **SQLite**, Raptim require
 > [!TIP]
 > To render all 22 UI scenes locally, including the compact list, run `powershell -File scripts/preview.ps1 -Preset all -Lang en`. See [Headless UI Preview Generator](docs/en/DEVELOPMENT.md#headless-ui-preview-generator).
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/divider-dark.svg" />
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/divider-light.svg" />
-    <img src="docs/assets/divider-light.svg" width="100%" alt="" />
-  </picture>
-</p>
-
 ## Performance & Lightweight Benchmarks
 
 With dedicated `icon BLOB` storage, viewport on-demand icon decoding (24 MiB LRU cache), lazy search indexing, and LTO size-optimized builds, Raptim maintains low latency and minimal idle footprint on a **300-item** dataset:
@@ -300,14 +270,6 @@ xychart-beta
 
 > Full before/after comparisons (including the 7.34 MiB synthetic icon fixture), icon pipeline budgeting, and tested/rejected optimizations are documented in [Performance & Boundaries](docs/en/PERFORMANCE.md).
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/divider-dark.svg" />
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/divider-light.svg" />
-    <img src="docs/assets/divider-light.svg" width="100%" alt="" />
-  </picture>
-</p>
-
 ## Tech Stack & Architecture
 
 <div align="center">
@@ -339,14 +301,6 @@ flowchart LR
 
 For module layout, threading model, and Win32/DWM boundaries, see [Architecture](docs/en/ARCHITECTURE.md).
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/divider-dark.svg" />
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/divider-light.svg" />
-    <img src="docs/assets/divider-light.svg" width="100%" alt="" />
-  </picture>
-</p>
-
 ## Quick Start
 
 ### Download Pre-built Binary
@@ -377,14 +331,6 @@ The compiled executable is placed at `target/release/raptim.exe`. Supported laun
 > [!IMPORTANT]
 > **Backup tip**: Raptim does not maintain automatic internal database backups. Before backing up or replacing data, exit Raptim cleanly and copy the entire data directory (including `raptim.db`, `raptim.db-wal`, and `raptim.db-shm`). See [Usage Guide](docs/en/USAGE.md#backups-exportrestore-and-troubleshooting).
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/divider-dark.svg" />
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/divider-light.svg" />
-    <img src="docs/assets/divider-light.svg" width="100%" alt="" />
-  </picture>
-</p>
-
 ## Documentation
 
 | Document | Contents |
@@ -410,14 +356,6 @@ See [Development & Build](docs/en/DEVELOPMENT.md#quality-checks-and-verification
 
 </details>
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/divider-dark.svg" />
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/divider-light.svg" />
-    <img src="docs/assets/divider-light.svg" width="100%" alt="" />
-  </picture>
-</p>
-
 ## License & Repository
 
 Copyright (C) 2026 KHWLGH
@@ -438,28 +376,12 @@ Slint 1.18.0 uses the `GPL-3.0-only` license path (with the official `AboutSlint
   </a>
 </div>
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/divider-dark.svg" />
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/divider-light.svg" />
-    <img src="docs/assets/divider-light.svg" width="100%" alt="" />
-  </picture>
-</p>
+<br />
 
 <div align="center">
 
-[![Downloads](https://img.shields.io/github/downloads/KHWLGH/Raptim/total?style=flat-square&labelColor=1E293B&color=006EC8)](https://github.com/KHWLGH/Raptim/releases)
-[![Issues](https://img.shields.io/github/issues/KHWLGH/Raptim?style=flat-square&labelColor=1E293B&color=0284C7)](https://github.com/KHWLGH/Raptim/issues)
 [![Last commit](https://img.shields.io/github/last-commit/KHWLGH/Raptim?style=flat-square&labelColor=1E293B&color=0D9488)](https://github.com/KHWLGH/Raptim/commits/main)
 [![Repo size](https://img.shields.io/github/repo-size/KHWLGH/Raptim?style=flat-square&labelColor=1E293B&color=475569)](https://github.com/KHWLGH/Raptim)
 [![Top language](https://img.shields.io/github/languages/top/KHWLGH/Raptim?style=flat-square&labelColor=1E293B&color=CE422B)](https://github.com/KHWLGH/Raptim)
-
-<p>
-  <a href="https://github.com/KHWLGH/Raptim/issues">Report Issues or Suggestions</a> ·
-  <a href="https://github.com/KHWLGH/Raptim/releases">Releases</a> ·
-  <a href="https://slint.dev/">Slint</a> ·
-  <a href="https://www.rust-lang.org/">Rust</a> ·
-  <a href="#">Back to Top ↑</a>
-</p>
 
 </div>
