@@ -405,6 +405,7 @@ pub fn step_ui_scale_percent(current: u16, delta: i32) -> u16 {
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
     pub hotkey: String,
+    pub summon_at_cursor: bool,
     pub autostart: bool,
     pub theme_mode: u8,
     pub language: u8,
@@ -432,6 +433,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             hotkey: crate::hotkey::DEFAULT.into(),
+            summon_at_cursor: false,
             autostart: false,
             theme_mode: 0,
             language: 0,
@@ -536,6 +538,7 @@ mod tests {
         let settings: Settings = serde_json::from_str(r#"{"list_view":true}"#).unwrap();
         assert!(settings.list_view);
         assert!(!settings.compact_list);
+        assert!(!settings.summon_at_cursor);
         assert_eq!(settings.ui_scale_percent, DEFAULT_UI_SCALE_PERCENT);
     }
     #[test]

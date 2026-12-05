@@ -72,8 +72,8 @@ flowchart TB
 | `src/session.rs` | 本机窗口状态（`WindowState`）、搜索范围、交互轮询间隔与 `NoticeQueue` |
 | `src/commands.rs` | 路径转换预览与集合排序命令封装 |
 | `src/diagnostics.rs` | 常开 `error-log.txt` 与按需 `protection-log.csv` 写入、路径脱敏与半段截断 |
-| `src/windowing.rs` | Slint 1.18.0 软件渲染脏区刷新桥接、分层界面缩放计算与应用（`ACTIVE_UI_SCALE_PERCENT` / `effective_scale_factor_for_work` / `menu_scale_factor` / `dropdown_scale_ratio` / `reconcile_base_logical` / `sync_logical_size` / `apply_window_scale` / `ChildScale`）、Tooltip 外框剥离与子窗口焦点交还 |
-| `src/platform/windows_impl.rs` | Win32 HWND 子类化、DWM 属性、显示器原生缩放与最小物理尺寸更新（`os_scale_factor` / `set_min_physical_size`）、单实例命名事件、原生剪贴板、窗口几何与子模块（含 `dialogs` / `tray` 等）统一重导出 |
+| `src/windowing.rs` | Slint 1.18.0 软件渲染脏区刷新桥接、分层界面缩放计算与应用（`ACTIVE_UI_SCALE_PERCENT` / `ScaleMode` / `settings_scale_ratio` / `effective_scale_factor_for_mode` / `menu_scale_factor` / `dropdown_scale_ratio` / `reconcile_base_logical` / `sync_logical_size` / `apply_window_scale_with_mode` / `ChildScale` / `cursor_position`）、Tooltip 外框剥离与子窗口焦点交还 |
+| `src/platform/windows_impl.rs` | Win32 HWND 子类化、DWM 属性、显示器原生缩放与最小物理尺寸更新（`os_scale_factor` / `monitor_work_and_scale_at` / `move_to_cursor` / `set_min_physical_size`）、单实例命名事件、原生剪贴板、窗口几何与子模块（含 `dialogs` / `tray` 等）统一重导出 |
 | `ui/app.slint` · `ui/chrome.slint` | Fluent 风格主窗、编辑窗、设置窗、公共组件、全局 `I18n`（动态切换 `Segoe UI` / `Microsoft YaHei UI`）与 `Theme` 分层缩放令牌（`ui-scale` / `popup-scale` / `tooltip-scale` / `hairline` / 同心圆角） |
 | `build.rs` · `.cargo/config.toml` | 编译期注入清单/图标资源、`RAPTIM_RUST_VERSION` 及裁剪 SQLite 非必需扩展 |
 
@@ -195,7 +195,8 @@ sequenceDiagram
 
 - **Slint 1.18.0 渲染桥接与全局缩放（`src/windowing.rs`）**：
   - 精确锁定 `slint` / `i-slint-core` / `slint-build = "=1.18.0"`。在 Windows 下，winit 软件渲染表面在窗口隐藏再重显或切换分层属性后可能复用了已清空的像素缓冲，因此通过 `WindowInner` + `mark_dirty_region` 在显示、缩放、DWM 合成/DPI 变化及 `WM_PAINT` 时同步补标逻辑脏区。
-  - 全局界面缩放采用**主界面与瞬态浮层分层缩放**设计：原子状态 `ACTIVE_UI_SCALE_PERCENT`（`80%–175%` 校验范围，UI 精细调节 `80%–150%` 步进 `5%`）经 `effective_scale_factor_for_work(os_scale, percent, work)` 计算有效缩放因子（自动适配当前显示器工作区，避免大档位把最小布局顶出屏幕），派发 Slint `ScaleFactorChanged` 后同步关闭过期弹出层并显式派发 `WindowEvent::Resized`（`sync_logical_size`），确保工作区贴边限幅时逻辑几何不滞后；各窗口通过 `reconcile_base_logical` 保留未被工作区裁切的基线逻辑尺寸，使放大后切回默认档位无损还原。对于瞬态浮层，`platform::fluent_menu` 与 `HintSurface` 锚定系统原生 DPI 并施加阻尼（`menu_scale_ratio`，相对 OS DPI 限幅在 `0.95×–1.12×`），`SettingsSelect` / `ScrollSelect` 下拉弹层采用 `dropdown_scale_ratio`（`0.96×–1.16×`）并支持按视口自动向上翻转与右对齐（长列表由 `ScrollSelect` 提供滚动回退）；`Theme.hairline` 与 `chrome-ratio` 将主要分割线/浮层描边稳定在 1 OS-DIP、将大卡片圆角与阴影压回 DWM 8 DIP 同心视觉边界，窄窗下的设置页同步启用紧凑双行排布；若外部显式设置 `SLINT_SCALE_FACTOR` 环境变量则尊重外部覆盖。
+  - 全局界面缩放采用**主界面与设置/瞬态浮层分层缩放**设计：原子状态 `ACTIVE_UI_SCALE_PERCENT`（`80%–175%` 校验范围，UI 精细调节 `80%–150%` 步进 `5%`）经 `effective_scale_factor_for_mode(os_scale, percent, work, mode)` 计算有效缩放因子（自动适配当前显示器工作区，避免大档位把最小布局顶出屏幕），派发 Slint `ScaleFactorChanged` 后同步关闭过期弹出层并显式派发 `WindowEvent::Resized`（`sync_logical_size`），确保工作区贴边限幅时逻辑几何不滞后；各窗口通过 `reconcile_base_logical` 保留未被工作区裁切的基线逻辑尺寸，使放大后切回默认档位无损还原。其中主窗口与编辑窗口按 `ScaleMode::Full` 跟随用户缩放比例，设置窗口按 `ScaleMode::Damped` 自动衍生锚定系统 DPI 的自然阻尼缩放（`settings_scale_ratio`，`0.93×–1.18×`，无独立手动参数），且在 `sync_theme_scale_for` 中仍以全局缩放比例计算设置窗内下拉弹层与提示缩放以避免双重阻尼。对于瞬态浮层，`platform::fluent_menu` 与 `HintSurface` 锚定系统原生 DPI 并施加阻尼（`menu_scale_ratio`，相对 OS DPI 限幅在 `0.95×–1.12×`），`SettingsSelect` / `ScrollSelect` 下拉弹层采用 `dropdown_scale_ratio`（`0.96×–1.16×`）并支持按视口自动向上翻转与右对齐（长列表由 `ScrollSelect` 提供滚动回退）；`Theme.hairline` 与 `chrome-ratio` 将主要分割线/浮层描边稳定在 1 OS-DIP、将大卡片圆角与阴影压回 DWM 8 DIP 同心视觉边界，窄窗下的设置页同步启用紧凑双行排布；若外部显式设置 `SLINT_SCALE_FACTOR` 环境变量则尊重外部覆盖。
+  - **热键呼出跟随光标**：开启 `settings.summon_at_cursor` 后，`show_main(ShowSource::Hotkey)` 在通过 `DisplayPolicy` 门控且无辅助窗口/拖拽/改框时，通过 `platform::move_to_cursor` 查询光标所在显示器工作区与原生 DPI（`GetDpiForMonitor`），经 `windowing::cursor_position` 居中定位并钳制在工作区内（若原处于贴边态先无闪烁脱离边缘与过伸），混合 DPI 跨屏时同步刷新有效缩放因子与最小物理尺寸。
   - `prepare_tooltips` 在绘制前移除 Slint 1.18 `ToolTipImpl` 外部冗余边框矩形，使全局提示统一由 `HintSurface` 控制表面与紧凑圆角。
   - `close_child` 关闭前台子窗口时先将焦点返还主窗口并刷新重绘，后台关闭则不抢焦点也不唤出已隐藏主窗口。
 - **贴边过伸与不重建框原则（`src/docking.rs`、`src/platform/windows_impl.rs`）**：

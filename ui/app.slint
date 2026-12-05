@@ -1149,6 +1149,7 @@ export component SettingsWindow inherits AppWindow {
     min-width: 470px; min-height: 340px;
     property <bool> compact-layout: root.width < (I18n.en ? 550px : 510px);
     in-out property <string> hotkey-text: "Ctrl+Alt+Space";
+    in-out property <bool> summon-at-cursor;
     in-out property <bool> recording-hotkey;
     in-out property <string> hotkey-error;
     callback record-hotkey; callback reset-hotkey; callback captured-hotkey(string);
@@ -1372,6 +1373,12 @@ export component SettingsWindow inherits AppWindow {
                                     Text { text: root.hotkey-error; wrap: word-wrap; color: Theme.danger; font-size: 12px; }
                                     Rectangle { height: Theme.hairline; background: Theme.stroke; }
                                 }
+                                SettingRow {
+                                    label: I18n.en ? "Follow cursor on hotkey" : "呼出时跟随光标";
+                                    description: I18n.en ? "Hotkey only; detaches if docked at an edge" : "仅快捷键呼出时生效；贴边时自动脱离边缘";
+                                    control-width: 56px;
+                                    Switch { height: 28px; checked <=> root.summon-at-cursor; toggled => { root.change(0); } }
+                                }
                                 SettingRow { label: I18n.en ? "Auto-hide at screen edge" : "贴边自动收纳";
                                     Switch { height: 28px; checked <=> root.edge-hide; toggled => { root.change(0); } }
                                 }
@@ -1549,8 +1556,16 @@ export component SettingsWindow inherits AppWindow {
                                             vertical-alignment: center;
                                             overflow: elide;
                                         }
-                                        Button { height: 26px; primary: true; text: I18n.en ? "Download" : "前往下载"; clicked => { root.open-update-release(); } }
-                                        IconButton { icon: @image-url("icons/close.svg"); label: I18n.en ? "Dismiss" : "关闭提示"; clicked => { root.dismiss-update(); } }
+                                        VerticalLayout {
+                                            alignment: center;
+                                            horizontal-stretch: 0;
+                                            Button { height: 26px; primary: true; text: I18n.en ? "Download" : "前往下载"; clicked => { root.open-update-release(); } }
+                                        }
+                                        VerticalLayout {
+                                            alignment: center;
+                                            horizontal-stretch: 0;
+                                            IconButton { icon: @image-url("icons/close.svg"); label: I18n.en ? "Dismiss" : "关闭提示"; clicked => { root.dismiss-update(); } }
+                                        }
                                     }
                                 }
                                 Rectangle {
@@ -1639,7 +1654,7 @@ export component SettingsWindow inherits AppWindow {
                     }
                 }
                 ToastBar {
-                    x: 16px; width: parent.width - 32px;
+                    x: 16px; width: parent.width - 34px;
                     container-height: parent.height;
                     bottom-offset: 10px;
                     text: root.status;

@@ -37,6 +37,38 @@ pub fn effective_scale_factor(os_scale: f32, ui_scale_percent: u16) -> f32 {
     (base * f32::from(clamped) / 100.0).max(0.5)
 }
 
+/// Settings window follows an OS-DPI-anchored gentle damping curve closely matched to
+/// dropdowns and context menus so adjusting UI size stays smooth and proportionate without
+/// shrinking controls below legibility or inflating the settings dialog across the screen.
+pub fn settings_scale_ratio(user_scale: f32) -> f32 {
+    let u = if user_scale.is_finite() && user_scale > 0. {
+        user_scale
+    } else {
+        1.0
+    };
+    (1.0 + (u - 1.0) * 0.35).clamp(0.93, 1.18)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScaleMode {
+    /// Follows the user's chosen UI scale percentage directly (main and editor windows).
+    Full,
+    /// Applies OS-DPI-anchored natural damping automatically derived from UI scale (settings window).
+    Damped,
+}
+
+pub fn scale_ratio_for_mode(user_scale: f32, mode: ScaleMode) -> f32 {
+    let u = if user_scale.is_finite() && user_scale > 0. {
+        user_scale
+    } else {
+        1.0
+    };
+    match mode {
+        ScaleMode::Full => u,
+        ScaleMode::Damped => settings_scale_ratio(u),
+    }
+}
+
 /// Computes the effective window scale factor while preventing large UI presets from
 /// pushing minimum window layouts past the active monitor's work area.
 pub fn effective_scale_factor_for_work(
@@ -44,12 +76,25 @@ pub fn effective_scale_factor_for_work(
     ui_scale_percent: u16,
     work: Option<Rect>,
 ) -> f32 {
+    effective_scale_factor_for_mode(os_scale, ui_scale_percent, work, ScaleMode::Full)
+}
+
+pub fn effective_scale_factor_for_mode(
+    os_scale: f32,
+    ui_scale_percent: u16,
+    work: Option<Rect>,
+    mode: ScaleMode,
+) -> f32 {
     let base = if os_scale.is_finite() && os_scale > 0. {
         os_scale
     } else {
         1.0
     };
-    let desired = effective_scale_factor(base, ui_scale_percent);
+    let clamped = ui_scale_percent.clamp(
+        crate::model::UI_SCALE_MIN_PERCENT,
+        crate::model::UI_SCALE_MAX_PERCENT,
+    );
+    let desired = (base * scale_ratio_for_mode(f32::from(clamped) / 100.0, mode)).max(0.5);
     let Some(work) = work else {
         return desired;
     };
@@ -209,6 +254,7 @@ pub fn recentered_rect(old: Rect, new_w: i32, new_h: i32, work: Rect) -> Rect {
 pub struct ChildScale {
     pub initial: Option<(f32, f32)>,
     pub min: (f32, f32),
+    pub mode: ScaleMode,
 }
 
 pub fn apply_window_scale(
@@ -216,6 +262,22 @@ pub fn apply_window_scale(
     base_logical: Option<(f32, f32)>,
     min_logical: (f32, f32),
     preserve_center: bool,
+) -> bool {
+    apply_window_scale_with_mode(
+        window,
+        base_logical,
+        min_logical,
+        preserve_center,
+        ScaleMode::Full,
+    )
+}
+
+pub fn apply_window_scale_with_mode(
+    window: &slint::Window,
+    base_logical: Option<(f32, f32)>,
+    min_logical: (f32, f32),
+    preserve_center: bool,
+    mode: ScaleMode,
 ) -> bool {
     if std::env::var_os("SLINT_SCALE_FACTOR").is_some() || !crate::platform::native_ready(window) {
         return false;
@@ -225,22 +287,24 @@ pub fn apply_window_scale(
     };
     let old_sf = window.scale_factor().max(0.5);
     let os_sf = crate::platform::os_scale_factor(window);
-    let target_sf = effective_scale_factor_for_work(os_sf, ui_scale_percent(), Some(work));
+    let target_sf = effective_scale_factor_for_mode(os_sf, ui_scale_percent(), Some(work), mode);
     let (min_w, min_h) =
         scaled_min_physical_size(min_logical.0, min_logical.1, target_sf, Some(work));
     crate::platform::set_min_physical_size(window, min_w, min_h);
-    if (old_sf - target_sf).abs() <= 0.001 && base_logical.is_none() {
-        return false;
-    }
-    close_popups(window);
     let (logical_w, logical_h) = base_logical.unwrap_or((
         (rect.width as f32 / old_sf).max(min_logical.0),
         (rect.height as f32 / old_sf).max(min_logical.1),
     ));
+    let (new_w, new_h) = scaled_physical_size(logical_w, logical_h, target_sf, work);
+    if (old_sf - target_sf).abs() <= 0.001
+        && (base_logical.is_none() || (rect.width == new_w as i32 && rect.height == new_h as i32))
+    {
+        return false;
+    }
+    close_popups(window);
     window.dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged {
         scale_factor: target_sf,
     });
-    let (new_w, new_h) = scaled_physical_size(logical_w, logical_h, target_sf, work);
     window.set_size(slint::PhysicalSize::new(new_w, new_h));
     sync_logical_size(window, new_w, new_h, target_sf);
     if preserve_center {
@@ -470,7 +534,7 @@ pub fn hit_test_drag_area(window: &slint::Window, x: f32, y: f32) -> bool {
 fn finish_child_show(child: &slint::Window, parent: &slint::Window, scale: ChildScale) {
     crate::platform::skip_taskbar(child);
     crate::platform::decorate(child);
-    apply_window_scale(child, scale.initial, scale.min, false);
+    apply_window_scale_with_mode(child, scale.initial, scale.min, false, scale.mode);
     clamp_to_work_area(child);
     crate::platform::set_owner(child, parent);
     crate::platform::center_child(child, parent);
@@ -523,7 +587,7 @@ pub fn show_child_with(
     crate::platform::set_owner(child, parent);
     show(child)?;
     if crate::platform::native_ready(child) {
-        apply_window_scale(child, scale.initial, scale.min, false);
+        apply_window_scale_with_mode(child, scale.initial, scale.min, false, scale.mode);
         crate::platform::set_owner(child, parent);
         crate::platform::center_child(child, parent);
         crate::platform::focus(child);
@@ -582,6 +646,15 @@ pub fn centered_position(parent: Rect, child: (i32, i32), work: Rect) -> (i32, i
         x.clamp(work.x, work.x + (work.width - child.0).max(0)),
         y.clamp(work.y, work.y + (work.height - child.1).max(0)),
     )
+}
+
+/// Centers a window of physical `size` on `cursor`, clamped inside the target monitor's `work` area.
+pub fn cursor_position(cursor: (i32, i32), size: (i32, i32), work: Rect) -> (i32, i32) {
+    let w = size.0.max(1);
+    let h = size.1.max(1);
+    let x = (cursor.0 - w / 2).clamp(work.x, work.x + (work.width - w).max(0));
+    let y = (cursor.1 - h / 2).clamp(work.y, work.y + (work.height - h).max(0));
+    (x, y)
 }
 
 #[cfg(test)]
@@ -804,7 +877,25 @@ mod tests {
         assert!((dropdown_scale_ratio(1.50) - 1.16).abs() < 1e-5);
         assert!((dropdown_scale_ratio(1.75) - 1.16).abs() < 1e-5);
 
-        // 1080p@100% keeps full 150%, while 768p@100% caps safely so min layouts fit.
+        // Settings window uses an OS-anchored natural damping curve without dead zones across 80-150%.
+        assert!((settings_scale_ratio(1.0) - 1.0).abs() < 1e-5);
+        assert!((settings_scale_ratio(0.80) - 0.93).abs() < 1e-5);
+        assert!((settings_scale_ratio(0.90) - 0.965).abs() < 1e-5);
+        assert!((settings_scale_ratio(1.25) - 1.0875).abs() < 1e-5);
+        assert!((settings_scale_ratio(1.50) - 1.175).abs() < 1e-5);
+        assert!((settings_scale_ratio(1.75) - 1.18).abs() < 1e-5);
+        assert!((settings_scale_ratio(f32::NAN) - 1.0).abs() < 1e-5);
+        let mut prev_settings_ratio = 0.0f32;
+        for pct in (80u16..=150).step_by(5) {
+            let ratio = settings_scale_ratio(f32::from(pct) / 100.0);
+            assert!(
+                ratio > prev_settings_ratio,
+                "expected monotonic settings damping at {pct}%: {ratio} <= {prev_settings_ratio}"
+            );
+            prev_settings_ratio = ratio;
+        }
+
+        // 1080p@100% keeps full 150% for Main while Settings stays gently damped.
         let fhd = Rect {
             x: 0,
             y: 0,
@@ -820,6 +911,24 @@ mod tests {
         assert!((effective_scale_factor_for_work(1.0, 150, Some(fhd)) - 1.5).abs() < 1e-5);
         assert!((effective_scale_factor_for_work(1.25, 150, Some(fhd)) - 1.875).abs() < 1e-5);
         assert!((effective_scale_factor_for_work(1.5, 150, Some(fhd)) - 2.25).abs() < 1e-5);
+        assert!(
+            (effective_scale_factor_for_mode(1.0, 150, Some(fhd), ScaleMode::Damped) - 1.175).abs()
+                < 1e-5
+        );
+        assert!(
+            (effective_scale_factor_for_mode(1.5, 150, Some(fhd), ScaleMode::Damped) - 1.7625)
+                .abs()
+                < 1e-5
+        );
+        assert!(
+            (effective_scale_factor_for_mode(1.25, 80, Some(fhd), ScaleMode::Damped) - 1.1625)
+                .abs()
+                < 1e-5
+        );
+        assert!(
+            (effective_scale_factor_for_mode(1.25, 100, Some(hd), ScaleMode::Damped) - 1.25).abs()
+                < 1e-5
+        );
         let hd_150 = effective_scale_factor_for_work(1.25, 150, Some(hd));
         assert!(hd_150 < 1.875 && hd_150 > 1.5, "hd_150={hd_150}");
         // 100% always equals pure OS scale even on tight displays.
@@ -864,5 +973,46 @@ mod tests {
         );
         assert!((resized.0 - 450.0).abs() < 1e-4);
         assert!((resized.1 - 400.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn cursor_position_centers_on_pointer_and_clamps_to_monitor_work_area() {
+        let primary = Rect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1040,
+        };
+        assert_eq!(cursor_position((960, 520), (400, 540), primary), (760, 250));
+        // Near top-left corner clamps inside work area.
+        assert_eq!(cursor_position((50, 40), (400, 540), primary), (0, 0));
+        // Near bottom-right corner above taskbar clamps inside work area.
+        assert_eq!(
+            cursor_position((1900, 1020), (400, 540), primary),
+            (1520, 500)
+        );
+        // Secondary monitor with negative origin.
+        let left_monitor = Rect {
+            x: -1920,
+            y: 120,
+            width: 1920,
+            height: 1080,
+        };
+        assert_eq!(
+            cursor_position((-1000, 600), (400, 540), left_monitor),
+            (-1200, 330)
+        );
+        assert_eq!(
+            cursor_position((-1910, 130), (400, 540), left_monitor),
+            (-1920, 120)
+        );
+        // Window larger than work area pins to work origin without panicking.
+        let tiny = Rect {
+            x: 10,
+            y: 20,
+            width: 300,
+            height: 300,
+        };
+        assert_eq!(cursor_position((150, 150), (400, 540), tiny), (10, 20));
     }
 }

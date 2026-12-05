@@ -73,7 +73,7 @@ Built natively with **Rust**, **Slint**, and embedded **SQLite**, Raptim require
     <td width="50%" valign="top">
       <strong>📌 Edge Auto-Hide &amp; Flexible Summon</strong><br />
       <sub><code>EDGE DOCK · HOTKEY</code></sub><br /><br />
-      Dock to left, right, or top screen edges with configurable 1–12 px visible strip, critically damped slide animation, hide-on-focus-loss, always-on-top, system tray, and global hotkey (<code>Ctrl+Alt+Space</code> default).
+      Dock to left, right, or top screen edges with configurable 1–12 px visible strip, critically damped slide animation, hide-on-focus-loss, always-on-top, system tray, and global hotkey (<code>Ctrl+Alt+Space</code> default, with optional follow-cursor summon).
     </td>
   </tr>
   <tr>
@@ -339,7 +339,7 @@ The compiled executable is placed at `target/release/raptim.exe`. Supported laun
 | [Architecture](docs/en/ARCHITECTURE.md) | Module layout, threading & events, SQLite schema, `dup_key` deduplication, policy state machine, and Win32/DWM boundaries |
 | [Development & Build](docs/en/DEVELOPMENT.md) | Environment setup, Cargo/SQLite build config, headless verification gate, preview generator, tests, and changelog workflow |
 | [Performance & Boundaries](docs/en/PERFORMANCE.md) | Storage and startup benchmarks, icon cache budget, edge frame-write findings, and rejected optimizations |
-| [Changelog](CHANGELOG.md) | Release index (`zh-CN` & `en-US`; latest [0.1.3](changelog/0.1.3/en-US.md)) |
+| [Changelog](CHANGELOG.md) | Release index (`zh-CN` & `en-US`; latest [0.1.4](changelog/0.1.4/en-US.md)) |
 | [License (GPL-3.0-only)](LICENSE) · [Third-Party Notices](THIRD_PARTY_NOTICES.md) | Full GNU GPLv3 text, direct dependency license review, and asset attribution |
 
 <details>

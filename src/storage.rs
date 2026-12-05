@@ -1861,6 +1861,7 @@ mod tests {
 
         let mut settings = store.settings().unwrap();
         settings.hotkey = "Ctrl+Shift+F12".into();
+        settings.summon_at_cursor = true;
         settings.ui_scale_percent = 125;
         store.save_settings(&settings).unwrap();
 
@@ -1882,6 +1883,7 @@ mod tests {
         assert_eq!(store.entries().unwrap()[0].icon, vec![1, 2, 3, 4]);
         let restored_settings = store.settings().unwrap();
         assert_eq!(restored_settings.hotkey, "Ctrl+Shift+F12");
+        assert!(restored_settings.summon_at_cursor);
         assert_eq!(restored_settings.ui_scale_percent, 125);
         assert_eq!(store.window_state().unwrap(), state);
     }
@@ -1905,6 +1907,7 @@ mod tests {
 
         let legacy: Settings = serde_json::from_str(r#"{"hotkey":"Ctrl+Alt+Space"}"#).unwrap();
         assert_eq!(legacy.ui_scale_percent, DEFAULT_UI_SCALE_PERCENT);
+        assert!(!legacy.summon_at_cursor);
         assert!(validate_settings(&legacy).is_ok());
     }
 }

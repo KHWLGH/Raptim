@@ -294,6 +294,7 @@ pub(super) fn open_editor(app: &Rc<RefCell<App>>, id: i64) {
             windowing::ChildScale {
                 initial: None,
                 min: (380.0, 420.0),
+                mode: windowing::ScaleMode::Full,
             },
         );
         state.sync_all_scale_themes();
@@ -333,7 +334,11 @@ pub(super) fn open_editor(app: &Rc<RefCell<App>>, id: i64) {
         }
     };
     ui.global::<I18n>().set_en(raptim::i18n::is_en());
-    App::sync_theme_scale_for(ui.window(), &ui.global::<Theme>());
+    App::sync_theme_scale_for(
+        ui.window(),
+        &ui.global::<Theme>(),
+        windowing::ScaleMode::Full,
+    );
     ui.set_entry_icon(raptim::icons::display(&entry.icon));
     ui.set_entry_name(entry.name.clone().into());
     ui.set_target(entry.target.value().into());
@@ -496,6 +501,7 @@ pub(super) fn open_editor(app: &Rc<RefCell<App>>, id: i64) {
         windowing::ChildScale {
             initial: Some(editor_initial),
             min: (380.0, 420.0),
+            mode: windowing::ScaleMode::Full,
         },
     ) {
         state.status(e);

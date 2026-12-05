@@ -1227,7 +1227,10 @@ fn refresh_border(window: &slint::Window) {
         }
     }
 }
-pub fn work_area_at(point: (i32, i32)) -> Option<crate::windowing::Rect> {
+pub fn monitor_work_and_scale_at(
+    point: (i32, i32),
+) -> Option<(crate::windowing::Rect, Option<f32>)> {
+    use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
     unsafe {
         let monitor = MonitorFromPoint(
             POINT {
@@ -1243,14 +1246,76 @@ pub fn work_area_at(point: (i32, i32)) -> Option<crate::windowing::Rect> {
         if !GetMonitorInfoW(monitor, &mut info).as_bool() {
             return None;
         }
+        let mut dpi_x = 0u32;
+        let mut dpi_y = 0u32;
+        let scale = (GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y).is_ok()
+            && dpi_x > 0)
+            .then(|| dpi_x as f32 / 96.0);
         let r = info.rcWork;
-        Some(crate::windowing::Rect {
-            x: r.left,
-            y: r.top,
-            width: r.right - r.left,
-            height: r.bottom - r.top,
-        })
+        Some((
+            crate::windowing::Rect {
+                x: r.left,
+                y: r.top,
+                width: r.right - r.left,
+                height: r.bottom - r.top,
+            },
+            scale,
+        ))
     }
+}
+pub fn work_area_at(point: (i32, i32)) -> Option<crate::windowing::Rect> {
+    monitor_work_and_scale_at(point).map(|(work, _)| work)
+}
+pub fn move_to_cursor(
+    window: &slint::Window,
+    logical_size: (f32, f32),
+    min_logical: (f32, f32),
+) -> bool {
+    let point = cursor();
+    let Some((work, monitor_scale)) = monitor_work_and_scale_at(point) else {
+        return false;
+    };
+    let os_scale = monitor_scale.unwrap_or_else(|| os_scale_factor(window));
+    let effective_scale = if std::env::var_os("SLINT_SCALE_FACTOR").is_some() {
+        window.scale_factor().max(0.5)
+    } else {
+        crate::windowing::effective_scale_factor_for_work(
+            os_scale,
+            crate::windowing::ui_scale_percent(),
+            Some(work),
+        )
+    };
+    let (width_u, height_u) = crate::windowing::scaled_physical_size(
+        logical_size.0.max(min_logical.0),
+        logical_size.1.max(min_logical.1),
+        effective_scale,
+        work,
+    );
+    let (min_w, min_h) = crate::windowing::scaled_min_physical_size(
+        min_logical.0,
+        min_logical.1,
+        effective_scale,
+        Some(work),
+    );
+    let (x, y) = crate::windowing::cursor_position(point, (width_u as i32, height_u as i32), work);
+    crate::windowing::close_popups(window);
+    // Move to the cursor's monitor first so Windows associates per-monitor DPI before resizing.
+    window.set_position(slint::PhysicalPosition::new(x, y));
+    let scale_changed = std::env::var_os("SLINT_SCALE_FACTOR").is_none()
+        && (window.scale_factor() - effective_scale).abs() > 0.001;
+    let size_changed = outer_size_of(window) != Some((width_u, height_u));
+    if scale_changed {
+        window.dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged {
+            scale_factor: effective_scale,
+        });
+    }
+    set_min_physical_size(window, min_w, min_h);
+    if size_changed || scale_changed {
+        window.set_size(slint::PhysicalSize::new(width_u, height_u));
+        crate::windowing::sync_logical_size(window, width_u, height_u, effective_scale);
+        window.set_position(slint::PhysicalPosition::new(x, y));
+    }
+    true
 }
 thread_local! {
     static MONITOR_CACHE: RefCell<Option<Vec<crate::windowing::Rect>>> = const { RefCell::new(None) };

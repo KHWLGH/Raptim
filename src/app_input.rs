@@ -26,6 +26,7 @@ fn apply_common_winit_event(
     full_frame_pending: &mut bool,
     modifiers: &mut slint::winit_030::winit::keyboard::ModifiersState,
     min_logical: (f32, f32),
+    scale_mode: windowing::ScaleMode,
 ) -> Option<slint::winit_030::EventResult> {
     use slint::winit_030::{EventResult, winit::event::WindowEvent};
     match event {
@@ -44,10 +45,11 @@ fn apply_common_winit_event(
             *full_frame_pending = true;
             if std::env::var_os("SLINT_SCALE_FACTOR").is_none() {
                 let work = platform::geometry(window).map(|(_, w)| w);
-                let eff = windowing::effective_scale_factor_for_work(
+                let eff = windowing::effective_scale_factor_for_mode(
                     *scale_factor as f32,
                     windowing::ui_scale_percent(),
                     work,
+                    scale_mode,
                 );
                 windowing::close_popups(window);
                 window.dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged {
@@ -187,6 +189,7 @@ pub(super) fn install_keys(
             &mut full_frame_pending,
             &mut modifiers,
             min_logical,
+            windowing::ScaleMode::Full,
         ) {
             return result;
         }
@@ -240,6 +243,7 @@ pub(super) fn install_settings_keys(ui: &SettingsWindow, events: EventSink) {
             &mut full_frame_pending,
             &mut modifiers,
             (470.0, 340.0),
+            windowing::ScaleMode::Damped,
         ) {
             return result;
         }

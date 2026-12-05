@@ -247,8 +247,8 @@ pub const SCENES: &[SceneSpec] = &[
         group_en: "Settings",
         title: "设置 · 呼出与隐藏",
         title_en: "Settings · Summon & Hide",
-        description: "录制全局呼出热键，调节贴边自动收纳、1–12 px 露边宽度、收起延迟与始终置顶。",
-        description_en: "Record global hotkey and tune edge auto-hide, 1–12 px edge strip width, collapse delay, and topmost.",
+        description: "录制全局呼出热键、开关呼出时跟随光标，并调节贴边自动收纳、1–12 px 露边宽度、收起延迟与始终置顶。",
+        description_en: "Record global hotkey, toggle follow-cursor summon, and tune edge auto-hide, 1–12 px edge strip width, collapse delay, and topmost.",
         in_showcase: true,
         width: 520.0,
         height: 400.0,
@@ -657,6 +657,7 @@ pub fn render_scene(
             configure_settings(&ui, data, dark, en);
             ui.set_page(1);
             ui.set_hotkey_text(raptim::hotkey::DEFAULT.into());
+            ui.set_summon_at_cursor(false);
             ui.set_edge_hide(true);
             ui.set_edge_strip_visible(true);
             ui.set_edge_strip_width(3);

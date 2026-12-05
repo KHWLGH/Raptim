@@ -409,21 +409,26 @@ impl App {
         }
     }
 
-    fn sync_theme_scale_for(window: &slint::Window, theme: &Theme<'_>) {
-        let user_scale = if platform::native_ready(window) {
+    fn sync_theme_scale_for(window: &slint::Window, theme: &Theme<'_>, mode: windowing::ScaleMode) {
+        let global_user_scale = f32::from(windowing::ui_scale_percent()) / 100.0;
+        let window_scale = if platform::native_ready(window) {
             let os_sf = platform::os_scale_factor(window);
             let eff_sf = window.scale_factor().max(0.5);
             windowing::user_scale_ratio(eff_sf, os_sf)
         } else {
-            f32::from(windowing::ui_scale_percent()) / 100.0
+            windowing::scale_ratio_for_mode(global_user_scale, mode)
         };
-        let popup_scale = windowing::dropdown_scale_ratio(user_scale);
-        let tooltip_scale = windowing::menu_scale_ratio(user_scale);
-        if (theme.get_ui_scale() - user_scale).abs() > 0.001
+        let transient_input = match mode {
+            windowing::ScaleMode::Full => window_scale,
+            windowing::ScaleMode::Damped => global_user_scale,
+        };
+        let popup_scale = windowing::dropdown_scale_ratio(transient_input);
+        let tooltip_scale = windowing::menu_scale_ratio(transient_input);
+        if (theme.get_ui_scale() - window_scale).abs() > 0.001
             || (theme.get_popup_scale() - popup_scale).abs() > 0.001
             || (theme.get_tooltip_scale() - tooltip_scale).abs() > 0.001
         {
-            theme.set_ui_scale(user_scale);
+            theme.set_ui_scale(window_scale);
             theme.set_popup_scale(popup_scale);
             theme.set_tooltip_scale(tooltip_scale);
             if window.is_visible() {
@@ -433,12 +438,24 @@ impl App {
     }
 
     fn sync_all_scale_themes(&self) {
-        Self::sync_theme_scale_for(self.main.window(), &self.main.global::<Theme>());
+        Self::sync_theme_scale_for(
+            self.main.window(),
+            &self.main.global::<Theme>(),
+            windowing::ScaleMode::Full,
+        );
         if let Some(ui) = self.settings_ui.get() {
-            Self::sync_theme_scale_for(ui.window(), &ui.global::<Theme>());
+            Self::sync_theme_scale_for(
+                ui.window(),
+                &ui.global::<Theme>(),
+                windowing::ScaleMode::Damped,
+            );
         }
         if let Some(editor) = &self.editor {
-            Self::sync_theme_scale_for(editor.window.window(), &editor.window.global::<Theme>());
+            Self::sync_theme_scale_for(
+                editor.window.window(),
+                &editor.window.global::<Theme>(),
+                windowing::ScaleMode::Full,
+            );
         }
     }
 
@@ -561,11 +578,12 @@ impl App {
                     (470.0, 340.0),
                 );
             }
-            windowing::apply_window_scale(
+            windowing::apply_window_scale_with_mode(
                 ui.window(),
                 Some(self.settings_base_logical),
                 (470.0, 340.0),
                 true,
+                windowing::ScaleMode::Damped,
             );
         }
         if let Some(editor) = &self.editor
@@ -1530,6 +1548,41 @@ impl App {
         self.sync_poll_timer();
     }
 
+    fn detach_dock_for_reposition(&mut self) {
+        if self.position_restored
+            && let Some((actual, work)) = platform::geometry(self.main.window())
+        {
+            let vis = self.dock.map_or(actual, |(_, r)| r);
+            let scale = self.main.window().scale_factor().max(0.5);
+            self.main_base_logical = Some(windowing::reconcile_base_logical(
+                self.main_base_logical,
+                vis,
+                work,
+                scale,
+                (320.0, 360.0),
+            ));
+        }
+        self.protected_edge_waiting = false;
+        self.edge_motion = None;
+        self.edge_progress = 0.;
+        self.edge_hidden = false;
+        self.edge_hold.clear();
+        self.focus_hide.reset();
+        self.dock = None;
+        self.dock_work = None;
+        self.dock_overhang = None;
+        self.main.set_dock_edge(-1);
+        self.main.set_dock_overhang(0.);
+        self.sync_main_resize_edges();
+        self.sync_edge_ui();
+        platform::set_opacity(self.main.window(), 1.);
+    }
+
+    fn position_main_at_cursor(&mut self) -> bool {
+        let base = self.main_base_logical.unwrap_or((396.0, 540.0));
+        platform::move_to_cursor(self.main.window(), base, (320.0, 360.0))
+    }
+
     fn show_main(&mut self, source: ShowSource) {
         let silent = std::mem::take(&mut self.silent_startup);
         if !self.allowed(source) {
@@ -1577,7 +1630,21 @@ impl App {
             }
             return;
         }
-        let visible_edge = self.main.window().is_visible()
+        let follow_cursor = source == ShowSource::Hotkey
+            && self.settings.summon_at_cursor
+            && !self.auto_hide_guard().auxiliary_open()
+            && self.drag.is_none()
+            && !platform::is_sizing(self.main.window());
+        let mut positioned_at_cursor = false;
+        if follow_cursor && platform::native_ready(self.main.window()) {
+            self.detach_dock_for_reposition();
+            positioned_at_cursor = self.position_main_at_cursor();
+            if positioned_at_cursor {
+                self.position_restored = true;
+            }
+        }
+        let visible_edge = !follow_cursor
+            && self.main.window().is_visible()
             && self.dock.is_some()
             && (self.edge_progress > 0. || self.edge_motion.is_some());
         if !self.main.window().is_visible()
@@ -1593,7 +1660,16 @@ impl App {
             }
         }
         self.initialize_native_state();
-        if visible_edge && !self.auto_hide_guard().auxiliary_open() {
+        if follow_cursor && !positioned_at_cursor {
+            self.detach_dock_for_reposition();
+            self.position_main_at_cursor();
+        }
+        if follow_cursor {
+            self.edge_since = Instant::now();
+            self.sync_edge_appearance();
+            platform::decorate(self.main.window());
+            windowing::invalidate(self.main.window());
+        } else if visible_edge && !self.auto_hide_guard().auxiliary_open() {
             self.animate_edge(false);
             self.edge_since = Instant::now();
         } else {
@@ -1616,6 +1692,7 @@ impl App {
                 windowing::ChildScale {
                     initial: None,
                     min: (470.0, 340.0),
+                    mode: windowing::ScaleMode::Damped,
                 },
             );
         }
@@ -1626,6 +1703,7 @@ impl App {
                 windowing::ChildScale {
                     initial: None,
                     min: (380.0, 420.0),
+                    mode: windowing::ScaleMode::Full,
                 },
             );
         }
@@ -1737,6 +1815,7 @@ impl App {
                     windowing::ChildScale {
                         initial: None,
                         min: (380.0, 420.0),
+                        mode: windowing::ScaleMode::Full,
                     },
                 );
             }
@@ -2260,7 +2339,11 @@ fn run_at_with_mode(
     selector.select()?;
     let main = MainWindow::new()?;
     main.global::<I18n>().set_en(raptim::i18n::is_en());
-    App::sync_theme_scale_for(main.window(), &main.global::<Theme>());
+    App::sync_theme_scale_for(
+        main.window(),
+        &main.global::<Theme>(),
+        windowing::ScaleMode::Full,
+    );
     let mut policy = DisplayPolicy::default();
     let signals = platform::collect_signals(&settings, &mut platform::ProtectionCache::default());
     policy.update(decide(signals), Instant::now(), signals.hold_release());

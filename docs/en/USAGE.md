@@ -145,13 +145,14 @@ With **Auto-hide at screen edge** enabled, dragging the main window within ~14 D
 | --- | --- | --- |
 | **General** | Theme | `Follow system` (default) / `Light` / `Dark` |
 | | Language | `Follow system` (default, matches Windows UI language) / `简体中文` / `English`; applies live without restarting |
-| | UI size | Fine-grained `80%–150%` slider and `−` / `+` steppers in `5%` increments (click percentage pill to reset to `100%`; validates `80%–175%`); scales Main, Settings, and Editor windows uniformly with work-area fitting and non-destructive size recovery, while context menus, dropdown popups, and tooltips use OS-DPI-anchored damped scaling (with viewport-aware upward flip and right alignment for dropdowns) |
+| | UI size | Fine-grained `80%–150%` slider and `−` / `+` steppers in `5%` increments (click percentage pill to reset to `100%`; validates `80%–175%`); scales Main and Editor windows directly with work-area fitting and non-destructive size recovery, while Settings automatically derives an OS-DPI-anchored damped scale (`0.93×–1.18×`, with no separate manual parameter) matching context menus, dropdown popups, and tooltips (with viewport-aware upward flip and right alignment for dropdowns) |
 | | Launch at startup | Writes HKCU `CurrentVersion\Run` with `--data-dir` & `--silent` (off by default); warns if path moved or disabled in Task Manager |
 | | Hide after launch | Automatically hides main window after launching an item (off) |
 | | Launch click | `Single click` (default) / `Double click` |
 | | Type to search when focused | Printable keystrokes open live search immediately (off) |
 | | Switch categories on hover / Hover delay | Auto-select hovered tabs after `200 ms` / `350 ms` (default) / `600 ms` (off) |
 | **Summon & Hide** | Global hotkey | Record shortcut or reset to `Ctrl+Alt+Space` |
+| | Follow cursor on hotkey | Off by default; centers the main window at the pointer inside the cursor monitor's work area (adapting to mixed-DPI displays and detaching from a docked edge) when summoned via global hotkey |
 | | Auto-hide at screen edge / Show strip / Width | Enabled / Enabled / `1` physical px (`1–12`) |
 | | Edge collapse delay | `150 ms` / `250 ms` (default) / `450 ms` |
 | | Always on top | Persisted per machine in `local_state` (off) |

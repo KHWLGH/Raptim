@@ -50,6 +50,7 @@ impl App {
             windowing::ChildScale {
                 initial: created.then_some(self.settings_base_logical),
                 min: (470.0, 340.0),
+                mode: windowing::ScaleMode::Damped,
             },
         ) {
             self.settings_open = false;
@@ -221,6 +222,8 @@ impl App {
         }
         self.settings_ui
             .set_hotkey_text(self.settings.hotkey.clone().into());
+        self.settings_ui
+            .set_summon_at_cursor(self.settings.summon_at_cursor);
         self.settings_ui.set_protected_error("".into());
         self.settings_ui
             .set_theme_mode(i32::from(self.settings.theme_mode));
@@ -271,6 +274,7 @@ impl App {
     fn settings_value(&self) -> Settings {
         let mut draft = self.settings.clone();
         draft.hotkey = self.settings_ui.get_hotkey_text().to_string();
+        draft.summon_at_cursor = self.settings_ui.get_summon_at_cursor();
         draft.theme_mode = self.settings_ui.get_theme_mode().clamp(0, 2) as u8;
         draft.language = self.settings_ui.get_language_mode().clamp(0, 2) as u8;
         draft.ui_scale_percent = self.settings_ui.get_ui_scale_percent().clamp(
@@ -584,7 +588,11 @@ fn create_settings(
 ) -> std::result::Result<SettingsWindow, slint::PlatformError> {
     let settings_ui = SettingsWindow::new()?;
     settings_ui.global::<I18n>().set_en(raptim::i18n::is_en());
-    App::sync_theme_scale_for(settings_ui.window(), &settings_ui.global::<Theme>());
+    App::sync_theme_scale_for(
+        settings_ui.window(),
+        &settings_ui.global::<Theme>(),
+        windowing::ScaleMode::Damped,
+    );
     settings_ui.set_app_version(env!("CARGO_PKG_VERSION").into());
     settings_ui.set_rust_version(env!("RAPTIM_RUST_VERSION").into());
     settings_ui.set_license_lines(strings(LICENSE_TEXT.lines().map(str::to_string)));

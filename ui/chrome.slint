@@ -133,44 +133,43 @@ export component SettingRow inherits Rectangle {
     in property <bool> enabled: true;
     in property <bool> divider: true;
     in property <length> control-width: 136px;
-    min-height: description == "" ? 38px : 52px;
+    private property <length> pad-y: description == "" ? 5px : 7px;
+    min-height: max(description == "" ? 38px : 52px, text-col.preferred-height + root.pad-y * 2);
+    preferred-height: self.min-height;
+    text-col := VerticalLayout {
+        x: 0px;
+        y: (parent.height - self.height) / 2;
+        width: max(0px, parent.width - root.control-width - 12px);
+        height: self.preferred-height;
+        padding: 0px;
+        spacing: 2px;
+        alignment: center;
+        Text {
+            text: root.label;
+            color: root.enabled ? Palette.foreground : Theme.muted;
+            font-size: 13px;
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
+        if root.description != "": Text {
+            text: root.description;
+            color: Theme.muted;
+            font-size: 11.5px;
+            wrap: word-wrap;
+        }
+    }
     VerticalLayout {
-        padding-top: description == "" ? 5px : 7px;
-        padding-bottom: description == "" ? 5px : 7px;
-        padding-left: 0px;
-        padding-right: 0px;
-        spacing: 0px;
+        x: parent.width - root.control-width;
+        y: 0px;
+        width: root.control-width;
+        height: parent.height;
+        padding: 0px;
+        alignment: center;
         HorizontalLayout {
-            spacing: 12px;
-            VerticalLayout {
-                horizontal-stretch: 1;
-                alignment: center;
-                spacing: 2px;
-                Text {
-                    text: root.label;
-                    color: root.enabled ? Palette.foreground : Theme.muted;
-                    font-size: 13px;
-                    vertical-alignment: center;
-                    wrap: word-wrap;
-                }
-                if root.description != "": Text {
-                    text: root.description;
-                    color: Theme.muted;
-                    font-size: 11.5px;
-                    wrap: word-wrap;
-                }
-            }
-            VerticalLayout {
-                width: root.control-width;
-                horizontal-stretch: 0;
-                alignment: center;
-                HorizontalLayout {
-                    min-height: 28px;
-                    alignment: end;
-                    spacing: 6px;
-                    @children
-                }
-            }
+            min-height: 28px;
+            alignment: end;
+            spacing: 6px;
+            @children
         }
     }
     if root.divider: Rectangle { y: parent.height - Theme.hairline; width: 100%; height: Theme.hairline; background: Theme.stroke; }
@@ -661,12 +660,15 @@ export component ToastBar inherits Rectangle {
             padding-top: 6px;
             padding-bottom: 6px;
             spacing: 6px;
-            Rectangle {
-                width: 3px;
-                height: 14px;
-                y: (parent.height - self.height) / 2;
-                border-radius: 1.5px;
-                background: Palette.accent-background;
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 0;
+                Rectangle {
+                    width: 3px;
+                    height: 14px;
+                    border-radius: 1.5px;
+                    background: Palette.accent-background;
+                }
             }
             Text {
                 horizontal-stretch: 1;
@@ -678,46 +680,48 @@ export component ToastBar inherits Rectangle {
                 overflow: elide;
                 vertical-alignment: center;
             }
-            Rectangle {
-                width: 22px;
-                height: 22px;
-                y: (parent.height - self.height) / 2;
+            VerticalLayout {
+                alignment: center;
                 horizontal-stretch: 0;
-                border-radius: Theme.radius-md;
-                background: close-touch.pressed ? Theme.active : close-touch.has-hover ? Theme.hover : transparent;
-                border-width: close-focus.has-focus ? 1px : 0px;
-                border-color: Palette.accent-background;
-                animate background { duration: 100ms; easing: ease-out; }
-                forward-focus: close-focus;
-                accessible-role: button;
-                accessible-label: I18n.en ? "Dismiss" : "关闭提示";
-                accessible-enabled: root.text != "";
-                accessible-action-default => { root.dismiss(); }
-                Image {
-                    x: 5.5px;
-                    y: 5.5px;
-                    width: 11px;
-                    height: 11px;
-                    source: @image-url("icons/close.svg");
-                    colorize: Palette.alternate-foreground;
-                }
-                close-focus := FocusScope {
-                    x: 0px;
-                    width: 0px;
-                    enabled: root.text != "";
-                    key-pressed(event) => {
-                        if event.text == Key.Return || event.text == " " {
-                            root.dismiss();
-                            return accept;
-                        }
-                        return reject;
+                Rectangle {
+                    width: 22px;
+                    height: 22px;
+                    border-radius: Theme.radius-md;
+                    background: close-touch.pressed ? Theme.active : close-touch.has-hover ? Theme.hover : transparent;
+                    border-width: close-focus.has-focus ? 1px : 0px;
+                    border-color: Palette.accent-background;
+                    animate background { duration: 100ms; easing: ease-out; }
+                    forward-focus: close-focus;
+                    accessible-role: button;
+                    accessible-label: I18n.en ? "Dismiss" : "关闭提示";
+                    accessible-enabled: root.text != "";
+                    accessible-action-default => { root.dismiss(); }
+                    Image {
+                        x: 5.5px;
+                        y: 5.5px;
+                        width: 11px;
+                        height: 11px;
+                        source: @image-url("icons/close.svg");
+                        colorize: Palette.alternate-foreground;
                     }
+                    close-focus := FocusScope {
+                        x: 0px;
+                        width: 0px;
+                        enabled: root.text != "";
+                        key-pressed(event) => {
+                            if event.text == Key.Return || event.text == " " {
+                                root.dismiss();
+                                return accept;
+                            }
+                            return reject;
+                        }
+                    }
+                    close-touch := TouchArea {
+                        enabled: root.text != "";
+                        clicked => { root.dismiss(); }
+                    }
+                    Tooltip { HintSurface { title: I18n.en ? "Dismiss" : "关闭提示"; } }
                 }
-                close-touch := TouchArea {
-                    enabled: root.text != "";
-                    clicked => { root.dismiss(); }
-                }
-                Tooltip { HintSurface { title: I18n.en ? "Dismiss" : "关闭提示"; } }
             }
         }
     }
