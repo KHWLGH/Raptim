@@ -45,7 +45,7 @@
 | `target/release/raptim.exe` | 19,043,328 B（18.16 MiB） | 12,267,008 B（11.70 MiB） | ↓ 35.6%（-6.46 MiB；较 `v0.1.4` 12.19 MiB 再降 500 KiB） |
 | Slint 生成代码 `app.rs` | 12,533,017 B（116,914 行） | 10,095,024 B（92,529 行） | ↓ 19.5%（-2.44 MB / -24,385 行） |
 | `ui/icons/raptim.ico`（8 帧全无损） | 137,913 B | 65,537 B | ↓ 52.5% |
-| `docs/` 52 张文档截图（像素无损重压） | 7,474,388 B（7.13 MiB） | 6,195,195 B（5.91 MiB） | ↓ 17.1%（-1.22 MiB） |
+| `docs/` 52 张文档截图（`0.1.5` 重渲与无损压缩） | 7,474,388 B（7.13 MiB） | 5,526,326 B（5.27 MiB） | ↓ 26.1%（-1.86 MiB） |
 | `Cargo.lock` 锁定包总数 | 625 | 562 | -63 个包 |
 
 > 在当前 `11.70 MiB` 产物中，约 **3.65 MiB** `.rdata` 来自锁定版 `i-slint-core =1.18.0` → `parley` 内置的 `icu_segmenter` 静态数据表，约 **2.6+ MiB** 来自 `parley`/`skrifa`/`harfrust`/`resvg`/`i-slint-core` 核心运行库与 SVG 渲染链（`AboutSlint` 所需）；将 `IconButton`、`SettingsSelect`、`ScrollSelect`、`BatchActionButton`、`SelectOption`、`Tile`、`NavNode`、`ToastBar` 的根动画/透明度移至内层 `Rectangle`，并新增无 `@children` 的 `SwitchRow` / `SelectRow` 与单行 `SimpleHint` 后，避免了 Slint 1.18 编译器强制内联膨胀，`.text` 较 `v0.1.4` 明显收紧，且对 8 个计算热点依赖（`png`、`fdeflate`、`flate2`、`miniz_oxide`、`simd-adler32`、`base64`、`serde_json`、`pinyin`）启用 `opt-level = 3` 仅增加约 31 KiB。

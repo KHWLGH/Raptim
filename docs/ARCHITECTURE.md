@@ -58,10 +58,10 @@ flowchart TB
 | `src/ui_commands.rs` | 右键/「更多」菜单上下文快照、命令路由及路径转换预览 |
 | `src/i18n.rs` | `Locale::{ZhCn, EnUs}`、无锁 `ACTIVE_LOCALE`、BCP-47 标签解析与运行时 `t()` 双语文案查找 |
 | `src/model.rs` | 六类 `Target`、网址归一化（`normalize_url`）、`Entry`（base64 图标字段）、界面缩放精细步进（`UI_SCALE_STEP_PERCENT = 5` / `step_ui_scale_percent`）、`Settings` 与 `Export` |
-| `src/storage.rs` | SQLite 读写、WAL 事务管理、统一 `dup_key` 查重、元数据懒加载（`take_initial_state` / `entries_meta` / `icon_bytes`）与 JSON 导出恢复校验 |
-| `src/paths.rs` | 长路径前缀剥离、相对/绝对路径解析、展示路径格式化与同盘相对/盘根相对（`\...`）转换 |
-| `src/search.rs` | 基于 `pinyin`（无声调）的懒初始化增量搜索索引（`u64` 哈希指纹判重），支持多词、全拼、首字母与驼峰匹配 |
-| `src/icons.rs` | 128 px PNG 编码限幅、PNG 签名直通解码、后台构建 `SharedPixelBuffer` 与 24 MiB LRU 缓存 |
+| `src/storage.rs` | SQLite 读写、WAL 事务管理、`DEFERRED` 快照 `PRAGMA data_version` 与覆盖索引 `dup_key` 校验、元数据懒加载与批量读图标（`take_initial_state` / `entries_meta` / `icon_bytes_batch`）及 JSON 导出恢复校验 |
+| `src/paths.rs` | 基准路径规范化、长路径前缀剥离、零分配绝对路径/展示路径格式化与同盘相对/盘根相对（`\...`）转换 |
+| `src/search.rs` | 基于 `pinyin`（无声调）的懒初始化增量搜索索引（单分配 NUL 字符区、惰性 `OnceCell` ID 索引、`u64` 指纹与 `query_filtered`），支持多词、全拼、首字母与驼峰匹配 |
+| `src/icons.rs` | 128 px `Lanczos3` 入库编码、按显示尺寸分档（`32/48/64/96/128 px`）惰性多线程解码池、盒式减半/双线性运行期缩放、单调 `generation` 防 ABA 与 12 MiB LRU 缓存 |
 | `src/menus.rs` | 纯数据双语菜单树（`tree` / `tree_for_locale`）与区域归属校验（`region`） |
 | `src/policy.rs` | 全屏/严格应用保护决策、`DisplayPolicy` 延迟释放状态机与单调 `ticket` |
 | `src/docking.rs` | 贴边吸附几何、贴边过伸（`DOCK_OVERHANG_DIP`）、临界阻尼动画与收起外观状态 |
@@ -107,7 +107,7 @@ flowchart LR
   SINK --> UI
 ```
 
-- **单调防过期机制**：来自平台监视的异步 `NativeSignal` 若可能产生窗体显示副作用，会携带调度当时的 `policy.ticket()`，进入 UI 线程后若保护等级或旁路状态已变更即直接丢弃。图标回填、应用图标提取与失效检查同样绑定 `data_epoch` / `icon_epoch` / `editor_generation`，防止旧会话回调污染当前界面。
+- **单调防过期与非丢弃唤醒机制**：`EventSink` 使用 `SeqCst` 原子标志合并冗余唤醒并在 UI 借用冲突时以零延迟定时器重试（不丢弃排队事件）。来自平台监视的异步 `NativeSignal` 若可能产生窗体显示副作用，会携带调度当时的 `policy.ticket()`，进入 UI 线程后若保护等级或旁路状态已变更即直接丢弃。图标回填、应用图标提取、软件发现与失效检查同样绑定 `data_epoch` / `icon_epoch` / `editor_generation` / `discover_generation`，防止旧会话回调污染当前界面。
 - **低功耗空闲与动画调度**：
   - 主窗口、设置与编辑窗口全部隐藏且保护态为 `Normal` 时，500 ms 常规评估停止轮询（`should_poll_tick` 返回 `false`），后台完全零轮询等待系统唤醒信号。
   - 贴边收纳态使用 `collapsed_probe` 检测鼠标与停靠揭示带的距离：鼠标位于 96 px 接近带（`APPROACH_MARGIN_PX`）外时降频至 **32 ms**，进入接近带内恢复 **16 ms**；未贴边失焦淡出期间为 **8 ms**。收纳态复用 500 ms 巡检校准工作区和感应带。
@@ -207,15 +207,15 @@ sequenceDiagram
 
 ## 单元测试分布
 
-全仓库共在 **28 个源文件**（`src/` 25 个、`examples/ui_preview/` 3 个）中维护了 **30 个 `#[cfg(test)]` 单元测试模块**（`src/` 27 个、`examples/ui_preview/` 3 个），全部聚焦于不依赖真机图形窗口的纯逻辑与核心不变量：
+全仓库共在 **32 个源文件**（`src/` 29 个、`examples/ui_preview/` 3 个）中维护了 **34 个 `#[cfg(test)]` 单元测试模块**（`src/` 31 个、`examples/ui_preview/` 3 个），全部聚焦于不依赖真机图形窗口的纯逻辑与核心不变量：
 
 | 范围 | 模块路径 | 核心验证点 |
 | --- | --- | --- |
-| 模型、路径与存储 | `src/model.rs`、`src/paths.rs`、`src/storage.rs` | 网址规范化、窗口模式参与 `dup_key`、界面缩放档位步进、无文件系统探测校验、跨盘与相对路径往返、条目 CRUD/查重/排序/迁移删除、`ui_scale_percent` 校验与旧版 JSON 默认值、JSON 导出恢复事务及冲突库兼容打开 |
-| 检索、导入与启动 | `src/search.rs`、`src/icons.rs`、`src/importing.rs`、`src/launch.rs` | 全拼/首字母/驼峰/多词排序、排除文件路径、缓存 LRU 淘汰与过期解码丢弃、拖拽文件与网址分类、OS 错误码映射与可重定位性分类 |
+| 模型、路径与存储 | `src/model.rs`、`src/paths.rs`、`src/storage.rs` | 网址规范化、窗口模式参与 `dup_key`、界面缩放档位步进、无文件系统探测校验、跨盘与相对路径往返、条目 CRUD/查重/覆盖索引/外部 `data_version` 校验/批量读图标、JSON 导出恢复事务及冲突库兼容打开 |
+| 检索、导入与启动 | `src/search.rs`、`src/icons.rs`、`src/importing.rs`、`src/launch.rs` | 全拼/首字母/驼峰/多词与作用域过滤排序、排除文件路径、12 MiB LRU 淘汰、单调 `generation` 防 ABA 与队列清理、拖拽文件与网址分类、OS 错误码映射与可重定位性分类 |
 | 双语、菜单、策略与窗口几何 | `src/i18n.rs`、`src/menus.rs`、`src/policy.rs`、`src/docking.rs`、`src/windowing.rs` | BCP-47 语言标签解析与无全局副作用解析、五类双语菜单树命令号唯一性及与 `Region` 双向映射、`bypass`/`Strict`/`Fullscreen` 优先级与延迟降级、`ticket` 过期过滤、停靠过伸与阻尼动画、L 形角落缩放命中与贴边外扩缓冲、物理脏区逻辑坐标转换、阻尼浮层缩放、工作区限幅与基线逻辑尺寸保持 |
-| 输入、会话与诊断 | `src/gestures.rs`、`src/hotkey.rs`、`src/session.rs`、`src/diagnostics.rs`、`src/main.rs` | 180 ms/12 DIP 拖拽防误触与快滑取消、IME preedit 组合状态、热键解析规范化、搜索范围与跨平台 `NoticeQueue` 合并/截断、日志脱敏与行边界半段截断、可打印搜索字符过滤 |
-| Windows 原生平台与预览工具 | `src/platform/{discovery,drop_target,frame_clock,protection,release_check,shell_actions,web_icon,windows_impl}.rs`、`examples/ui_preview/{main,compose,scenes}.rs` | 已安装软件图标提取与过滤、模拟 `IDataObject` 解析 Unicode/`text/x-moz-url`/取消不入库、`FrameClock` 帧同步代际、全屏/严格保护判定、GitHub Releases 语义版本比对与发布链接校验、`.lnk`/`.url` 往返读写、`<link>` 大小写与 PNG 缩略解析、工作目录回退、子窗口 Z 序与 OS 脏区合并、无头预览 CLI 与窗口画框合成 |
+| 输入、会话、事件与工具 | `src/gestures.rs`、`src/hotkey.rs`、`src/session.rs`、`src/diagnostics.rs`、`src/app_events.rs`、`src/app_tools.rs`、`src/main.rs` | 180 ms/12 DIP 拖拽防误触与快滑取消、IME preedit 组合状态、热键解析规范化、搜索范围与跨平台 `NoticeQueue` 合并/截断、日志脱敏与行边界半段截断、`EventSink` 唤醒合并、`shell:`/`::{`/`PATH` 失效判定及可打印搜索字符过滤 |
+| Windows 原生平台与预览工具 | `src/platform/{dialogs,discovery,drop_target,frame_clock,hotkey_worker,protection,release_check,shell_actions,web_icon,windows_impl}.rs`、`examples/ui_preview/{main,compose,scenes}.rs` | 临时文件原子替换导出、已安装软件图标提取与过滤、模拟 `IDataObject` 解析 Unicode/`text/x-moz-url`/取消不入库、`FrameClock` 帧同步代际、热键冲突不重复轮询与显式重试、全屏/严格保护判定、GitHub Releases 语义版本比对与发布链接校验、`.lnk`/`.url` 往返读写、`<link>` 大小写与 PNG 缩略解析、工作目录回退、子窗口 Z 序与 OS 脏区合并、无头预览 CLI 与窗口画框合成 |
 
 ## 安全与网络边界
 

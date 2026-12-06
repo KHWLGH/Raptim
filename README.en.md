@@ -228,12 +228,12 @@ Built natively with **Rust**, **Slint**, and embedded **SQLite**, Raptim require
 
 ## Performance & Lightweight Benchmarks
 
-With dedicated `icon BLOB` storage, viewport on-demand icon decoding (24 MiB LRU cache), lazy search indexing, and LTO size-optimized builds, Raptim maintains low latency and minimal idle footprint on a **300-item** dataset:
+With dedicated `icon BLOB` storage, covering-index validation, display-bucketed parallel icon decoding (12 MiB LRU cache), single-allocation NUL-arena search indexing, and LTO size-optimized builds, Raptim maintains low latency and minimal idle footprint on a **300-item** dataset:
 
 <table width="100%">
   <tr>
     <td width="25%" align="center">
-      <h3>12.11 MiB</h3>
+      <h3>11.70 MiB</h3>
       <sub>Single EXE · Zero WebView</sub>
     </td>
     <td width="25%" align="center">
@@ -242,10 +242,10 @@ With dedicated `icon BLOB` storage, viewport on-demand icon decoding (24 MiB LRU
     </td>
     <td width="25%" align="center">
       <h3>17.2 MB</h3>
-      <sub>Idle Private RAM · Zero VRAM</sub>
+      <sub>Idle Private RAM · ~5.8 MiB Silent</sub>
     </td>
     <td width="25%" align="center">
-      <h3>0.052 ms</h3>
+      <h3>0.015 ms</h3>
       <sub>300-Item Pinyin Query</sub>
     </td>
   </tr>
@@ -253,11 +253,11 @@ With dedicated `icon BLOB` storage, viewport on-demand icon decoding (24 MiB LRU
 
 | Metric | Measured Baseline | Key Mechanism |
 | --- | ---: | --- |
-| Release binary size | **12.11 MiB** | `opt-level = "z"` + `lto = "fat"` + `strip = true` + SQLite module trimming |
+| Release binary size | **11.70 MiB** | `opt-level = "z"` + `lto = "fat"` + `strip = true` + Slint component deduplication & SQLite trimming |
 | Cold start to first frame | **138.8 ms** | Metadata-only startup; decodes visible viewport icons only (300 items / 2.98 MB real icons) |
-| Idle Private memory | **17.2 MB** | CPU software renderer (zero resident GPU textures/shaders) + cache shrink when hidden |
-| Refresh all 300 entries | **0.57 ms** | Skips reading icon BLOBs; diff-checks item signatures before updating Slint models |
-| 300-item Pinyin query | **0.052 ms** | Lazy tone-less index built on first non-empty search with `u64` fingerprint reuse |
+| Idle Private memory | **17.2 MB** | CPU software renderer (zero resident GPU textures) + hidden cache shrink (~5.8 MiB on 300-item `--silent`) |
+| Refresh all 300 entries | **0.27 ms** | `PRAGMA data_version` covering-index fast path; skips icon BLOBs and diffs item signatures |
+| 300-item Pinyin query | **0.015 ms** | Lazy single-allocation NUL-arena tone-less index with `u64` fingerprint reuse (15.3 µs avg across 6 queries) |
 | Idle polling / Always-on-top slide writes | **0 polls / 0 writes** | Zero polling while hidden & normal; zero window frame/style writes during always-on-top slide |
 
 ```mermaid

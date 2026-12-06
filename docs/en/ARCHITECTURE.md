@@ -58,10 +58,10 @@ flowchart TB
 | `src/ui_commands.rs` | Context/More menu snapshot building, command dispatch, and path-conversion preview |
 | `src/i18n.rs` | `Locale::{ZhCn, EnUs}`, lock-free `ACTIVE_LOCALE`, BCP-47 tag parsing, and runtime `t()` helpers |
 | `src/model.rs` | Six `Target` variants, URL normalization, `Entry` (Base64 icons in JSON), 5% UI scale stepping (`UI_SCALE_STEP_PERCENT` / `step_ui_scale_percent`), `Settings`, and `Export` |
-| `src/storage.rs` | SQLite access, WAL transactions, unified `dup_key` checking, lazy metadata/icon reads (`take_initial_state` / `entries_meta` / `icon_bytes`), and JSON export/restore validation |
-| `src/paths.rs` | Long-path prefix stripping, relative/absolute resolution, tooltip formatting, and same-drive / drive-root-relative (`\...`) conversion |
-| `src/search.rs` | Lazy-initialized incremental search index (`u64` fingerprint) powered by `pinyin` (tone-less) with multi-keyword, Pinyin, initials, and camelCase scoring |
-| `src/icons.rs` | `STORE_MAX = 128` PNG encoder, PNG signature fast-path decode, zero-copy worker `SharedPixelBuffer`, and 24 MiB LRU decode cache |
+| `src/storage.rs` | SQLite access, WAL transactions, `DEFERRED`-snapshot `PRAGMA data_version` & covering-index `dup_key` validation, lazy metadata & batched icon reads (`take_initial_state` / `entries_meta` / `icon_bytes_batch`), and JSON export/restore validation |
+| `src/paths.rs` | Base-path normalization, long-path prefix stripping, zero-allocation clean-path/display-target formatting, and same-drive / drive-root-relative (`\...`) conversion |
+| `src/search.rs` | Lazy-initialized incremental search index (single-allocation NUL string arena, lazy `OnceCell` ID lookup, `u64` fingerprint, `query_filtered`) powered by `pinyin` (tone-less) with multi-keyword, Pinyin, initials, and camelCase scoring |
+| `src/icons.rs` | `STORE_MAX = 128` `Lanczos3` encoder, display-bucketed (`32/48/64/96/128 px`) lazy multi-worker decode pool, box-halving/bilinear display scaling, monotonic `generation` ABA guard, and 12 MiB LRU decode cache |
 | `src/menus.rs` | Pure-data localized menu trees (`tree` / `tree_for_locale`) and region validation (`region`) |
 | `src/policy.rs` | Fullscreen/strict app protection decision logic, debounced `DisplayPolicy`, and monotonic `ticket` |
 | `src/docking.rs` | Screen-edge snapping, overhang (`DOCK_OVERHANG_DIP`), critically damped animation, and collapse appearance |
@@ -107,7 +107,7 @@ flowchart LR
   SINK --> UI
 ```
 
-- **Monotonic staleness guards**: Async `NativeSignal`s carry the `policy.ticket()` captured when scheduled; if protection or bypass state changed before delivery, visibility-mutating signals are dropped. Background icon fetches and broken checks likewise check `data_epoch` / `icon_epoch` / `editor_generation`.
+- **Monotonic staleness guards & non-dropping wakeups**: `EventSink` coalesces redundant wakeups with `SeqCst` atomic ordering and retries on `App` borrow conflicts via a zero-delay timer without dropping queued events. Async `NativeSignal`s carry the `policy.ticket()` captured when scheduled; if protection or bypass state changed before delivery, visibility-mutating signals are dropped. Background icon fetches, app discovery, and broken checks likewise check `data_epoch` / `icon_epoch` / `editor_generation` / `discover_generation`.
 - **Zero-polling idle & adaptive timers**:
   - When all windows are hidden and protection is `Normal`, 500 ms periodic checks stop (`should_poll_tick() == false`) and only OS wakeups run.
   - While edge-hidden, pointer polling ticks at **32 ms** outside `APPROACH_MARGIN_PX` (96 px) and **16 ms** near the strip; focus-loss fade ticks at **8 ms**; `FrameClock` advances slides in sync with DWM composition timing.
@@ -199,15 +199,15 @@ Protection escalates immediately (bumping `generation` and invalidating stale `t
 
 ## Unit Test Distribution
 
-Across the workspace, **30 inline `#[cfg(test)]` modules** across **28 source files** (25 files / 27 modules under `src/`, plus 3 under `examples/ui_preview/`) focus on pure logic and core data invariants that require no real desktop windows:
+Across the workspace, **34 inline `#[cfg(test)]` modules** across **32 source files** (29 files / 31 modules under `src/`, plus 3 under `examples/ui_preview/`) focus on pure logic and core data invariants that require no real desktop windows:
 
 | Scope | Module paths | Key verified invariants |
 | --- | --- | --- |
-| Models, paths & storage | `src/model.rs`, `src/paths.rs`, `src/storage.rs` | URL normalization, show-mode in `dup_key`, UI scale preset stepping, non-I/O target validation, cross-drive & relative path roundtrips, CRUD/clash checks/reordering/migration delete, `ui_scale_percent` validation & legacy JSON defaults, transactional JSON export/restore, legacy duplicate DB loading |
-| Search, import & launch | `src/search.rs`, `src/icons.rs`, `src/importing.rs`, `src/launch.rs` | Pinyin/initials/camelCase/multi-word ranking, path exclusion, 24 MiB LRU eviction & stale decode rejection, file/URL classification, OS error mapping & relocatability |
+| Models, paths & storage | `src/model.rs`, `src/paths.rs`, `src/storage.rs` | URL normalization, show-mode in `dup_key`, UI scale preset stepping, non-I/O target validation, cross-drive & relative path roundtrips, CRUD/clash checks/covering-index & external `data_version` validation/batched icon lookup, transactional JSON export/restore, legacy duplicate DB loading |
+| Search, import & launch | `src/search.rs`, `src/icons.rs`, `src/importing.rs`, `src/launch.rs` | Pinyin/initials/camelCase/multi-word & scoped ranking, path exclusion, 12 MiB LRU eviction, monotonic `generation` ABA rejection & queue clearing, file/URL classification, OS error mapping & relocatability |
 | i18n, menus, policy & geometry | `src/i18n.rs`, `src/menus.rs`, `src/policy.rs`, `src/docking.rs`, `src/windowing.rs` | BCP-47 locale parsing & non-mutating resolution, bilingual menu uniqueness & `region()` routing, `bypass`/`Strict`/`Fullscreen` precedence & debounce, stale `ticket` drop, overhang docking & damping, L-shaped resize hit-testing & edge-grab cushion, physical dirty-rect conversion, damped transient scaling, work-area fitting & base logical size preservation |
-| Input, session & diagnostics | `src/gestures.rs`, `src/hotkey.rs`, `src/session.rs`, `src/diagnostics.rs`, `src/main.rs` | 180 ms / 12 DIP drag guard & fast-flick cancellation, IME composition guard, hotkey validation, search scopes, polling intervals & `NoticeQueue`, log redaction & half-log truncation, printable-char search filter |
-| Windows native & preview tools | `src/platform/{discovery,drop_target,frame_clock,protection,release_check,shell_actions,web_icon,windows_impl}.rs`, `examples/ui_preview/{main,compose,scenes}.rs` | Installed-app discovery & icon extraction, mock `IDataObject` parsing, `FrameClock` idle/generation checks, fullscreen/strict protection evaluation, GitHub Releases semver/URL validation, `.lnk`/`.url` roundtrip, `<link>` case-insensitive & HTTP `2xx` checks, working-dir fallback, Z-order/dirty rects, preview CLI & frame composition |
+| Input, session, events & tools | `src/gestures.rs`, `src/hotkey.rs`, `src/session.rs`, `src/diagnostics.rs`, `src/app_events.rs`, `src/app_tools.rs`, `src/main.rs` | 180 ms / 12 DIP drag guard & fast-flick cancellation, IME composition guard, hotkey validation, search scopes, polling intervals & `NoticeQueue`, log redaction & half-log truncation, `EventSink` wakeup coalescing, `shell:`/`::{`/`PATH` broken-target checks, printable-char search filter |
+| Windows native & preview tools | `src/platform/{dialogs,discovery,drop_target,frame_clock,hotkey_worker,protection,release_check,shell_actions,web_icon,windows_impl}.rs`, `examples/ui_preview/{main,compose,scenes}.rs` | Atomic temp-file export replacement, installed-app discovery & icon extraction, mock `IDataObject` parsing, `FrameClock` idle/generation checks, hotkey conflict retry suppression & explicit retry, fullscreen/strict protection evaluation, GitHub Releases semver/URL validation, `.lnk`/`.url` roundtrip, `<link>` case-insensitive & HTTP `2xx` checks, working-dir fallback, Z-order/dirty rects, preview CLI & frame composition |
 
 ## Security & Network Boundaries
 

@@ -45,7 +45,7 @@ Binary & asset footprint (`x86_64-pc-windows-msvc` release, after Slint 1.18 out
 | `target/release/raptim.exe` | 19,043,328 B (18.16 MiB) | 12,267,008 B (11.70 MiB) | ↓ 35.6% (-6.46 MiB; -500 KiB vs. `v0.1.4` 12.19 MiB) |
 | Generated Slint `app.rs` | 12,533,017 B (116,914 lines) | 10,095,024 B (92,529 lines) | ↓ 19.5% (-2.44 MB / -24,385 lines) |
 | `ui/icons/raptim.ico` (all 8 frames lossless) | 137,913 B | 65,537 B | ↓ 52.5% |
-| `docs/` 52 doc PNGs (pixel-lossless) | 7,474,388 B (7.13 MiB) | 6,195,195 B (5.91 MiB) | ↓ 17.1% (-1.22 MiB) |
+| `docs/` 52 doc PNGs (`0.1.5` re-rendered & lossless) | 7,474,388 B (7.13 MiB) | 5,526,326 B (5.27 MiB) | ↓ 26.1% (-1.86 MiB) |
 | `Cargo.lock` resolved package count | 625 | 562 | -63 packages |
 
 > In the current `11.70 MiB` binary, ~**3.65 MiB** of `.rdata` is the static `icu_segmenter` table bundled via locked `i-slint-core =1.18.0` → `parley`, and ~**2.6+ MiB** is core Slint/`parley`/`skrifa`/`harfrust`/`resvg` runtime code (including the SVG stack needed by `AboutSlint`). Moving root `animate`/`opacity`/`visible` bindings onto inner rectangles in `IconButton`, `SettingsSelect`, `ScrollSelect`, `BatchActionButton`, `SelectOption`, `Tile`, `NavNode`, and `ToastBar`, plus adding non-`@children` `SwitchRow`/`SelectRow` and single-line `SimpleHint`, prevented Slint 1.18 force-inlining bloat; applying `opt-level = 3` only to 8 small hot-path crates (`png`, `fdeflate`, `flate2`, `miniz_oxide`, `simd-adler32`, `base64`, `serde_json`, `pinyin`) adds only ~31 KiB.
