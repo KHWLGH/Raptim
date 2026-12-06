@@ -132,7 +132,7 @@ impl App {
             list_view: self.main.get_list_view(),
             compact_list: self.main.get_compact_list(),
             icon_size: self.main.get_icon_size(),
-            batch_blocked: self.editor.is_some() || self.importing || self.file_dialog_open,
+            batch_blocked: self.editor.is_some() || self.importing || self.file_dialog_open(),
             can_move_up,
             can_move_down,
             groups: self
@@ -447,7 +447,10 @@ pub(super) fn bind_ui_commands(app: &Rc<RefCell<App>>) {
                 return;
             };
             // The pointer release and this hop are not atomic with respect to protection.
-            if !app.borrow_mut().allowed(ShowSource::NativeMenu) {
+            if !app
+                .try_borrow_mut()
+                .is_ok_and(|mut state| state.allowed(ShowSource::NativeMenu))
+            {
                 return;
             }
             let ui = app.borrow().main.clone_strong();
@@ -632,10 +635,14 @@ pub(super) fn bind_ui_commands(app: &Rc<RefCell<App>>) {
         match action {
             2 | 4 => {
                 s.show_settings();
-                if s.settings_ui.get().is_none() {
+                if s.settings_ui.is_none() {
                     return;
                 }
-                s.settings_ui.set_page(3);
+                s.settings_page = 3;
+                s.dismiss_update_notice(true);
+                if let Some(ui) = s.settings_ui.as_ref() {
+                    ui.set_page(3);
+                }
                 s.dialog(if action == 2 {
                     DialogKind::ExportJson
                 } else {
@@ -728,9 +735,10 @@ pub(super) fn bind_ui_commands(app: &Rc<RefCell<App>>) {
                     let app_weak = s.weak_self.clone();
                     s.main.set_more_open(true);
                     slint::Timer::single_shot(Duration::ZERO, move || {
-                        let open = app_weak
-                            .upgrade()
-                            .is_none_or(|app| app.borrow_mut().allowed(ShowSource::NativeMenu));
+                        let open = app_weak.upgrade().is_none_or(|app| {
+                            app.try_borrow_mut()
+                                .is_ok_and(|mut state| state.allowed(ShowSource::NativeMenu))
+                        });
                         if !open {
                             if let Some(ui) = weak.upgrade() {
                                 ui.set_more_open(false);

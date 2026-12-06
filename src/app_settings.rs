@@ -1,23 +1,5 @@
-// Deferred settings window creation, synchronization and validation.
+// Settings window creation, synchronization and validation.
 use super::*;
-
-pub(super) struct Deferred<T>(pub(super) std::cell::OnceCell<T>);
-impl<T> Default for Deferred<T> {
-    fn default() -> Self {
-        Self(std::cell::OnceCell::new())
-    }
-}
-impl<T> Deferred<T> {
-    pub(super) fn get(&self) -> Option<&T> {
-        self.0.get()
-    }
-}
-impl<T> std::ops::Deref for Deferred<T> {
-    type Target = T;
-    fn deref(&self) -> &T {
-        self.get().expect("auxiliary window initialized before use")
-    }
-}
 
 impl App {
     pub(super) fn show_settings(&mut self) {
@@ -25,15 +7,16 @@ impl App {
             return;
         }
         self.user_summon_edge();
-        let created = self.settings_ui.get().is_none();
+        let created = self.settings_ui.is_none();
         if created {
             match create_settings(
                 &self.weak_self.upgrade().expect("live application"),
                 self.events.clone(),
                 &self.data_dir,
+                self.settings_page,
             ) {
                 Ok(ui) => {
-                    let _ = self.settings_ui.0.set(ui);
+                    self.settings_ui = Some(ui);
                 }
                 Err(e) => {
                     self.status(e);
@@ -42,17 +25,23 @@ impl App {
             }
         }
         self.sync_settings_ui();
-        self.show_main(ShowSource::Settings);
+        let silent = std::mem::take(&mut self.silent_startup);
+        self.show_main_after_allowed(ShowSource::Settings, silent);
         self.settings_open = true;
-        self.settings_ui.set_topmost_window(self.child_topmost());
-        if let Err(error) = self.show_child_window(
-            self.settings_ui.window(),
-            windowing::ChildScale {
-                initial: created.then_some(self.settings_base_logical),
-                min: (470.0, 340.0),
-                mode: windowing::ScaleMode::Damped,
-            },
-        ) {
+        let show_result = if let Some(ui) = self.settings_ui.as_ref() {
+            ui.set_topmost_window(self.child_topmost());
+            self.show_child_window(
+                ui.window(),
+                windowing::ChildScale {
+                    initial: created.then_some(self.settings_base_logical),
+                    min: (470.0, 340.0),
+                    mode: windowing::ScaleMode::Damped,
+                },
+            )
+        } else {
+            return;
+        };
+        if let Err(error) = show_result {
             self.settings_open = false;
             self.status(error);
         } else {
@@ -63,39 +52,70 @@ impl App {
     }
 
     pub(super) fn close_settings(&mut self) {
-        if let Some((rect, work)) = platform::geometry(self.settings_ui.window()) {
-            let sf = self.settings_ui.window().scale_factor().max(0.5);
-            self.settings_base_logical = windowing::reconcile_base_logical(
-                Some(self.settings_base_logical),
-                rect,
-                work,
-                sf,
-                (470.0, 340.0),
-            );
-        }
-        self.dismiss_update_notice(true);
-        self.settings_ui.set_recording_hotkey(false);
-        self.settings_ui.set_legal_open(false);
-        self.settings_ui.set_status("".into());
-        self.sync_settings_ui();
-        self.focus_hide.reset();
-        self.edge_since = Instant::now();
-        if let Err(error) = windowing::close_child(self.settings_ui.window(), self.main.window()) {
-            self.status(error);
+        if matches!(
+            self.file_dialog_kind,
+            Some(DialogKind::ProtectedApp | DialogKind::ExportJson | DialogKind::RestoreJson)
+        ) {
+            self.status(raptim::i18n::t(
+                "请先关闭文件选择窗口",
+                "Please close the file dialog first",
+            ));
             return;
         }
+        let Some((page, logical_size)) = self.settings_ui.as_ref().map(|ui| {
+            let logical_size = platform::geometry(ui.window()).map(|(rect, work)| {
+                windowing::reconcile_base_logical(
+                    Some(self.settings_base_logical),
+                    rect,
+                    work,
+                    ui.window().scale_factor().max(0.5),
+                    (470.0, 340.0),
+                )
+            });
+            (ui.get_page(), logical_size)
+        }) else {
+            self.settings_open = false;
+            return;
+        };
+        self.settings_page = page;
+        if let Some(logical_size) = logical_size {
+            self.settings_base_logical = logical_size;
+        }
+        self.dismiss_update_notice(true);
+        self.pending_import = None;
+        self.focus_hide.reset();
+        self.edge_since = Instant::now();
+        let close_result = if let Some(ui) = self.settings_ui.as_ref() {
+            ui.set_recording_hotkey(false);
+            ui.set_legal_open(false);
+            ui.set_status("".into());
+            windowing::close_child(ui.window(), self.main.window())
+        } else {
+            Ok(())
+        };
+        let ui = self.settings_ui.take();
+        slint::Timer::single_shot(Duration::ZERO, move || drop(ui));
         self.settings_open = false;
+        if let Err(error) = close_result {
+            self.status(error);
+        }
         self.evaluate();
     }
 
     pub(super) fn start_update_check(&mut self) {
-        if self.settings_ui.get().is_none() || self.settings_ui.get_checking_update() {
+        if self
+            .settings_ui
+            .as_ref()
+            .is_none_or(SettingsWindow::get_checking_update)
+        {
             return;
         }
         self.dismiss_update_notice(true);
         let generation = self.update_check_generation;
-        self.settings_ui.set_checking_update(true);
-        self.settings_ui.set_status("".into());
+        if let Some(ui) = self.settings_ui.as_ref() {
+            ui.set_checking_update(true);
+            ui.set_status("".into());
+        }
         let sink = self.events.clone();
         std::thread::spawn(move || {
             let status = platform::check_github_release(env!("CARGO_PKG_VERSION"));
@@ -109,7 +129,7 @@ impl App {
         }
         self.update_notice_timer.stop();
         self.update_release_url = None;
-        if let Some(ui) = self.settings_ui.get() {
+        if let Some(ui) = self.settings_ui.as_ref() {
             if cancel_in_flight {
                 ui.set_checking_update(false);
             }
@@ -122,7 +142,7 @@ impl App {
             return;
         };
         self.dismiss_update_notice(false);
-        let weak = self.settings_ui.get().map(SettingsWindow::as_weak);
+        let weak = self.settings_ui.as_ref().map(SettingsWindow::as_weak);
         std::thread::spawn(move || {
             if let Err(e) = platform::launch(&Target::Url { url })
                 && let Some(weak) = weak
@@ -139,7 +159,7 @@ impl App {
         if generation != self.update_check_generation {
             return;
         }
-        let Some(ui) = self.settings_ui.get() else {
+        let Some(ui) = self.settings_ui.as_ref() else {
             return;
         };
         ui.set_checking_update(false);
@@ -157,7 +177,18 @@ impl App {
                     Duration::from_secs(15),
                     move || {
                         if let Some(app) = weak.upgrade() {
-                            app.borrow_mut().dismiss_update_notice(false);
+                            if let Ok(mut app) = app.try_borrow_mut() {
+                                app.dismiss_update_notice(false);
+                            } else {
+                                let retry = weak.clone();
+                                slint::Timer::single_shot(Duration::ZERO, move || {
+                                    if let Some(app) = retry.upgrade()
+                                        && let Ok(mut app) = app.try_borrow_mut()
+                                    {
+                                        app.dismiss_update_notice(false);
+                                    }
+                                });
+                            }
                         }
                     },
                 );
@@ -217,99 +248,89 @@ impl App {
 
     pub(super) fn sync_settings_ui(&self) {
         self.sync_main_settings();
-        if self.settings_ui.get().is_none() {
+        let Some(ui) = self.settings_ui.as_ref() else {
             return;
-        }
-        self.settings_ui
-            .set_hotkey_text(self.settings.hotkey.clone().into());
-        self.settings_ui
-            .set_summon_at_cursor(self.settings.summon_at_cursor);
-        self.settings_ui.set_protected_error("".into());
-        self.settings_ui
-            .set_theme_mode(i32::from(self.settings.theme_mode));
-        self.settings_ui
-            .set_language_mode(i32::from(self.settings.language));
-        self.settings_ui
-            .set_ui_scale_percent(i32::from(self.settings.ui_scale_percent));
-        self.settings_ui.set_autostart(self.settings.autostart);
-        self.settings_ui.set_autostart_warning(
+        };
+        ui.set_hotkey_text(self.settings.hotkey.clone().into());
+        ui.set_summon_at_cursor(self.settings.summon_at_cursor);
+        ui.set_protected_error("".into());
+        ui.set_theme_mode(i32::from(self.settings.theme_mode));
+        ui.set_language_mode(i32::from(self.settings.language));
+        ui.set_ui_scale_percent(i32::from(self.settings.ui_scale_percent));
+        ui.set_autostart(self.settings.autostart);
+        ui.set_autostart_warning(
             platform::autostart_mismatch(&self.data_dir, self.settings.autostart)
                 .unwrap_or_default()
                 .into(),
         );
-        self.settings_ui
-            .set_double_click(self.settings.double_click);
-        self.settings_ui
-            .set_type_to_search(self.settings.type_to_search);
-        self.settings_ui.set_edge_hide(self.settings.edge_hide);
-        self.settings_ui
-            .set_keep_topmost(self.saved_window.always_on_top);
-        self.settings_ui
-            .set_edge_strip_visible(self.settings.edge_strip_visible);
-        self.settings_ui
-            .set_edge_strip_width(self.settings.edge_strip_width_px as i32);
-        self.settings_ui
-            .set_edge_collapse_delay(self.settings.edge_collapse_delay_ms as i32);
-        self.settings_ui
-            .set_hide_on_focus_loss(self.settings.hide_on_focus_loss);
-        self.settings_ui
-            .set_hover_switch(self.settings.hover_switch);
-        self.settings_ui
-            .set_hover_delay(self.settings.hover_delay_ms as i32);
-        self.settings_ui
-            .set_relative_paths(self.settings.relative_paths);
-        self.settings_ui
-            .set_hide_after_launch(self.settings.hide_after_launch);
-        self.settings_ui
-            .set_protection_log(self.settings.protection_log);
-        self.settings_ui.set_protection_bypass(self.policy.bypass());
-        self.settings_ui
-            .set_fullscreen_protection(self.settings.fullscreen_protection);
-        self.settings_ui
-            .set_protected_apps(strings(self.settings.protected_apps.clone()));
-        self.settings_ui
-            .set_has_error_log(raptim::diagnostics::error_log_path().is_some_and(|p| p.exists()));
+        ui.set_double_click(self.settings.double_click);
+        ui.set_type_to_search(self.settings.type_to_search);
+        ui.set_edge_hide(self.settings.edge_hide);
+        ui.set_keep_topmost(self.saved_window.always_on_top);
+        ui.set_edge_strip_visible(self.settings.edge_strip_visible);
+        ui.set_edge_strip_width(self.settings.edge_strip_width_px as i32);
+        ui.set_edge_collapse_delay(self.settings.edge_collapse_delay_ms as i32);
+        ui.set_hide_on_focus_loss(self.settings.hide_on_focus_loss);
+        ui.set_hover_switch(self.settings.hover_switch);
+        ui.set_hover_delay(self.settings.hover_delay_ms as i32);
+        ui.set_relative_paths(self.settings.relative_paths);
+        ui.set_hide_after_launch(self.settings.hide_after_launch);
+        ui.set_protection_log(self.settings.protection_log);
+        ui.set_protection_bypass(self.policy.bypass());
+        ui.set_fullscreen_protection(self.settings.fullscreen_protection);
+        ui.set_protected_apps(strings(self.settings.protected_apps.clone()));
+        ui.set_has_error_log(raptim::diagnostics::error_log_path().is_some_and(|p| p.exists()));
     }
 
-    fn settings_value(&self) -> Settings {
+    fn settings_value(&self) -> Option<Settings> {
+        let ui = self.settings_ui.as_ref()?;
         let mut draft = self.settings.clone();
-        draft.hotkey = self.settings_ui.get_hotkey_text().to_string();
-        draft.summon_at_cursor = self.settings_ui.get_summon_at_cursor();
-        draft.theme_mode = self.settings_ui.get_theme_mode().clamp(0, 2) as u8;
-        draft.language = self.settings_ui.get_language_mode().clamp(0, 2) as u8;
-        draft.ui_scale_percent = self.settings_ui.get_ui_scale_percent().clamp(
+        draft.hotkey = ui.get_hotkey_text().to_string();
+        draft.summon_at_cursor = ui.get_summon_at_cursor();
+        draft.theme_mode = ui.get_theme_mode().clamp(0, 2) as u8;
+        draft.language = ui.get_language_mode().clamp(0, 2) as u8;
+        draft.ui_scale_percent = ui.get_ui_scale_percent().clamp(
             i32::from(UI_SCALE_MIN_PERCENT),
             i32::from(UI_SCALE_MAX_PERCENT),
         ) as u16;
-        draft.autostart = self.settings_ui.get_autostart();
-        draft.double_click = self.settings_ui.get_double_click();
-        draft.type_to_search = self.settings_ui.get_type_to_search();
-        draft.edge_hide = self.settings_ui.get_edge_hide();
-        draft.edge_strip_visible = self.settings_ui.get_edge_strip_visible();
-        draft.edge_strip_width_px = self.settings_ui.get_edge_strip_width() as u32;
-        draft.edge_collapse_delay_ms = self.settings_ui.get_edge_collapse_delay() as u32;
-        draft.hide_on_focus_loss = self.settings_ui.get_hide_on_focus_loss();
-        draft.hover_switch = self.settings_ui.get_hover_switch();
-        draft.hover_delay_ms = self.settings_ui.get_hover_delay() as u32;
-        draft.relative_paths = self.settings_ui.get_relative_paths();
-        draft.hide_after_launch = self.settings_ui.get_hide_after_launch();
-        draft.fullscreen_protection = self.settings_ui.get_fullscreen_protection();
-        draft.protection_log = self.settings_ui.get_protection_log();
-        draft.protected_apps = self
-            .settings_ui
+        draft.autostart = ui.get_autostart();
+        draft.double_click = ui.get_double_click();
+        draft.type_to_search = ui.get_type_to_search();
+        draft.edge_hide = ui.get_edge_hide();
+        draft.edge_strip_visible = ui.get_edge_strip_visible();
+        draft.edge_strip_width_px = ui.get_edge_strip_width() as u32;
+        draft.edge_collapse_delay_ms = ui.get_edge_collapse_delay() as u32;
+        draft.hide_on_focus_loss = ui.get_hide_on_focus_loss();
+        draft.hover_switch = ui.get_hover_switch();
+        draft.hover_delay_ms = ui.get_hover_delay() as u32;
+        draft.relative_paths = ui.get_relative_paths();
+        draft.hide_after_launch = ui.get_hide_after_launch();
+        draft.fullscreen_protection = ui.get_fullscreen_protection();
+        draft.protection_log = ui.get_protection_log();
+        draft.protected_apps = ui
             .get_protected_apps()
             .iter()
             .map(|path| path.trim().trim_matches('"').to_string())
             .filter(|path| !path.is_empty())
             .collect();
-        draft
+        Some(draft)
     }
 
     pub(super) fn apply_settings(&mut self, field: i32) {
+        if self.settings_ui.is_none() {
+            return;
+        }
         if field == 3 {
             self.save_window(true);
             let mut state = self.saved_window.clone();
-            state.always_on_top = self.settings_ui.get_keep_topmost();
+            let Some(keep_topmost) = self
+                .settings_ui
+                .as_ref()
+                .map(SettingsWindow::get_keep_topmost)
+            else {
+                return;
+            };
+            state.always_on_top = keep_topmost;
             match self.store.save_window_state(&state) {
                 Ok(()) => {
                     self.saved_window = state;
@@ -318,34 +339,46 @@ impl App {
                         self.wants_topmost()
                             || (self.policy.protection() == Protection::Normal && self.edge_hidden),
                     );
-                    self.settings_ui.set_status("".into());
+                    if let Some(ui) = self.settings_ui.as_ref() {
+                        ui.set_status("".into());
+                    }
                 }
                 Err(e) => {
-                    self.settings_ui
-                        .set_keep_topmost(self.saved_window.always_on_top);
-                    self.settings_ui.set_status(e.to_string().into());
+                    if let Some(ui) = self.settings_ui.as_ref() {
+                        ui.set_keep_topmost(self.saved_window.always_on_top);
+                        ui.set_status(e.to_string().into());
+                    }
                 }
             }
             return;
         }
-        let draft = self.settings_value();
+        let Some(draft) = self.settings_value() else {
+            return;
+        };
         if let Err(e) = raptim::storage::validate_settings(&draft) {
             if field == 1 {
                 // Roll the list back so an invalid entry cannot leak into the
                 // next settings_value read from another field's apply.
-                self.settings_ui
-                    .set_protected_apps(strings(self.settings.protected_apps.clone()));
-                self.settings_ui.set_protected_error(e.to_string().into());
+                if let Some(ui) = self.settings_ui.as_ref() {
+                    ui.set_protected_apps(strings(self.settings.protected_apps.clone()));
+                    ui.set_protected_error(e.to_string().into());
+                }
             } else {
-                self.settings_ui.set_status(e.to_string().into());
+                if let Some(ui) = self.settings_ui.as_ref() {
+                    ui.set_status(e.to_string().into());
+                }
             }
             return;
         }
-        if field == 1 {
-            self.settings_ui.set_protected_error("".into());
+        if field == 1
+            && let Some(ui) = self.settings_ui.as_ref()
+        {
+            ui.set_protected_error("".into());
         }
         if draft == self.settings {
-            self.settings_ui.set_status("".into());
+            if let Some(ui) = self.settings_ui.as_ref() {
+                ui.set_status("".into());
+            }
             return;
         }
         if draft.hotkey != self.settings.hotkey
@@ -353,16 +386,24 @@ impl App {
                 .hotkey
                 .configure(&draft.hotkey, self.policy.hotkey_enabled())
         {
-            self.settings_ui
-                .set_hotkey_text(self.settings.hotkey.clone().into());
-            self.settings_ui.set_hotkey_error(error.into());
+            if let Some(ui) = self.settings_ui.as_ref() {
+                ui.set_hotkey_text(self.settings.hotkey.clone().into());
+                ui.set_hotkey_error(error.into());
+            }
             return;
         }
         if draft.autostart != self.settings.autostart
             && let Err(e) = platform::set_autostart(draft.autostart, &self.data_dir)
         {
+            if draft.hotkey != self.settings.hotkey {
+                let _ = self
+                    .hotkey
+                    .configure(&self.settings.hotkey, self.policy.hotkey_enabled());
+            }
             self.sync_settings_ui();
-            self.settings_ui.set_status(e.into());
+            if let Some(ui) = self.settings_ui.as_ref() {
+                ui.set_status(e.into());
+            }
             return;
         }
         match self.store.save_settings(&draft) {
@@ -387,15 +428,17 @@ impl App {
                     platform::decorate(self.main.window());
                 }
                 raptim::diagnostics::set_protection_log(self.settings.protection_log);
-                self.settings_ui.set_hotkey_error("".into());
-                self.settings_ui.set_autostart_warning(
-                    platform::autostart_mismatch(&self.data_dir, self.settings.autostart)
-                        .unwrap_or_default()
-                        .into(),
-                );
+                if let Some(ui) = self.settings_ui.as_ref() {
+                    ui.set_hotkey_error("".into());
+                    ui.set_autostart_warning(
+                        platform::autostart_mismatch(&self.data_dir, self.settings.autostart)
+                            .unwrap_or_default()
+                            .into(),
+                    );
+                    ui.set_status("".into());
+                }
                 self.sync_main_settings();
                 self.apply_theme();
-                self.settings_ui.set_status("".into());
                 self.evaluate();
             }
             Err(e) => {
@@ -408,7 +451,9 @@ impl App {
                     let _ = platform::set_autostart(self.settings.autostart, &self.data_dir);
                 }
                 self.sync_settings_ui();
-                self.settings_ui.set_status(e.to_string().into());
+                if let Some(ui) = self.settings_ui.as_ref() {
+                    ui.set_status(e.to_string().into());
+                }
             }
         }
     }
@@ -430,28 +475,34 @@ impl App {
             .iter()
             .any(|existing| normalize(existing) == normalize(&path))
         {
-            self.settings_ui.set_protected_error(
-                raptim::i18n::t(
-                    "该程序已在保护列表中",
-                    "This program is already in the list",
-                )
-                .into(),
-            );
+            if let Some(ui) = self.settings_ui.as_ref() {
+                ui.set_protected_error(
+                    raptim::i18n::t(
+                        "该程序已在保护列表中",
+                        "This program is already in the list",
+                    )
+                    .into(),
+                );
+            }
             return;
         }
         if self.settings.protected_apps.len() >= 100 {
-            self.settings_ui.set_protected_error(
-                raptim::i18n::t(
-                    "严格保护程序最多 100 项",
-                    "At most 100 strict protected apps allowed",
-                )
-                .into(),
-            );
+            if let Some(ui) = self.settings_ui.as_ref() {
+                ui.set_protected_error(
+                    raptim::i18n::t(
+                        "严格保护程序最多 100 项",
+                        "At most 100 strict protected apps allowed",
+                    )
+                    .into(),
+                );
+            }
             return;
         }
         let mut list = self.settings.protected_apps.clone();
         list.push(path);
-        self.settings_ui.set_protected_apps(strings(list));
+        if let Some(ui) = self.settings_ui.as_ref() {
+            ui.set_protected_apps(strings(list));
+        }
         self.apply_settings(1);
     }
 
@@ -464,7 +515,9 @@ impl App {
             return;
         }
         list.remove(index as usize);
-        self.settings_ui.set_protected_apps(strings(list));
+        if let Some(ui) = self.settings_ui.as_ref() {
+            ui.set_protected_apps(strings(list));
+        }
         self.apply_settings(1);
     }
 }
@@ -585,8 +638,10 @@ fn create_settings(
     app: &Rc<RefCell<App>>,
     events: EventSink,
     data: &std::path::Path,
+    initial_page: i32,
 ) -> std::result::Result<SettingsWindow, slint::PlatformError> {
     let settings_ui = SettingsWindow::new()?;
+    settings_ui.set_page(initial_page);
     settings_ui.global::<I18n>().set_en(raptim::i18n::is_en());
     App::sync_theme_scale_for(
         settings_ui.window(),
@@ -595,8 +650,6 @@ fn create_settings(
     );
     settings_ui.set_app_version(env!("CARGO_PKG_VERSION").into());
     settings_ui.set_rust_version(env!("RAPTIM_RUST_VERSION").into());
-    settings_ui.set_license_lines(strings(LICENSE_TEXT.lines().map(str::to_string)));
-    settings_ui.set_notice_items(notice_items());
     settings_ui.set_data_path(
         raptim::paths::normal_path(data)
             .to_string_lossy()
@@ -641,6 +694,44 @@ fn create_settings(
     settings_ui.on_open_changelog(bind_url(
         "https://github.com/KHWLGH/Raptim/blob/main/CHANGELOG.md",
     ));
+    let weak = Rc::downgrade(app);
+    settings_ui.on_open_legal(move |tab| {
+        if !(0..=1).contains(&tab) {
+            return;
+        }
+        let Some(app) = weak.upgrade() else {
+            return;
+        };
+        let app = app.borrow();
+        let Some(ui) = app.settings_ui.as_ref() else {
+            return;
+        };
+        if tab == 0 && ui.get_license_lines().row_count() == 0 {
+            ui.set_license_lines(strings(LICENSE_TEXT.lines().map(str::to_string)));
+        }
+        if tab == 1 && ui.get_notice_items().row_count() == 0 {
+            ui.set_notice_items(notice_items());
+        }
+        ui.set_legal_tab(tab);
+        ui.set_legal_open(true);
+    });
+    let legal_ui = settings_ui.as_weak();
+    settings_ui.on_legal_closed(move || {
+        if let Some(ui) = legal_ui.upgrade() {
+            ui.set_license_lines(ModelRc::default());
+            ui.set_notice_items(ModelRc::default());
+        }
+    });
+    let weak = Rc::downgrade(app);
+    settings_ui.on_cancel_restore(move || {
+        if let Some(app) = weak.upgrade() {
+            let mut app = app.borrow_mut();
+            app.pending_import = None;
+            if let Some(ui) = app.settings_ui.as_ref() {
+                ui.set_restore_confirm(false);
+            }
+        }
+    });
     bind!(settings_ui, on_check_updates, |s| {
         s.start_update_check();
     });
@@ -682,35 +773,58 @@ fn create_settings(
         }
     });
     bind!(settings_ui, on_record_hotkey, |s| {
-        s.settings_ui
-            .set_recording_hotkey(!s.settings_ui.get_recording_hotkey());
-        s.settings_ui.set_hotkey_error("".into());
-        let enabled = !s.settings_ui.get_recording_hotkey() && s.policy.hotkey_enabled();
-        let label = s.settings.hotkey.clone();
+        let allowed = s.allowed(ShowSource::Settings);
+        let Some((enabled, label)) = s.settings_ui.as_ref().map(|ui| {
+            let recording = !ui.get_recording_hotkey();
+            ui.set_recording_hotkey(recording);
+            ui.set_hotkey_error("".into());
+            if allowed {
+                platform::focus(ui.window());
+            }
+            (
+                !recording && s.policy.hotkey_enabled(),
+                s.settings.hotkey.clone(),
+            )
+        }) else {
+            return;
+        };
         s.hotkey.set_enabled(&label, enabled);
-        // A foreground request still goes through the policy, even from the settings window.
-        if s.allowed(ShowSource::Settings) {
-            platform::focus(s.settings_ui.window());
-        }
     });
     bind!(settings_ui, on_reset_hotkey, |s| {
-        s.settings_ui.set_recording_hotkey(false);
-        s.settings_ui
-            .set_hotkey_text(raptim::hotkey::DEFAULT.into());
-        s.apply_settings(2);
-        s.evaluate();
+        let Some(ui) = s.settings_ui.as_ref() else {
+            return;
+        };
+        ui.set_recording_hotkey(false);
+        ui.set_hotkey_text(raptim::hotkey::DEFAULT.into());
+        if s.settings.hotkey == raptim::hotkey::DEFAULT {
+            let enabled = s.policy.hotkey_enabled();
+            let err = s
+                .hotkey
+                .configure(raptim::hotkey::DEFAULT, enabled)
+                .err()
+                .unwrap_or_default();
+            if let Some(ui) = s.settings_ui.as_ref() {
+                ui.set_hotkey_error(err.into());
+            }
+            s.evaluate();
+        } else {
+            s.apply_settings(2);
+        }
     });
     bind!(settings_ui, on_captured_hotkey, |s, value| {
-        s.settings_ui.set_recording_hotkey(false);
+        let Some(ui) = s.settings_ui.as_ref() else {
+            return;
+        };
+        ui.set_recording_hotkey(false);
         if !value.is_empty() {
             match raptim::hotkey::parse(&value) {
                 Ok(shortcut) => {
-                    s.settings_ui.set_hotkey_text(shortcut.label.into());
+                    ui.set_hotkey_text(shortcut.label.into());
                     s.apply_settings(2);
                 }
                 Err(error) => {
-                    s.settings_ui.set_hotkey_error(error.into());
-                    s.settings_ui.set_recording_hotkey(true);
+                    ui.set_hotkey_error(error.into());
+                    ui.set_recording_hotkey(true);
                 }
             }
         }
@@ -729,7 +843,9 @@ fn create_settings(
     });
     bind!(settings_ui, on_add_protected_app, |s, value| {
         s.add_protected_app(value.to_string());
-        s.settings_ui.set_protected_input("".into());
+        if let Some(ui) = s.settings_ui.as_ref() {
+            ui.set_protected_input("".into());
+        }
     });
     bind!(settings_ui, on_remove_protected_app, |s, index| {
         s.remove_protected(index);
@@ -741,8 +857,10 @@ fn create_settings(
         s.dialog(DialogKind::RestoreJson);
     });
     bind!(settings_ui, on_confirm_restore, |s| {
-        if let Err(e) = s.restore() {
-            s.settings_ui.set_status(e.to_string().into());
+        if let Err(e) = s.restore()
+            && let Some(ui) = s.settings_ui.as_ref()
+        {
+            ui.set_status(e.to_string().into());
         }
     });
     bind!(settings_ui, on_restore_position, |s| {
@@ -756,7 +874,7 @@ fn create_settings(
     });
     bind!(settings_ui, on_open_data_dir, |s| {
         let data_dir = s.data_dir.clone();
-        let weak = s.settings_ui.get().map(SettingsWindow::as_weak);
+        let weak = s.settings_ui.as_ref().map(SettingsWindow::as_weak);
         std::thread::spawn(move || {
             if let Err(e) = platform::launch(&Target::Folder {
                 path: data_dir.to_string_lossy().into_owned(),
@@ -770,7 +888,7 @@ fn create_settings(
         });
     });
     bind!(settings_ui, on_open_error_log, |s| {
-        let weak = s.settings_ui.get().map(SettingsWindow::as_weak);
+        let weak = s.settings_ui.as_ref().map(SettingsWindow::as_weak);
         if let Some(path) = raptim::diagnostics::error_log_path()
             && path.exists()
         {
@@ -784,7 +902,9 @@ fn create_settings(
                 }
             });
         } else {
-            s.settings_ui.set_has_error_log(false);
+            if let Some(ui) = s.settings_ui.as_ref() {
+                ui.set_has_error_log(false);
+            }
         }
     });
     bind!(settings_ui, on_cancel, |s| {
@@ -793,8 +913,18 @@ fn create_settings(
     let weak = Rc::downgrade(app);
     settings_ui.window().on_close_requested(move || {
         if let Some(app) = weak.upgrade() {
-            let mut s = app.borrow_mut();
-            s.close_settings();
+            if let Ok(mut app) = app.try_borrow_mut() {
+                app.close_settings();
+            } else {
+                let retry = weak.clone();
+                slint::Timer::single_shot(Duration::ZERO, move || {
+                    if let Some(app) = retry.upgrade()
+                        && let Ok(mut app) = app.try_borrow_mut()
+                    {
+                        app.close_settings();
+                    }
+                });
+            }
         }
         slint::CloseRequestResponse::KeepWindowShown
     });

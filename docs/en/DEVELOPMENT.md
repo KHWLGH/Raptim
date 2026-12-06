@@ -43,18 +43,19 @@ cargo build --release --locked
 
 The release profile produces `target/release/raptim.exe` with `opt-level = "z"`, `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = true`, and `debug = false`, plus MSVC linker flags `/OPT:REF`, `/OPT:ICF`, and `/DEBUG:NONE`.
 
-To avoid multi-gigabyte incremental caches and PDB files caused by Slint's generated `app.rs`, `[profile.dev]` sets `debug = false` and `incremental = false` (and disables debuginfo on dependencies and build overrides). After a clean run of the default gate, `target/debug` is ~**2.01 GiB** (`incremental`: 0 B) and `target/release` is ~**1.62 GiB**. Opt back in for a single debugging session via environment variables when needed:
+To avoid multi-gigabyte incremental caches and PDB files caused by Slint's generated `app.rs` and MSVC linking, `[profile.dev]` sets `debug = false`, `incremental = false`, and `strip = "debuginfo"` (with debuginfo disabled across dependencies and build overrides), `slint-build` disables its unused default `renderer-software` feature, and `.cargo/config.toml` passes `-C link-arg=/DEBUG:NONE` on `x86_64-pc-windows-msvc` (yielding zero `.pdb` files across build scripts, proc-macros, tests, and examples). After a clean run of the default gate, `target/debug` is ~**1.45 GiB** (down 27.9% from `2.01 GiB`; `incremental`: 0 B) and `target/release` is ~**1.09 GiB** (down 32.7% from `1.62 GiB`), totaling **2.54 GiB** (`.pdb`: 0 B). Opt back in for a single debugging session via environment variables when needed:
 
 ```powershell
 $env:CARGO_PROFILE_DEV_DEBUG = 'line-tables-only'
+$env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = ''
 $env:CARGO_INCREMENTAL = '1'
 ```
 
-Use `cargo test --locked` or `cargo build --release --locked` when working on a single profile, and reclaim disk space with `cargo clean --profile dev` or `cargo clean --profile release`.
+Use `cargo test --locked` or `cargo build --release --locked` when working on a single profile, run `powershell -File scripts/verify.ps1 -Prune` to reclaim intermediate `target/` caches while preserving `target/release/raptim.exe`, or run `cargo clean --profile dev` / `cargo clean --profile release`.
 
 ### Build Configuration Notes
 
-- **`.cargo/config.toml` (do not remove)**: Passes `/USQLITE_ENABLE_FTS5 /USQLITE_ENABLE_FTS3 ... /DSQLITE_OMIT_JSON /DSQLITE_OMIT_LOAD_EXTENSION` via `[env] CFLAGS` to omit unused SQLite modules (FTS, RTree, JSON1, dynamic extensions) and keep binary size compact.
+- **`.cargo/config.toml` (do not remove)**: Passes `/USQLITE_ENABLE_FTS5 /USQLITE_ENABLE_FTS3 ... /DSQLITE_OMIT_JSON /DSQLITE_OMIT_LOAD_EXTENSION` via `[env] CFLAGS` to omit unused SQLite modules (FTS, RTree, JSON1, dynamic extensions) and keep binary size compact, plus `-C link-arg=/DEBUG:NONE` under `[target.x86_64-pc-windows-msvc]` to prevent hundreds of megabytes of dead `.pdb` files. Never remove or modify `CFLAGS`.
 - **`build.rs`**: Locates Windows SDK `rc.exe` to compile `raptim.rc` (embedding `ui/icons/raptim.ico`), embeds `raptim.manifest` via linker arguments, records `rustc --version` into `RAPTIM_RUST_VERSION` for the About page, and compiles `ui/app.slint` using the `fluent` style.
 
 ## Quality Checks and Verification Gate
@@ -67,6 +68,9 @@ powershell -File scripts/verify.ps1
 
 # Same pipeline with clippy and unit tests built under release profile
 powershell -File scripts/verify.ps1 -Release
+
+# Prune intermediate target/ build caches after all gates pass, keeping target/release/raptim.exe
+powershell -File scripts/verify.ps1 -Prune
 ```
 
 > If your Windows PowerShell execution policy blocks unsigned local scripts, invoke `powershell -ExecutionPolicy Bypass -File scripts/verify.ps1`.
@@ -88,6 +92,9 @@ cargo test --lib --locked storage::
 cargo test --lib --locked menus::
 cargo test --lib --locked i18n::
 cargo test --bin raptim --locked
+
+# Run the reproducible headless hot-path benchmark suite (300 / 1,000 entries)
+cargo run --release --locked --example perf_bench
 ```
 
 ### Handling Windows Defender / Antivirus Locks

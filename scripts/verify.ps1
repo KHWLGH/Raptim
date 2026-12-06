@@ -11,9 +11,13 @@
 
 .EXAMPLE
     powershell -File scripts/verify.ps1 -Release
+
+.EXAMPLE
+    powershell -File scripts/verify.ps1 -Prune
 #>
 param(
     [switch]$Release,
+    [switch]$Prune,
     [string]$TargetDir = '',
     [int]$Jobs = 0
 )
@@ -76,6 +80,35 @@ try {
     $exe = Get-Item (Join-Path $resolvedTargetDir 'release/raptim.exe')
     Write-Output ''
     Write-Output ("exe    {0:n0} bytes   built {1}" -f $exe.Length, $exe.LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss'))
+
+    if ($Prune) {
+        $targetPath = [IO.Path]::GetFullPath($resolvedTargetDir)
+        $targetPrefix = $targetPath.TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
+        $prunePaths = @(
+            (Join-Path $targetPath 'debug'),
+            (Join-Path $targetPath 'tmp'),
+            (Join-Path $targetPath 'release/deps'),
+            (Join-Path $targetPath 'release/build'),
+            (Join-Path $targetPath 'release/.fingerprint'),
+            (Join-Path $targetPath 'release/incremental'),
+            (Join-Path $targetPath 'release/examples'),
+            (Join-Path $targetPath 'release/libraptim.rlib'),
+            (Join-Path $targetPath 'release/libraptim.d'),
+            (Join-Path $targetPath 'release/raptim.d')
+        )
+        foreach ($path in $prunePaths) {
+            $fullPath = [IO.Path]::GetFullPath($path)
+            if (-not $fullPath.StartsWith($targetPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+                throw "Refusing to prune a path outside the target directory: $fullPath"
+            }
+            if (Test-Path -LiteralPath $fullPath) {
+                Remove-Item -LiteralPath $fullPath -Recurse -Force
+            }
+        }
+        $targetBytes = (Get-ChildItem -LiteralPath $targetPath -Recurse -File -Force | Measure-Object -Property Length -Sum).Sum
+        if ($null -eq $targetBytes) { $targetBytes = 0 }
+        Write-Output ("target  {0:n0} bytes after pruning" -f $targetBytes)
+    }
     Write-Output 'gate passed: no step above brought a window to the foreground.'
 }
 finally {

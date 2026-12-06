@@ -18,6 +18,7 @@ pub(super) enum AppEvent {
     WindowInteraction,
     WindowMoved,
     ViewportChanged,
+    MainPanelClosed(i32),
     ThemeChanged,
     EnsureEditorDrop(u64),
     EditorImageDropped {
@@ -50,9 +51,17 @@ pub(super) enum AppEvent {
         value: String,
     },
     FilesPicked(Vec<PathBuf>),
+    ExportFinished(std::result::Result<(), String>),
     LaunchFinished(Option<Failure>),
-    DiscoveredAppsReady(Vec<platform::DiscoveredApp>),
-    InstalledAppsReady(Vec<(String, String)>),
+    DiscoveredAppsReady {
+        generation: u64,
+        collection_id: i64,
+        apps: Vec<platform::DiscoveredApp>,
+    },
+    InstalledAppsReady {
+        generation: u64,
+        apps: Vec<(String, String)>,
+    },
     BrokenCheckReady {
         epoch: u64,
         items: Vec<BrokenEntry>,
@@ -67,18 +76,45 @@ pub(super) enum AppEvent {
 pub(super) struct EventSink {
     tx: std::sync::mpsc::Sender<AppEvent>,
     ui: slint::Weak<MainWindow>,
+    wake_pending: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl EventSink {
     pub(super) fn new(tx: std::sync::mpsc::Sender<AppEvent>, ui: slint::Weak<MainWindow>) -> Self {
-        Self { tx, ui }
+        Self {
+            tx,
+            ui,
+            wake_pending: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        }
     }
 
     pub(super) fn send(&self, event: AppEvent) {
         if self.tx.send(event).is_ok() {
+            std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
+            self.try_schedule_wake();
+        }
+    }
+
+    fn try_schedule_wake(&self) {
+        if should_schedule_wake(&self.wake_pending) {
             let _ = self.ui.upgrade_in_event_loop(|ui| ui.invoke_flush_events());
         }
     }
+
+    pub(super) fn mark_flushed(&self) {
+        self.wake_pending
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub(super) fn mark_scheduled(&self) {
+        self.wake_pending
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+fn should_schedule_wake(pending: &std::sync::atomic::AtomicBool) -> bool {
+    !pending.swap(true, std::sync::atomic::Ordering::SeqCst)
 }
 
 impl App {
@@ -126,6 +162,7 @@ impl App {
                     }
                     NativeSignal::TrayToggleProtectionBypass => self.toggle_protection_bypass(),
                     NativeSignal::SystemThemeChanged => {
+                        platform::invalidate_system_dark_mode();
                         platform::invalidate_animations_cache();
                         self.apply_theme();
                     }
@@ -145,15 +182,42 @@ impl App {
                     self.schedule_interaction();
                 }
             }
-            AppEvent::ViewportChanged => self.update_visible_icons(),
-            AppEvent::ThemeChanged => self.apply_theme(),
+            AppEvent::ViewportChanged => {
+                self.update_visible_icons();
+            }
+            AppEvent::MainPanelClosed(panel) => match panel {
+                0 if !self.main.get_discover_open() => {
+                    self.discovered_apps.clear();
+                    self.discovered_apps.shrink_to_fit();
+                    self.discovered_checked.clear();
+                    self.discovered_checked.shrink_to_fit();
+                    self.main.set_discover_items(ModelRc::default());
+                }
+                1 if !self.main.get_broken_open() => {
+                    self.broken_items.clear();
+                    self.broken_items.shrink_to_fit();
+                    self.main.set_broken_items(ModelRc::default());
+                }
+                2 if !self.main.get_conversion_open() => {
+                    self.conversion_preview = None;
+                    self.scope_selection.clear();
+                    self.main.set_scopes(ModelRc::default());
+                    self.main.set_conversion_summary("".into());
+                    self.main.set_conversion_details("".into());
+                }
+                _ => {}
+            },
+            AppEvent::ThemeChanged => {
+                platform::invalidate_system_dark_mode();
+                self.apply_theme();
+            }
             AppEvent::EnsureEditorDrop(generation) => self.install_editor_drop(generation),
             AppEvent::EditorImageDropped { generation, path } => {
                 if self
                     .editor
                     .as_ref()
                     .is_some_and(|e| e.generation == generation)
-                    && !self.file_dialog_open
+                    && !self.file_dialog_open()
                     && !self.saving_editor
                     && let Err(e) = self.file_selected(DialogKind::EditorIcon, path)
                     && let Some(editor) = &self.editor
@@ -168,6 +232,7 @@ impl App {
                 self.sync_dock_overhang();
                 self.sync_edge_ui();
                 self.sync_all_scale_themes();
+                self.update_visible_icons();
             }
             AppEvent::EditorIconReady {
                 epoch,
@@ -287,13 +352,21 @@ impl App {
                 }
             }
             AppEvent::FilesPicked(paths) => {
-                self.file_dialog_open = false;
+                self.file_dialog_kind = None;
                 self.focus_hide.reset();
                 self.edge_since = Instant::now();
                 if !paths.is_empty()
                     && let Err(e) = self.queue_files(paths, self.dialog_collection)
                 {
                     self.report_dialog_error(&e);
+                }
+            }
+            AppEvent::ExportFinished(result) => {
+                if let Some(ui) = self.settings_ui.as_ref() {
+                    match result {
+                        Ok(()) => ui.set_status(raptim::i18n::t("已导出", "Exported").into()),
+                        Err(error) => ui.set_status(error.into()),
+                    }
                 }
             }
             AppEvent::LaunchFinished(failure) => {
@@ -311,21 +384,32 @@ impl App {
                     }
                 }
             }
-            AppEvent::DiscoveredAppsReady(apps) => {
-                self.discovered_checked = vec![false; apps.len()];
-                self.discovered_apps = apps;
-                self.main.set_discover_loading(false);
-                self.render_discover_list();
-                if self.main.get_discover_open() {
+            AppEvent::DiscoveredAppsReady {
+                generation,
+                collection_id,
+                apps,
+            } => {
+                if self.main.get_discover_open() && generation == self.discover_generation {
+                    self.discover_collection = collection_id;
+                    self.discovered_checked = vec![false; apps.len()];
+                    self.discovered_apps = apps;
+                    self.main.set_discover_loading(false);
+                    self.render_discover_list();
                     self.main.invoke_focus_discover_filter();
                 }
             }
-            AppEvent::InstalledAppsReady(apps) => {
-                self.installed_apps = apps;
-                self.refresh_app_list();
+            AppEvent::InstalledAppsReady { generation, apps } => {
+                if self
+                    .editor
+                    .as_ref()
+                    .is_some_and(|e| e.generation == generation && e.window.get_picker_open())
+                {
+                    self.installed_apps = apps;
+                    self.refresh_app_list();
+                }
             }
             AppEvent::BrokenCheckReady { epoch, items } => {
-                if epoch == self.data_epoch {
+                if epoch == self.data_epoch && self.main.get_broken_open() {
                     self.broken_items = items;
                     self.main.set_broken_loading(false);
                     self.sync_broken_ui();
@@ -339,11 +423,35 @@ impl App {
 
     fn report_dialog_error(&self, e: &Error) {
         self.status(e);
-        if let Some(ui) = self.settings_ui.get() {
+        if let Some(ui) = self.settings_ui.as_ref() {
             ui.set_status(e.to_string().into());
         }
         if let Some(editor) = &self.editor {
             editor.window.set_error(e.to_string().into());
         }
+    }
+}
+
+#[cfg(test)]
+mod event_pump_tests {
+    use super::*;
+
+    #[test]
+    fn wakeups_coalesce_until_flush_and_events_remain_fifo() {
+        let pending = std::sync::atomic::AtomicBool::new(false);
+        assert!(should_schedule_wake(&pending));
+        assert!(!should_schedule_wake(&pending));
+        pending.store(false, std::sync::atomic::Ordering::Release);
+        assert!(should_schedule_wake(&pending));
+
+        let (sender, receiver) = std::sync::mpsc::channel();
+        sender.send(1).unwrap();
+        sender.send(2).unwrap();
+        assert_eq!(receiver.try_recv().unwrap(), 1);
+        assert_eq!(receiver.try_recv().unwrap(), 2);
+        assert!(matches!(
+            receiver.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Empty)
+        ));
     }
 }

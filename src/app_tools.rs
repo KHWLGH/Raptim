@@ -68,6 +68,10 @@ impl App {
             return;
         }
         self.user_summon_edge();
+        self.discover_generation = self.discover_generation.wrapping_add(1);
+        let generation = self.discover_generation;
+        let collection_id = self.collection;
+        self.discover_collection = collection_id;
         self.discovered_apps.clear();
         self.discovered_checked.clear();
         self.main
@@ -93,7 +97,11 @@ impl App {
                 let key = raptim::paths::resolve_for_shell(&app.target, &data_dir).duplicate_key();
                 !existing.contains(&key)
             });
-            sink.send(AppEvent::DiscoveredAppsReady(apps));
+            sink.send(AppEvent::DiscoveredAppsReady {
+                generation,
+                collection_id,
+                apps,
+            });
         });
     }
 
@@ -149,6 +157,13 @@ impl App {
         if self.discovered_apps.is_empty() {
             return;
         }
+        let target_collection = if self.collections.iter().any(|collection| {
+            collection.id == self.discover_collection && collection.parent_id.is_some()
+        }) {
+            self.discover_collection
+        } else {
+            self.collection
+        };
         let mut new_entries = Vec::new();
         let mut icon_sources = std::collections::HashMap::new();
         for (index, app) in self.discovered_apps.iter().enumerate() {
@@ -167,7 +182,7 @@ impl App {
             }
             new_entries.push(Entry {
                 id: 0,
-                collection_id: self.collection,
+                collection_id: target_collection,
                 name: app.name.clone(),
                 aliases: String::new(),
                 notes: String::new(),
@@ -192,7 +207,7 @@ impl App {
                     .entries
                     .iter()
                     .filter(|e| {
-                        e.collection_id == self.collection
+                        e.collection_id == target_collection
                             && !self.has_icon.contains(&e.id)
                             && !matches!(e.target, Target::Url { .. })
                     })
@@ -250,6 +265,7 @@ impl App {
             };
             let mut found = Vec::new();
             for (entry_id, entry_name, entry_target) in entries {
+                let raw = entry_target.value();
                 let resolved = raptim::paths::resolve_for_shell(&entry_target, &data_dir);
                 let reason = match &resolved {
                     Target::Url { .. } => None,
@@ -265,8 +281,7 @@ impl App {
                     }
                     Target::Folder { path } => {
                         let p = std::path::Path::new(path);
-                        let low = path.to_ascii_lowercase();
-                        if low.starts_with("shell:") || low.starts_with("::{") || p.is_dir() {
+                        if !target_is_broken(raw, true, false, p.is_dir(), false) {
                             None
                         } else {
                             Some(raptim::i18n::t(
@@ -279,14 +294,13 @@ impl App {
                     | Target::File { path }
                     | Target::Shortcut { path, .. } => {
                         let p = std::path::Path::new(path);
-                        let low = path.to_ascii_lowercase();
-                        let on_path =
-                            matches!(resolved, Target::Program { .. }) && command_exists(path);
-                        if low.starts_with("shell:")
-                            || low.starts_with("::{")
-                            || p.exists()
-                            || on_path
-                        {
+                        if !target_is_broken(
+                            raw,
+                            false,
+                            matches!(entry_target, Target::Program { .. }),
+                            p.exists(),
+                            matches!(entry_target, Target::Program { .. }) && command_exists(raw),
+                        ) {
                             None
                         } else {
                             Some(raptim::i18n::t(
@@ -350,6 +364,15 @@ impl App {
     }
 }
 
+fn is_special_shell_target(raw: &str) -> bool {
+    let raw = raw.trim().trim_matches('"').to_ascii_lowercase();
+    raw.starts_with("shell:") || raw.starts_with("::{")
+}
+
+fn target_is_broken(raw: &str, folder: bool, program: bool, exists: bool, on_path: bool) -> bool {
+    !is_special_shell_target(raw) && !exists && !(program && !folder && on_path)
+}
+
 pub(super) fn command_exists(command: &str) -> bool {
     let trimmed = command.trim().trim_matches('"');
     if trimmed.is_empty()
@@ -386,4 +409,59 @@ pub(super) fn command_exists(command: &str) -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod broken_target_tests {
+    use super::*;
+
+    #[test]
+    fn recognizes_special_targets_path_commands_and_missing_paths() {
+        assert!(!target_is_broken("notepad.exe", false, true, false, true));
+        assert!(!target_is_broken("cmd", false, true, false, true));
+        assert!(command_exists("notepad.exe"));
+        assert!(command_exists("cmd"));
+        assert!(!target_is_broken(
+            "notepad.exe",
+            false,
+            true,
+            false,
+            command_exists("notepad.exe")
+        ));
+        assert!(!target_is_broken(
+            "cmd",
+            false,
+            true,
+            false,
+            command_exists("cmd")
+        ));
+        assert!(!target_is_broken(
+            "shell:Desktop",
+            true,
+            false,
+            false,
+            false
+        ));
+        assert!(!target_is_broken(
+            "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}",
+            false,
+            false,
+            false,
+            false
+        ));
+        assert!(target_is_broken(
+            "C:\\missing\\tool.exe",
+            false,
+            true,
+            false,
+            false
+        ));
+        assert!(target_is_broken(
+            "C:\\missing\\folder",
+            true,
+            false,
+            false,
+            false
+        ));
+    }
 }

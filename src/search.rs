@@ -1,20 +1,28 @@
 use crate::model::Entry;
 use pinyin::ToPinyin;
 use std::{
+    borrow::Cow,
+    cell::OnceCell,
     collections::{HashMap, hash_map::DefaultHasher},
     hash::{Hash, Hasher},
 };
 
 #[derive(Default)]
 pub struct SearchIndex {
-    documents: HashMap<i64, Document>,
+    documents: Vec<Document>,
+    by_id: OnceCell<HashMap<i64, usize>>,
 }
+
+/// Contiguous NUL-delimited arena: `[names]\0[full]\0[initials]\0[notes]`.
+/// One heap allocation per document and one `str::find` per query word rejects
+/// non-matches immediately and identifies rank 3/4/5 without scanning sections.
 struct Document {
+    id: i64,
     source_hash: u64,
-    names: Vec<String>,
-    full: Vec<String>,
-    initials: Vec<String>,
-    notes: String,
+    text: Box<str>,
+    names_end: u32,
+    full_end: u32,
+    initials_end: u32,
 }
 
 fn source_hash(name: &str, aliases: &str, notes: &str) -> u64 {
@@ -23,54 +31,179 @@ fn source_hash(name: &str, aliases: &str, notes: &str) -> u64 {
     hasher.finish()
 }
 
-fn romanize(text: &str) -> (String, Vec<String>) {
-    let mut full = String::new();
-    let mut char_initials = String::new();
-    let mut word_initials = String::new();
-    let mut camel_initials = String::new();
+#[derive(Default)]
+struct BuildScratch {
+    text: String,
+    full_buf: String,
+    init_buf: String,
+    tok_full: String,
+    tok_char: String,
+    tok_word: String,
+    tok_camel: String,
+}
+
+#[inline]
+fn push_lowercase_sanitized(value: &str, output: &mut String) {
+    if value.is_ascii() {
+        let start = output.len();
+        if value.as_bytes().contains(&0) {
+            for byte in value.bytes() {
+                output.push(if byte == 0 {
+                    ' '
+                } else {
+                    char::from(byte.to_ascii_lowercase())
+                });
+            }
+        } else {
+            output.push_str(value);
+            output[start..].make_ascii_lowercase();
+        }
+        return;
+    }
+    if value.contains('Σ') {
+        // String lowercasing applies the contextual Greek final-sigma rule.
+        for character in value.to_lowercase().chars() {
+            output.push(if character == '\0' { ' ' } else { character });
+        }
+        return;
+    }
+    for character in value.chars() {
+        if character == '\0' {
+            output.push(' ');
+        } else if character.is_ascii() {
+            output.push(char::from((character as u8).to_ascii_lowercase()));
+        } else {
+            output.extend(character.to_lowercase());
+        }
+    }
+}
+
+fn romanize_token(token: &str, token_lower_len: usize, scratch: &mut BuildScratch) {
+    scratch.tok_word.clear();
+    scratch.tok_camel.clear();
     let mut at_word_start = true;
     let mut prev_ascii_lower = false;
 
-    for c in text.chars() {
-        if let Some(p) = c.to_pinyin() {
-            let plain = p.plain();
-            full.push_str(plain);
+    if token.is_ascii() {
+        for byte in token.bytes() {
+            if byte.is_ascii_alphanumeric() {
+                let lowered = byte.to_ascii_lowercase();
+                if at_word_start {
+                    scratch.tok_word.push(char::from(lowered));
+                    scratch.tok_camel.push(char::from(lowered));
+                } else if byte.is_ascii_uppercase() && prev_ascii_lower {
+                    scratch.tok_camel.push(char::from(lowered));
+                }
+                at_word_start = false;
+                prev_ascii_lower = byte.is_ascii_lowercase();
+            } else {
+                at_word_start = true;
+                prev_ascii_lower = false;
+            }
+        }
+        // For ASCII tokens, `full` and `char_initials` always equal `names`, which is already
+        // checked at higher rank. `word_init` and `camel_init` are subsequences of `names`, so
+        // length equality is equivalent to string equality.
+        let word_len = scratch.tok_word.len();
+        if word_len > 0 && word_len < token_lower_len {
+            scratch.init_buf.push_str(&scratch.tok_word);
+            scratch.init_buf.push('\0');
+        }
+        let camel_len = scratch.tok_camel.len();
+        if camel_len > 0 && camel_len < token_lower_len && camel_len != word_len {
+            scratch.init_buf.push_str(&scratch.tok_camel);
+            scratch.init_buf.push('\0');
+        }
+        return;
+    }
+
+    scratch.tok_full.clear();
+    scratch.tok_char.clear();
+    let mut has_pinyin = false;
+    for character in token.chars() {
+        if character == '\0' {
+            scratch.tok_full.push(' ');
+            scratch.tok_char.push(' ');
+            at_word_start = true;
+            prev_ascii_lower = false;
+            continue;
+        }
+        if character.is_ascii() {
+            let byte = character as u8;
+            let lowered = char::from(byte.to_ascii_lowercase());
+            scratch.tok_full.push(lowered);
+            scratch.tok_char.push(lowered);
+            if byte.is_ascii_alphanumeric() {
+                if at_word_start {
+                    scratch.tok_word.push(lowered);
+                    scratch.tok_camel.push(lowered);
+                } else if byte.is_ascii_uppercase() && prev_ascii_lower {
+                    scratch.tok_camel.push(lowered);
+                }
+                at_word_start = false;
+                prev_ascii_lower = byte.is_ascii_lowercase();
+            } else {
+                at_word_start = true;
+                prev_ascii_lower = false;
+            }
+        } else if let Some(pinyin) = character.to_pinyin() {
+            has_pinyin = true;
+            let plain = pinyin.plain();
+            scratch.tok_full.push_str(plain);
             if let Some(first) = plain.chars().next() {
-                char_initials.push(first);
-                word_initials.push(first);
-                camel_initials.push(first);
+                scratch.tok_char.push(first);
+                scratch.tok_word.push(first);
+                scratch.tok_camel.push(first);
             }
             at_word_start = true;
             prev_ascii_lower = false;
         } else {
-            for low in c.to_lowercase() {
-                full.push(low);
-                char_initials.push(low);
+            let mut lowercase = character.to_lowercase();
+            let first_low = lowercase.next().unwrap_or(character);
+            scratch.tok_full.push(first_low);
+            scratch.tok_char.push(first_low);
+            for extra in lowercase {
+                scratch.tok_full.push(extra);
+                scratch.tok_char.push(extra);
             }
-            if c.is_alphanumeric() {
-                let low = c.to_lowercase().next().unwrap_or(c);
+            if character.is_alphanumeric() {
                 if at_word_start {
-                    word_initials.push(low);
-                    camel_initials.push(low);
-                } else if c.is_uppercase() && prev_ascii_lower {
-                    camel_initials.push(low);
+                    scratch.tok_word.push(first_low);
+                    scratch.tok_camel.push(first_low);
+                } else if character.is_uppercase() && prev_ascii_lower {
+                    scratch.tok_camel.push(first_low);
                 }
                 at_word_start = false;
-                prev_ascii_lower = c.is_ascii_lowercase();
+                prev_ascii_lower = false;
             } else {
                 at_word_start = true;
                 prev_ascii_lower = false;
             }
         }
     }
-    let mut initials = vec![char_initials];
-    if !word_initials.is_empty() && !initials.contains(&word_initials) {
-        initials.push(word_initials);
+    if has_pinyin {
+        scratch.full_buf.push_str(&scratch.tok_full);
+        scratch.full_buf.push('\0');
+        if scratch.tok_char != scratch.tok_full {
+            scratch.init_buf.push_str(&scratch.tok_char);
+            scratch.init_buf.push('\0');
+        }
     }
-    if !camel_initials.is_empty() && !initials.contains(&camel_initials) {
-        initials.push(camel_initials);
+    if !scratch.tok_word.is_empty()
+        && scratch.tok_word != scratch.tok_char
+        && scratch.tok_word != scratch.tok_full
+    {
+        scratch.init_buf.push_str(&scratch.tok_word);
+        scratch.init_buf.push('\0');
     }
-    (full, initials)
+    if !scratch.tok_camel.is_empty()
+        && scratch.tok_camel != scratch.tok_word
+        && scratch.tok_camel != scratch.tok_char
+        && scratch.tok_camel != scratch.tok_full
+    {
+        scratch.init_buf.push_str(&scratch.tok_camel);
+        scratch.init_buf.push('\0');
+    }
 }
 
 fn split_aliases(aliases: &str) -> impl Iterator<Item = &str> {
@@ -79,85 +212,182 @@ fn split_aliases(aliases: &str) -> impl Iterator<Item = &str> {
         .filter(|s| !s.is_empty())
 }
 
+fn build_document(entry: &Entry, hash: u64, scratch: &mut BuildScratch) -> Document {
+    scratch.text.clear();
+    scratch.full_buf.clear();
+    scratch.init_buf.clear();
+
+    for token in std::iter::once(entry.name.as_str()).chain(split_aliases(&entry.aliases)) {
+        let before = scratch.text.len();
+        push_lowercase_sanitized(token, &mut scratch.text);
+        let lowered_len = scratch.text.len() - before;
+        scratch.text.push('\0');
+        romanize_token(token, lowered_len, scratch);
+    }
+    let names_end = scratch.text.len() as u32;
+    scratch.text.push_str(&scratch.full_buf);
+    let full_end = scratch.text.len() as u32;
+    scratch.text.push_str(&scratch.init_buf);
+    let initials_end = scratch.text.len() as u32;
+    push_lowercase_sanitized(&entry.notes, &mut scratch.text);
+
+    Document {
+        id: entry.id,
+        source_hash: hash,
+        text: scratch.text.as_str().into(),
+        names_end,
+        full_end,
+        initials_end,
+    }
+}
+
+#[inline]
+fn word_rank(document: &Document, word: &str) -> Option<i32> {
+    let pos = document.text.find(word)? as u32;
+    if pos < document.names_end {
+        let mut best = 2;
+        for name in document.text[..document.names_end as usize].split('\0') {
+            if name == word {
+                return Some(0);
+            }
+            if best > 1 && name.starts_with(word) {
+                best = 1;
+            }
+        }
+        Some(best)
+    } else if pos < document.full_end {
+        Some(3)
+    } else if pos < document.initials_end {
+        Some(4)
+    } else {
+        Some(5)
+    }
+}
+
 impl SearchIndex {
     pub fn sync(&mut self, entries: &[Entry]) {
-        if !self.documents.is_empty() {
-            let ids: std::collections::HashSet<_> = entries.iter().map(|e| e.id).collect();
-            self.documents.retain(|id, _| ids.contains(id));
+        if self.documents.len() == entries.len()
+            && self.documents.iter().zip(entries).all(|(document, entry)| {
+                document.id == entry.id
+                    && document.source_hash
+                        == source_hash(&entry.name, &entry.aliases, &entry.notes)
+            })
+        {
+            return;
         }
-        for e in entries {
-            let hash = source_hash(&e.name, &e.aliases, &e.notes);
-            if let Some(d) = self.documents.get(&e.id)
-                && d.source_hash == hash
-            {
-                continue;
+        let mut scratch = BuildScratch::default();
+        let mut documents = Vec::with_capacity(entries.len());
+        if self.documents.is_empty() {
+            for entry in entries {
+                let hash = source_hash(&entry.name, &entry.aliases, &entry.notes);
+                documents.push(build_document(entry, hash, &mut scratch));
             }
-            let raw_tokens: Vec<&str> = std::iter::once(e.name.as_str())
-                .chain(split_aliases(&e.aliases))
+        } else {
+            let mut old_documents: Vec<Option<Document>> = std::mem::take(&mut self.documents)
+                .into_iter()
+                .map(Some)
                 .collect();
-            let names: Vec<String> = raw_tokens.iter().map(|s| s.to_lowercase()).collect();
-            let mut full = Vec::with_capacity(raw_tokens.len());
-            let mut initials = Vec::new();
-            for token in &raw_tokens {
-                let (f, init_list) = romanize(token);
-                full.push(f);
-                for init in init_list {
-                    if !initials.contains(&init) {
-                        initials.push(init);
-                    }
-                }
+            let mut old_by_id = self.by_id.take().unwrap_or_else(|| {
+                old_documents
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, doc)| doc.as_ref().map(|d| (d.id, index)))
+                    .collect()
+            });
+            for entry in entries {
+                let hash = source_hash(&entry.name, &entry.aliases, &entry.notes);
+                let document = old_by_id
+                    .remove(&entry.id)
+                    .and_then(|index| old_documents[index].take())
+                    .filter(|document| document.source_hash == hash)
+                    .unwrap_or_else(|| build_document(entry, hash, &mut scratch));
+                documents.push(document);
             }
-            self.documents.insert(
-                e.id,
-                Document {
-                    source_hash: hash,
-                    names,
-                    full,
-                    initials,
-                    notes: e.notes.to_lowercase(),
-                },
-            );
         }
+        self.by_id.take();
+        self.documents = documents;
     }
+
     pub fn query(&self, query: &str, entries: &[Entry]) -> Vec<i64> {
-        let query = query.trim().to_lowercase();
-        if query.is_empty() {
+        self.query_filtered(query, entries, |_| true)
+    }
+
+    pub fn query_filtered(
+        &self,
+        query: &str,
+        entries: &[Entry],
+        mut include: impl FnMut(&Entry) -> bool,
+    ) -> Vec<i64> {
+        let trimmed = query.trim();
+        let query = if trimmed.is_ascii() && !trimmed.bytes().any(|byte| byte.is_ascii_uppercase())
+        {
+            Cow::Borrowed(trimmed)
+        } else {
+            Cow::Owned(trimmed.to_lowercase())
+        };
+        if query.is_empty() || query.as_bytes().contains(&0) {
             return Vec::new();
         }
-        let words: Vec<_> = query.split_whitespace().collect();
+        let mut small_words = [""; 8];
+        let mut small_count = 0;
+        let mut large_words = Vec::new();
+        for word in query.split_whitespace() {
+            if large_words.is_empty() && small_count < small_words.len() {
+                small_words[small_count] = word;
+                small_count += 1;
+            } else {
+                if large_words.is_empty() {
+                    large_words.extend(small_words[..small_count].iter().copied());
+                }
+                large_words.push(word);
+            }
+        }
+        let words = if large_words.is_empty() {
+            &small_words[..small_count]
+        } else {
+            large_words.as_slice()
+        };
+        let single_word = words.len() == 1;
         let mut found = Vec::new();
-        for e in entries {
-            let Some(d) = self.documents.get(&e.id) else {
+        for (index, entry) in entries.iter().enumerate() {
+            if !include(entry) {
                 continue;
+            }
+            let document = match self.documents.get(index) {
+                Some(document) if document.id == entry.id => document,
+                _ => {
+                    let map = self.by_id.get_or_init(|| {
+                        self.documents
+                            .iter()
+                            .enumerate()
+                            .map(|(idx, doc)| (doc.id, idx))
+                            .collect()
+                    });
+                    let Some(&doc_index) = map.get(&entry.id) else {
+                        continue;
+                    };
+                    &self.documents[doc_index]
+                }
             };
             let mut score = 0;
             let mut matched = true;
-            for word in &words {
-                let rank = if d.names.iter().any(|v| v == word) {
-                    0
-                } else if d.names.iter().any(|v| v.starts_with(word)) {
-                    1
-                } else if d.names.iter().any(|v| v.contains(word)) {
-                    2
-                } else if d.full.iter().any(|v| v.contains(word)) {
-                    3
-                } else if d.initials.iter().any(|v| v.contains(word)) {
-                    4
-                } else if d.notes.contains(word) {
-                    5
+            for &word in words {
+                if let Some(rank) = word_rank(document, word) {
+                    score += rank;
                 } else {
                     matched = false;
                     break;
-                };
-                score += rank;
+                }
             }
             if matched {
-                found.push((
-                    !d.names.iter().any(|n| n == &query),
-                    score,
-                    e.position,
-                    e.id,
-                ));
+                let exact = if single_word {
+                    score == 0
+                } else {
+                    document.text[..document.names_end as usize]
+                        .split('\0')
+                        .any(|name| name == query.as_ref())
+                };
+                found.push((!exact, score, entry.position, entry.id));
             }
         }
         found.sort_unstable();
@@ -277,5 +507,137 @@ mod tests {
         assert_eq!(index.query("ide", &entries), [1]);
         assert_eq!(index.query("gd", &entries), [2]);
         assert_eq!(index.query("ghd", &entries), [2]);
+    }
+
+    #[test]
+    fn arena_search_preserves_exact_match_ranking_and_unicode_lowercase() {
+        let entries = [
+            Entry {
+                id: 1,
+                collection_id: 1,
+                name: "Alpha".into(),
+                aliases: String::new(),
+                notes: String::new(),
+                target: Target::Url {
+                    url: "https://alpha.example".into(),
+                },
+                icon: Vec::new(),
+                position: 0,
+            },
+            Entry {
+                id: 2,
+                collection_id: 1,
+                name: "Ballast".into(),
+                aliases: String::new(),
+                notes: String::new(),
+                target: Target::Url {
+                    url: "https://ballast.example".into(),
+                },
+                icon: Vec::new(),
+                position: 1,
+            },
+            Entry {
+                id: 3,
+                collection_id: 1,
+                name: "AL".into(),
+                aliases: String::new(),
+                notes: String::new(),
+                target: Target::Url {
+                    url: "https://exact.example".into(),
+                },
+                icon: Vec::new(),
+                position: 2,
+            },
+            Entry {
+                id: 4,
+                collection_id: 1,
+                name: "Omega".into(),
+                aliases: String::new(),
+                notes: "almanac".into(),
+                target: Target::Url {
+                    url: "https://notes.example".into(),
+                },
+                icon: Vec::new(),
+                position: 3,
+            },
+            Entry {
+                id: 5,
+                collection_id: 1,
+                name: "ΟΣ".into(),
+                aliases: String::new(),
+                notes: String::new(),
+                target: Target::Url {
+                    url: "https://greek.example".into(),
+                },
+                icon: Vec::new(),
+                position: 4,
+            },
+        ];
+        let mut index = SearchIndex::default();
+        index.sync(&entries);
+
+        assert_eq!(index.query("al", &entries), [3, 1, 2, 4]);
+        assert_eq!(index.query("ΟΣ", &entries), [5]);
+    }
+
+    #[test]
+    fn no_op_incremental_and_filtered_queries_keep_document_alignment() {
+        let target = Target::Url {
+            url: "https://example.com".into(),
+        };
+        let mut entries = vec![
+            Entry {
+                id: 1,
+                collection_id: 1,
+                name: "Visual Studio Code".into(),
+                aliases: "vscode 编辑器".into(),
+                notes: "code tool".into(),
+                target: target.clone(),
+                icon: Vec::new(),
+                position: 0,
+            },
+            Entry {
+                id: 2,
+                collection_id: 2,
+                name: "计算器".into(),
+                aliases: "calc".into(),
+                notes: String::new(),
+                target,
+                icon: Vec::new(),
+                position: 1,
+            },
+        ];
+        let mut index = SearchIndex::default();
+        index.sync(&entries);
+        let first_document = &index.documents[0] as *const Document;
+        index.sync(&entries);
+        assert_eq!(&index.documents[0] as *const Document, first_document);
+        assert_eq!(
+            index.query_filtered(" vsc ", &entries, |entry| entry.collection_id == 1),
+            [1]
+        );
+
+        entries.swap(0, 1);
+        entries[0].position = 0;
+        entries[1].position = 1;
+        index.sync(&entries);
+        assert_eq!(index.query("calc", &entries), [2]);
+        entries.push(Entry {
+            id: 3,
+            collection_id: 1,
+            name: "New Tool".into(),
+            aliases: String::new(),
+            notes: String::new(),
+            target: Target::Url {
+                url: "https://new.example".into(),
+            },
+            icon: Vec::new(),
+            position: 2,
+        });
+        index.sync(&entries);
+        assert_eq!(index.query("new", &entries), [3]);
+        entries.retain(|entry| entry.id != 2);
+        index.sync(&entries);
+        assert!(index.query("calc", &entries).is_empty());
     }
 }

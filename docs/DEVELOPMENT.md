@@ -43,18 +43,19 @@ cargo build --release --locked
 
 产物位于 `target/release/raptim.exe`。发布配置启用 `opt-level = "z"`、`lto = "fat"`、`codegen-units = 1`、`panic = "abort"`、`strip = true` 与 `debug = false`，并在 MSVC 发布链接时启用 `/OPT:REF`、`/OPT:ICF` 与 `/DEBUG:NONE`。
 
-为避免 Slint 生成代码（`app.rs`）在本地开发期制造数 GB 的增量缓存与 PDB 文件，`[profile.dev]` 默认设置 `debug = false`、`incremental = false`（并对全部依赖与构建脚本禁用 `debug`）；清库冷构建完整默认门禁后，`target/debug` 约 **2.01 GiB**（`incremental` 0 B）、`target/release` 约 **1.62 GiB**。如需单次会话开启源码行号调试或增量编译，可通过环境变量按需覆盖：
+为避免 Slint 生成代码（`app.rs`）与 MSVC 链接器在本地开发期制造数 GB 的增量缓存与 PDB 文件，`[profile.dev]` 默认设置 `debug = false`、`incremental = false`、`strip = "debuginfo"`（并对全部依赖与构建脚本禁用 `debug`），`slint-build` 关闭未使用的默认 `renderer-software` 特性，同时 `.cargo/config.toml` 在 `x86_64-pc-windows-msvc` 目标上默认传入 `-C link-arg=/DEBUG:NONE`（构建脚本、过程宏、测试与示例均实现 0 个 `.pdb` 文件）。清库冷构建完整默认门禁后，`target/debug` 约 **1.45 GiB**（较早期 `2.01 GiB` ↓ 27.9%，`incremental` 0 B）、`target/release` 约 **1.09 GiB**（较早期 `1.62 GiB` ↓ 32.7%），合计 **2.54 GiB**（`.pdb` 0 B）。如需单次会话开启源码行号调试或增量编译，可通过环境变量按需覆盖：
 
 ```powershell
 $env:CARGO_PROFILE_DEV_DEBUG = 'line-tables-only'
+$env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = ''
 $env:CARGO_INCREMENTAL = '1'
 ```
 
-日常仅验证单一 profile 时可运行 `cargo test --locked` 或 `cargo build --release --locked`，定期用 `cargo clean --profile dev` / `cargo clean --profile release` 清理不再需要的构建缓存。
+日常仅验证单一 profile 时可运行 `cargo test --locked` 或 `cargo build --release --locked`，也可运行 `powershell -File scripts/verify.ps1 -Prune` 在通过门禁后仅保留 `target/release/raptim.exe` 并回收中间构建缓存，或按需执行 `cargo clean --profile dev` / `cargo clean --profile release`。
 
 ### 构建配置说明
 
-- **`.cargo/config.toml`（必须保留）**：通过 `[env] CFLAGS` 为 MSVC 传入 `/USQLITE_ENABLE_FTS5 /USQLITE_ENABLE_FTS3 ... /DSQLITE_OMIT_JSON /DSQLITE_OMIT_LOAD_EXTENSION`，裁剪 SQLite 未使用的全文检索、RTree、JSON1 与动态扩展模块，显著减小二进制体积；删除或遗漏该文件会静默改变出厂产物。
+- **`.cargo/config.toml`（必须保留）**：通过 `[env] CFLAGS` 为 MSVC 传入 `/USQLITE_ENABLE_FTS5 /USQLITE_ENABLE_FTS3 ... /DSQLITE_OMIT_JSON /DSQLITE_OMIT_LOAD_EXTENSION`，裁剪 SQLite 未使用的全文检索、RTree、JSON1 与动态扩展模块，显著减小二进制体积；同时通过 `[target.x86_64-pc-windows-msvc]` 传入 `-C link-arg=/DEBUG:NONE` 消除数百 MB 冗余 PDB 文件。删除或修改 `CFLAGS` 会静默改变出厂产物。
 - **`build.rs`**：编译期自动探测 Windows SDK `rc.exe` 编译 `raptim.rc`（嵌入 `ui/icons/raptim.ico`）、通过链接参数嵌入 `raptim.manifest`，抓取本机 `rustc --version` 写入环境变量 `RAPTIM_RUST_VERSION` 供关于页展示，并以 `fluent` 样式编译 `ui/app.slint`。
 
 ## 质量检查与验证门禁
@@ -67,6 +68,9 @@ powershell -File scripts/verify.ps1
 
 # 同一组门禁，clippy 与单元测试也走 release profile
 powershell -File scripts/verify.ps1 -Release
+
+# 门禁通过后清理 target/ 中间构建产物，仅保留 target/release/raptim.exe（大幅减小开发目录占用）
+powershell -File scripts/verify.ps1 -Prune
 ```
 
 > 若系统 PowerShell 执行策略禁止运行未签名本地脚本，请改用 `powershell -ExecutionPolicy Bypass -File scripts/verify.ps1`。
@@ -91,6 +95,9 @@ cargo test --lib --locked i18n::
 
 # 仅运行二进制入口内的单元测试
 cargo test --bin raptim --locked
+
+# 运行可复现的无头核心热路径性能基准（300 / 1,000 项）
+cargo run --release --locked --example perf_bench
 ```
 
 ### Windows 实时防护拦截处理

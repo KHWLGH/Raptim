@@ -11,6 +11,7 @@ use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferTyp
 use slint::{ComponentHandle, Rgb8Pixel, SharedPixelBuffer};
 use std::{
     cell::{Cell, RefCell},
+    io::BufWriter,
     path::{Path, PathBuf},
     rc::Rc,
     time::Duration,
@@ -379,8 +380,37 @@ fn save_png(path: &Path, img: &image::RgbaImage) -> Result<(), String> {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("创建目录失败 {}：{e}", parent.display()))?;
     }
-    img.save(path)
+    let file =
+        std::fs::File::create(path).map_err(|e| format!("保存图片失败 {}：{e}", path.display()))?;
+    let encoder = image::codecs::png::PngEncoder::new_with_quality(
+        BufWriter::new(file),
+        image::codecs::png::CompressionType::Best,
+        image::codecs::png::FilterType::Adaptive,
+    );
+    let opaque = img.pixels().all(|pixel| pixel[3] == 255);
+    if opaque {
+        let mut rgb = Vec::with_capacity(img.as_raw().len() / 4 * 3);
+        for pixel in img.pixels() {
+            rgb.extend_from_slice(&[pixel[0], pixel[1], pixel[2]]);
+        }
+        image::ImageEncoder::write_image(
+            encoder,
+            &rgb,
+            img.width(),
+            img.height(),
+            image::ColorType::Rgb8.into(),
+        )
         .map_err(|e| format!("保存图片失败 {}：{e}", path.display()))
+    } else {
+        image::ImageEncoder::write_image(
+            encoder,
+            img.as_raw(),
+            img.width(),
+            img.height(),
+            image::ColorType::Rgba8.into(),
+        )
+        .map_err(|e| format!("保存图片失败 {}：{e}", path.display()))
+    }
 }
 
 fn run() -> Result<(), String> {

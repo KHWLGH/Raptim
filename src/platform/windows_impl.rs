@@ -234,18 +234,24 @@ impl Instance {
         }
         let event = self.event.0.0 as usize;
         let stop = self.stop.0.0 as usize;
-        self.waiter = Some(thread::spawn(move || unsafe {
-            let handles = [HANDLE(stop as _), HANDLE(event as _)];
-            loop {
-                match classify_wait(WaitForMultipleObjects(&handles, false, INFINITE)) {
-                    Wait::Stop => break,
-                    Wait::Summon => notify(NativeSignal::SecondaryInstanceSummon),
-                    // Back off rather than spin: if a call is failing it will keep failing, and a
-                    // hot loop here costs more than the summon it is waiting for.
-                    Wait::Retry => thread::sleep(std::time::Duration::from_millis(50)),
-                }
-            }
-        }));
+        self.waiter = Some(
+            thread::Builder::new()
+                .name("edge-instance-listener".into())
+                .stack_size(128 * 1024)
+                .spawn(move || unsafe {
+                    let handles = [HANDLE(stop as _), HANDLE(event as _)];
+                    loop {
+                        match classify_wait(WaitForMultipleObjects(&handles, false, INFINITE)) {
+                            Wait::Stop => break,
+                            Wait::Summon => notify(NativeSignal::SecondaryInstanceSummon),
+                            // Back off rather than spin: if a call is failing it will keep failing, and a
+                            // hot loop here costs more than the summon it is waiting for.
+                            Wait::Retry => thread::sleep(std::time::Duration::from_millis(50)),
+                        }
+                    }
+                })
+                .expect("failed to start instance event listener"),
+        );
     }
 }
 impl Drop for Instance {
@@ -1052,6 +1058,7 @@ unsafe extern "system" fn frame_proc(
             WM_NCDESTROY => {
                 remove_os_dirty(hwnd);
                 clear_launcher_drag(hwnd);
+                let _ = RemovePropW(hwnd, w!("Raptim.Subclassed"));
                 for name in [
                     w!("Raptim.Launcher"),
                     w!("Raptim.Buttons"),
@@ -1198,7 +1205,13 @@ pub fn refresh_geometry(window: &slint::Window) {
 }
 unsafe fn enable_custom_frame(hwnd: HWND) {
     unsafe {
-        let _ = SetWindowSubclass(hwnd, Some(frame_proc), 0xD1A5, 0);
+        let property = w!("Raptim.Subclassed");
+        if GetPropW(hwnd, property).is_invalid()
+            && SetPropW(hwnd, property, Some(HANDLE(1 as _))).is_ok()
+            && !SetWindowSubclass(hwnd, Some(frame_proc), 0xD1A5, 0).as_bool()
+        {
+            let _ = RemovePropW(hwnd, property);
+        }
         let old = GetWindowLongPtrW(hwnd, GWL_STYLE);
         let mut style = (old & !(WS_CAPTION.0 as isize)) | WS_THICKFRAME.0 as isize;
         if !GetPropW(hwnd, w!("Raptim.Launcher")).is_invalid() {
@@ -1730,7 +1743,18 @@ impl LauncherProbe {
 }
 /// Reads Windows' app light/dark preference directly from the registry so collapsed
 /// or cloaked windows never depend on DWM/winit window-visibility state.
+static SYSTEM_DARK_MODE: AtomicU8 = AtomicU8::new(0);
+
+pub fn invalidate_system_dark_mode() {
+    SYSTEM_DARK_MODE.store(0, Ordering::Relaxed);
+}
+
 fn system_dark_mode() -> bool {
+    match SYSTEM_DARK_MODE.load(Ordering::Relaxed) {
+        1 => return false,
+        2 => return true,
+        _ => {}
+    }
     use windows::Win32::System::Registry::*;
     let mut value = 1u32;
     let mut size = std::mem::size_of::<u32>() as u32;
@@ -1745,7 +1769,9 @@ fn system_dark_mode() -> bool {
             Some(&mut size),
         )
     };
-    status == ERROR_SUCCESS && value == 0
+    let dark = status == ERROR_SUCCESS && value == 0;
+    SYSTEM_DARK_MODE.store(if dark { 2 } else { 1 }, Ordering::Relaxed);
+    dark
 }
 
 fn resolve_dark_mode(theme_mode: u8) -> bool {

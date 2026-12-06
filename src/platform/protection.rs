@@ -84,6 +84,11 @@ fn classify_foreground(settings: &Settings, cache: &mut ProtectionCache) -> Fore
         {
             return Foreground::Other;
         }
+        let mut pid = 0;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == GetCurrentProcessId() {
+            return Foreground::Other;
+        }
         let mut class = [0u16; 64];
         let len = GetClassNameW(hwnd, &mut class).max(0) as usize;
         let class_slice = &class[..len];
@@ -99,11 +104,6 @@ fn classify_foreground(settings: &Settings, cache: &mut ProtectionCache) -> Fore
         .iter()
         .any(|name| eq_wide_ascii(class_slice, name))
         {
-            return Foreground::Other;
-        }
-        let mut pid = 0;
-        GetWindowThreadProcessId(hwnd, Some(&mut pid));
-        if pid == GetCurrentProcessId() {
             return Foreground::Other;
         }
         if !settings.protected_apps.is_empty() {
@@ -330,64 +330,68 @@ pub struct ForegroundWatch {
 impl ForegroundWatch {
     pub fn new(notify: Notify) -> Result<Self, String> {
         let (tx, rx) = mpsc::sync_channel(1);
-        let join = thread::spawn(move || unsafe {
-            let mut message = MSG::default();
-            let _ = PeekMessageW(&mut message, None, 0, 0, PM_NOREMOVE);
-            FOREGROUND_NOTIFY.with(|slot| *slot.borrow_mut() = Some(notify));
-            // Out-of-context hooks require the installing thread to pump messages,
-            // which the loop below provides.
-            let hook = SetWinEventHook(
-                EVENT_SYSTEM_FOREGROUND,
-                EVENT_SYSTEM_MOVESIZEEND,
-                None,
-                Some(foreground_event_proc),
-                0,
-                0,
-                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
-            );
-            let instance = HINSTANCE::default();
-            let class = WNDCLASSEXW {
-                cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-                lpfnWndProc: Some(display_proc),
-                hInstance: instance,
-                lpszClassName: DISPLAY_CLASS,
-                ..Default::default()
-            };
-            let registered = RegisterClassExW(&class);
-            let watch = if registered != 0 {
-                CreateWindowExW(
-                    WINDOW_EX_STYLE::default(),
-                    DISPLAY_CLASS,
-                    w!(""),
-                    WINDOW_STYLE::default(),
-                    0,
-                    0,
-                    0,
-                    0,
+        let join = thread::Builder::new()
+            .name("edge-foreground-watch".into())
+            .stack_size(256 * 1024)
+            .spawn(move || unsafe {
+                let mut message = MSG::default();
+                let _ = PeekMessageW(&mut message, None, 0, 0, PM_NOREMOVE);
+                FOREGROUND_NOTIFY.with(|slot| *slot.borrow_mut() = Some(notify));
+                // Out-of-context hooks require the installing thread to pump messages,
+                // which the loop below provides.
+                let hook = SetWinEventHook(
+                    EVENT_SYSTEM_FOREGROUND,
+                    EVENT_SYSTEM_MOVESIZEEND,
                     None,
-                    None,
-                    Some(instance),
-                    None,
-                )
-                .unwrap_or_default()
-            } else {
-                HWND::default()
-            };
-            let _ = tx.send(GetCurrentThreadId());
-            while GetMessageW(&mut message, None, 0, 0).0 > 0 {
-                let _ = DispatchMessageW(&message);
-            }
-            if !watch.0.is_null() {
-                let _ = DestroyWindow(watch);
-            }
-            if registered != 0 {
-                let _ = UnregisterClassW(DISPLAY_CLASS, instance.into());
-            }
-            if !hook.0.is_null() {
-                let _ = UnhookWinEvent(hook);
-            }
-            FOREGROUND_NOTIFY.with(|slot| *slot.borrow_mut() = None);
-        });
+                    Some(foreground_event_proc),
+                    0,
+                    0,
+                    WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+                );
+                let instance = HINSTANCE::default();
+                let class = WNDCLASSEXW {
+                    cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+                    lpfnWndProc: Some(display_proc),
+                    hInstance: instance,
+                    lpszClassName: DISPLAY_CLASS,
+                    ..Default::default()
+                };
+                let registered = RegisterClassExW(&class);
+                let watch = if registered != 0 {
+                    CreateWindowExW(
+                        WINDOW_EX_STYLE::default(),
+                        DISPLAY_CLASS,
+                        w!(""),
+                        WINDOW_STYLE::default(),
+                        0,
+                        0,
+                        0,
+                        0,
+                        None,
+                        None,
+                        Some(instance),
+                        None,
+                    )
+                    .unwrap_or_default()
+                } else {
+                    HWND::default()
+                };
+                let _ = tx.send(GetCurrentThreadId());
+                while GetMessageW(&mut message, None, 0, 0).0 > 0 {
+                    let _ = DispatchMessageW(&message);
+                }
+                if !watch.0.is_null() {
+                    let _ = DestroyWindow(watch);
+                }
+                if registered != 0 {
+                    let _ = UnregisterClassW(DISPLAY_CLASS, instance.into());
+                }
+                if !hook.0.is_null() {
+                    let _ = UnhookWinEvent(hook);
+                }
+                FOREGROUND_NOTIFY.with(|slot| *slot.borrow_mut() = None);
+            })
+            .map_err(|error| error.to_string())?;
         let thread_id = rx.recv().map_err(|e| e.to_string())?;
         Ok(Self {
             thread_id,

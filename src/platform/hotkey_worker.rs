@@ -9,13 +9,26 @@ struct HotkeyRequest {
     reply: mpsc::SyncSender<Result<(), String>>,
 }
 
+fn should_attempt(
+    shortcut: &str,
+    enabled: bool,
+    requested: &Option<(String, bool)>,
+    attempted: &Option<(String, bool)>,
+) -> bool {
+    let matches = |pair: &Option<(String, bool)>| {
+        pair.as_ref()
+            .is_some_and(|(label, on)| label == shortcut && *on == enabled)
+    };
+    !matches(requested) && !matches(attempted)
+}
+
 pub struct Hotkey {
     thread_id: u32,
     join: Option<thread::JoinHandle<()>>,
-    /// The last `(shortcut label, enabled)` pair the worker confirmed. This is a log of what was
-    /// *requested*, not a belief about what the OS holds: `configure` clears it whenever the reply is
-    /// an error or never arrives, so the worst it can do is cause one redundant re-send.
+    /// The last `(shortcut label, enabled)` pair the worker successfully applied.
     requested: Option<(String, bool)>,
+    /// The last pair the worker attempted, including conflicts, to suppress repeated retries.
+    attempted: Option<(String, bool)>,
     sender: mpsc::Sender<HotkeyRequest>,
 }
 
@@ -27,32 +40,35 @@ impl Hotkey {
         let (tx, rx) = mpsc::sync_channel(1);
         let (sender, receiver) = mpsc::channel::<HotkeyRequest>();
         let worker_notify = notify.clone();
-        let join = thread::spawn(move || unsafe {
-            let mut message = MSG::default();
-            let _ = PeekMessageW(&mut message, None, 0, 0, PM_NOREMOVE);
-            let _ = tx.send(GetCurrentThreadId());
-            let mut registered: Option<(i32, crate::hotkey::Shortcut)> = None;
-            while GetMessageW(&mut message, None, 0, 0).0 > 0 {
-                if message.message == HOTKEY_CONTROL {
-                    while let Ok(request) = receiver.try_recv() {
-                        let result = if !request.enabled {
-                            if let Some((old, _)) = registered.take() {
-                                let _ = UnregisterHotKey(None, old);
-                            }
-                            Ok(())
-                        } else if registered
-                            .as_ref()
-                            .is_some_and(|(_, old)| *old == request.spec)
-                        {
-                            Ok(())
-                        } else {
-                            let id = if registered.as_ref().is_some_and(|(id, _)| *id == 1) {
-                                2
+        let join = thread::Builder::new()
+            .name("edge-hotkey".into())
+            .stack_size(128 * 1024)
+            .spawn(move || unsafe {
+                let mut message = MSG::default();
+                let _ = PeekMessageW(&mut message, None, 0, 0, PM_NOREMOVE);
+                let _ = tx.send(GetCurrentThreadId());
+                let mut registered: Option<(i32, crate::hotkey::Shortcut)> = None;
+                while GetMessageW(&mut message, None, 0, 0).0 > 0 {
+                    if message.message == HOTKEY_CONTROL {
+                        while let Ok(request) = receiver.try_recv() {
+                            let result = if !request.enabled {
+                                if let Some((old, _)) = registered.take() {
+                                    let _ = UnregisterHotKey(None, old);
+                                }
+                                Ok(())
+                            } else if registered
+                                .as_ref()
+                                .is_some_and(|(_, old)| *old == request.spec)
+                            {
+                                Ok(())
                             } else {
-                                1
-                            };
-                            // Register the replacement first, retaining the old binding on conflict.
-                            match RegisterHotKey(
+                                let id = if registered.as_ref().is_some_and(|(id, _)| *id == 1) {
+                                    2
+                                } else {
+                                    1
+                                };
+                                // Register the replacement first, retaining the old binding on conflict.
+                                match RegisterHotKey(
                                 None,
                                 id,
                                 HOT_KEY_MODIFIERS(request.spec.modifiers) | MOD_NOREPEAT,
@@ -71,25 +87,27 @@ impl Hotkey {
                                 )
                                 .into()),
                             }
-                        };
-                        let _ = request.reply.send(result);
+                            };
+                            let _ = request.reply.send(result);
+                        }
+                    } else if message.message == WM_HOTKEY
+                        && registered
+                            .as_ref()
+                            .is_some_and(|(id, _)| *id as usize == message.wParam.0)
+                    {
+                        worker_notify(NativeSignal::HotkeyPressed);
                     }
-                } else if message.message == WM_HOTKEY
-                    && registered
-                        .as_ref()
-                        .is_some_and(|(id, _)| *id as usize == message.wParam.0)
-                {
-                    worker_notify(NativeSignal::HotkeyPressed);
                 }
-            }
-            if let Some((id, _)) = registered {
-                let _ = UnregisterHotKey(None, id);
-            }
-        });
+                if let Some((id, _)) = registered {
+                    let _ = UnregisterHotKey(None, id);
+                }
+            })
+            .map_err(|error| error.to_string())?;
         let mut hotkey = Self {
             thread_id: rx.recv().map_err(|e| e.to_string())?,
             join: Some(join),
             requested: None,
+            attempted: None,
             sender,
         };
         if let Err(error) = hotkey.configure(shortcut, enabled) {
@@ -102,6 +120,11 @@ impl Hotkey {
     }
 
     pub fn configure(&mut self, shortcut: &str, enabled: bool) -> Result<(), String> {
+        self.attempted = None;
+        self.configure_inner(shortcut, enabled)
+    }
+
+    fn configure_inner(&mut self, shortcut: &str, enabled: bool) -> Result<(), String> {
         let spec = crate::hotkey::parse(shortcut)?;
         let (reply, rx) = mpsc::sync_channel(1);
         self.sender
@@ -118,30 +141,29 @@ impl Hotkey {
         match rx.recv_timeout(std::time::Duration::from_secs(2)) {
             Ok(Ok(())) => {
                 self.requested = Some((shortcut.to_string(), enabled));
+                self.attempted = Some((shortcut.to_string(), enabled));
                 Ok(())
             }
             Ok(Err(text)) => {
                 self.requested = None;
+                self.attempted = Some((shortcut.to_string(), enabled));
                 Err(text)
             }
             Err(e) => {
                 self.requested = None;
+                self.attempted = Some((shortcut.to_string(), enabled));
                 Err(e.to_string())
             }
         }
     }
 
-    /// Re-applies `shortcut` unless the worker already confirmed exactly that pair. Called from the
-    /// protection tick, so the confirmed pair is what keeps it off the worker's queue every 500 ms.
+    /// Re-applies `shortcut` unless it already confirmed or attempted that exact pair. A conflict
+    /// therefore waits for an explicit settings change/reset before trying the same pair again.
     pub fn set_enabled(&mut self, shortcut: &str, enabled: bool) {
-        if self
-            .requested
-            .as_ref()
-            .is_some_and(|(label, on)| label == shortcut && *on == enabled)
-        {
+        if !should_attempt(shortcut, enabled, &self.requested, &self.attempted) {
             return;
         }
-        let _ = self.configure(shortcut, enabled);
+        let _ = self.configure_inner(shortcut, enabled);
     }
 }
 
@@ -153,5 +175,27 @@ impl Drop for Hotkey {
         if let Some(join) = self.join.take() {
             let _ = join.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn conflicting_pair_is_suppressed_until_explicit_configure_clears_it() {
+        let requested = None;
+        let mut attempted = Some(("Alt+Space".to_string(), true));
+        assert!(!should_attempt("Alt+Space", true, &requested, &attempted));
+
+        // configure() clears this attempt record before sending the explicit retry.
+        attempted = None;
+        assert!(should_attempt("Alt+Space", true, &requested, &attempted));
+        assert!(should_attempt(
+            "Ctrl+Space",
+            true,
+            &requested,
+            &Some(("Alt+Space".into(), true))
+        ));
     }
 }

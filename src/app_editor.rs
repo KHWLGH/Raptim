@@ -4,6 +4,7 @@ use super::*;
 pub(super) struct EditorSession {
     pub(super) _drop: Option<platform::drop_target::Registration>,
     pub(super) drop_failed: bool,
+    pub(super) drop_settled: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub(super) generation: u64,
     pub(super) window: EditorWindow,
     pub(super) original: Entry,
@@ -123,7 +124,7 @@ impl App {
             }
             return;
         }
-        if self.file_dialog_open {
+        if self.file_dialog_open() {
             return;
         }
         let Some(mut entry) = self.editor_draft() else {
@@ -188,7 +189,7 @@ impl App {
                 session.window.set_saving(false);
             }
         }
-        if self.file_dialog_open {
+        if self.file_dialog_open() {
             return;
         }
         if self
@@ -239,6 +240,9 @@ impl App {
     pub(super) fn drop_editor(&mut self) {
         self.focus_hide.reset();
         self.edge_since = Instant::now();
+        self.installed_apps.clear();
+        self.installed_apps.shrink_to_fit();
+        self.editor_expanded.clear();
         self.icon_epoch += 1;
         self.icon_pending = false;
         self.saving_editor = false;
@@ -256,24 +260,26 @@ impl App {
             }
             session._drop.take();
             let _ = windowing::close_child(session.window.window(), self.main.window());
+            let window = session.window;
+            slint::Timer::single_shot(Duration::ZERO, move || drop(window));
         }
     }
 }
 
-pub(super) fn open_editor(app: &Rc<RefCell<App>>, id: i64) {
+pub(super) fn open_editor(app: &Rc<RefCell<App>>, id: i64) -> bool {
     let mut state = app.borrow_mut();
     if id != 0 && state.main.get_batch_mode() {
-        return;
+        return false;
     }
-    if state.file_dialog_open {
+    if state.file_dialog_open() {
         state.status(raptim::i18n::t(
             "请先关闭文件选择窗口",
             "Please close the file dialog first",
         ));
-        return;
+        return false;
     }
     if !state.allowed(ShowSource::Editor) {
-        return;
+        return false;
     }
     state.user_summon_edge();
     if let Some(session) = &state.editor
@@ -299,7 +305,7 @@ pub(super) fn open_editor(app: &Rc<RefCell<App>>, id: i64) {
         );
         state.sync_all_scale_themes();
         state.apply_theme();
-        return;
+        return session.original.id == id;
     }
     state.drop_editor();
     let entry = if id == 0 {
@@ -321,7 +327,7 @@ pub(super) fn open_editor(app: &Rc<RefCell<App>>, id: i64) {
         }
     } else {
         let Some(mut entry) = state.entries.iter().find(|e| e.id == id).cloned() else {
-            return;
+            return false;
         };
         entry.icon = state.store.icon_bytes(id).unwrap_or_default();
         entry
@@ -330,7 +336,7 @@ pub(super) fn open_editor(app: &Rc<RefCell<App>>, id: i64) {
         Ok(ui) => ui,
         Err(e) => {
             state.status(e);
-            return;
+            return false;
         }
     };
     ui.global::<I18n>().set_en(raptim::i18n::is_en());
@@ -433,12 +439,25 @@ pub(super) fn open_editor(app: &Rc<RefCell<App>>, id: i64) {
     let weak = Rc::downgrade(app);
     ui.window().on_close_requested(move || {
         if let Some(app) = weak.upgrade() {
-            app.borrow_mut().cancel_editor();
+            if let Ok(mut app) = app.try_borrow_mut() {
+                app.cancel_editor();
+            } else {
+                let retry = weak.clone();
+                slint::Timer::single_shot(Duration::ZERO, move || {
+                    if let Some(app) = retry.upgrade()
+                        && let Ok(mut app) = app.try_borrow_mut()
+                    {
+                        app.cancel_editor();
+                    }
+                });
+            }
         }
         slint::CloseRequestResponse::KeepWindowShown
     });
     let drop_sink = state.events.clone();
     let generation = state.editor_generation;
+    let drop_settled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let frame_drop_settled = std::sync::Arc::clone(&drop_settled);
     let weak = ui.as_weak();
     let compose_weak = ui.as_weak();
     install_keys(
@@ -466,12 +485,14 @@ pub(super) fn open_editor(app: &Rc<RefCell<App>>, id: i64) {
             }
         },
         move |event| {
-            if matches!(
-                event,
-                slint::winit_030::winit::event::WindowEvent::Focused(_)
-                    | slint::winit_030::winit::event::WindowEvent::Resized(_)
-                    | slint::winit_030::winit::event::WindowEvent::RedrawRequested
-            ) {
+            if !frame_drop_settled.load(std::sync::atomic::Ordering::Relaxed)
+                && matches!(
+                    event,
+                    slint::winit_030::winit::event::WindowEvent::Focused(_)
+                        | slint::winit_030::winit::event::WindowEvent::Resized(_)
+                        | slint::winit_030::winit::event::WindowEvent::RedrawRequested
+                )
+            {
                 drop_sink.send(AppEvent::EnsureEditorDrop(generation));
             }
         },
@@ -489,6 +510,7 @@ pub(super) fn open_editor(app: &Rc<RefCell<App>>, id: i64) {
     state.editor = Some(EditorSession {
         _drop: None,
         drop_failed: false,
+        drop_settled,
         generation,
         window: ui.clone_strong(),
         icon: entry.icon.clone(),
@@ -496,7 +518,7 @@ pub(super) fn open_editor(app: &Rc<RefCell<App>>, id: i64) {
         original: entry,
         collections,
     });
-    if let Err(e) = state.show_child_window(
+    let opened = if let Err(e) = state.show_child_window(
         ui.window(),
         windowing::ChildScale {
             initial: Some(editor_initial),
@@ -505,10 +527,12 @@ pub(super) fn open_editor(app: &Rc<RefCell<App>>, id: i64) {
         },
     ) {
         state.status(e);
+        false
     } else {
         state.sync_all_scale_themes();
         state.apply_theme();
-    }
+        true
+    };
     state.sync_poll_timer();
     let sink = state.events.clone();
     slint::Timer::single_shot(Duration::ZERO, move || {
@@ -519,4 +543,5 @@ pub(super) fn open_editor(app: &Rc<RefCell<App>>, id: i64) {
     }) {
         state.extract_editor_icon();
     }
+    opened
 }

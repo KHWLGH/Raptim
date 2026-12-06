@@ -257,25 +257,66 @@ impl Target {
                 working_dir,
                 elevated,
                 show,
-            } => format!(
-                "{}|{}|{}|{}|{}",
-                path.replace('/', "\\").to_lowercase(),
-                arguments,
-                working_dir.replace('/', "\\").to_lowercase(),
-                elevated,
-                show.index()
-            ),
-            Self::Shortcut { path, show } => format!(
-                "{}|{}|{}",
-                self.kind_index(),
-                path.replace('/', "\\").to_lowercase(),
-                show.index()
-            ),
-            _ => format!(
-                "{}|{}",
-                self.kind_index(),
-                self.value().replace('/', "\\").to_lowercase()
-            ),
+            } => {
+                use std::fmt::Write as _;
+                let mut key =
+                    String::with_capacity(path.len() + arguments.len() + working_dir.len() + 32);
+                append_normalized_path(path, &mut key);
+                key.push('|');
+                key.push_str(arguments);
+                key.push('|');
+                append_normalized_path(working_dir, &mut key);
+                key.push('|');
+                key.push_str(if *elevated { "true" } else { "false" });
+                key.push('|');
+                let _ = write!(key, "{}", show.index());
+                key
+            }
+            Self::Shortcut { path, show } => {
+                use std::fmt::Write as _;
+                let mut key = String::with_capacity(path.len() + 16);
+                let _ = write!(key, "{}", self.kind_index());
+                key.push('|');
+                append_normalized_path(path, &mut key);
+                key.push('|');
+                let _ = write!(key, "{}", show.index());
+                key
+            }
+            _ => {
+                use std::fmt::Write as _;
+                let value = self.value();
+                let mut key = String::with_capacity(value.len() + 12);
+                let _ = write!(key, "{}", self.kind_index());
+                key.push('|');
+                append_normalized_path(value, &mut key);
+                key
+            }
+        }
+    }
+}
+
+fn append_normalized_path(value: &str, result: &mut String) {
+    if value.is_ascii() {
+        result.extend(value.bytes().map(|byte| {
+            char::from(if byte == b'/' {
+                b'\\'
+            } else {
+                byte.to_ascii_lowercase()
+            })
+        }));
+        return;
+    }
+    if value.contains('Σ') {
+        for character in value.to_lowercase().chars() {
+            result.push(if character == '/' { '\\' } else { character });
+        }
+        return;
+    }
+    for character in value.chars() {
+        if character == '/' {
+            result.push('\\');
+        } else {
+            result.extend(character.to_lowercase());
         }
     }
 }
@@ -308,23 +349,83 @@ pub struct Entry {
 /// icon byte and parses one number token per byte. Base64 is 1.33 and decodes in one pass.
 mod base64_bytes {
     use base64::{Engine as _, engine::general_purpose::STANDARD};
-    use serde::Deserialize as _;
+    use std::cell::RefCell;
+
+    thread_local! {
+        static ENCODE_BUF: RefCell<String> = const { RefCell::new(String::new()) };
+    }
 
     pub(super) fn serialize<S: serde::Serializer>(
-        bytes: &Vec<u8>,
+        bytes: &[u8],
         serializer: S,
     ) -> std::result::Result<S::Ok, S::Error> {
-        serializer.serialize_str(&STANDARD.encode(bytes))
+        if bytes.is_empty() {
+            serializer.serialize_str("")
+        } else {
+            ENCODE_BUF.with(|cell| {
+                let mut buffer = cell.borrow_mut();
+                buffer.clear();
+                STANDARD.encode_string(bytes, &mut buffer);
+                let result = serializer.serialize_str(&buffer);
+                if buffer.capacity() > 64 * 1024 {
+                    buffer.clear();
+                    buffer.shrink_to(64 * 1024);
+                }
+                result
+            })
+        }
     }
     pub(super) fn deserialize<'de, D: serde::Deserializer<'de>>(
         deserializer: D,
     ) -> std::result::Result<Vec<u8>, D::Error> {
-        let text = String::deserialize(deserializer)?;
-        STANDARD.decode(text).map_err(serde::de::Error::custom)
+        struct Base64Visitor;
+
+        impl<'de> serde::de::Visitor<'de> for Base64Visitor {
+            type Value = Vec<u8>;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a base64-encoded string")
+            }
+
+            fn visit_str<E: serde::de::Error>(
+                self,
+                value: &str,
+            ) -> std::result::Result<Self::Value, E> {
+                if value.is_empty() {
+                    Ok(Vec::new())
+                } else {
+                    let mut decoded = Vec::with_capacity(base64::decoded_len_estimate(value.len()));
+                    STANDARD
+                        .decode_vec(value.as_bytes(), &mut decoded)
+                        .map_err(E::custom)?;
+                    Ok(decoded)
+                }
+            }
+
+            fn visit_string<E: serde::de::Error>(
+                self,
+                value: String,
+            ) -> std::result::Result<Self::Value, E> {
+                self.visit_str(&value)
+            }
+        }
+
+        deserializer.deserialize_str(Base64Visitor)
     }
 }
 impl Entry {
-    pub fn list_detail(&self) -> String {
+    pub fn list_detail(&self) -> std::borrow::Cow<'_, str> {
+        if self.notes.is_empty() {
+            return std::borrow::Cow::Borrowed(self.target.value());
+        }
+        if !self.notes.contains(['\n', '\r']) {
+            let note = self.notes.trim();
+            return if note.is_empty() {
+                std::borrow::Cow::Borrowed(self.target.value())
+            } else {
+                std::borrow::Cow::Borrowed(note)
+            };
+        }
         let mut out = String::new();
         for line in self.notes.lines().map(str::trim).filter(|l| !l.is_empty()) {
             if !out.is_empty() {
@@ -333,9 +434,9 @@ impl Entry {
             out.push_str(line);
         }
         if out.is_empty() {
-            self.target.value().to_string()
+            std::borrow::Cow::Borrowed(self.target.value())
         } else {
-            out
+            std::borrow::Cow::Owned(out)
         }
     }
     pub fn validate(&self) -> Result<()> {
@@ -532,6 +633,18 @@ mod tests {
             entry.notes = notes.into();
             assert_eq!(entry.list_detail(), expected);
         }
+        entry.notes = "  note  ".into();
+        assert!(matches!(
+            entry.list_detail(),
+            std::borrow::Cow::Borrowed("note")
+        ));
+        entry.notes.clear();
+        assert!(matches!(
+            entry.list_detail(),
+            std::borrow::Cow::Borrowed(r".\Tools\app.exe")
+        ));
+        entry.notes = "first\nsecond".into();
+        assert!(matches!(entry.list_detail(), std::borrow::Cow::Owned(_)));
     }
     #[test]
     fn older_settings_default_to_standard_list() {
@@ -618,6 +731,81 @@ mod tests {
             }
             .duplicate_key()
         );
+    }
+
+    #[test]
+    fn duplicate_keys_match_the_original_normalization() {
+        let targets = [
+            Target::File {
+                path: "C:/Apps/Tool.EXE".into(),
+            },
+            Target::Folder {
+                path: "C:\\文档/项目".into(),
+            },
+            Target::Shortcut {
+                path: "C:/Links/Tool.lnk".into(),
+                show: ShowMode::Minimized,
+            },
+            Target::Program {
+                path: "C:/Apps/Tool.EXE".into(),
+                arguments: "--Name Value".into(),
+                working_dir: "C:/Apps/工作".into(),
+                elevated: true,
+                show: ShowMode::Maximized,
+            },
+        ];
+        for target in targets {
+            let expected = match &target {
+                Target::Program {
+                    path,
+                    arguments,
+                    working_dir,
+                    elevated,
+                    show,
+                } => format!(
+                    "{}|{}|{}|{}|{}",
+                    path.replace('/', "\\").to_lowercase(),
+                    arguments,
+                    working_dir.replace('/', "\\").to_lowercase(),
+                    elevated,
+                    show.index()
+                ),
+                Target::Shortcut { path, show } => format!(
+                    "{}|{}|{}",
+                    target.kind_index(),
+                    path.replace('/', "\\").to_lowercase(),
+                    show.index()
+                ),
+                _ => format!(
+                    "{}|{}",
+                    target.kind_index(),
+                    target.value().replace('/', "\\").to_lowercase()
+                ),
+            };
+            assert_eq!(target.duplicate_key(), expected);
+        }
+    }
+
+    #[test]
+    fn base64_icon_json_roundtrips_empty_and_nonempty_values() {
+        for icon in [Vec::new(), vec![0, 1, 2, 127, 128, 255]] {
+            let mut entry = Entry {
+                icon: icon.clone(),
+                id: 1,
+                collection_id: 2,
+                name: "icon".into(),
+                aliases: String::new(),
+                notes: String::new(),
+                target: Target::File {
+                    path: r"C:\icon.png".into(),
+                },
+                position: 0,
+            };
+            let encoded = serde_json::to_string(&entry).unwrap();
+            entry.icon.clear();
+            let decoded: Entry = serde_json::from_str(&encoded).unwrap();
+            assert_eq!(decoded.icon, icon);
+        }
     }
     fn program(show: ShowMode) -> Target {
         Target::Program {

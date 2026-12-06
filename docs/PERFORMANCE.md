@@ -6,7 +6,7 @@
 
 - [存储与启动实测](#存储与启动实测)
 - [图标管线与内存控制](#图标管线与内存控制)
-- [事件循环与渲染调度](#事件循环与渲染调度)
+- [事件循环、窗口生命周期与渲染调度](#事件循环窗口生命周期与渲染调度)
 - [贴边改框写入与合成器边界](#贴边改框写入与合成器边界)
 - [已验证并否决的方案](#已验证并否决的方案)
 
@@ -38,28 +38,51 @@
 | 未变更 `SearchIndex::sync` | — | 0.043 ms（`u64` 指纹直判） | — |
 | 300 条拼音多词查询 `query` | — | 0.052 ms | — |
 
-二进制与资源体积对比（`x86_64-pc-windows-msvc` release，无损压缩 + Slint 代码生成精简 + 移除 `rfd`/`tray-icon`/`arboard` + `lto = "fat"` + `codegen-units = 1` + `panic = "abort"` + `/OPT:REF` `/OPT:ICF` `/DEBUG:NONE`）：
+二进制与资源体积对比（`x86_64-pc-windows-msvc` release，结合无损资源压缩、Slint 1.18 根属性拆离与非 `@children` 组件去重、移除 `rfd`/`tray-icon`/`arboard` 与冗余 `backend-winit` 特性、`lto = "fat"`、`codegen-units = 1`、`panic = "abort"` 与 MSVC `/OPT:REF` `/OPT:ICF` `/DEBUG:NONE`）：
 
-| 产物 | 优化前 | 当前实现 | 变化 |
+| 产物 | 早期基线 | 当前实现 | 变化 |
 | --- | ---: | ---: | --- |
-| `target/release/raptim.exe` | 19,043,328 B（18.16 MiB） | 12,696,576 B（12.11 MiB） | ↓ 33.3%（-6.05 MiB） |
+| `target/release/raptim.exe` | 19,043,328 B（18.16 MiB） | 12,267,008 B（11.70 MiB） | ↓ 35.6%（-6.46 MiB；较 `v0.1.4` 12.19 MiB 再降 500 KiB） |
+| Slint 生成代码 `app.rs` | 12,533,017 B（116,914 行） | 10,095,024 B（92,529 行） | ↓ 19.5%（-2.44 MB / -24,385 行） |
 | `ui/icons/raptim.ico`（8 帧全无损） | 137,913 B | 65,537 B | ↓ 52.5% |
-| `Cargo.lock` 锁定包总数 | 625 | 566 | -59 个包 |
+| `docs/` 52 张文档截图（像素无损重压） | 7,474,388 B（7.13 MiB） | 6,195,195 B（5.91 MiB） | ↓ 17.1%（-1.22 MiB） |
+| `Cargo.lock` 锁定包总数 | 625 | 562 | -63 个包 |
 
-> 按 0.1.2 节区剖分基线（当前发布体积 `12.11 MiB`），约 **3.61 MiB** `.rdata` 来自锁定版 `i-slint-core =1.18.0` → `parley` 内置的 `icu_segmenter` 静态数据表，约 **2.6 MiB** 来自 `parley`/`swash`/`resvg`/`i-slint-core` 核心运行库，项目自身 UI 生成代码约 **2.00 MiB**、业务代码约 **0.56 MiB**。
+> 在当前 `11.70 MiB` 产物中，约 **3.65 MiB** `.rdata` 来自锁定版 `i-slint-core =1.18.0` → `parley` 内置的 `icu_segmenter` 静态数据表，约 **2.6+ MiB** 来自 `parley`/`skrifa`/`harfrust`/`resvg`/`i-slint-core` 核心运行库与 SVG 渲染链（`AboutSlint` 所需）；将 `IconButton`、`SettingsSelect`、`ScrollSelect`、`BatchActionButton`、`SelectOption`、`Tile`、`NavNode`、`ToastBar` 的根动画/透明度移至内层 `Rectangle`，并新增无 `@children` 的 `SwitchRow` / `SelectRow` 与单行 `SimpleHint` 后，避免了 Slint 1.18 编译器强制内联膨胀，`.text` 较 `v0.1.4` 明显收紧，且对 8 个计算热点依赖（`png`、`fdeflate`、`flate2`、`miniz_oxide`、`simd-adler32`、`base64`、`serde_json`、`pinyin`）启用 `opt-level = 3` 仅增加约 31 KiB。
+
+### 可复现热路径对比（`v0.1.4` vs 当前实现）
+
+使用仓库内置的无头基准程序 `cargo run --release --locked --example perf_bench`（300 / 1,000 条覆盖全部 6 种目标类型、每条附带确定性 25,417 B 128×128 RGBA PNG 图标，3 次预热 + 15 次计时中位数；同机 Intel Core Ultra 9 285H · Rust 1.98.1 · `x86_64-pc-windows-msvc`）实测对比如下：
+
+| 指标 | `v0.1.4` 中位数 | 当前实现中位数 | 变化 |
+| --- | ---: | ---: | --- |
+| `Store::open` + 初始状态（300 / 1,000 项） | 1.803 ms / 4.169 ms | 1.578 ms / 3.912 ms | ↓ 12.5% / ↓ 6.2% |
+| 元数据热刷新 `entries_meta`（300 / 1,000 项） | 0.322 ms / 1.026 ms | 0.274 ms / 0.892 ms | ↓ 14.9% / ↓ 13.1% |
+| 批量写入 300 项 `add_entries` | 42.536 ms | 30.857 ms | ↓ 27.5% |
+| 搜索索引冷同步 `sync`（300 / 1,000 项） | 0.674 ms / 2.275 ms | 0.303 ms / 1.006 ms | ↓ 55.0% / ↓ 55.8% |
+| 搜索索引无变更 `sync`（300 / 1,000 项） | 96.5 µs / 117.9 µs | 19.1 µs / 66.1 µs | ↓ 80.2% / ↓ 43.9% |
+| 6 组搜索总耗时 `query`（300 / 1,000 项） | 235.9 µs / 828.7 µs | 91.8 µs / 315.6 µs | ↓ 61.1% / ↓ 61.9% |
+| 36 图标视口解码 48 px（300 / 1,000 项） | 9.944 ms / 12.132 ms | 3.463 ms / 3.103 ms | ↓ 65.2% / ↓ 74.4% |
+| 36 图标视口解码 64 px（300 / 1,000 项） | 9.873 ms / 12.659 ms | 2.521 ms / 2.425 ms | ↓ 74.5% / ↓ 80.8% |
+| 列表显示路径与详情投影（300 / 1,000 项） | 93.9 µs / 303.7 µs | 28.6 µs / 95.5 µs | ↓ 69.5% / ↓ 68.6% |
+| 1,000 项导出 JSON 往返 + 校验 | 187.085 ms | 179.087 ms | ↓ 4.3% |
+
+> 同库 300 项 `--silent` 静默启动静置 3 秒后，当前实现进程 Private 内存约 **5.75 MiB**（5,852–5,908 KiB，与 `v0.1.4` 的 5,784–5,832 KiB 持平；仅多约 56 KiB 用于启动时验证 `entries_collection` 覆盖索引页），远低于早期全表读尾随 `dup_key` 触发 BLOB 溢出页时的 6,664 KiB。
 
 ## 图标管线与内存控制
 
-- **缩略入库（`STORE_MAX = 128`）**：本地图标提取按优先级依次从 PE（`.exe` / `.dll` 等）`RT_GROUP_ICON` 与 `.ico` 文件直取最高分辨率帧（包含 `.lnk` 自定义图标定位，并兼容嵌入 RGB/调色板 PNG 帧）、通过 `IShellItemImageFactory` 请求 256 px 壳层图像（含 UWP / MSIX 应用高分 Logo），最后回退 `SHGetImageList(SHIL_JUMBO)` 并自动裁去小图标左上角 256 px 透明留白；无论是文件提取、自定义图片还是网页图标抓取，落库前都会通过 `Lanczos3` 降采样至最大边 **128 px** 的 PNG（项目网格最大逻辑尺寸 44 px，足够覆盖高 DPI 显示）。即使库中存在大于 128 px 的图标数据，解码阶段也会统一缩放到 128 px。
-- 启动和列表刷新只读取项目元数据与图标存在标记。视口缓存缺失时才读取对应 BLOB，打开编辑器时读取该项目的原始图标。回填或手动刷新仅写入该行 BLOB、递增图标版本并使该行缓存失效。
-- **按行虚拟化与 24 MiB 解码缓存**：
+- **缩略入库（`STORE_MAX = 128`）**：本地图标提取按优先级依次从 PE（`.exe` / `.dll` 等）`RT_GROUP_ICON` 与 `.ico` 文件直取最高分辨率帧（包含 `.lnk` 自定义图标定位，并兼容嵌入 RGB/调色板 PNG 帧）、通过 `IShellItemImageFactory` 请求 256 px 壳层图像（含 UWP / MSIX 应用高分 Logo），最后回退 `SHGetImageList(SHIL_JUMBO)` 并自动裁去小图标左上角 256 px 透明留白；无论是文件提取、自定义图片还是网页图标抓取，落库前都会通过 `Lanczos3` 降采样至最大边 **128 px** 的 PNG（项目网格最大逻辑尺寸 48 px，足够覆盖高 DPI 显示）。
+- **分离的元数据与去重索引扫描**：启动校验在单次 `DEFERRED` 只读事务快照内读取 `payload`、图标长度、图标类型与 `PRAGMA data_version`，不选择 `icon` BLOB 或尾随的 `dup_key`；去重键通过 `entries_collection` 覆盖索引单独校验。`PRAGMA data_version` 未变化时元数据刷新走不检查图标类型和重算去重键的轻量快路径，外部连接写入后再执行完整校验、坏键修复并触发全量图标失效。JSON 列直接借用 `row.get_ref()?.as_str()?` 反序列化，`payload_of` 借用字段且以静态空字符串表示分离的图标列。启动和列表刷新只读取元数据与图标存在标记，视口缓存缺失时批量读取 BLOB 并通过 `request_owned(Vec<u8>)` 移交解码线程。
+- **按需分档解码、行虚拟化与 12 MiB 解码缓存**：
   - 主网格与搜索结果列表仅对当前视口及上下预留带（最多收集 224 个可见条目 ID）请求后台解码；离开视口的条目在网格模型中清空图片引用以释放纹理/像素占用。
-  - `icons::Cache` 对解码结果及 36 px 拖拽缩略图（`ghost`）维护 LRU 缓存，字节上限 **24 MiB**（约覆盖 224 个 128 px 主图标及 36 px 拖拽图标约 16 MiB 再加富余量），超出即优先淘汰非可见项；当主窗口完全隐藏时立即收缩缓存至仅保留当前可见范围。
+  - `icons::decode_bucket` 按当前图标逻辑尺寸与窗口缩放比将解码目标收敛至 `[32, 48, 64, 96, 128]` 五档物理像素（避免常规 DPI 下把 128 px 位图常驻内存并逐帧由软件渲染器缩放到 18–36 px）；当解码边长 `<= 48 px` 时拖拽缩略图（`ghost`）直接共享引用计数的 `slint::Image` 而不重复缩放和分配第二份缓冲。
+  - `icons::Cache` 首次请求时才启动 2–4 个 `256 KiB` 栈解码工作线程，最多排队 64 项；显示尺寸变化时递增单调 `generation` 令牌并立即清空旧队列，过期任务在 PNG 解码前静默跳过且不会覆盖新世代结果。运行时用 2×2 盒式减半与直接双线性插值，Lanczos3 仅用于入库降采样。缓存字节上限为 **12 MiB**，超出时优先淘汰非可见项。
 
-## 事件循环与渲染调度
+## 事件循环、窗口生命周期与渲染调度
 
-- **搜索索引懒初始化与增量同步**：`SearchIndex` 在首次非空搜索时才构建拼音/首字母文档（启动零开销）；`SearchIndex::sync` 用 `(name, aliases, notes)` 的长度前缀 `u64` 哈希指纹替代保存三份源字符串副本，未改动条目直接复用已有文档；搜索范围筛选结果按 `(scope, group, collection)` 缓存于 `eligible` 集合，仅在集合变化时重建。
-- **差异化列表更新**：主列表与搜索结果使用 `ItemSignature`（除图标外的显示字段元组）比对，数据未变化时不整表重置 Slint `VecModel`。
+- **搜索索引懒初始化与紧凑文档**：`SearchIndex` 在首次非空搜索时才构建拼音/首字母文档（启动零开销）；`SearchIndex::sync` 用 `(name, aliases, notes)` 的长度前缀 `u64` 指纹、顺序文档向量与惰性 `OnceCell` ID 索引复用未变化项目，无变化同步会提前返回。每个文档把名称、拼音、首字母与备注压入单次堆分配的 NUL 分隔字符串区（`[names]\0[full]\0[initials]\0[notes]`），配合可复用构建草稿缓冲、ASCII 罗马化/去重快路径、单次 `str::find` 早剪枝与作用域过滤查询显著压低分配与扫描成本。
+- **差异化列表更新与按需销毁辅助状态**：主列表与搜索结果使用 `ItemSignature`（除图标外的显示字段元组）比对，数据未变化时不整表重置 Slint `VecModel` 或无意义重绘，选区同步与视图记忆直接遍历 `grid_ids` / `result_ids` 而不克隆行模型；设置窗口关闭时直接销毁 `SettingsWindow` 释放渲染帧缓冲与节点树（重新打开恢复上次分页），GPL-3.0 许可证全文与第三方清单仅在打开对应浮层时懒加载，恢复确认取消、发现软件/失效检查/路径转换浮层及编辑器关闭时同步清空并回收大缓冲（`pending_import`、`discovered_apps`、`broken_items`、`installed_apps`、`conversion_preview`）。
+- **轻量后台线程与系统调用缓存**：`system_dark_mode()` 结果缓存在 `AtomicU8` 中并在 `WM_SETTINGCHANGE`（`SystemThemeChanged`）时失效，避免每次唤出/贴边重复读注册表；`enable_custom_frame` 以窗口属性守卫 `SetWindowSubclass` 避免重复挂载；`classify_foreground` 先比对本进程 PID 再查询类名；`FrameClock` 延迟至首次贴边动画启动时才创建系统定时器与后台线程；纯等待线程（`FrameClock`、热键、单实例监听）使用 **128 KiB** 栈空间，前台监听与图标解码线程使用 **256 KiB** 栈空间。
 - **按状态自适应唤醒**：
   - 主窗口、设置与编辑窗口均隐藏且保护态正常时，500 ms 常规巡检与交互定时器全部停止，第二实例改由命名事件异步通知，实现隐藏态零轮询。
   - 贴边收纳态鼠标在揭示带外 96 px 接近区之外时探测间隔为 **32 ms**，靠近边缘后切回 **16 ms**；未贴边失焦淡出阶段为 **8 ms**；贴边滑入/滑出动画交由高分辨率 `FrameClock` 对齐显示刷新节拍推进，动画结束即停止调度。
@@ -84,7 +107,7 @@
 
 以下优化方案已在同机夹具上经实测否定并写入代码结论（提交 `764b608`），后续维护不应重复引入：
 
-- **提高优化等级至 `opt-level = 2`**：换取仅约 1.2 ms 收益的同时导致二进制体积暴涨 +6.45 MB，且实测单帧耗时反而变差；维持 `opt-level = "z"`。
+- **将整个 release profile 提高至 `opt-level = 2`**：换取仅约 1.2 ms 收益的同时导致二进制体积暴涨 +6.45 MB（因 `slint::include_modules!()` 在主 crate 内展开），且实测单帧耗时反而变差；默认仍维持 `opt-level = "z"`，仅将 PNG/压缩、Base64、JSON 与拼音（`pinyin`）等 8 个小型热点依赖设为 `opt-level = 3`。
 - **隐藏态调用 `EmptyWorkingSet`**：仅将任务管理器显示的 Working Set 表面压低至 ~435 KB，而实际 Private 提交内存纹丝不动，无助于降低真实内存占用，且唤醒后引发额外缺页中断。
 - **限制 SQLite 页缓存 `PRAGMA cache_size = -4000`（4 MiB）**：由于图标 BLOB 列体积已超出 4 MiB，限制页缓存反而使 `Store::open` 全表读耗时翻倍（27.8 → 56.5 ms）；继续保持 SQLite 默认约 12.5 MiB 页缓存。
 - **动画期主动设置 `SetWindowRgn` 裁剪**：对完全位于可见工作区内的窗口强制安装 HRGN 会关闭 DWM 抗锯齿圆角并造成高 DPI 锯齿边缘；现仅在多屏跨界会漏出邻屏像素时才按工作区矩形裁剪。

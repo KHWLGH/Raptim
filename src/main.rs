@@ -33,7 +33,6 @@ mod ui_commands;
 use app_editor::{EditorSession, open_editor};
 use app_events::{AppEvent, DialogKind, EventSink};
 use app_input::{bind_main_input, install_keys, install_settings_keys};
-use app_settings::Deferred;
 use app_tools::BrokenEntry;
 
 #[derive(Clone, Copy)]
@@ -86,8 +85,9 @@ struct App {
     window_candidate: Option<(raptim::session::WindowState, Instant)>,
     browsing: raptim::session::Browsing,
     editor: Option<EditorSession>,
-    settings_ui: Deferred<SettingsWindow>,
+    settings_ui: Option<SettingsWindow>,
     settings_open: bool,
+    settings_page: i32,
     update_check_generation: u64,
     update_release_url: Option<String>,
     update_notice_timer: slint::Timer,
@@ -139,7 +139,7 @@ struct App {
     search_was_open: bool,
     pending_import: Option<Export>,
     quitting: bool,
-    file_dialog_open: bool,
+    file_dialog_kind: Option<DialogKind>,
     dialog_collection: i64,
     pending_files: Vec<(PathBuf, i64)>,
     last_drop: Instant,
@@ -150,6 +150,8 @@ struct App {
     silent_startup: bool,
     discovered_apps: Vec<platform::DiscoveredApp>,
     discovered_checked: Vec<bool>,
+    discover_generation: u64,
+    discover_collection: i64,
     broken_items: Vec<BrokenEntry>,
 }
 
@@ -192,6 +194,10 @@ fn item_signatures(items: &[Item]) -> Vec<ItemSignature> {
 }
 
 impl App {
+    fn file_dialog_open(&self) -> bool {
+        self.file_dialog_kind.is_some()
+    }
+
     fn wants_topmost(&self) -> bool {
         self.policy.protection() == Protection::Normal
             && (self.saved_window.always_on_top || self.main.get_pinned())
@@ -208,7 +214,7 @@ impl App {
 
     fn sync_child_layering(&self) {
         let main_topmost = platform::is_topmost(self.main.window());
-        if let Some(ui) = self.settings_ui.get()
+        if let Some(ui) = self.settings_ui.as_ref()
             && ui.window().is_visible()
         {
             ui.set_topmost_window(main_topmost);
@@ -250,10 +256,10 @@ impl App {
                 .is_some_and(|e| e.window.window().is_visible()),
             settings: self
                 .settings_ui
-                .get()
+                .as_ref()
                 .is_some_and(|ui| ui.window().is_visible()),
             name: self.main.get_inline_kind() != 0,
-            file_dialog: self.file_dialog_open,
+            file_dialog: self.file_dialog_open(),
             pinned: self.main.get_pinned(),
             interaction: self.main.get_interacting()
                 || self.main.get_drop_hover()
@@ -380,7 +386,7 @@ impl App {
     fn apply_theme(&self) {
         let mode = self.settings.theme_mode;
         let changed = platform::apply_window_theme(self.main.window(), mode, false);
-        if let Some(ui) = self.settings_ui.get() {
+        if let Some(ui) = self.settings_ui.as_ref() {
             platform::apply_window_theme(ui.window(), mode, changed);
         }
         if let Some(editor) = &self.editor {
@@ -392,16 +398,20 @@ impl App {
         let en =
             raptim::i18n::apply_language_mode(self.settings.language) == raptim::i18n::Locale::EnUs;
         self.main.global::<I18n>().set_en(en);
-        if let Some(ui) = self.settings_ui.get() {
+        if let Some(ui) = self.settings_ui.as_ref() {
             ui.global::<I18n>().set_en(en);
-            ui.set_notice_items(app_settings::notice_items());
+            if ui.get_legal_open() && ui.get_legal_tab() == 1 {
+                ui.set_notice_items(app_settings::notice_items());
+            } else {
+                ui.set_notice_items(ModelRc::default());
+            }
         }
         if let Some(editor) = &self.editor {
             editor.window.global::<I18n>().set_en(en);
         }
         self.tray.refresh_language();
         windowing::invalidate(self.main.window());
-        if let Some(ui) = self.settings_ui.get() {
+        if let Some(ui) = self.settings_ui.as_ref() {
             windowing::invalidate(ui.window());
         }
         if let Some(editor) = &self.editor {
@@ -443,7 +453,7 @@ impl App {
             &self.main.global::<Theme>(),
             windowing::ScaleMode::Full,
         );
-        if let Some(ui) = self.settings_ui.get() {
+        if let Some(ui) = self.settings_ui.as_ref() {
             Self::sync_theme_scale_for(
                 ui.window(),
                 &ui.global::<Theme>(),
@@ -565,7 +575,7 @@ impl App {
                 self.save_window(true);
             }
         }
-        if let Some(ui) = self.settings_ui.get()
+        if let Some(ui) = self.settings_ui.as_ref()
             && platform::native_ready(ui.window())
         {
             if let Some((rect, work)) = platform::geometry(ui.window()) {
@@ -607,6 +617,7 @@ impl App {
             );
         }
         self.sync_all_scale_themes();
+        self.update_visible_icons();
     }
 
     fn step_ui_scale(&mut self, delta: i32) {
@@ -779,12 +790,13 @@ impl App {
             self.edge_since = now;
             return;
         }
+        let geometry = platform::geometry(self.main.window());
         if self.was_sizing {
             self.was_sizing = false;
             self.resize_grace_until = Some(now + Duration::from_millis(700));
             self.edge_since = now;
             if let Some((edge, _)) = self.dock
-                && let Some((actual, work)) = platform::geometry(self.main.window())
+                && let Some((actual, work)) = geometry
             {
                 let pad = self.dock_overhang_for(edge);
                 let visible = raptim::docking::visible_rect_from_hwnd(edge, actual, pad);
@@ -806,7 +818,7 @@ impl App {
             if !platform::mouse_down() {
                 self.drag = None;
                 if self.settings.edge_hide
-                    && let Some((raw, work)) = platform::geometry(self.main.window())
+                    && let Some((raw, work)) = geometry
                 {
                     let r = if let Some((edge, pad)) = self.dock_overhang {
                         raptim::docking::visible_rect_from_hwnd(edge, raw, pad)
@@ -839,7 +851,7 @@ impl App {
         if self.edge_progress == 0.
             && self.edge_motion.is_none()
             && let Some((edge, old)) = self.dock
-            && let Some((actual, work)) = platform::geometry(self.main.window())
+            && let Some((actual, work)) = geometry
         {
             let expected =
                 raptim::docking::docked_hwnd_rect(edge, old, self.dock_overhang_for(edge));
@@ -855,13 +867,13 @@ impl App {
                 self.sync_dock_overhang();
             }
         }
-        self.sync_dock_geometry();
+        self.sync_dock_geometry_with(geometry);
         let captured = platform::has_mouse_capture(self.main.window());
         let paused = (!self.protected_edge_waiting && self.auto_hide_guard().paused())
             || (platform::mouse_down()
                 && ((captured && !self.protected_edge_waiting && self.edge_progress < 0.5)
                     || (self.edge_progress == 0.
-                        && platform::geometry(self.main.window())
+                        && geometry
                             .is_some_and(|(rect, _)| raptim::docking::contains(rect, cursor)))));
         if paused {
             if self.edge_progress > 0. || self.edge_motion.is_some() {
@@ -893,7 +905,7 @@ impl App {
                 self.edge_hold.clear();
                 if raptim::docking::contains(band, cursor)
                     || (self.edge_motion.is_some()
-                        && platform::geometry(self.main.window()).is_some_and(|(actual, _)| {
+                        && geometry.is_some_and(|(actual, _)| {
                             raptim::docking::contains(actual, cursor)
                                 && self
                                     .dock_work
@@ -1010,13 +1022,16 @@ impl App {
     }
 
     fn sync_dock_geometry(&mut self) {
+        self.sync_dock_geometry_with(platform::geometry(self.main.window()));
+    }
+
+    fn sync_dock_geometry_with(&mut self, live_geom: Option<(windowing::Rect, windowing::Rect)>) {
         let Some((edge, old)) = self.dock else {
             return;
         };
         if platform::is_sizing(self.main.window()) {
             return;
         }
-        let live_geom = platform::geometry(self.main.window());
         let Some(work) = live_geom
             .map(|(_, w)| w)
             .or_else(|| platform::work_area_at((old.x + old.width / 2, old.y + old.height / 2)))
@@ -1310,7 +1325,8 @@ impl App {
             .map(|e| self.display_item(e, false))
             .collect();
         let signature = item_signatures(&items);
-        if signature != self.items_signature {
+        let rows_changed = signature != self.items_signature;
+        if rows_changed {
             self.items_signature = signature;
             self.grid_ids = items.iter().map(|i| i64::from(i.id)).collect();
             self.collection_ids = self.grid_ids.iter().copied().collect();
@@ -1318,11 +1334,15 @@ impl App {
             self.visible_icons.clear();
             self.icon_bands.clear();
         }
-        if self.main.get_search_open() {
-            self.render_search();
+        let search_rows_changed = if self.main.get_search_open() {
+            self.render_search()
+        } else {
+            false
+        };
+        let icon_rows_changed = self.update_visible_icons();
+        if rows_changed || search_rows_changed || icon_rows_changed {
+            self.main.window().request_redraw();
         }
-        self.update_visible_icons();
-        self.main.window().request_redraw();
     }
 
     fn display_item(&self, e: &Entry, search: bool) -> Item {
@@ -1335,22 +1355,33 @@ impl App {
             drag_icon,
             icon,
             checked: self.browsing.selected.contains(&e.id),
-            tooltip_path: raptim::paths::display_target(&e.target, &self.data_dir).into(),
+            tooltip_path: raptim::paths::display_target(&e.target, &self.data_dir)
+                .as_ref()
+                .into(),
             tooltip_notes: e.notes.clone().into(),
             id: e.id as i32,
             name: e.name.clone().into(),
             detail: if search {
                 self.collection_name(e.collection_id)
             } else {
-                e.list_detail().into()
+                e.list_detail().as_ref().into()
             },
             kind: e.target.kind_index(),
         }
     }
 
-    fn render_search(&mut self) {
+    fn render_search(&mut self) -> bool {
         let query = self.main.get_query();
-        if self.search_dirty && !query.trim().is_empty() {
+        if query.trim().is_empty() {
+            if self.main.get_results().row_count() == 0 {
+                return false;
+            }
+            self.results_signature.clear();
+            self.result_ids.clear();
+            self.main.set_results(ModelRc::default());
+            return true;
+        }
+        if self.search_dirty {
             self.search_index.sync(&self.entries);
             self.search_dirty = false;
         }
@@ -1376,14 +1407,10 @@ impl App {
                 .collect();
             self.eligible = Some((scope_key, ids));
         }
-        let matches: Vec<_> = {
-            let (_, eligible) = self.eligible.as_ref().expect("scope just resolved");
-            self.search_index
-                .query(&query, &self.entries)
-                .into_iter()
-                .filter(|id| eligible.contains(id))
-                .collect()
-        };
+        let (_, eligible) = self.eligible.as_ref().expect("scope just resolved");
+        let matches = self
+            .search_index
+            .query_filtered(&query, &self.entries, |entry| eligible.contains(&entry.id));
         let results: Vec<_> = matches
             .iter()
             .filter_map(|id| {
@@ -1400,7 +1427,8 @@ impl App {
                 .set_selected_id(results.first().map_or(0, |i| i.id));
         }
         let signature = item_signatures(&results);
-        if signature != self.results_signature {
+        let rows_changed = signature != self.results_signature;
+        if rows_changed {
             self.results_signature = signature;
             self.result_ids = results.iter().map(|i| i64::from(i.id)).collect();
             self.main
@@ -1408,6 +1436,7 @@ impl App {
             self.visible_icons.clear();
             self.icon_bands.clear();
         }
+        rows_changed
     }
 
     fn evaluate(&mut self) {
@@ -1442,13 +1471,12 @@ impl App {
         }
         self.native_epoch
             .store(self.policy.ticket(), Ordering::SeqCst);
-        let label = self.settings.hotkey.clone();
         self.hotkey.set_enabled(
-            &label,
+            &self.settings.hotkey,
             self.policy.hotkey_enabled()
                 && !self
                     .settings_ui
-                    .get()
+                    .as_ref()
                     .is_some_and(|ui| ui.get_recording_hotkey()),
         );
         if changed && self.policy.protection() != Protection::Normal {
@@ -1512,13 +1540,18 @@ impl App {
     }
 
     fn hide_windows(&mut self) {
+        let was_visible = self.main.window().is_visible();
         self.save_window(true);
         self.edge_hold.clear();
         self.interaction_timer.stop();
         self.frame_clock.set_active(false);
         windowing::close_popups(self.main.window());
-        if let Some(ui) = self.settings_ui.get() {
+        if let Some(ui) = self.settings_ui.as_ref() {
             windowing::close_popups(ui.window());
+        }
+        // Keep the viewport warm for re-summoning, including after a search model rebuild.
+        if was_visible && self.visible_icons.is_empty() {
+            self.update_visible_icons();
         }
         let _ = self.main.hide();
         platform::set_collapsed_appearance(
@@ -1527,7 +1560,7 @@ impl App {
         );
         platform::set_opacity(self.main.window(), 1.);
         platform::topmost(self.main.window(), false);
-        if let Some(ui) = self.settings_ui.get() {
+        if let Some(ui) = self.settings_ui.as_ref() {
             let _ = ui.hide();
             ui.set_topmost_window(false);
             platform::topmost(ui.window(), false);
@@ -1537,11 +1570,6 @@ impl App {
             let _ = editor.window.hide();
             editor.window.set_topmost_window(false);
             platform::topmost(editor.window.window(), false);
-        }
-        // Keep the current viewport band hot in cache so re-summoning paints complete icons on the
-        // very first frame. If a preceding search update cleared `visible_icons`, repopulate it first.
-        if self.visible_icons.is_empty() {
-            self.update_visible_icons();
         }
         self.icon_cache.retain(&self.visible_icons);
         self.main.invoke_close_popups();
@@ -1588,6 +1616,10 @@ impl App {
         if !self.allowed(source) {
             return;
         }
+        self.show_main_after_allowed(source, silent);
+    }
+
+    fn show_main_after_allowed(&mut self, source: ShowSource, silent: bool) {
         if source == ShowSource::Startup && silent {
             if self.settings.edge_hide
                 && let Some(edge) = self.saved_window.edge.and_then(|e| match e {
@@ -1621,6 +1653,9 @@ impl App {
                     platform::launcher_window(self.main.window());
                     self.sync_edge_appearance();
                     let _ = platform::show_without_activation(self.main.window());
+                    if self.visible_icons.is_empty() {
+                        self.update_visible_icons();
+                    }
                     self.apply_theme();
                     self.install_external_drop();
                     windowing::invalidate(self.main.window());
@@ -1685,10 +1720,12 @@ impl App {
             self.edge_hold
                 .arm(Instant::now(), platform::app_has_focus());
         }
-        if self.settings_open {
-            self.settings_ui.set_topmost_window(self.child_topmost());
+        if self.settings_open
+            && let Some(ui) = self.settings_ui.as_ref()
+        {
+            ui.set_topmost_window(self.child_topmost());
             let _ = self.show_child_window(
-                self.settings_ui.window(),
+                ui.window(),
                 windowing::ChildScale {
                     initial: None,
                     min: (470.0, 340.0),
@@ -1708,6 +1745,9 @@ impl App {
             );
         }
         self.sync_all_scale_themes();
+        if self.visible_icons.is_empty() {
+            self.update_visible_icons();
+        }
         self.apply_theme();
         self.sync_poll_timer();
     }
@@ -1796,7 +1836,7 @@ impl App {
             ));
             return;
         }
-        if self.file_dialog_open {
+        if self.file_dialog_open() {
             self.status(raptim::i18n::t(
                 "请先关闭文件选择窗口",
                 "Please close the file dialog first",
@@ -1834,7 +1874,7 @@ impl App {
     }
 
     fn dialog(&mut self, kind: DialogKind) {
-        if self.file_dialog_open || !self.allowed(ShowSource::Settings) {
+        if self.file_dialog_open() || !self.allowed(ShowSource::Settings) {
             return;
         }
         let folder = match kind {
@@ -1847,7 +1887,7 @@ impl App {
             }),
             _ => false,
         };
-        self.file_dialog_open = true;
+        self.file_dialog_kind = Some(kind);
         self.user_summon_edge();
         self.dialog_collection = self.collection;
         let sink = self.events.clone();
@@ -1887,7 +1927,7 @@ impl App {
     }
 
     fn file_selected(&mut self, kind: DialogKind, value: String) -> Result<()> {
-        self.file_dialog_open = false;
+        self.file_dialog_kind = None;
         self.focus_hide.reset();
         self.edge_since = Instant::now();
         if value.is_empty() {
@@ -1952,16 +1992,13 @@ impl App {
                 self.add_protected_app(value);
             }
             DialogKind::ExportJson => {
-                use std::io::Write;
-                let bytes = serde_json::to_vec_pretty(&self.store.export()?)?;
-                let mut file = std::fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(path)?;
-                file.write_all(&bytes)?;
-                file.sync_all()?;
-                self.settings_ui
-                    .set_status(raptim::i18n::t("已导出", "Exported").into());
+                let export = self.store.export()?;
+                let sink = self.events.clone();
+                std::thread::spawn(move || {
+                    let result = platform::dialogs::write_export_atomic(&path, &export)
+                        .map_err(|error| error.to_string());
+                    sink.send(AppEvent::ExportFinished(result));
+                });
             }
             DialogKind::RelocateTarget => self.apply_relocate(value)?,
             DialogKind::RestoreJson => {
@@ -1995,24 +2032,26 @@ impl App {
                         format!("同一分类内有指向同一目标的不同写法：{name}；未改动数据")
                     }));
                 }
-                self.settings_ui.set_status(
-                    if raptim::i18n::is_en() {
-                        format!(
-                            "Will restore {} collection(s) and {} item(s)",
-                            data.collections.len(),
-                            data.entries.len()
-                        )
-                    } else {
-                        format!(
-                            "将恢复 {} 个分组/分类、{} 个项目",
-                            data.collections.len(),
-                            data.entries.len()
-                        )
-                    }
-                    .into(),
-                );
-                self.pending_import = Some(data);
-                self.settings_ui.set_restore_confirm(true);
+                if let Some(ui) = self.settings_ui.as_ref() {
+                    ui.set_status(
+                        if raptim::i18n::is_en() {
+                            format!(
+                                "Will restore {} collection(s) and {} item(s)",
+                                data.collections.len(),
+                                data.entries.len()
+                            )
+                        } else {
+                            format!(
+                                "将恢复 {} 个分组/分类、{} 个项目",
+                                data.collections.len(),
+                                data.entries.len()
+                            )
+                        }
+                        .into(),
+                    );
+                    ui.set_restore_confirm(true);
+                    self.pending_import = Some(data);
+                }
             }
         }
         Ok(())
@@ -2099,9 +2138,10 @@ impl App {
         self.apply_theme();
         self.refresh()?;
         self.pending_import = None;
-        self.settings_ui.set_restore_confirm(false);
-        self.settings_ui
-            .set_status(raptim::i18n::t("已恢复", "Restored").into());
+        if let Some(ui) = self.settings_ui.as_ref() {
+            ui.set_restore_confirm(false);
+            ui.set_status(raptim::i18n::t("已恢复", "Restored").into());
+        }
         self.evaluate();
         Ok(())
     }
@@ -2110,7 +2150,7 @@ impl App {
         self.main.window().is_visible()
             || self
                 .settings_ui
-                .get()
+                .as_ref()
                 .is_some_and(|ui| ui.window().is_visible())
             || self
                 .editor
@@ -2134,8 +2174,9 @@ impl App {
                 slint::TimerMode::Repeated,
                 Duration::from_millis(500),
                 move || {
-                    if let Some(app) = weak.upgrade() {
-                        let mut s = app.borrow_mut();
+                    if let Some(app) = weak.upgrade()
+                        && let Ok(mut s) = app.try_borrow_mut()
+                    {
                         if s.should_poll_tick() {
                             s.evaluate();
                         }
@@ -2169,7 +2210,7 @@ impl App {
             && platform::app_has_focus()
             && self.editor.is_none()
             && !self.settings_open
-            && !self.file_dialog_open
+            && !self.file_dialog_open()
             && !self.main.get_interacting()
             && self.main.get_inline_kind() == 0;
         if can_toggle_off {
@@ -2409,8 +2450,9 @@ fn run_at_with_mode(
         browsing: Default::default(),
         editor: None,
         installed_apps: Vec::new(),
-        settings_ui: Deferred::default(),
+        settings_ui: None,
         settings_open: false,
+        settings_page: 0,
         update_check_generation: 0,
         update_release_url: None,
         update_notice_timer: Default::default(),
@@ -2454,7 +2496,7 @@ fn run_at_with_mode(
         search_was_open: false,
         pending_import: None,
         quitting: false,
-        file_dialog_open: false,
+        file_dialog_kind: None,
         dialog_collection: 0,
         pending_files: vec![],
         last_drop: Instant::now(),
@@ -2465,25 +2507,52 @@ fn run_at_with_mode(
         silent_startup,
         discovered_apps: Vec::new(),
         discovered_checked: Vec::new(),
+        discover_generation: 0,
+        discover_collection: 0,
         broken_items: Vec::new(),
     }));
     app.borrow_mut().weak_self = Rc::downgrade(&app);
     {
         let weak = Rc::downgrade(&app);
+        let sink = events.clone();
+        let retry_pending = Rc::new(std::cell::Cell::new(false));
+        let flush_ui = main.as_weak();
         main.on_flush_events(move || {
             let Some(app) = weak.upgrade() else {
                 return;
             };
+            let retry_flag = Rc::clone(&retry_pending);
             loop {
-                let next = app
-                    .try_borrow()
-                    .ok()
-                    .and_then(|s| s.events_rx.try_recv().ok());
-                let Some(event) = next else {
+                let Ok(mut state) = app.try_borrow_mut() else {
+                    if !retry_flag.replace(true) {
+                        let retry = weak.clone();
+                        let retry_flag = Rc::clone(&retry_flag);
+                        let retry_ui = flush_ui.clone();
+                        slint::Timer::single_shot(Duration::ZERO, move || {
+                            retry_flag.set(false);
+                            if retry.upgrade().is_some()
+                                && let Some(ui) = retry_ui.upgrade()
+                            {
+                                ui.invoke_flush_events();
+                            }
+                        });
+                    }
                     break;
                 };
-                if let Ok(mut s) = app.try_borrow_mut() {
-                    s.handle_event(event);
+                match state.events_rx.try_recv() {
+                    Ok(event) => state.handle_event(event),
+                    Err(std::sync::mpsc::TryRecvError::Empty)
+                    | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        sink.mark_flushed();
+                        match state.events_rx.try_recv() {
+                            Ok(event) => {
+                                sink.mark_scheduled();
+                                state.handle_event(event);
+                            }
+                            Err(std::sync::mpsc::TryRecvError::Empty)
+                            | Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
+                        }
+                    }
                 }
             }
         });
@@ -2578,9 +2647,19 @@ fn run_at_with_mode(
             return;
         }
         if s.main.get_batch_mode() {
-            let ids = s.displayed_ids();
-            s.browsing
-                .toggle(i64::from(id), platform::key_modifiers() & 4 != 0, &ids);
+            let App {
+                main,
+                result_ids,
+                grid_ids,
+                browsing,
+                ..
+            } = &mut *s;
+            let ids = if main.get_search_open() {
+                result_ids.as_slice()
+            } else {
+                grid_ids.as_slice()
+            };
+            browsing.toggle(i64::from(id), platform::key_modifiers() & 4 != 0, ids);
             s.update_selection();
         } else {
             s.launch(i64::from(id));
@@ -2707,7 +2786,7 @@ fn run_at_with_mode(
         s.update_visible_icons();
     });
     bind!(main, on_batch_start, |s, _id| {
-        if s.editor.is_some() || s.importing || s.file_dialog_open {
+        if s.editor.is_some() || s.importing || s.file_dialog_open() {
             return;
         }
         s.main.set_batch_mode(true);
@@ -2720,7 +2799,7 @@ fn run_at_with_mode(
         if s.main.get_batch_all_selected() {
             s.browsing.clear_selection();
         } else {
-            s.browsing.selected = s.displayed_ids().into_iter().collect();
+            s.browsing.selected = s.displayed_ids().iter().copied().collect();
         }
         s.update_selection();
     });
@@ -2822,6 +2901,10 @@ fn run_at_with_mode(
     bind!(main, on_discover_import, |s| {
         s.import_discovered();
     });
+    let panel_sink = app.borrow().events.clone();
+    main.on_panel_closed(move |panel| {
+        panel_sink.send(AppEvent::MainPanelClosed(panel));
+    });
     bind!(main, on_broken_check, |s| {
         s.begin_broken_check();
     });
@@ -2832,9 +2915,11 @@ fn run_at_with_mode(
     {
         let weak = Rc::downgrade(&app);
         main.on_broken_edit(move |id| {
-            if let Some(app) = weak.upgrade() {
-                app.borrow_mut().main.set_broken_open(false);
-                open_editor(&app, i64::from(id));
+            if let Some(app) = weak.upgrade()
+                && open_editor(&app, i64::from(id))
+                && let Ok(app) = app.try_borrow_mut()
+            {
+                app.main.set_broken_open(false);
             }
         });
     }
@@ -2856,7 +2941,18 @@ fn run_at_with_mode(
     let weak = Rc::downgrade(&app);
     main.window().on_close_requested(move || {
         if let Some(app) = weak.upgrade() {
-            app.borrow_mut().hide_all();
+            if let Ok(mut app) = app.try_borrow_mut() {
+                app.hide_all();
+            } else {
+                let retry = weak.clone();
+                slint::Timer::single_shot(Duration::ZERO, move || {
+                    if let Some(app) = retry.upgrade()
+                        && let Ok(mut app) = app.try_borrow_mut()
+                    {
+                        app.hide_all();
+                    }
+                });
+            }
         }
         slint::CloseRequestResponse::KeepWindowShown
     });

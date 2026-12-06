@@ -11,3 +11,9 @@
 # SQLITE_USE_URI, SQLITE_ENABLE_STAT4, HAVE_USLEEP, HAVE_ISNAN.
 [env]
 CFLAGS = "/USQLITE_ENABLE_FTS5 /USQLITE_ENABLE_FTS3 /USQLITE_ENABLE_FTS3_PARENTHESIS /USQLITE_ENABLE_RTREE /USQLITE_ENABLE_DBSTAT_VTAB /USQLITE_SOUNDEX /DSQLITE_OMIT_JSON /DSQLITE_OMIT_LOAD_EXTENSION"
+
+# MSVC link.exe still emits ~240 MB of PDB files per profile for build scripts, proc-macros, tests
+# and examples even when debug = false and strip = "debuginfo". Suppress PDB emission by default
+# while keeping opt-in debugging available via CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="".
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "link-arg=/DEBUG:NONE"]

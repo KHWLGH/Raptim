@@ -1,10 +1,18 @@
 //! Native file pickers and error messages.
 
 use super::{ComGuard, wide};
-use std::path::PathBuf;
+use std::{
+    ffi::OsStr,
+    fs::OpenOptions,
+    io::Write,
+    os::windows::ffi::OsStrExt,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+};
 use windows::{
     Win32::{
         Foundation::ERROR_CANCELLED,
+        Storage::FileSystem::{MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW},
         System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree},
         UI::{
             Shell::{Common::COMDLG_FILTERSPEC, *},
@@ -13,6 +21,50 @@ use windows::{
     },
     core::{HRESULT, PCWSTR},
 };
+
+static EXPORT_TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+pub fn write_export_atomic(path: &Path, export: &crate::model::Export) -> std::io::Result<()> {
+    let bytes = serde_json::to_vec_pretty(export).map_err(std::io::Error::other)?;
+    let mut temp_name = path.as_os_str().to_os_string();
+    temp_name.push(format!(
+        ".raptim-tmp-{}-{}",
+        std::process::id(),
+        EXPORT_TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    ));
+    let temp_path = PathBuf::from(temp_name);
+    let mut created = false;
+    let result = (|| {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp_path)?;
+        created = true;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        drop(file);
+
+        let source = wide_os(temp_path.as_os_str());
+        let destination = wide_os(path.as_os_str());
+        unsafe {
+            MoveFileExW(
+                windows::core::PCWSTR(source.as_ptr()),
+                windows::core::PCWSTR(destination.as_ptr()),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        }
+        .map_err(std::io::Error::other)?;
+        Ok(())
+    })();
+    if result.is_err() && created {
+        let _ = std::fs::remove_file(&temp_path);
+    }
+    result
+}
+
+fn wide_os(value: &OsStr) -> Vec<u16> {
+    value.encode_wide().chain(Some(0)).collect()
+}
 
 type Filter<'a> = (&'a str, &'a [&'a str]);
 
@@ -127,7 +179,61 @@ pub fn error_message_box(title: &str, description: &str) {
             None,
             PCWSTR(body.as_ptr()),
             PCWSTR(caption.as_ptr()),
-            MB_OK | MB_ICONERROR | MB_SETFOREGROUND,
+            MB_OK
+                | MB_ICONERROR
+                | MB_SETFOREGROUND
+                | windows::Win32::UI::WindowsAndMessaging::MB_TOPMOST,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Collection, Export, Settings};
+
+    #[test]
+    fn atomic_export_creates_and_replaces_without_leaving_temporary_files() {
+        let directory = tempfile::tempdir().unwrap();
+        let destination = directory.path().join("library.json");
+        let export = Export {
+            format_version: 2,
+            collections: vec![Collection {
+                id: 1,
+                parent_id: None,
+                name: "Group".into(),
+                position: 0,
+            }],
+            entries: Vec::new(),
+            settings: Settings::default(),
+        };
+
+        write_export_atomic(&destination, &export).unwrap();
+        let first = std::fs::read(&destination).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Export>(&first)
+                .unwrap()
+                .collections[0]
+                .name,
+            "Group"
+        );
+
+        let mut replacement = export.clone();
+        replacement.collections[0].name = "Replacement".into();
+        write_export_atomic(&destination, &replacement).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Export>(&std::fs::read(&destination).unwrap())
+                .unwrap()
+                .collections[0]
+                .name,
+            "Replacement"
+        );
+        assert_eq!(
+            std::fs::read_dir(directory.path())
+                .unwrap()
+                .filter_map(Result::ok)
+                .count(),
+            1
         );
     }
 }

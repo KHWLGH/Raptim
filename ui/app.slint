@@ -1,7 +1,7 @@
 export { Palette } from "std-widgets.slint";
 export { Theme, I18n } from "chrome.slint";
 import { Button, LineEdit, TextEdit, CheckBox, Switch, Slider, ListView, ScrollView, Palette, AboutSlint } from "std-widgets.slint";
-import { AppWindow, TitleBar, IconButton, Theme, I18n, SettingRow, SettingsSelect, ScrollSelect, StepperButton, HintSurface, BatchActionButton, ToastBar, ElevationShadow } from "chrome.slint";
+import { AppWindow, TitleBar, IconButton, Theme, I18n, SettingRow, SwitchRow, SelectRow, SettingsSelect, ScrollSelect, StepperButton, HintSurface, SimpleHint, BatchActionButton, ToastBar, ElevationShadow } from "chrome.slint";
 
 export struct NavItem { id: int, name: string }
 export struct ScopeNode { id: int, label: string, depth: int, state: int }
@@ -39,7 +39,7 @@ component PixelWidthInput inherits Rectangle {
         edited => { root.validate(); }
         changed has-focus => { if !self.has-focus { self.text = root.value; root.invalid = false; } }
     }
-    Tooltip { HintSurface { title: root.invalid ? (I18n.en ? "Enter an integer from 1 to 12" : "请输入 1–12 的整数") : (I18n.en ? "1–12 physical pixels" : "1–12 个物理像素"); } }
+    Tooltip { SimpleHint { title: root.invalid ? (I18n.en ? "Enter an integer from 1 to 12" : "请输入 1–12 的整数") : (I18n.en ? "1–12 physical pixels" : "1–12 个物理像素"); } }
 }
 
 component Tile inherits Rectangle {
@@ -63,17 +63,22 @@ component Tile inherits Rectangle {
     property <bool> insert-after;
     property <color> kind-tint: item.kind == 2 ? #b68422 : item.kind == 3 ? #278879 : item.kind == 5 ? #8065b9 : Palette.accent-background;
     property <image> kind-fallback-icon: item.kind == 2 ? @image-url("icons/folder.svg") : item.kind == 3 ? @image-url("icons/web.svg") : item.kind == 1 ? @image-url("icons/file.svg") : item.kind == 5 ? @image-url("icons/app.svg") : item.kind == 4 ? @image-url("icons/shortcut.svg") : @image-url("icons/program.svg");
-    border-radius: root.list-mode && root.compact-list ? Theme.radius-sm : Theme.radius-md;
-    opacity: tile-drag.dragging ? 0.4 : 1;
-    background: (root.batch-mode && item.checked) || (root.search-result && selected) ? Theme.selection : touch.has-hover ? Theme.hover : transparent;
-    border-width: (root.keyboard-focused && root.selected && !root.search-result) || (root.batch-mode && item.checked) ? 1.5px : 0px;
-    border-color: root.keyboard-focused && root.selected && !root.search-result ? Palette.accent-background : Palette.accent-background.with-alpha(0.5);
-    animate background, border-color, opacity { duration: 120ms; easing: ease-out; }
     accessible-role: button;
     accessible-label: root.batch-mode ? (item.checked ? (I18n.en ? "Selected " : "已选 ") : (I18n.en ? "Unselected " : "未选 ")) + item.name : item.name;
     accessible-action-default => { root.launch(); }
     forward-focus: key;
-    drop := DropArea {
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        border-radius: root.list-mode && root.compact-list ? Theme.radius-sm : Theme.radius-md;
+        opacity: tile-drag.dragging ? 0.4 : 1;
+        background: (root.batch-mode && item.checked) || (root.search-result && selected) ? Theme.selection : touch.has-hover ? Theme.hover : transparent;
+        border-width: (root.keyboard-focused && root.selected && !root.search-result) || (root.batch-mode && item.checked) ? 1.5px : 0px;
+        border-color: root.keyboard-focused && root.selected && !root.search-result ? Palette.accent-background : Palette.accent-background.with-alpha(0.5);
+        animate background, border-color, opacity { duration: 120ms; easing: ease-out; }
+        drop := DropArea {
         enabled: root.sortable;
         can-drop(event) => { root.insert-after = root.list-mode ? event.position.y > self.height / 2 : event.position.x > self.width / 2; return root.can-drop(event.data) ? DragAction.move : DragAction.none; }
         dropped(event) => { return root.drop-before(event.data,root.list-mode ? event.position.y > self.height / 2 : event.position.x > self.width / 2) ? DragAction.move : DragAction.none; }
@@ -158,6 +163,7 @@ component Tile inherits Rectangle {
         if root.item.checked: Image { x: 2px; y: 2px; width: 10px; height: 10px; source: @image-url("icons/check.svg"); colorize: Palette.accent-foreground; accessible-role: none; }
     }
     if drop.has-drag: Rectangle { x: root.list-mode ? 6px : root.insert-after ? parent.width - 2px : 0px; y: root.list-mode ? (root.insert-after ? parent.height - 2px : 0px) : 6px; height: root.list-mode ? 2px : parent.height - 12px; width: root.list-mode ? parent.width - 12px : 2px; border-radius: 1px; background: Palette.accent-background; }
+    }
 }
 
 component NavNode inherits Rectangle {
@@ -182,13 +188,18 @@ component NavNode inherits Rectangle {
     property <bool> insert-after;
     preferred-width: max(52px, nav-label.preferred-width + 16px);
     preferred-height: max(28px, nav-label.preferred-height + 8px);
-    border-radius: Theme.radius-md;
-    background: active || external-inside ? Theme.selection : hit.has-hover ? Theme.hover : transparent;
-    animate background { duration: 120ms; easing: ease-out; }
     accessible-role: button; accessible-label: node.name; accessible-action-default => { root.select(); }
     forward-focus: nav-focus;
-    if active: Rectangle { x: root.group ? 8px : 0px; y: root.group ? parent.height - 2.5px : 6px; width: root.group ? parent.width - 16px : 3px; height: root.group ? 2.5px : 16px; border-radius: 2px; background: Palette.accent-background; }
-    DropArea {
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        border-radius: Theme.radius-md;
+        background: root.active || root.external-inside ? Theme.selection : hit.has-hover ? Theme.hover : transparent;
+        animate background { duration: 120ms; easing: ease-out; }
+        if root.active: Rectangle { x: root.group ? 8px : 0px; y: root.group ? parent.height - 2.5px : 6px; width: root.group ? parent.width - 16px : 3px; height: root.group ? 2.5px : 16px; border-radius: 2px; background: Palette.accent-background; }
+        DropArea {
         can-drop(event) => { root.insert-after = root.group ? event.position.x > self.width / 2 : event.position.y > self.height / 2; return root.can-drop(event.data) ? DragAction.move : DragAction.none; }
         dropped(event) => { return root.drop-data(event.data,root.insert-after) ? DragAction.move : DragAction.none; }
         Timer { running: parent.has-drag && !root.active; interval: 350ms; triggered => { root.select(); } }
@@ -201,6 +212,7 @@ component NavNode inherits Rectangle {
                 hit := TouchArea { clicked => { nav-focus.focus(); root.select(); } pointer-event(event) => { if event.button == PointerEventButton.right && event.kind == PointerEventKind.up { root.open-menu(); } } }
                 Timer { running: root.hover-switch && hit.has-hover && !root.active; interval: root.hover-delay * 1ms; triggered => { root.select(); } }
             }
+        }
         }
     }
 
@@ -246,7 +258,7 @@ component NavTree inherits Rectangle {
                     Image { x: node.parent == 0 ? 4px : 20px; y: (parent.height - 14px) / 2; width: 14px; height: 14px; source: node.parent == 0 ? (node.expanded ? @image-url("icons/chevron-down.svg") : @image-url("icons/chevron-right.svg")) : @image-url("icons/folder.svg"); colorize: Palette.foreground; }
                     Text { x: node.parent == 0 ? 22px : 38px; width: parent.width - self.x - 6px; height: parent.height; text: node.name; font-size: 12.5px; vertical-alignment: center; overflow: elide; color: Palette.foreground; }
                     row-hit := TouchArea { clicked => { tree-focus.focus(); root.pick(node.id); } }
-                    Tooltip { HintSurface { title: node.name; } }
+    Tooltip { SimpleHint { title: node.name; } }
                 }
             }
         }
@@ -388,6 +400,7 @@ export component MainWindow inherits AppWindow {
     callback discover-toggle(int);
     callback discover-all(bool);
     callback discover-import;
+    callback panel-closed(int);
     in-out property <bool> broken-open;
     in property <bool> broken-loading;
     in property <[BrokenOption]> broken-items;
@@ -404,6 +417,9 @@ export component MainWindow inherits AppWindow {
     public function show-more() { root.native-menu(0,0); }
 
     out property <bool> interacting: root.batch-mode || root.more-open || root.search-open || root.conversion-open || root.collection-delete || root.confirm-delete || root.relocate-open || root.discover-open || root.broken-open;
+    changed discover-open => { if !root.discover-open { root.panel-closed(0); } }
+    changed broken-open => { if !root.broken-open { root.panel-closed(1); } }
+    changed conversion-open => { if !root.conversion-open { root.panel-closed(2); } }
     public function dismiss-search() { root.search-open = false; root.query = ""; root.search(""); root.restore-grid-focus(); }
     public function reveal-result(index: int) {
         if index * search-results.row-height < -search-results.content-y { search-results.content-y = -index * search-results.row-height; }
@@ -714,7 +730,7 @@ export component MainWindow inherits AppWindow {
             }
         }
     }
-    if root.conversion-open: Rectangle { background: Theme.scrim; TouchArea { }
+    if root.conversion-open: Rectangle { background: Theme.scrim; TouchArea { clicked => { root.conversion-open = false; root.focus-browser(); } }
         Rectangle { x: 10px; y: 38px; width: parent.width - 20px; height: parent.height - 46px; background: Theme.elevated; border-radius: Theme.radius-lg; border-width: Theme.hairline; border-color: Theme.stroke;
             VerticalLayout { padding: 10px; spacing: 8px;
                 Text { text: root.conversion-relative ? (I18n.en ? "Convert to relative paths" : "转换为相对路径") : (I18n.en ? "Convert to absolute paths" : "转换为绝对路径"); font-size: 14.5px; font-weight: 600; color: Palette.foreground; }
@@ -777,7 +793,7 @@ export component MainWindow inherits AppWindow {
         opacity: root.discover-open ? 1 : 0;
         animate opacity { duration: 150ms; easing: ease-out; }
         background: Theme.scrim;
-        TouchArea { enabled: root.discover-open; }
+        TouchArea { enabled: root.discover-open; clicked => { root.discover-open = false; root.focus-browser(); } }
         Rectangle {
             x: 10px; y: root.discover-open ? 38px : 46px; width: parent.width - 20px; height: parent.height - 46px;
             animate y { duration: 150ms; easing: ease-out; }
@@ -785,7 +801,7 @@ export component MainWindow inherits AppWindow {
             VerticalLayout { padding: 10px; spacing: 8px;
                 Text { text: I18n.en ? "Scan & import installed apps" : "扫描导入已安装软件"; font-size: 14.5px; font-weight: 600; color: Palette.foreground; }
                 Text { text: (I18n.en ? "Destination: " : "导入目标：") + root.discover-target-name; color: Palette.alternate-foreground; font-size: 12px; overflow: elide; }
-                discover-filter-input := LineEdit { text <=> root.discover-filter; placeholder-text: I18n.en ? "Filter by name or path" : "按名称或路径筛选"; accessible-label: I18n.en ? "Filter apps" : "筛选软件"; changed text => { root.discover-refilter(); } }
+                discover-filter-input := LineEdit { text <=> root.discover-filter; placeholder-text: I18n.en ? "Filter by name or path" : "按名称或路径筛选"; accessible-label: I18n.en ? "Filter apps" : "筛选软件"; edited => { root.discover-refilter(); } }
                 HorizontalLayout { spacing: 8px; alignment: start;
                     Button { text: I18n.en ? "Select all" : "全选"; enabled: !root.discover-loading && root.discover-items.length > 0; clicked => { root.discover-all(true); } }
                     Button { text: I18n.en ? "Select none" : "全不选"; enabled: !root.discover-loading && root.discover-items.length > 0; clicked => { root.discover-all(false); } }
@@ -829,7 +845,7 @@ export component MainWindow inherits AppWindow {
             }
         }
     }
-    if root.broken-open: Rectangle { background: Theme.scrim; TouchArea { }
+    if root.broken-open: Rectangle { background: Theme.scrim; TouchArea { clicked => { root.broken-open = false; root.focus-browser(); } }
         Rectangle {
             x: 10px; y: 38px; width: parent.width - 20px; height: parent.height - 46px;
             background: Theme.elevated; border-width: Theme.hairline; border-color: Theme.stroke; border-radius: Theme.radius-lg;
@@ -1071,7 +1087,7 @@ export component EditorWindow inherits AppWindow {
             background: Theme.elevated; border-radius: Theme.radius-lg; border-width: Theme.hairline; border-color: Theme.stroke;
             VerticalLayout { padding: 12px; spacing: 8px;
                 Text { text: I18n.en ? "Choose installed app" : "选择已安装应用"; font-size: 16px; font-weight: 600; color: Palette.foreground; }
-                picker-filter-input := LineEdit { text <=> root.picker-filter; placeholder-text: I18n.en ? "Filter by name" : "按名称筛选"; accessible-label: I18n.en ? "Filter by name" : "按名称筛选"; changed text => { root.picker-refilter(); } }
+                picker-filter-input := LineEdit { text <=> root.picker-filter; placeholder-text: I18n.en ? "Filter by name" : "按名称筛选"; accessible-label: I18n.en ? "Filter by name" : "按名称筛选"; edited => { root.picker-refilter(); } }
                 ListView { vertical-stretch: 1;
                     for option in root.picker-shown: Rectangle {
                         height: 40px;
@@ -1089,7 +1105,7 @@ export component EditorWindow inherits AppWindow {
                                 clicked => { root.picker-aumid = option.aumid; root.picker-name = option.name; }
                                 double-clicked => { root.picker-confirm(option.aumid, option.name); }
                             }
-                            Tooltip { HintSurface { title: option.aumid; } }
+                            Tooltip { SimpleHint { title: option.aumid; } }
                         }
                     }
                 }
@@ -1195,13 +1211,12 @@ export component SettingsWindow inherits AppWindow {
     callback open-rust; callback open-slint; callback open-repo; callback open-issues; callback open-changelog;
     callback check-updates; callback open-update-release; callback dismiss-update;
     callback copy-env-info; callback copy-license;
+    callback open-legal(int); callback legal-closed; callback cancel-restore;
     callback change(int); callback browse-game; callback add-protected-app(string); callback remove-protected-app(int); callback export-data; callback import-data;
     callback confirm-restore; callback cancel; callback restore-position; callback open-data-dir; callback open-error-log;
+    changed legal-open => { if !root.legal-open { root.legal-closed(); } }
     changed page => {
         settings-scroll.content-y = 0px;
-        if root.page != 4 {
-            root.dismiss-update();
-        }
     }
     VerticalLayout {
         padding: 0px; spacing: 0px;
@@ -1217,11 +1232,11 @@ export component SettingsWindow inherits AppWindow {
                         animate background { duration: 100ms; easing: ease-out; }
                         border-width: nav-focus.has-focus ? 1px : 0px;
                         border-color: Palette.accent-background;
-                        accessible-role: button; accessible-label: name; accessible-action-default => { root.page = index; }
+                        accessible-role: button; accessible-label: name; accessible-action-default => { if index != 4 && (root.checking-update || root.update-version != "") { root.dismiss-update(); } root.page = index; }
                         if root.page == index: Rectangle { x: 0px; y: 7px; height: 16px; width: 3px; border-radius: 1.5px; background: Palette.accent-background; }
                         Text { x: 10px; width: parent.width - 16px; height: parent.height; text: name; font-size: 13px; vertical-alignment: center; font-weight: root.page == index ? 600 : 400; color: root.page == index ? Palette.accent-background : Palette.foreground; overflow: elide; }
-                        nav-focus := FocusScope { x: 0px; width: 0px; key-pressed(event) => { if event.text == Key.Return || event.text == " " { root.page = index; return accept; } return reject; } }
-                        nav-touch := TouchArea { clicked => { root.page = index; } }
+                        nav-focus := FocusScope { x: 0px; width: 0px; key-pressed(event) => { if event.text == Key.Return || event.text == " " { if index != 4 && (root.checking-update || root.update-version != "") { root.dismiss-update(); } root.page = index; return accept; } return reject; } }
+                        nav-touch := TouchArea { clicked => { if index != 4 && (root.checking-update || root.update-version != "") { root.dismiss-update(); } root.page = index; } }
                     }
                 }
             }
@@ -1237,21 +1252,15 @@ export component SettingsWindow inherits AppWindow {
                             padding-top: 8px; padding-bottom: 14px;
                             spacing: 0px; alignment: start;
                             if root.page == 0: VerticalLayout { spacing: 0px;
-                                SettingRow { label: I18n.en ? "Theme" : "外观主题";
-                                    SettingsSelect {
-                                        width: 136px; popup-min-width: 136px; align-right: true; viewport-height: root.height; accessible-name: I18n.en ? "Theme" : "外观主题";
-                                        model: I18n.en ? ["Follow system", "Light", "Dark"] : ["跟随系统", "浅色", "深色"];
-                                        current-index <=> root.theme-mode;
-                                        selected(value) => { root.change(0); }
-                                    }
+                                SelectRow { label: I18n.en ? "Theme" : "外观主题"; viewport-height: root.height;
+                                    model: I18n.en ? ["Follow system", "Light", "Dark"] : ["跟随系统", "浅色", "深色"];
+                                    current-index <=> root.theme-mode;
+                                    selected(_) => { root.change(0); }
                                 }
-                                SettingRow { label: I18n.en ? "Language" : "界面语言";
-                                    SettingsSelect {
-                                        width: 136px; popup-min-width: 136px; align-right: true; viewport-height: root.height; accessible-name: I18n.en ? "Language" : "界面语言";
-                                        model: I18n.en ? ["Follow system", "简体中文", "English"] : ["跟随系统", "简体中文", "English"];
-                                        current-index <=> root.language-mode;
-                                        selected(value) => { root.change(0); }
-                                    }
+                                SelectRow { label: I18n.en ? "Language" : "界面语言"; viewport-height: root.height;
+                                    model: I18n.en ? ["Follow system", "简体中文", "English"] : ["跟随系统", "简体中文", "English"];
+                                    current-index <=> root.language-mode;
+                                    selected(_) => { root.change(0); }
                                 }
                                 SettingRow {
                                     label: I18n.en ? "UI size" : "界面大小";
@@ -1272,7 +1281,7 @@ export component SettingsWindow inherits AppWindow {
                                             label: I18n.en ? "Decrease UI size" : "缩小界面大小";
                                             enabled: root.ui-scale-percent > 80;
                                             clicked => {
-                                                root.ui-scale-percent = max(80, floor((root.ui-scale-percent - 1) / 5) * 5);
+                                                root.ui-scale-percent = clamp(floor((root.ui-scale-percent - 1) / 5) * 5, 80, 150);
                                                 root.change(0);
                                             }
                                         }
@@ -1311,7 +1320,7 @@ export component SettingsWindow inherits AppWindow {
                                                 mouse-cursor: root.ui-scale-percent != 100 ? pointer : default;
                                                 clicked => { root.ui-scale-percent = 100; root.change(0); }
                                             }
-                                            Tooltip { HintSurface { title: root.ui-scale-percent != 100 ? (I18n.en ? "Click to reset to 100%" : "点击重置为 100%") : (I18n.en ? "100% Default · Ctrl+0 to reset" : "100% 默认 · Ctrl+0 重置"); } }
+                                            Tooltip { SimpleHint { title: root.ui-scale-percent != 100 ? (I18n.en ? "Click to reset to 100%" : "点击重置为 100%") : (I18n.en ? "100% Default · Ctrl+0 to reset" : "100% 默认 · Ctrl+0 重置"); } }
                                         }
                                         StepperButton {
                                             text: "+";
@@ -1324,9 +1333,7 @@ export component SettingsWindow inherits AppWindow {
                                         }
                                     }
                                 }
-                                SettingRow { label: I18n.en ? "Launch at startup" : "开机启动"; divider: root.autostart-warning == "";
-                                    Switch { height: 28px; checked <=> root.autostart; toggled => { root.change(0); } }
-                                }
+                                SwitchRow { label: I18n.en ? "Launch at startup" : "开机启动"; divider: root.autostart-warning == ""; checked <=> root.autostart; toggled => { root.change(0); } }
                                 if root.autostart-warning != "": VerticalLayout {
                                     padding-bottom: 10px; spacing: 8px;
                                     Rectangle { border-radius: Theme.radius-md; background: Theme.navigation; border-width: Theme.hairline; border-color: Theme.danger;
@@ -1336,30 +1343,18 @@ export component SettingsWindow inherits AppWindow {
                                     }
                                     Rectangle { height: Theme.hairline; background: Theme.stroke; }
                                 }
-                                SettingRow { label: I18n.en ? "Hide after launch" : "打开项目后隐藏";
-                                    Switch { height: 28px; checked <=> root.hide-after-launch; toggled => { root.change(0); } }
+                                SwitchRow { label: I18n.en ? "Hide after launch" : "打开项目后隐藏"; checked <=> root.hide-after-launch; toggled => { root.change(0); } }
+                                SelectRow { label: I18n.en ? "Launch click" : "启动方式"; viewport-height: root.height;
+                                    model: I18n.en ? ["Single click", "Double click"] : ["单击", "双击"];
+                                    current-index <=> root.double-click-index;
+                                    selected(_) => { root.double-click = root.double-click-index == 1; root.change(0); }
                                 }
-                                SettingRow { label: I18n.en ? "Launch click" : "启动方式";
-                                    SettingsSelect {
-                                        width: 136px; popup-min-width: 136px; align-right: true; viewport-height: root.height; accessible-name: I18n.en ? "Launch click" : "启动方式";
-                                        model: I18n.en ? ["Single click", "Double click"] : ["单击", "双击"];
-                                        current-index <=> root.double-click-index;
-                                        selected(_) => { root.double-click = root.double-click-index == 1; root.change(0); }
-                                    }
-                                }
-                                SettingRow { label: I18n.en ? "Type to search when focused" : "获焦后直接打字搜索";
-                                    Switch { height: 28px; checked <=> root.type-to-search; toggled => { root.change(0); } }
-                                }
-                                SettingRow { label: I18n.en ? "Switch categories on hover" : "悬停切换分类"; divider: root.hover-switch;
-                                    Switch { height: 28px; checked <=> root.hover-switch; toggled => { root.change(0); } }
-                                }
-                                if root.hover-switch: SettingRow { label: I18n.en ? "Hover delay" : "悬停延迟"; divider: false;
-                                    SettingsSelect {
-                                        width: 136px; popup-min-width: 136px; align-right: true; viewport-height: root.height; accessible-name: I18n.en ? "Hover delay" : "悬停延迟";
-                                        model: ["200 ms", "350 ms", "600 ms"];
-                                        current-index <=> root.hover-delay-index;
-                                        selected(_) => { root.hover-delay = root.hover-delay-index == 0 ? 200 : root.hover-delay-index == 2 ? 600 : 350; root.change(0); }
-                                    }
+                                SwitchRow { label: I18n.en ? "Type to search when focused" : "获焦后直接打字搜索"; checked <=> root.type-to-search; toggled => { root.change(0); } }
+                                SwitchRow { label: I18n.en ? "Switch categories on hover" : "悬停切换分类"; divider: root.hover-switch; checked <=> root.hover-switch; toggled => { root.change(0); } }
+                                if root.hover-switch: SelectRow { label: I18n.en ? "Hover delay" : "悬停延迟"; divider: false; viewport-height: root.height;
+                                    model: ["200 ms", "350 ms", "600 ms"];
+                                    current-index <=> root.hover-delay-index;
+                                    selected(_) => { root.hover-delay = root.hover-delay-index == 0 ? 200 : root.hover-delay-index == 2 ? 600 : 350; root.change(0); }
                                 }
                             }
 
@@ -1373,18 +1368,14 @@ export component SettingsWindow inherits AppWindow {
                                     Text { text: root.hotkey-error; wrap: word-wrap; color: Theme.danger; font-size: 12px; }
                                     Rectangle { height: Theme.hairline; background: Theme.stroke; }
                                 }
-                                SettingRow {
+                                SwitchRow {
                                     label: I18n.en ? "Follow cursor on hotkey" : "呼出时跟随光标";
                                     description: I18n.en ? "Hotkey only; detaches if docked at an edge" : "仅快捷键呼出时生效；贴边时自动脱离边缘";
-                                    control-width: 56px;
-                                    Switch { height: 28px; checked <=> root.summon-at-cursor; toggled => { root.change(0); } }
+                                    checked <=> root.summon-at-cursor;
+                                    toggled => { root.change(0); }
                                 }
-                                SettingRow { label: I18n.en ? "Auto-hide at screen edge" : "贴边自动收纳";
-                                    Switch { height: 28px; checked <=> root.edge-hide; toggled => { root.change(0); } }
-                                }
-                                SettingRow { label: I18n.en ? "Show edge strip" : "显示露边"; enabled: root.edge-hide;
-                                    Switch { height: 28px; enabled: root.edge-hide; checked <=> root.edge-strip-visible; toggled => { root.change(0); } }
-                                }
+                                SwitchRow { label: I18n.en ? "Auto-hide at screen edge" : "贴边自动收纳"; checked <=> root.edge-hide; toggled => { root.change(0); } }
+                                SwitchRow { label: I18n.en ? "Show edge strip" : "显示露边"; enabled: root.edge-hide; checked <=> root.edge-strip-visible; toggled => { root.change(0); } }
                                 SettingRow {
                                     label: I18n.en ? "Edge strip width" : "露边宽度";
                                     description: I18n.en ? "Physical pixels; hovering the edge still expands when off" : "物理像素；关闭后悬停边缘仍可展开";
@@ -1397,40 +1388,31 @@ export component SettingsWindow inherits AppWindow {
                                         StepperButton { text: "+"; label: I18n.en ? "Increase strip width" : "增大露边宽度"; enabled: root.edge-hide && root.edge-strip-visible && root.edge-strip-width < 12; clicked => { root.edge-strip-width += 1; root.change(0); } }
                                     }
                                 }
-                                SettingRow { label: I18n.en ? "Edge collapse delay" : "贴边收起延迟"; enabled: root.edge-hide;
-                                    SettingsSelect {
-                                        width: 136px; popup-min-width: 136px; align-right: true; viewport-height: root.height; enabled: root.edge-hide; accessible-name: I18n.en ? "Edge collapse delay" : "贴边收起延迟";
-                                        model: ["150 ms", "250 ms", "450 ms"];
-                                        current-index <=> root.edge-collapse-delay-index;
-                                        selected(_) => { root.edge-collapse-delay = root.edge-collapse-delay-index == 0 ? 150 : root.edge-collapse-delay-index == 2 ? 450 : 250; root.change(0); }
-                                    }
+                                SelectRow { label: I18n.en ? "Edge collapse delay" : "贴边收起延迟"; enabled: root.edge-hide; viewport-height: root.height;
+                                    model: ["150 ms", "250 ms", "450 ms"];
+                                    current-index <=> root.edge-collapse-delay-index;
+                                    selected(_) => { root.edge-collapse-delay = root.edge-collapse-delay-index == 0 ? 150 : root.edge-collapse-delay-index == 2 ? 450 : 250; root.change(0); }
                                 }
-                                SettingRow { label: I18n.en ? "Always on top" : "窗口始终置顶";
-                                    Switch { height: 28px; checked <=> root.keep-topmost; toggled => { root.change(3); } }
-                                }
-                                SettingRow { label: I18n.en ? "Hide on focus loss" : "失去焦点时隐藏";
-                                    Switch { height: 28px; checked <=> root.hide-on-focus-loss; toggled => { root.change(0); } }
-                                }
+                                SwitchRow { label: I18n.en ? "Always on top" : "窗口始终置顶"; checked <=> root.keep-topmost; toggled => { root.change(3); } }
+                                SwitchRow { label: I18n.en ? "Hide on focus loss" : "失去焦点时隐藏"; checked <=> root.hide-on-focus-loss; toggled => { root.change(0); } }
                                 SettingRow { label: I18n.en ? "Window position off-screen?" : "主窗口位置异常"; divider: false;
                                     Button { width: 136px; height: 28px; text: I18n.en ? "Reset position" : "恢复窗口位置"; clicked => { root.restore-position(); } }
                                 }
                             }
 
                             if root.page == 2: VerticalLayout { spacing: 0px;
-                                SettingRow { label: I18n.en ? "Fullscreen protection" : "全屏保护";
-                                    Switch { height: 28px; checked <=> root.fullscreen-protection; toggled => { root.change(0); } }
-                                }
-                                SettingRow {
+                                SwitchRow { label: I18n.en ? "Fullscreen protection" : "全屏保护"; checked <=> root.fullscreen-protection; toggled => { root.change(0); } }
+                                SwitchRow {
                                     label: I18n.en ? "Pause Game DND" : "暂停游戏勿扰";
                                     description: I18n.en ? "Applies to this session only: hotkeys, tray, and edge summon remain active until exit" : "仅本次运行有效：暂停期间热键、托盘与贴边呼出恢复可用，退出后自动恢复判定";
-                                    control-width: 56px;
-                                    Switch { height: 28px; checked <=> root.protection-bypass; toggled => { root.protection-bypass-changed(root.protection-bypass); } }
+                                    checked <=> root.protection-bypass;
+                                    toggled => { root.protection-bypass-changed(root.protection-bypass); }
                                 }
-                                SettingRow {
+                                SwitchRow {
                                     label: I18n.en ? "Log protection decisions" : "记录保护判定";
                                     description: I18n.en ? "Saves foreground app, notification state, and blocked requests in the data dir (check paths before sharing)" : "记录前台应用、通知状态与被阻止的呼出请求，保存于数据目录（含本地路径，分享前请检查）";
-                                    control-width: 56px;
-                                    Switch { height: 28px; checked <=> root.protection-log; toggled => { root.change(0); } }
+                                    checked <=> root.protection-log;
+                                    toggled => { root.change(0); }
                                 }
                                 VerticalLayout {
                                     padding-top: 10px; spacing: 8px;
@@ -1464,7 +1446,7 @@ export component SettingsWindow inherits AppWindow {
                                                         horizontal-stretch: 1;
                                                         protected-row-touch := TouchArea { }
                                                         Text { width: parent.width; height: parent.height; text: path; font-size: 13px; vertical-alignment: center; overflow: elide; color: Palette.foreground; }
-                                                        Tooltip { HintSurface { title: path; } }
+                                                        Tooltip { SimpleHint { title: path; } }
                                                     }
                                                     IconButton { y: 1px; icon: @image-url("icons/close.svg"); label: (I18n.en ? "Remove " : "移除 ") + path; clicked => { root.remove-protected-app(index); } }
                                                 }
@@ -1485,11 +1467,11 @@ export component SettingsWindow inherits AppWindow {
                                     }
                                 }
                                 Rectangle { height: Theme.hairline; background: Theme.stroke; }
-                                SettingRow {
+                                SwitchRow {
                                     label: I18n.en ? "Prefer relative paths for new items" : "新增项目优先使用相对路径";
                                     description: I18n.en ? "Stores program and working dir paths relative to the data directory for portable setups" : "以数据目录为基准保存程序路径与工作目录，便于便携迁移";
-                                    control-width: 56px;
-                                    Switch { height: 28px; checked <=> root.relative-paths; toggled => { root.change(0); } }
+                                    checked <=> root.relative-paths;
+                                    toggled => { root.change(0); }
                                 }
                                 VerticalLayout { padding-top: 10px; spacing: 8px;
                                     Text { text: I18n.en ? "Data management" : "数据管理"; font-weight: 600; font-size: 14px; color: Palette.foreground; }
@@ -1506,7 +1488,7 @@ export component SettingsWindow inherits AppWindow {
                                             Text { text: I18n.en ? "Replace current data? Please back up your data directory first." : "替换当前数据？请先自行备份数据目录。"; wrap: word-wrap; color: Palette.foreground; }
                                             HorizontalLayout { spacing: 8px; alignment: start;
                                                 Button { min-width: 72px; height: 28px; primary: true; text: I18n.en ? "Restore" : "恢复"; clicked => { root.confirm-restore(); } }
-                                                Button { min-width: 72px; height: 28px; text: I18n.en ? "Cancel" : "取消"; clicked => { root.restore-confirm = false; } }
+                                                Button { min-width: 72px; height: 28px; text: I18n.en ? "Cancel" : "取消"; clicked => { root.cancel-restore(); } }
                                             }
                                         }
                                     }
@@ -1590,8 +1572,8 @@ export component SettingsWindow inherits AppWindow {
                                         Text { text: "Copyright (C) 2026 KHWLGH"; font-size: 12px; color: Palette.foreground; }
                                         Text { text: I18n.en ? "Released under GNU General Public License v3.0 (GPL-3.0-only), provided as-is without any warranty." : "本软件基于 GNU General Public License v3.0（GPL-3.0-only）开源发布，按现状提供且不附带任何担保。"; wrap: word-wrap; font-size: 12px; color: Theme.muted; }
                                         HorizontalLayout { padding-top: 2px; spacing: 8px; alignment: start;
-                                            Button { height: 28px; text: I18n.en ? "View license" : "查看开源许可证"; clicked => { root.legal-tab = 0; root.legal-open = true; } }
-                                            Button { height: 28px; text: I18n.en ? "Third-party notices" : "第三方组件说明"; clicked => { root.legal-tab = 1; root.legal-open = true; } }
+                                            Button { height: 28px; text: I18n.en ? "View license" : "查看开源许可证"; clicked => { root.open-legal(0); } }
+                                            Button { height: 28px; text: I18n.en ? "Third-party notices" : "第三方组件说明"; clicked => { root.open-legal(1); } }
                                         }
                                     }
                                 }
@@ -1610,7 +1592,7 @@ export component SettingsWindow inherits AppWindow {
                                         accessible-role: button; accessible-label: I18n.en ? "Rust website" : "Rust 官网"; accessible-action-default => { root.open-rust(); }
                                         rust-focus := FocusScope { x: 0px; width: 0px; key-pressed(event) => { if event.text == Key.Return || event.text == " " { root.open-rust(); return accept; } return reject; } }
                                         rust-touch := TouchArea { mouse-cursor: pointer; clicked => { root.open-rust(); } }
-                                        Tooltip { HintSurface { title: "https://www.rust-lang.org/"; } }
+                                        Tooltip { SimpleHint { title: "https://www.rust-lang.org/"; } }
                                     }
                                     Rectangle {
                                         preferred-width: 1px; horizontal-stretch: 1; height: 104px; border-radius: Theme.radius-md;
@@ -1624,7 +1606,7 @@ export component SettingsWindow inherits AppWindow {
                                         accessible-role: button; accessible-label: I18n.en ? "Slint website" : "Slint 官网"; accessible-action-default => { root.open-slint(); }
                                         slint-focus := FocusScope { x: 0px; width: 0px; key-pressed(event) => { if event.text == Key.Return || event.text == " " { root.open-slint(); return accept; } return reject; } }
                                         slint-touch := TouchArea { mouse-cursor: pointer; clicked => { root.open-slint(); } }
-                                        Tooltip { HintSurface { title: "https://slint.dev/"; } }
+                                        Tooltip { SimpleHint { title: "https://slint.dev/"; } }
                                     }
                                 }
                                 Rectangle {
@@ -1672,8 +1654,8 @@ export component SettingsWindow inherits AppWindow {
             background: Theme.elevated; border-radius: Theme.radius-lg; border-width: Theme.hairline; border-color: Theme.stroke;
             VerticalLayout { padding: 12px; spacing: 8px;
                 HorizontalLayout { spacing: 8px;
-                    Button { height: 28px; primary: root.legal-tab == 0; text: I18n.en ? "GPL-3.0 License" : "GPL-3.0 许可证"; clicked => { root.legal-tab = 0; } }
-                    Button { height: 28px; primary: root.legal-tab == 1; text: I18n.en ? "Third-party" : "第三方组件"; clicked => { root.legal-tab = 1; } }
+                    Button { height: 28px; primary: root.legal-tab == 0; text: I18n.en ? "GPL-3.0 License" : "GPL-3.0 许可证"; clicked => { root.open-legal(0); } }
+                    Button { height: 28px; primary: root.legal-tab == 1; text: I18n.en ? "Third-party" : "第三方组件"; clicked => { root.open-legal(1); } }
                     Rectangle { horizontal-stretch: 1; }
                     IconButton { icon: @image-url("icons/close.svg"); label: I18n.en ? "Close" : "关闭"; clicked => { root.legal-open = false; } }
                 }

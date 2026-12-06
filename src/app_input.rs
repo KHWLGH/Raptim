@@ -322,7 +322,7 @@ pub(super) fn install_settings_keys(ui: &SettingsWindow, events: EventSink) {
                         if ui.get_legal_open() {
                             ui.set_legal_open(false);
                         } else if ui.get_restore_confirm() {
-                            ui.set_restore_confirm(false);
+                            ui.invoke_cancel_restore();
                         } else {
                             ui.invoke_cancel();
                         }

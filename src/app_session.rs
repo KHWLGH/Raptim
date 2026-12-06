@@ -54,6 +54,9 @@ impl App {
             return;
         }
         self.apply_theme();
+        if self.visible_icons.is_empty() {
+            self.update_visible_icons();
+        }
         windowing::invalidate(self.main.window());
         self.schedule_interaction();
         self.sync_poll_timer();
@@ -63,10 +66,13 @@ impl App {
         let Some(session) = self.editor.as_ref().filter(|s| s.generation == generation) else {
             return;
         };
-        if session._drop.is_some()
-            || session.drop_failed
-            || !platform::native_ready(session.window.window())
-        {
+        if session._drop.is_some() || session.drop_failed {
+            session
+                .drop_settled
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            return;
+        }
+        if !platform::native_ready(session.window.window()) {
             return;
         }
         let sink = self.events.clone();
@@ -101,6 +107,10 @@ impl App {
                     );
                 }
             }
+            session.drop_settled.store(
+                session._drop.is_some() || session.drop_failed,
+                std::sync::atomic::Ordering::Relaxed,
+            );
         }
     }
     pub(super) fn initialize_native_state(&mut self) {
@@ -252,7 +262,29 @@ impl App {
         self.icon_rows_dirty |= self.visible_icons.contains(&id);
         true
     }
-    pub(super) fn update_visible_icons(&mut self) {
+    pub(super) fn update_visible_icons(&mut self) -> bool {
+        if !self.main.window().is_visible() && self.visible_icons.is_empty() {
+            return false;
+        }
+        let logical_px = if self.main.get_list_view() {
+            if self.main.get_compact_list() { 18 } else { 24 }
+        } else {
+            match self.settings.icon_size {
+                0 => 28,
+                1 => 36,
+                _ => 48,
+            }
+        };
+        let logical_px = if self.main.get_search_open() {
+            logical_px.max(24)
+        } else {
+            logical_px
+        };
+        let target_edge =
+            raptim::icons::decode_bucket(logical_px, self.main.window().scale_factor());
+        if self.icon_cache.set_target_edge(target_edge) {
+            self.icon_rows_dirty = true;
+        }
         let mut visible = std::collections::HashSet::new();
         let mut bands = vec![(
             self.main.get_items(),
@@ -285,6 +317,7 @@ impl App {
                 }
             }
         }
+        let mut missing_ids = Vec::new();
         for &id in &visible {
             if !self.has_icon.contains(&id) {
                 self.icon_cache.remove(&id);
@@ -292,23 +325,29 @@ impl App {
             }
             if let Some(&raptim::icons::IconKey { fingerprint, .. }) = self.icon_index.get(&id)
                 && !self.icon_cache.touch_or_pending(id, fingerprint)
-                && let Ok(bytes) = self.store.icon_bytes(id)
             {
-                self.icon_cache.request(id, fingerprint, &bytes);
+                missing_ids.push(id);
             }
         }
-        let changed: std::collections::HashSet<_> = self
-            .icon_cache
-            .drain(&self.icon_index, &visible)
-            .into_iter()
-            .collect();
+        if let Ok(icons) = self.store.icon_bytes_batch(&missing_ids) {
+            for (id, bytes) in icons {
+                if let Some(&raptim::icons::IconKey { fingerprint, .. }) = self.icon_index.get(&id)
+                {
+                    self.icon_cache.request_owned(id, fingerprint, bytes);
+                }
+            }
+        }
+        let changed_rows = self.icon_cache.drain(&self.icon_index, &visible);
+        let changed =
+            (!changed_rows.is_empty()).then(|| changed_rows.into_iter().collect::<HashSet<_>>());
         let icons_invalidated = std::mem::take(&mut self.icon_rows_dirty);
-        if visible == self.visible_icons && changed.is_empty() && !icons_invalidated {
-            return;
+        if visible == self.visible_icons && changed.is_none() && !icons_invalidated {
+            return false;
         }
         // Rows hold their icon reference until they leave the band, so the sweep covers the
         // previous band too.
         let previous = std::mem::take(&mut self.icon_bands);
+        let mut rows_changed = false;
         for (index, (model, ids, start, end)) in bands.iter().enumerate() {
             // A band with no history means its model was just rebuilt: `display_item` ran before
             // `visible_icons` was cleared, so those rows carry icons from the old band and every
@@ -321,7 +360,11 @@ impl App {
                 };
                 let now_in = (*start..*end).contains(&i) && visible.contains(&id);
                 let was_in = (was_start..was_end).contains(&i) && self.visible_icons.contains(&id);
-                if tracked && now_in == was_in && !icons_invalidated && !changed.contains(&id) {
+                if tracked
+                    && now_in == was_in
+                    && !icons_invalidated
+                    && !changed.as_ref().is_some_and(|rows| rows.contains(&id))
+                {
                     continue;
                 }
                 if let Some(mut item) = model.row_data(i) {
@@ -334,12 +377,14 @@ impl App {
                         item.icon = icon;
                         item.drag_icon = drag;
                         model.set_row_data(i, item);
+                        rows_changed = true;
                     }
                 }
             }
             self.icon_bands.push((*start, *end));
         }
         self.visible_icons = visible;
+        rows_changed
     }
     pub(super) fn schedule_interaction(&self) {
         let edge_animation = self.main.window().is_visible() && self.edge_motion.is_some();
@@ -374,11 +419,24 @@ impl App {
         self.interaction_timer
             .start(slint::TimerMode::SingleShot, delay, move || {
                 if let Some(app) = weak.upgrade() {
-                    let mut app = app.borrow_mut();
-                    if !app.collapsed_probe() {
-                        app.tick_window(true);
+                    if let Ok(mut app) = app.try_borrow_mut() {
+                        if !app.collapsed_probe() {
+                            app.tick_window(true);
+                        }
+                        app.schedule_interaction();
+                    } else {
+                        let retry = weak.clone();
+                        slint::Timer::single_shot(Duration::ZERO, move || {
+                            if let Some(app) = retry.upgrade()
+                                && let Ok(mut app) = app.try_borrow_mut()
+                            {
+                                if !app.collapsed_probe() {
+                                    app.tick_window(true);
+                                }
+                                app.schedule_interaction();
+                            }
+                        });
                     }
-                    app.schedule_interaction();
                 }
             });
     }
@@ -455,10 +513,9 @@ impl App {
     pub(super) fn remember_view(&mut self) {
         let focus = self.main.get_selected_id();
         let index = self
-            .main
-            .get_items()
+            .grid_ids
             .iter()
-            .position(|e| e.id == focus)
+            .position(|&id| id == i64::from(focus))
             .unwrap_or(0);
         self.browsing
             .views
@@ -475,25 +532,24 @@ impl App {
             .copied()
             .unwrap_or_default();
         self.main.set_grid_scroll(scroll);
-        let items = self.main.get_items();
         let id = if focus == 0 {
             0
-        } else if items.iter().any(|e| e.id == focus) {
+        } else if self.grid_ids.contains(&i64::from(focus)) {
             focus
         } else {
-            items
-                .row_data(index.min(items.row_count().saturating_sub(1)))
-                .map_or(0, |e| e.id)
+            self.grid_ids
+                .get(index.min(self.grid_ids.len().saturating_sub(1)))
+                .copied()
+                .unwrap_or_default() as i32
         };
         self.main.set_selected_id(id);
     }
-    pub(super) fn displayed_ids(&self) -> Vec<i64> {
-        let model = if self.main.get_search_open() {
-            self.main.get_results()
+    pub(super) fn displayed_ids(&self) -> &[i64] {
+        if self.main.get_search_open() {
+            &self.result_ids
         } else {
-            self.main.get_items()
-        };
-        model.iter().map(|e| i64::from(e.id)).collect()
+            &self.grid_ids
+        }
     }
     pub(super) fn clear_batch(&mut self) {
         self.reset_batch_selection();
@@ -528,7 +584,11 @@ impl App {
         }
         self.main
             .set_batch_count(self.browsing.selected.len() as i32);
-        let ids = self.displayed_ids();
+        let ids = if self.main.get_search_open() {
+            &self.result_ids
+        } else {
+            &self.grid_ids
+        };
         self.main.set_batch_all_selected(
             !ids.is_empty() && ids.iter().all(|id| self.browsing.selected.contains(id)),
         );
@@ -688,10 +748,11 @@ impl App {
         };
         session.window.set_picker_open(true);
         session.window.invoke_focus_picker_filter();
+        let generation = session.generation;
         let sink = self.events.clone();
         std::thread::spawn(move || {
             let apps = platform::installed_apps();
-            sink.send(AppEvent::InstalledAppsReady(apps));
+            sink.send(AppEvent::InstalledAppsReady { generation, apps });
         });
     }
     pub(super) fn close_app_picker(&mut self) {
@@ -796,7 +857,7 @@ impl App {
         {
             return;
         }
-        if self.editor.is_some() || self.importing || self.file_dialog_open {
+        if self.editor.is_some() || self.importing || self.file_dialog_open() {
             self.main.set_batch_error(
                 raptim::i18n::t(
                     "请先完成编辑或收录",
@@ -808,7 +869,8 @@ impl App {
         }
         let ids: Vec<_> = self
             .displayed_ids()
-            .into_iter()
+            .iter()
+            .copied()
             .filter(|id| self.browsing.selected.contains(id))
             .collect();
         if ids.len() != self.browsing.selected.len() {

@@ -98,6 +98,9 @@ impl Tray {
             .unwrap_or(text.len());
         {
             let mut tooltip = self.state.tooltip.lock().unwrap();
+            if tooltip.as_str() == &text[..end] {
+                return;
+            }
             tooltip.clear();
             tooltip.push_str(&text[..end]);
         }

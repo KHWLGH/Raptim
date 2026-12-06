@@ -1,5 +1,35 @@
 use crate::model::{Error, Result, Target};
+use std::borrow::Cow;
 use std::path::{Component, Path, PathBuf};
+
+#[inline]
+pub fn is_clean_drive_absolute(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.len() < 3
+        || !bytes[0].is_ascii_alphabetic()
+        || bytes[1] != b':'
+        || bytes[2] != b'\\'
+        || (bytes.len() > 3 && bytes[bytes.len() - 1] == b'\\')
+    {
+        return false;
+    }
+    let mut segment_start = 3;
+    for (offset, byte) in bytes[3..].iter().enumerate() {
+        match byte {
+            b'/' => return false,
+            b'\\' => {
+                let index = offset + 3;
+                let segment = &bytes[segment_start..index];
+                if segment.is_empty() || matches!(segment, b"." | b"..") {
+                    return false;
+                }
+                segment_start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    !matches!(&bytes[segment_start..], b"." | b"..")
+}
 
 pub fn normal_path(path: &Path) -> PathBuf {
     let text = path.to_string_lossy();
@@ -12,8 +42,17 @@ pub fn normal_path(path: &Path) -> PathBuf {
     }
 }
 pub fn absolute(value: &str, base: &Path) -> PathBuf {
+    if is_clean_drive_absolute(value) {
+        return PathBuf::from(value);
+    }
+    absolute_normalized_base(value, &normal_path(base))
+}
+
+pub(crate) fn absolute_normalized_base(value: &str, base: &Path) -> PathBuf {
+    if is_clean_drive_absolute(value) {
+        return PathBuf::from(value);
+    }
     let clean = normal_path(Path::new(value));
-    let base = normal_path(base);
     let path = clean.as_path();
     let joined = if path.is_absolute() {
         path.to_path_buf()
@@ -33,13 +72,17 @@ pub fn absolute(value: &str, base: &Path) -> PathBuf {
     out
 }
 /// Tooltip 显示目标：网址与应用标识原样显示，文件路径按数据库目录解析为绝对路径。
-pub fn display_target(target: &Target, base: &Path) -> String {
-    if matches!(target, Target::Url { .. } | Target::App { .. }) {
-        target.value().to_string()
+pub fn display_target<'a>(target: &'a Target, base: &Path) -> Cow<'a, str> {
+    if matches!(target, Target::Url { .. } | Target::App { .. })
+        || is_clean_drive_absolute(target.value())
+    {
+        Cow::Borrowed(target.value())
     } else {
-        absolute(target.value(), base)
-            .to_string_lossy()
-            .into_owned()
+        Cow::Owned(
+            absolute(target.value(), base)
+                .to_string_lossy()
+                .into_owned(),
+        )
     }
 }
 pub fn convert(value: &str, base: &Path, relative: bool) -> Result<String> {
@@ -132,6 +175,80 @@ pub fn resolve_for_shell(target: &Target, base: &Path) -> Target {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn clean_drive_fast_path_matches_absolute_path_normalization() {
+        let base = Path::new(r"C:\Users\me\Raptim");
+        for (value, expected_fast) in [
+            (r"C:\", true),
+            (r"C:\a", true),
+            (r"C:\文档\测试.txt", true),
+            (r"C:\a.b\c..d", true),
+            (r"C:\a\", false),
+            (r"C:/a", false),
+            (r".\a", false),
+            (r"..\a", false),
+            (r"\a", false),
+            (r"C:\a\.\b", false),
+            (r"C:\a\..\b", false),
+            (r"C:\a\.", false),
+            (r"\\server\share\a", false),
+            (r"\\?\C:\a", false),
+            (r"C:\\a", false),
+        ] {
+            let fast = is_clean_drive_absolute(value);
+            assert_eq!(fast, expected_fast, "{value:?}");
+            assert_eq!(
+                absolute(value, base),
+                slow_absolute(value, base),
+                "{value:?}"
+            );
+        }
+    }
+
+    fn slow_absolute(value: &str, base: &Path) -> PathBuf {
+        let clean = normal_path(Path::new(value));
+        let base = normal_path(base);
+        let path = if clean.is_absolute() {
+            clean
+        } else {
+            base.join(clean)
+        };
+        let mut output = PathBuf::new();
+        for part in path.components() {
+            match part {
+                Component::CurDir => {}
+                Component::ParentDir => {
+                    output.pop();
+                }
+                _ => output.push(part.as_os_str()),
+            }
+        }
+        output
+    }
+
+    #[test]
+    fn display_target_borrows_passthrough_and_clean_absolute_values() {
+        let base = Path::new(r"C:\data");
+        for target in [
+            Target::Url {
+                url: "https://example.com/Path".into(),
+            },
+            Target::App {
+                aumid: "Example.App_1!Entry".into(),
+            },
+            Target::File {
+                path: r"C:\文档\app.exe".into(),
+            },
+        ] {
+            let displayed = display_target(&target, base);
+            assert!(matches!(displayed, Cow::Borrowed(_)));
+        }
+        let relative = Target::File {
+            path: r".\app.exe".into(),
+        };
+        assert!(matches!(display_target(&relative, base), Cow::Owned(_)));
+    }
+
     #[test]
     fn relative_conversion_roundtrips() {
         let cases = [

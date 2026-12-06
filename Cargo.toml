@@ -1,6 +1,6 @@
 [package]
 name = "raptim"
-version = "0.1.4"
+version = "0.1.5"
 edition = "2024"
 rust-version = "1.92"
 publish = false
@@ -10,7 +10,7 @@ repository = "https://github.com/KHWLGH/Raptim"
 build = "build.rs"
 
 [dependencies]
-slint = { version = "=1.18.0", default-features = false, features = ["std", "backend-winit", "renderer-software", "compat-1-2", "accessibility", "unstable-winit-030"] }
+slint = { version = "=1.18.0", default-features = false, features = ["std", "renderer-software", "compat-1-2", "accessibility", "unstable-winit-030"] }
 # Small, version-pinned repaint bridge; see src/windowing.rs.
 i-slint-core = { version = "=1.18.0", default-features = false }
 rusqlite = { version = "0.37", features = ["bundled"] }
@@ -32,7 +32,7 @@ windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Storage_Fil
 windows-core = "0.62"
 
 [build-dependencies]
-slint-build = "=1.18.0"
+slint-build = { version = "=1.18.0", default-features = false, features = ["compat-1-18"] }
 
 [dev-dependencies]
 tempfile = "3"
@@ -40,20 +40,50 @@ tempfile = "3"
 [profile.dev]
 debug = false
 incremental = false
+strip = "debuginfo"
 
 [profile.dev.package."*"]
 debug = false
 
 [profile.dev.build-override]
 debug = false
+strip = "debuginfo"
 
 [profile.release]
 opt-level = "z"
-lto = "fat"
+lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
 debug = false
 
+[profile.release.package."*"]
+opt-level = "z"
+
+[profile.release.package.png]
+opt-level = 3
+
+[profile.release.package.fdeflate]
+opt-level = 3
+
+[profile.release.package.flate2]
+opt-level = 3
+
+[profile.release.package.miniz_oxide]
+opt-level = 3
+
+[profile.release.package.simd-adler32]
+opt-level = 3
+
+[profile.release.package.base64]
+opt-level = 3
+
+[profile.release.package.serde_json]
+opt-level = 3
+
+[profile.release.package.pinyin]
+opt-level = 3
+
 [profile.release.build-override]
 debug = false
+strip = "debuginfo"

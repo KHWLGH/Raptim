@@ -1,5 +1,6 @@
 use crate::model::*;
 use rusqlite::{Connection, OptionalExtension, params};
+use serde::de::DeserializeOwned;
 use std::{
     collections::{HashMap, HashSet},
     path::Path,
@@ -17,17 +18,47 @@ pub struct InitialState {
 pub struct Store {
     conn: Connection,
     base: std::path::PathBuf,
+    last_data_version: i64,
+    last_entry_count: usize,
     initial_state: Option<InitialState>,
     dirty_icons: HashSet<i64>,
     all_icons_dirty: bool,
 }
 const SCHEMA_VERSION: u32 = 2;
+type ValidatedEntries = (Vec<Entry>, HashSet<i64>, Vec<(i64, String)>, i64);
+type InitialSnapshot = (InitialState, Vec<(i64, String)>, i64);
 const SCHEMA_DDL: &str = "CREATE TABLE collections (id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES collections(id) ON DELETE RESTRICT, name TEXT NOT NULL, position INTEGER NOT NULL);
                 CREATE TABLE entries (id INTEGER PRIMARY KEY, collection_id INTEGER NOT NULL REFERENCES collections(id) ON DELETE RESTRICT, payload TEXT NOT NULL, position INTEGER NOT NULL, icon BLOB, dup_key TEXT NOT NULL);
                 CREATE INDEX entries_collection ON entries(collection_id, dup_key);
                 CREATE TABLE settings (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL);
                 CREATE TABLE local_state (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL);
                 PRAGMA user_version=2;";
+
+fn json_from_row<T: DeserializeOwned>(
+    row: &rusqlite::Row<'_>,
+    index: usize,
+) -> rusqlite::Result<T> {
+    let value = row.get_ref(index)?;
+    serde_json::from_str(value.as_str()?).map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(
+            index,
+            rusqlite::types::Type::Text,
+            Box::new(error),
+        )
+    })
+}
+
+#[derive(serde::Serialize)]
+struct EntryPayload<'a> {
+    icon: &'static str,
+    id: i64,
+    collection_id: i64,
+    name: &'a str,
+    aliases: &'a str,
+    notes: &'a str,
+    target: &'a Target,
+    position: i64,
+}
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
         let mut conn = Connection::open(path)?;
@@ -78,46 +109,26 @@ impl Store {
         // Measured, not assumed: capping the page cache at 4 MiB (`cache_size=-4000`) doubled the
         // startup table read from 27.8 to 56.5 ms, because the icon BLOBs alone exceed it. SQLite's
         // 12.5 MiB default stays.
-        let base = std::path::absolute(path)?.parent().unwrap().to_path_buf();
+        let base = crate::paths::normal_path(std::path::absolute(path)?.parent().unwrap());
         let mut store = Self {
             conn,
             base,
+            last_data_version: 0,
+            last_entry_count: 0,
             initial_state: None,
             dirty_icons: HashSet::new(),
             all_icons_dirty: false,
         };
         // Fail visibly on damaged payload/settings. Never silently replace user data.
-        let validated = store.read_initial_state()?;
+        let (validated, stale_dup_keys, snapshot_version) = store.read_initial_state()?;
         validate_library(
             &validated.collections,
             &validated.entries,
             &validated.settings,
         )?;
-        if !validated.entries.is_empty() {
-            let mut stmt = store.conn.prepare("SELECT id,dup_key FROM entries")?;
-            let existing: HashMap<i64, String> = stmt
-                .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
-                .collect::<std::result::Result<_, _>>()?;
-            drop(stmt);
-            let stale: Vec<(i64, String)> = validated
-                .entries
-                .iter()
-                .filter_map(|e| {
-                    let expected = store.dup_key(e);
-                    (existing.get(&e.id) != Some(&expected)).then_some((e.id, expected))
-                })
-                .collect();
-            if !stale.is_empty() {
-                let tx = store.conn.transaction()?;
-                for (id, key) in stale {
-                    tx.execute(
-                        "UPDATE entries SET dup_key=?1 WHERE id=?2",
-                        params![key, id],
-                    )?;
-                }
-                tx.commit()?;
-            }
-        }
+        store.update_stale_dup_keys(stale_dup_keys)?;
+        store.last_entry_count = validated.entries.len();
+        store.last_data_version = snapshot_version;
         store.initial_state = Some(validated);
         Ok(store)
     }
@@ -129,29 +140,56 @@ impl Store {
     pub fn take_initial_state(&mut self) -> Result<InitialState> {
         match self.initial_state.take() {
             Some(data) => Ok(data),
-            None => self.read_initial_state(),
+            None => {
+                let (state, stale_dup_keys, snapshot_version) = self.read_initial_state()?;
+                self.update_stale_dup_keys(stale_dup_keys)?;
+                self.last_entry_count = state.entries.len();
+                self.last_data_version = snapshot_version;
+                Ok(state)
+            }
         }
     }
-    fn read_initial_state(&self) -> Result<InitialState> {
-        let collections = self.collections()?;
-        let (entries, has_icon) = self.entries_meta_validated()?;
-        Ok(InitialState {
-            collections,
-            entries,
-            has_icon,
-            settings: self.settings()?,
-        })
+    fn read_initial_state(&self) -> Result<InitialSnapshot> {
+        let tx = self.conn.unchecked_transaction()?;
+        let (entries, has_icon, stale_dup_keys, snapshot_version) =
+            self.entries_meta_validated_in(&tx)?;
+        let collections = Self::collections_in(&tx)?;
+        let settings = Self::settings_in(&tx)?;
+        tx.commit()?;
+        Ok((
+            InitialState {
+                collections,
+                entries,
+                has_icon,
+                settings,
+            },
+            stale_dup_keys,
+            snapshot_version,
+        ))
+    }
+    fn update_stale_dup_keys(&mut self, stale: Vec<(i64, String)>) -> Result<()> {
+        if stale.is_empty() {
+            return Ok(());
+        }
+        let tx = self.conn.transaction()?;
+        {
+            let mut statement = tx.prepare_cached("UPDATE entries SET dup_key=?1 WHERE id=?2")?;
+            for (id, key) in stale {
+                statement.execute(params![key, id])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
     }
     pub fn window_state(&self) -> Result<crate::session::WindowState> {
-        let text: Option<String> = self
+        let state: Option<Option<crate::session::WindowState>> = self
             .conn
             .query_row("SELECT payload FROM local_state WHERE id=1", [], |r| {
-                r.get(0)
+                let json = r.get_ref(0)?.as_str()?;
+                Ok(serde_json::from_str(json).ok())
             })
             .optional()?;
-        Ok(text
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default())
+        Ok(state.flatten().unwrap_or_default())
     }
     pub fn save_window_state(&mut self, state: &crate::session::WindowState) -> Result<()> {
         if !state.valid_geometry() {
@@ -191,12 +229,11 @@ impl Store {
             }
             let row = stmt
                 .query_row([*id], |r| {
-                    Ok((
-                        r.get::<_, i64>(0)?,
-                        r.get::<_, i64>(1)?,
-                        r.get::<_, String>(2)?,
-                        r.get::<_, i64>(3)?,
-                    ))
+                    let mut entry: Entry = json_from_row(r, 2)?;
+                    entry.id = r.get(0)?;
+                    entry.collection_id = r.get(1)?;
+                    entry.position = r.get(3)?;
+                    Ok(entry)
                 })
                 .optional()?
                 .ok_or_else(|| {
@@ -208,12 +245,7 @@ impl Store {
                         .into(),
                     )
                 })?;
-            let mut e: Entry = serde_json::from_str(&row.2)?;
-            e.id = row.0;
-            e.collection_id = row.1;
-            e.position = row.3;
-            e.icon = Vec::new();
-            selected.push(e);
+            selected.push(row);
         }
         drop(stmt);
         if let Some(dest) = destination {
@@ -310,53 +342,88 @@ impl Store {
     /// The dedup identity this store commits: the target as the Shell would see it, resolved
     /// against the directory the database lives in. Every duplicate check and the `dup_key` column
     /// go through here, so a probe cannot answer about a different string than the one it indexes.
-    fn storage_key(&self, target: &Target) -> String {
-        let path_key = |path: &str| {
-            if path.is_empty() {
-                String::new()
+    fn write_path_key_into(&self, path: &str, out: &mut String) {
+        if path.is_empty() {
+            return;
+        }
+        let append = |text: &str, dst: &mut String| {
+            if text.is_ascii() {
+                dst.extend(text.bytes().map(|byte| {
+                    char::from(if byte == b'/' {
+                        b'\\'
+                    } else {
+                        byte.to_ascii_lowercase()
+                    })
+                }));
+            } else if text.contains('Σ') {
+                for ch in text.to_lowercase().chars() {
+                    dst.push(if ch == '/' { '\\' } else { ch });
+                }
             } else {
-                crate::paths::absolute(path, &self.base)
-                    .to_string_lossy()
-                    .replace('/', "\\")
-                    .to_lowercase()
+                for character in text.chars() {
+                    if character == '/' {
+                        dst.push('\\');
+                    } else {
+                        dst.extend(character.to_lowercase());
+                    }
+                }
             }
         };
+        if crate::paths::is_clean_drive_absolute(path) {
+            append(path, out);
+        } else {
+            let resolved = crate::paths::absolute_normalized_base(path, &self.base);
+            append(&resolved.to_string_lossy(), out);
+        }
+    }
+
+    fn write_storage_key_into(&self, target: &Target, out: &mut String) {
+        use std::fmt::Write as _;
+        out.clear();
         match target {
-            Target::Url { .. } | Target::App { .. } => target.duplicate_key(),
+            Target::Url { .. } | Target::App { .. } => out.push_str(&target.duplicate_key()),
             Target::Program {
                 path,
                 arguments,
                 working_dir,
                 elevated,
                 show,
-            } => format!(
-                "{}|{}|{}|{}|{}",
-                path_key(path),
-                arguments,
-                path_key(working_dir),
-                elevated,
-                show.index()
-            ),
+            } => {
+                self.write_path_key_into(path, out);
+                let _ = write!(out, "|{arguments}|");
+                self.write_path_key_into(working_dir, out);
+                let _ = write!(out, "|{elevated}|{}", show.index());
+            }
             Target::Shortcut { path, show } => {
-                format!(
-                    "{}|{}|{}",
-                    target.kind_index(),
-                    path_key(path),
-                    show.index()
-                )
+                let _ = write!(out, "{}|", target.kind_index());
+                self.write_path_key_into(path, out);
+                let _ = write!(out, "|{}", show.index());
             }
             Target::File { path } | Target::Folder { path } => {
-                format!("{}|{}", target.kind_index(), path_key(path))
+                let _ = write!(out, "{}|", target.kind_index());
+                self.write_path_key_into(path, out);
             }
         }
+    }
+    fn storage_key(&self, target: &Target) -> String {
+        let mut key = String::with_capacity(target.value().len() + 32);
+        self.write_storage_key_into(target, &mut key);
+        key
     }
     /// The `payload` column: the entry without its icon, which lives in the `icon` BLOB column so
     /// that reading a library never decodes icon bytes. A version 1 database kept both in one JSON
     /// document, where `Vec<u8>` costs ~3.6 text characters per byte and one token each.
     fn payload_of(entry: &Entry) -> Result<String> {
-        let mut row = entry.clone();
-        row.icon = Vec::new();
-        Ok(serde_json::to_string(&row)?)
+        Ok(serde_json::to_string(&EntryPayload {
+            icon: "",
+            id: 0,
+            collection_id: 0,
+            name: &entry.name,
+            aliases: &entry.aliases,
+            notes: &entry.notes,
+            target: &entry.target,
+            position: 0,
+        })?)
     }
     /// The dedup identity, materialised because `storage_key` absolutises paths against the data
     /// directory and lower-cases URLs, neither of which SQLite can express. It exists so the
@@ -368,8 +435,23 @@ impl Store {
     /// `except`: a rewrite must not be refused by the slot it is itself vacating. Only the dedup
     /// columns are read — a batch check must not re-parse every payload.
     fn slots_of(conn: &Connection, except: &[i64]) -> Result<HashSet<(i64, String)>> {
+        let mut out = HashSet::new();
+        if except.is_empty() {
+            let mut statement = conn.prepare_cached(
+                "SELECT collection_id,dup_key FROM entries INDEXED BY entries_collection",
+            )?;
+            let rows = statement.query_map([], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            })?;
+            for row in rows {
+                out.insert(row?);
+            }
+            return Ok(out);
+        }
         let skip: HashSet<i64> = except.iter().copied().collect();
-        let mut statement = conn.prepare_cached("SELECT collection_id,dup_key,id FROM entries")?;
+        let mut statement = conn.prepare_cached(
+            "SELECT collection_id,dup_key,id FROM entries INDEXED BY entries_collection",
+        )?;
         let rows = statement.query_map([], |r| {
             Ok((
                 r.get::<_, i64>(0)?,
@@ -377,7 +459,6 @@ impl Store {
                 r.get::<_, i64>(2)?,
             ))
         })?;
-        let mut out = HashSet::new();
         for row in rows {
             let (collection_id, dup_key, id) = row?;
             if !skip.contains(&id) {
@@ -422,7 +503,10 @@ impl Store {
         )
     }
     pub fn collections(&self) -> Result<Vec<Collection>> {
-        let mut statement = self.conn.prepare_cached(
+        Self::collections_in(&self.conn)
+    }
+    fn collections_in(conn: &Connection) -> Result<Vec<Collection>> {
+        let mut statement = conn.prepare_cached(
             "SELECT id,parent_id,name,position FROM collections ORDER BY position,id",
         )?;
         Ok(statement
@@ -437,60 +521,56 @@ impl Store {
             .collect::<std::result::Result<_, _>>()?)
     }
     pub fn entries(&self) -> Result<Vec<Entry>> {
-        let mut statement = self.conn.prepare(
+        let mut statement = self.conn.prepare_cached(
             "SELECT id,collection_id,payload,position,icon FROM entries ORDER BY position,id",
         )?;
         let rows = statement.query_map([], |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, i64>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, i64>(3)?,
-                r.get::<_, Option<Vec<u8>>>(4)?,
-            ))
+            let mut entry: Entry = json_from_row(r, 2)?;
+            entry.id = r.get(0)?;
+            entry.collection_id = r.get(1)?;
+            entry.position = r.get(3)?;
+            entry.icon = r.get::<_, Option<Vec<u8>>>(4)?.unwrap_or_default();
+            Ok(entry)
         })?;
-        rows.map(|row| {
-            let (id, collection_id, payload, position, icon) = row?;
-            let mut e: Entry = serde_json::from_str(&payload)?;
-            e.id = id;
-            e.collection_id = collection_id;
-            e.position = position;
-            e.icon = icon.unwrap_or_default();
-            Ok(e)
-        })
-        .collect()
+        let mut entries = Vec::with_capacity(self.last_entry_count);
+        for row in rows {
+            entries.push(row?);
+        }
+        Ok(entries)
     }
     fn entries_without_icons(&self) -> Result<Vec<Entry>> {
         let mut statement = self.conn.prepare_cached(
             "SELECT id,collection_id,payload,position FROM entries ORDER BY position,id",
         )?;
         let rows = statement.query_map([], |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, i64>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, i64>(3)?,
-            ))
+            let mut entry: Entry = json_from_row(r, 2)?;
+            entry.id = r.get(0)?;
+            entry.collection_id = r.get(1)?;
+            entry.position = r.get(3)?;
+            entry.icon.clear();
+            Ok(entry)
         })?;
-        rows.map(|row| {
-            let (id, collection_id, payload, position) = row?;
-            let mut e: Entry = serde_json::from_str(&payload)?;
-            e.id = id;
-            e.collection_id = collection_id;
-            e.position = position;
-            e.icon = Vec::new();
-            Ok(e)
-        })
-        .collect()
+        rows.collect::<std::result::Result<_, _>>()
+            .map_err(Into::into)
     }
-    fn entries_meta_validated(&self) -> Result<(Vec<Entry>, HashSet<i64>)> {
-        let mut statement = self.conn.prepare_cached(
+    fn entries_meta_validated(&self) -> Result<ValidatedEntries> {
+        let tx = self.conn.unchecked_transaction()?;
+        let out = self.entries_meta_validated_in(&tx)?;
+        tx.commit()?;
+        Ok(out)
+    }
+    fn entries_meta_validated_in(&self, conn: &Connection) -> Result<ValidatedEntries> {
+        // Read data_version inside the same DEFERRED read transaction as both scans so
+        // external commits between scans cannot split the snapshot or advance data_version
+        // past unvalidated rows.
+        let mut statement = conn.prepare_cached(
             "SELECT id,collection_id,payload,position,coalesce(length(icon),0),typeof(icon) \
              FROM entries ORDER BY position,id",
         )?;
         let mut rows = statement.query([])?;
-        let mut entries = Vec::new();
-        let mut has_icon = HashSet::new();
+        let mut entries = Vec::with_capacity(self.last_entry_count);
+        let mut has_icon = HashSet::with_capacity(self.last_entry_count);
+        let mut entry_index_by_id = HashMap::with_capacity(self.last_entry_count);
         while let Some(row) = rows.next()? {
             use rusqlite::types::{Type, ValueRef};
             let icon_type = match row.get_ref(5)? {
@@ -508,8 +588,7 @@ impl Store {
                     crate::i18n::t("图标数据过大", "Icon data is too large.").into(),
                 ));
             }
-            let payload: String = row.get(2)?;
-            let mut entry: Entry = serde_json::from_str(&payload)?;
+            let mut entry: Entry = json_from_row(row, 2)?;
             entry.id = row.get(0)?;
             entry.collection_id = row.get(1)?;
             entry.position = row.get(3)?;
@@ -517,12 +596,64 @@ impl Store {
             if icon_len > 0 {
                 has_icon.insert(entry.id);
             }
+            entry_index_by_id.insert(entry.id, entries.len());
             entries.push(entry);
         }
-        Ok((entries, has_icon))
+        drop(rows);
+        drop(statement);
+
+        // The dup_key column follows the potentially-large icon BLOB in the table row. Read it
+        // separately through the covering index so this validation never traverses BLOB overflow
+        // pages merely to check a short key.
+        let mut index_statement =
+            conn.prepare_cached("SELECT id,dup_key FROM entries INDEXED BY entries_collection")?;
+        let mut index_rows = index_statement.query([])?;
+        let mut stale_dup_keys = Vec::new();
+        let mut expected = String::with_capacity(128);
+        while let Some(row) = index_rows.next()? {
+            use rusqlite::types::Type;
+            let id: i64 = row.get(0)?;
+            let Some(&index) = entry_index_by_id.get(&id) else {
+                continue;
+            };
+            self.write_storage_key_into(&entries[index].target, &mut expected);
+            let stored = row.get_ref(1)?.as_str().map_err(|error| {
+                rusqlite::Error::FromSqlConversionFailure(1, Type::Text, Box::new(error))
+            })?;
+            if stored != expected {
+                stale_dup_keys.push((id, expected.clone()));
+            }
+        }
+        drop(index_rows);
+        drop(index_statement);
+        let snapshot_version = Self::data_version_in(conn)?;
+        Ok((entries, has_icon, stale_dup_keys, snapshot_version))
     }
     pub fn icon_bytes(&self, id: i64) -> Result<Vec<u8>> {
         Self::read_icon(&self.conn, id)
+    }
+
+    pub fn icon_bytes_batch(&self, ids: &[i64]) -> Result<Vec<(i64, Vec<u8>)>> {
+        let mut statement = self
+            .conn
+            .prepare_cached("SELECT icon FROM entries WHERE id=?1")?;
+        let mut icons = Vec::with_capacity(ids.len());
+        for &id in ids {
+            let icon: Option<Vec<u8>> = statement
+                .query_row([id], |row| row.get(0))
+                .optional()?
+                .flatten();
+            icons.push((id, icon.unwrap_or_default()));
+        }
+        Ok(icons)
+    }
+
+    #[cfg(test)]
+    fn data_version(&self) -> Result<i64> {
+        Self::data_version_in(&self.conn)
+    }
+    fn data_version_in(conn: &Connection) -> Result<i64> {
+        Ok(conn.pragma_query_value(None, "data_version", |row| row.get(0))?)
     }
     fn read_icon(conn: &Connection, id: i64) -> Result<Vec<u8>> {
         Ok(conn
@@ -535,7 +666,57 @@ impl Store {
     /// Returns entry metadata, IDs with stored icons, changed icon IDs, and the full-reset flag.
     #[allow(clippy::type_complexity)]
     pub fn entries_meta(&mut self) -> Result<(Vec<Entry>, HashSet<i64>, HashSet<i64>, bool)> {
-        let (entries, has_icon) = self.entries_meta_validated()?;
+        let fast_result = {
+            let tx = self.conn.unchecked_transaction()?;
+            let mut statement = tx.prepare_cached(
+                "SELECT id,collection_id,payload,position,coalesce(length(icon),0) \
+                 FROM entries ORDER BY position,id",
+            )?;
+            let mut rows = statement.query([])?;
+            let first = rows.next()?;
+            // Now the DEFERRED transaction holds a read snapshot; check whether any other
+            // connection modified the database since our last validated snapshot.
+            let snapshot_version = Self::data_version_in(&tx)?;
+            if snapshot_version == self.last_data_version {
+                let mut entries = Vec::with_capacity(self.last_entry_count);
+                let mut has_icon = HashSet::with_capacity(self.last_entry_count);
+                let mut current = first;
+                while let Some(row) = current {
+                    let icon_len: i64 = row.get(4)?;
+                    let mut entry: Entry = json_from_row(row, 2)?;
+                    entry.id = row.get(0)?;
+                    entry.collection_id = row.get(1)?;
+                    entry.position = row.get(3)?;
+                    entry.icon.clear();
+                    if icon_len > 0 {
+                        has_icon.insert(entry.id);
+                    }
+                    entries.push(entry);
+                    current = rows.next()?;
+                }
+                drop(rows);
+                drop(statement);
+                tx.commit()?;
+                Some((entries, has_icon))
+            } else {
+                drop(rows);
+                drop(statement);
+                tx.commit()?;
+                None
+            }
+        };
+        let (entries, has_icon) = match fast_result {
+            Some(pair) => pair,
+            None => {
+                let (entries, has_icon, stale_dup_keys, snapshot_version) =
+                    self.entries_meta_validated()?;
+                self.update_stale_dup_keys(stale_dup_keys)?;
+                self.last_data_version = snapshot_version;
+                self.all_icons_dirty = true;
+                (entries, has_icon)
+            }
+        };
+        self.last_entry_count = entries.len();
         Ok((
             entries,
             has_icon,
@@ -599,10 +780,14 @@ impl Store {
         Ok((list, rehashed))
     }
     pub fn settings(&self) -> Result<Settings> {
-        let json: String =
-            self.conn
-                .query_row("SELECT payload FROM settings WHERE id=1", [], |r| r.get(0))?;
-        Ok(serde_json::from_str(&json)?)
+        Self::settings_in(&self.conn)
+    }
+    fn settings_in(conn: &Connection) -> Result<Settings> {
+        Ok(
+            conn.query_row("SELECT payload FROM settings WHERE id=1", [], |r| {
+                json_from_row(r, 0)
+            })?,
+        )
     }
     pub fn save_settings(&mut self, settings: &Settings) -> Result<()> {
         validate_settings(settings)?;
@@ -664,10 +849,11 @@ impl Store {
             }));
         }
         for old in originals {
-            let (collection_id, payload, position): (i64, String, i64) = tx
+            let (collection_id, entry, position): (i64, Entry, i64) = tx
                 .prepare_cached("SELECT collection_id,payload,position FROM entries WHERE id=?1")?
-                .query_row([old.id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-            let entry: Entry = serde_json::from_str(&payload)?;
+                .query_row([old.id], |r| {
+                    Ok((r.get(0)?, json_from_row(r, 1)?, r.get(2)?))
+                })?;
             if collection_id != old.collection_id
                 || position != old.position
                 || entry.name != old.name
@@ -926,15 +1112,17 @@ impl Store {
         let row = self
             .conn
             .query_row("SELECT payload,icon FROM entries WHERE id=?1", [id], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, Option<Vec<u8>>>(1)?))
+                Ok((
+                    json_from_row::<Entry>(r, 0)?,
+                    r.get::<_, Option<Vec<u8>>>(1)?,
+                ))
             })
             .optional()?;
-        let Some((payload, icon)) = row else {
+        let Some((mut entry, icon)) = row else {
             return Err(Error::Invalid(
                 crate::i18n::t("项目已不存在", "Item no longer exists.").into(),
             ));
         };
-        let mut entry: Entry = serde_json::from_str(&payload)?;
         entry.icon = icon.unwrap_or_default();
         entry.id = 0;
         entry.collection_id = destination;
@@ -945,7 +1133,8 @@ impl Store {
         // Only the dedup columns are read. The previous shape re-parsed every payload, icon bytes
         // included, to answer "is this target already here".
         let mut keys = Self::slots_of(&self.conn, &[])?;
-        let mut rows = Vec::new();
+        keys.reserve(entries.len());
+        let mut rows = Vec::with_capacity(entries.len());
         for entry in entries {
             entry.validate()?;
             let dup_key = self.dup_key(entry);
@@ -954,11 +1143,29 @@ impl Store {
             }
         }
         let tx = self.conn.transaction()?;
-        for (entry, payload, dup_key) in &rows {
-            tx.execute("INSERT INTO entries(collection_id,payload,position,icon,dup_key) VALUES(?1,?2,(SELECT coalesce(max(position),-1)+1 FROM entries),?3,?4)", params![entry.collection_id, payload, entry.icon.as_slice(), dup_key])?;
+        let mut next_position: i64 = tx.query_row(
+            "SELECT coalesce(max(position),-1)+1 FROM entries",
+            [],
+            |row| row.get(0),
+        )?;
+        {
+            let mut statement = tx.prepare_cached(
+                "INSERT INTO entries(collection_id,payload,position,icon,dup_key) VALUES(?1,?2,?3,?4,?5)",
+            )?;
+            for (entry, payload, dup_key) in &rows {
+                statement.execute(params![
+                    entry.collection_id,
+                    payload,
+                    next_position,
+                    entry.icon.as_slice(),
+                    dup_key
+                ])?;
+                next_position += 1;
+            }
         }
         tx.commit()?;
         let accepted = rows.len();
+        self.last_entry_count += accepted;
         Ok((accepted, entries.len() - accepted))
     }
     pub fn move_at(&mut self, id: i64, before: i64, after: bool) -> Result<()> {
@@ -1079,6 +1286,7 @@ impl Store {
         tx.commit()?;
         self.all_icons_dirty = true;
         self.dirty_icons.clear();
+        self.last_entry_count = data.entries.len();
         Ok(())
     }
     pub fn reorder_collection_at(&mut self, id: i64, before: i64, after: bool) -> Result<()> {
@@ -1127,14 +1335,14 @@ impl Store {
             &self.conn,
             rusqlite::TransactionBehavior::Immediate,
         )?;
-        let Some((current_collection, payload, dup_key)) = tx
+        let Some((current_collection, mut entry, dup_key)) = tx
             .query_row(
                 "SELECT collection_id,payload,dup_key FROM entries WHERE id=?1",
                 [id],
                 |r| {
                     Ok((
                         r.get::<_, i64>(0)?,
-                        r.get::<_, String>(1)?,
+                        json_from_row::<Entry>(r, 1)?,
                         r.get::<_, String>(2)?,
                     ))
                 },
@@ -1157,7 +1365,6 @@ impl Store {
                 crate::i18n::t("目标分类已不存在", "Destination category no longer exists.").into(),
             ));
         }
-        let mut entry: Entry = serde_json::from_str(&payload)?;
         let clash: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM entries WHERE collection_id=?1 AND dup_key=?2 AND id<>?3)",
             params![destination, dup_key, id],
@@ -1215,8 +1422,12 @@ impl Store {
         let mut stmt = tx.prepare(
             "SELECT id,payload,dup_key FROM entries WHERE collection_id=?1 ORDER BY position,id",
         )?;
-        let moving_entries: Vec<(i64, String, String)> = stmt
-            .query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        let moving_entries: Vec<(Entry, String)> = stmt
+            .query_map([id], |r| {
+                let mut entry: Entry = json_from_row(r, 1)?;
+                entry.id = r.get(0)?;
+                Ok((entry, r.get(2)?))
+            })?
             .collect::<std::result::Result<_, _>>()?;
         drop(stmt);
 
@@ -1231,8 +1442,7 @@ impl Store {
                 [destination],
                 |r| r.get(0),
             )?;
-            for (offset, (entry_id, payload, dup_key)) in moving_entries.iter().enumerate() {
-                let mut entry: Entry = serde_json::from_str(payload)?;
+            for (offset, (entry, dup_key)) in moving_entries.iter().enumerate() {
                 if !taken.insert(dup_key.clone()) {
                     return Err(Error::Invalid(match crate::i18n::locale() {
                         crate::i18n::Locale::ZhCn => {
@@ -1244,12 +1454,12 @@ impl Store {
                     }));
                 }
                 let position = end + offset as i64;
-                entry.id = *entry_id;
+                let mut entry = entry.clone();
                 entry.collection_id = destination;
                 entry.position = position;
                 tx.execute(
                     "UPDATE entries SET collection_id=?1,payload=?2,position=?3 WHERE id=?4",
-                    params![destination, Self::payload_of(&entry)?, position, entry_id],
+                    params![destination, Self::payload_of(&entry)?, position, entry.id],
                 )?;
             }
         }
@@ -1323,18 +1533,13 @@ impl Store {
             tx.prepare("SELECT id,collection_id,payload FROM entries ORDER BY position,id")?;
         let mut entries: Vec<(i64, String)> = stmt
             .query_map([], |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, String>(2)?,
-                ))
+                let entry: Entry = json_from_row(r, 2)?;
+                Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, entry))
             })?
             .filter_map(|row| match row {
-                Ok((id, collection_id, payload)) if selected.contains(&collection_id) => Some(
-                    serde_json::from_str::<Entry>(&payload)
-                        .map(|e| (id, e.name.to_lowercase()))
-                        .map_err(crate::model::Error::from),
-                ),
+                Ok((id, collection_id, entry)) if selected.contains(&collection_id) => {
+                    Some(Ok((id, entry.name.to_lowercase())))
+                }
                 Ok(_) => None,
                 Err(e) => Some(Err(e.into())),
             })
@@ -1523,8 +1728,13 @@ fn validate_library(
             .into(),
         ));
     }
-    let mut ids = HashSet::new();
-    let mut names = HashSet::new();
+    let mut ids = HashSet::with_capacity(collections.len());
+    let mut names = HashSet::with_capacity(collections.len());
+    let top_level_ids: HashSet<i64> = collections
+        .iter()
+        .filter(|collection| collection.parent_id.is_none())
+        .map(|collection| collection.id)
+        .collect();
     for c in collections {
         validate_name(&c.name)?;
         if c.id <= 0
@@ -1541,10 +1751,7 @@ fn validate_library(
             ));
         }
         if let Some(parent) = c.parent_id
-            && (parent == c.id
-                || !collections
-                    .iter()
-                    .any(|p| p.id == parent && p.parent_id.is_none()))
+            && (parent == c.id || !top_level_ids.contains(&parent))
         {
             return Err(Error::Invalid(
                 crate::i18n::t(
@@ -1555,8 +1762,8 @@ fn validate_library(
             ));
         }
     }
-    let mut entries = HashSet::new();
-    let mut targets = HashSet::new();
+    let mut entries = HashSet::with_capacity(items.len());
+    let mut targets = HashSet::with_capacity(items.len());
     for e in items {
         e.validate()?;
         if e.id <= 0
@@ -1647,6 +1854,26 @@ mod tests {
     }
 
     #[test]
+    fn payload_serialization_matches_an_entry_without_identity_and_icon() {
+        let mut original = entry();
+        original.icon = vec![1, 2, 3];
+        original.id = 8;
+        original.collection_id = 12;
+        original.position = 4;
+
+        let mut expected = original.clone();
+        expected.icon.clear();
+        expected.id = 0;
+        expected.collection_id = 0;
+        expected.position = 0;
+
+        assert_eq!(
+            Store::payload_of(&original).unwrap(),
+            serde_json::to_string(&expected).unwrap()
+        );
+    }
+
+    #[test]
     fn startup_rejects_an_oversized_icon() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("raptim.db");
@@ -1659,6 +1886,87 @@ mod tests {
         drop(store);
 
         assert!(matches!(Store::open(&path), Err(Error::Invalid(_))));
+    }
+
+    #[test]
+    fn external_data_version_changes_trigger_dup_key_repair_and_icon_validation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("raptim.db");
+        let mut store = Store::open(&path).unwrap();
+        let mut with_icon = entry();
+        with_icon.icon = vec![1, 2, 3];
+        let id = store.save_entry(&with_icon).unwrap();
+        let external = Connection::open(&path).unwrap();
+        let version_before_external_write = store.data_version().unwrap();
+
+        external
+            .execute("UPDATE entries SET dup_key='stale' WHERE id=?1", [id])
+            .unwrap();
+        assert_ne!(store.data_version().unwrap(), version_before_external_write);
+        let (entries, _, _, all_icons_dirty) = store.entries_meta().unwrap();
+        assert!(!entries.is_empty());
+        assert!(all_icons_dirty);
+        assert!(!store.entries_meta().unwrap().3);
+        let repaired: String = external
+            .query_row("SELECT dup_key FROM entries WHERE id=?1", [id], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(repaired, store.storage_key(&with_icon.target));
+
+        let version_before_invalid_type = store.data_version().unwrap();
+        external
+            .execute("UPDATE entries SET icon='invalid' WHERE id=?1", [id])
+            .unwrap();
+        assert_ne!(store.data_version().unwrap(), version_before_invalid_type);
+        assert!(store.entries_meta().is_err());
+
+        let version_before_oversized_icon = store.data_version().unwrap();
+        external
+            .execute("UPDATE entries SET icon=zeroblob(262145) WHERE id=?1", [id])
+            .unwrap();
+        assert_ne!(store.data_version().unwrap(), version_before_oversized_icon);
+        assert!(matches!(store.entries_meta(), Err(Error::Invalid(_))));
+    }
+
+    #[test]
+    fn batched_icon_lookup_preserves_ids_and_empty_values() {
+        let mut store = Store::open(Path::new(":memory:")).unwrap();
+        let mut image = entry();
+        image.icon = vec![9, 8, 7];
+        let image_id = store.save_entry(&image).unwrap();
+        let empty_id = store
+            .save_entry(&Entry {
+                target: Target::File {
+                    path: r"C:\other".into(),
+                },
+                ..entry()
+            })
+            .unwrap();
+        assert_eq!(
+            store
+                .icon_bytes_batch(&[image_id, empty_id, i64::MAX])
+                .unwrap(),
+            vec![
+                (image_id, vec![9, 8, 7]),
+                (empty_id, Vec::new()),
+                (i64::MAX, Vec::new())
+            ]
+        );
+    }
+
+    #[test]
+    fn duplicate_key_validation_uses_the_covering_index() {
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        let plan: String = store
+            .conn
+            .query_row(
+                "EXPLAIN QUERY PLAN SELECT id,dup_key FROM entries INDEXED BY entries_collection",
+                [],
+                |row| row.get(3),
+            )
+            .unwrap();
+        assert!(plan.contains("COVERING INDEX entries_collection"), "{plan}");
     }
 
     #[test]

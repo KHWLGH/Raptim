@@ -65,12 +65,27 @@ impl State {
 
 pub struct FrameClock {
     state: Arc<(Mutex<State>, Condvar)>,
-    worker: Option<JoinHandle<()>>,
-    changed: OwnedHandle,
-    _timer: OwnedHandle,
+    worker: Mutex<Option<JoinHandle<()>>>,
+    changed: Mutex<Option<OwnedHandle>>,
+    _timer: Mutex<Option<OwnedHandle>>,
+    notify: Notify,
 }
 impl FrameClock {
     pub fn new(notify: Notify) -> Result<Self, String> {
+        Ok(Self {
+            state: Arc::new((Mutex::new(State::default()), Condvar::new())),
+            worker: Mutex::new(None),
+            changed: Mutex::new(None),
+            _timer: Mutex::new(None),
+            notify,
+        })
+    }
+
+    fn ensure_started(&self) -> Result<(), String> {
+        let mut worker_slot = self.worker.lock().unwrap();
+        if worker_slot.is_some() {
+            return Ok(());
+        }
         let timer = OwnedHandle(
             unsafe {
                 CreateWaitableTimerExW(
@@ -88,10 +103,11 @@ impl FrameClock {
         );
         let timer_handle = timer.0.0 as usize;
         let changed_handle = changed.0.0 as usize;
-        let state = Arc::new((Mutex::new(State::default()), Condvar::new()));
-        let shared = state.clone();
+        let shared = Arc::clone(&self.state);
+        let notify = Arc::clone(&self.notify);
         let worker = std::thread::Builder::new()
             .name("edge-frame-clock".into())
+            .stack_size(128 * 1024)
             .spawn(move || {
                 let (lock, wake) = &*shared;
                 let timer = HANDLE(timer_handle as _);
@@ -141,30 +157,35 @@ impl FrameClock {
                     notify(NativeSignal::FrameClockTick(generation));
                 }
             })
-            .map_err(|e| {
+            .map_err(|error| {
                 format!(
-                    "{}{e}",
+                    "{}{error}",
                     crate::i18n::t("无法创建动画时钟：", "Failed to create frame clock: ")
                 )
             })?;
-        Ok(Self {
-            state,
-            worker: Some(worker),
-            changed,
-            _timer: timer,
-        })
+        *self.changed.lock().unwrap() = Some(changed);
+        *self._timer.lock().unwrap() = Some(timer);
+        *worker_slot = Some(worker);
+        Ok(())
     }
+
     pub fn set_active(&self, active: bool) {
+        if active && self.ensure_started().is_err() {
+            return;
+        }
+        let changed_handle = self.changed.lock().unwrap().as_ref().map(|handle| handle.0);
         let (lock, wake) = &*self.state;
         let mut state = lock.lock().unwrap();
         let changed = state.active != active;
         state.set_active(active);
         if changed {
-            unsafe {
-                if active && !state.stopped {
-                    let _ = ResetEvent(self.changed.0);
-                } else {
-                    let _ = SetEvent(self.changed.0);
+            if let Some(changed_handle) = changed_handle {
+                unsafe {
+                    if active && !state.stopped {
+                        let _ = ResetEvent(changed_handle);
+                    } else {
+                        let _ = SetEvent(changed_handle);
+                    }
                 }
             }
             wake.notify_all();
@@ -183,11 +204,13 @@ impl Drop for FrameClock {
     fn drop(&mut self) {
         let (lock, wake) = &*self.state;
         lock.lock().unwrap().stopped = true;
-        unsafe {
-            let _ = SetEvent(self.changed.0);
+        if let Some(changed) = self.changed.lock().unwrap().as_ref() {
+            unsafe {
+                let _ = SetEvent(changed.0);
+            }
         }
         wake.notify_all();
-        if let Some(worker) = self.worker.take() {
+        if let Some(worker) = self.worker.lock().unwrap().take() {
             let _ = worker.join();
         }
     }

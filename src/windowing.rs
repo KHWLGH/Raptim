@@ -332,7 +332,6 @@ pub fn mark_full_frame(window: &slint::Window) {
 }
 
 pub fn mark_physical_rect(window: &slint::Window, left: i32, top: i32, right: i32, bottom: i32) {
-    prepare_tooltips(window);
     let Some((x, y, width, height)) =
         physical_rect_to_logical(left, top, right, bottom, window.scale_factor())
     else {
@@ -417,8 +416,12 @@ pub fn prepare_tooltips(window: &slint::Window) {
         item_tree::{ItemVisitorResult, visit_items},
         window::{WindowInner, WindowKind},
     };
-    for popup in WindowInner::from_pub(window)
-        .active_popups()
+    let window_inner = WindowInner::from_pub(window);
+    let popups = window_inner.active_popups();
+    if popups.is_empty() {
+        return;
+    }
+    for popup in popups
         .iter()
         .filter(|p| matches!(p.window_kind, WindowKind::ToolTip))
     {
