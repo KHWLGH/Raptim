@@ -1892,9 +1892,17 @@ impl App {
         let sink = self.events.clone();
         let settings = self.settings.clone();
         let bypass = self.policy.bypass();
+        let cursor_point = platform::cursor();
         std::thread::spawn(move || {
             let failure = if bypass || platform::protection(&settings) == Protection::Normal {
-                platform::launch(&target).err().map(|error| Failure {
+                platform::launch_with_cursor_screen(
+                    &target,
+                    cursor_point,
+                    settings.launch_on_cursor_screen,
+                    &settings.protected_apps,
+                )
+                .err()
+                .map(|error| Failure {
                     entry: id,
                     message: error.message(),
                     relocatable: error.relocatable(),

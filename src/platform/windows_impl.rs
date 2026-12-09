@@ -312,6 +312,18 @@ fn effective_working_dir(path: &str, working_dir: &str) -> String {
 
 /// Run on a worker thread: Shell extensions and unavailable network paths must not block UI.
 pub fn launch(target: &Target) -> Result<(), LaunchError> {
+    launch_with_cursor_screen(target, cursor(), false, &[])
+}
+
+/// Launches `target` with native `SEE_MASK_HMONITOR` pointing to `cursor_point`'s display,
+/// and when `relocate` is enabled, monitors briefly for the new top-level window to move it
+/// onto that display if the target ignored the shell hint.
+pub fn launch_with_cursor_screen(
+    target: &Target,
+    cursor_point: (i32, i32),
+    relocate: bool,
+    protected_apps: &[String],
+) -> Result<(), LaunchError> {
     target
         .validate()
         .map_err(|e| LaunchError::Invalid(e.to_string()))?;
@@ -322,6 +334,21 @@ pub fn launch(target: &Target) -> Result<(), LaunchError> {
         ))
     })?;
     unsafe {
+        let monitor = MonitorFromPoint(
+            POINT {
+                x: cursor_point.0,
+                y: cursor_point.1,
+            },
+            MONITOR_DEFAULTTONEAREST,
+        );
+        let should_relocate =
+            relocate && !monitor.is_invalid() && launch_monitor::can_relocate(target);
+        let snapshot_hint = should_relocate.then(|| {
+            (
+                launch_monitor::snapshot_visible_windows(),
+                launch_monitor::LaunchMatchHint::from_target(target),
+            )
+        });
         if let Target::App { aumid } = target {
             let manager: IApplicationActivationManager =
                 CoCreateInstance(&ApplicationActivationManager, None, CLSCTX_LOCAL_SERVER)
@@ -337,9 +364,18 @@ pub fn launch(target: &Target) -> Result<(), LaunchError> {
             let app = wide(aumid);
             // ActivateApplication reports catalog problems as facility-bearing HRESULTs whose
             // low word collides with unrelated Win32 codes, so classify it as its own case.
-            manager
+            let pid = manager
                 .ActivateApplication(PCWSTR(app.as_ptr()), w!(""), AO_NONE)
                 .map_err(|_| LaunchError::AppNotInstalled)?;
+            if let Some((snapshot, hint)) = snapshot_hint {
+                launch_monitor::spawn_relocate_watcher(
+                    monitor,
+                    snapshot,
+                    (pid != 0).then_some(pid),
+                    hint,
+                    protected_apps.to_vec(),
+                );
+            }
             return Ok(());
         }
         let target_string = wide(target.value());
@@ -359,9 +395,16 @@ pub fn launch(target: &Target) -> Result<(), LaunchError> {
             Target::Shortcut { show, .. } => (wide(""), wide(""), false, show_cmd(*show)),
             _ => (wide(""), wide(""), false, show_cmd(ShowMode::Normal)),
         };
+        let mut f_mask = SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
+        if !monitor.is_invalid() {
+            f_mask |= SEE_MASK_HMONITOR;
+        }
+        if should_relocate {
+            f_mask |= SEE_MASK_NOCLOSEPROCESS;
+        }
         let mut info = SHELLEXECUTEINFOW {
             cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
-            fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+            fMask: f_mask,
             lpVerb: if elevated { w!("runas") } else { w!("open") },
             lpFile: PCWSTR(target_string.as_ptr()),
             lpParameters: if arguments.len() > 1 {
@@ -375,10 +418,32 @@ pub fn launch(target: &Target) -> Result<(), LaunchError> {
                 PCWSTR::null()
             },
             nShow: shown.0,
+            Anonymous: if monitor.is_invalid() {
+                Default::default()
+            } else {
+                SHELLEXECUTEINFOW_0 {
+                    hMonitor: HANDLE(monitor.0),
+                }
+            },
             ..Default::default()
         };
         ShellExecuteExW(&mut info)
-            .map_err(|e| LaunchError::from_os_error(e.code().0 as u32 & 0xffff))
+            .map_err(|e| LaunchError::from_os_error(e.code().0 as u32 & 0xffff))?;
+        let process = (!info.hProcess.is_invalid()).then(|| OwnedHandle(info.hProcess));
+        if let Some((snapshot, hint)) = snapshot_hint {
+            let pid = process
+                .as_ref()
+                .map(|handle| GetProcessId(handle.0))
+                .filter(|&pid| pid != 0);
+            launch_monitor::spawn_relocate_watcher(
+                monitor,
+                snapshot,
+                pid,
+                hint,
+                protected_apps.to_vec(),
+            );
+        }
+        Ok(())
     }
 }
 
@@ -1967,6 +2032,8 @@ mod fluent_menu;
 mod frame_clock;
 #[path = "hotkey_worker.rs"]
 mod hotkey_worker;
+#[path = "launch_monitor.rs"]
+mod launch_monitor;
 #[path = "mouse_hook.rs"]
 mod mouse_hook;
 #[path = "protection.rs"]

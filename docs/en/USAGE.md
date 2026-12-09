@@ -147,9 +147,10 @@ Settings are organized into six tabs with grouped Fluent cards (changes apply an
 | --- | --- | --- |
 | **General** | **Appearance** · Theme | `Follow system` (default) / `Light` / `Dark` |
 | | **Appearance** · Language | `Follow system` (default, matches Windows UI language) / `简体中文` / `English`; applies live without restarting |
-| | **Appearance** · UI size | Fine-grained `80%–150%` slider and `−` / `+` steppers in `5%` increments (click percentage pill to reset to `100%`; validates `80%–175%`); scales Main and Editor windows directly with work-area fitting and non-destructive size recovery, while Settings automatically derives an OS-DPI-anchored `0.50` damped scale curve (`0.90×–1.25×`, with no separate manual parameter) so controls and text scale smoothly without bloating the dialog, alongside gentle OS-anchored damping for context menus, dropdown popups, and tooltips (with viewport-aware upward flip and right alignment for dropdowns) |
+| | **Appearance** · UI size | Fine-grained `80%–150%` slider and `−` / `+` steppers in `5%` increments (click percentage pill to reset to `100%`; validates `80%–175%`); scales Main and Editor windows directly with work-area fitting and non-destructive size recovery, while Settings automatically derives an OS-DPI-anchored `0.80` damped scale curve (`0.84×–1.40×`, with no separate manual parameter) so higher scales stay legible while remaining capped to the work area; context menus/tooltips (`0.92×–1.24×`) and dropdown popups (`0.92×–1.35×`) likewise use OS-anchored damping (with viewport-aware upward flip and right alignment for dropdowns) |
 | | **Launch & browsing** · Launch click | `Single click` (default) / `Double click` |
 | | **Launch & browsing** · Hide after launch | Automatically hides main window after launching an item (off) |
+| | **Launch & browsing** · Open launched apps on cursor's screen | Every external launch passes native `SEE_MASK_HMONITOR` for the cursor's display; enabling this option (off by default) also briefly watches for newly created, visible standard top-level windows (matched by PID, resolved `.lnk` target, UWP `ApplicationFrameWindow` child PID, or Explorer window, while skipping elevated/existing/minimized/fullscreen/strict-protected windows) and relocates them onto the cursor's display with DPI-aware scaling, work-area clamping, and maximized-state preservation |
 | | **Launch & browsing** · Type to search when focused | Printable keystrokes open live search immediately (off) |
 | | **Launch & browsing** · Switch categories on hover / Hover delay | Auto-select hovered tabs after `200 ms` / `350 ms` (default) / `600 ms` (off) |
 | | **System** · Launch at startup | Writes HKCU `CurrentVersion\Run` with `--data-dir` & `--silent` (off by default); warns if path moved or disabled in Task Manager |
@@ -218,7 +219,7 @@ Settings are organized into six tabs with grouped Fluent cards (changes apply an
 }
 ```
 
-- Optional `settings` fields (`hotkey_enabled`, `summon_position`, `middle_click_summon`, `middle_click_long_press`, `middle_click_scope`, `edge_reveal_delay_ms`) preserve `format_version = 2`, and legacy `summon_at_cursor` exports map seamlessly.
+- Optional `settings` fields (`hotkey_enabled`, `summon_position`, `middle_click_summon`, `middle_click_long_press`, `middle_click_scope`, `edge_reveal_delay_ms`, `launch_on_cursor_screen`) preserve `format_version = 2`, and legacy `summon_at_cursor` exports map seamlessly.
 
 ### Diagnostic Logs
 
@@ -229,7 +230,7 @@ Settings are organized into six tabs with grouped Fluent cards (changes apply an
 
 - **Why didn't clicking the top-right × close the process?** As a resident launcher, `×` hides the window cleanly. Use **Tray → Quit** or **More → Quit** to exit.
 - **Why isn't the hotkey or middle-click responding (or blocked during a game)?** Make sure **Enable global hotkey** (or **Middle-click to show/hide**) is turned on; check for a hotkey conflict warning in Settings; in **Long-press (rec.)** mode, hold cleanly for ~`240 ms` within `6 px` (early release/drag replays the click; elevated admin windows pass straight through due to UIPI); check **Scope** if set to **Desktop & taskbar**; dragging `> 6 px`, scrolling the wheel, pressing L/R buttons, holding modifiers (`Ctrl`/`Alt`/`Shift`/`Win`), or releasing outside `600 ms` in single-click mode cancels the trigger; or Game DND blocked it (strict protection also unhooks the mouse hook). Use **Pause Game DND** in the tray for the current session or enable **Log protection decisions** to diagnose.
-- **Why does the Settings window scale less aggressively than the Main window?** Main and Editor windows scale directly by **UI size** (`80%–150%`), whereas the Settings window uses a `0.50` damped curve (`0.90×–1.25×`) anchored to OS DPI (matching menus, dropdowns, and tooltips) so text and controls stay crisp without bloating the dialog.
+- **Why does the Settings window scale slightly less aggressively than the Main window?** Main and Editor windows scale directly by **UI size** (`80%–150%`), whereas the Settings window uses a `0.80` damped curve (`0.84×–1.40×`) anchored to OS DPI alongside damped dropdowns (`0.92×–1.35×`) and menus/tooltips (`0.92×–1.24×`) so text and controls stay crisp and well-proportioned across high scales without exceeding the work area.
 - **Window lost after unplugging an external monitor?** Click **Restore Window Position** in Tray / More, or **Reset position** in Settings → Edge & Window.
 - **Startup red warning in Settings?** Your `.exe` moved, `--data-dir` changed, or startup was disabled in Windows Task Manager. Toggle **Launch at startup** off and on again (or re-enable in Task Manager).
 - **Web URL added without an icon on restart?** To keep startup offline-first, startup backfill skips URLs; right-click the item and choose **Refresh icon**.

@@ -2251,6 +2251,7 @@ mod tests {
         settings.middle_click_long_press = false;
         settings.middle_click_scope = Settings::MIDDLE_CLICK_SCOPE_DESKTOP_TASKBAR;
         settings.edge_reveal_delay_ms = 450;
+        settings.launch_on_cursor_screen = true;
         store.save_settings(&settings).unwrap();
 
         let loaded = store.settings().unwrap();
@@ -2266,6 +2267,7 @@ mod tests {
             Settings::MIDDLE_CLICK_SCOPE_DESKTOP_TASKBAR
         );
         assert_eq!(loaded.edge_reveal_delay_ms, 450);
+        assert!(loaded.launch_on_cursor_screen);
 
         let exported = serde_json::to_vec(&store.export().unwrap()).unwrap();
         store.save_settings(&Settings::default()).unwrap();
@@ -2285,6 +2287,7 @@ mod tests {
             Settings::MIDDLE_CLICK_SCOPE_DESKTOP_TASKBAR
         );
         assert_eq!(restored.edge_reveal_delay_ms, 450);
+        assert!(restored.launch_on_cursor_screen);
 
         settings.middle_click_long_press = true;
         store.save_settings(&settings).unwrap();
@@ -2310,6 +2313,7 @@ mod tests {
                 Settings::MIDDLE_CLICK_SCOPE_GLOBAL
             );
             assert_eq!(legacy.edge_reveal_delay_ms, 120);
+            assert!(!legacy.launch_on_cursor_screen);
             assert_eq!(legacy.effective_summon_position(), expected_pos);
             assert!(validate_settings(&legacy).is_ok());
         }

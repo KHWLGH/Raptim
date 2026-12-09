@@ -46,7 +46,7 @@ pub fn settings_scale_ratio(user_scale: f32) -> f32 {
     } else {
         1.0
     };
-    (1.0 + (u - 1.0) * 0.50).clamp(0.90, 1.25)
+    (1.0 + (u - 1.0) * 0.80).clamp(0.84, 1.40)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -145,7 +145,7 @@ pub fn menu_scale_ratio(user_scale: f32) -> f32 {
     } else {
         1.0
     };
-    (1.0 + (u - 1.0) * 0.30).clamp(0.95, 1.12)
+    (1.0 + (u - 1.0) * 0.45).clamp(0.92, 1.24)
 }
 
 /// In-window dropdown popups use a closely matched OS-anchored damping curve so
@@ -156,7 +156,7 @@ pub fn dropdown_scale_ratio(user_scale: f32) -> f32 {
     } else {
         1.0
     };
-    (1.0 + (u - 1.0) * 0.35).clamp(0.96, 1.16)
+    (1.0 + (u - 1.0) * 0.70).clamp(0.92, 1.35)
 }
 
 pub fn menu_scale_factor(window: &slint::Window) -> f32 {
@@ -932,24 +932,27 @@ mod tests {
         assert!((dropdown_scale_ratio(1.0) - 1.0).abs() < 1e-5);
 
         // Downscaling guards the legibility floor; upscaling prevents giant menus.
-        assert!((menu_scale_ratio(0.80) - 0.95).abs() < 1e-5);
-        assert!((menu_scale_ratio(0.90) - 0.97).abs() < 1e-5);
-        assert!((menu_scale_ratio(1.50) - 1.12).abs() < 1e-5);
-        assert!((menu_scale_ratio(1.75) - 1.12).abs() < 1e-5);
+        assert!((menu_scale_ratio(0.80) - 0.92).abs() < 1e-5);
+        assert!((menu_scale_ratio(0.90) - 0.955).abs() < 1e-5);
+        assert!((menu_scale_ratio(1.20) - 1.09).abs() < 1e-5);
+        assert!((menu_scale_ratio(1.50) - 1.225).abs() < 1e-5);
+        assert!((menu_scale_ratio(1.75) - 1.24).abs() < 1e-5);
 
-        assert!((dropdown_scale_ratio(0.80) - 0.96).abs() < 1e-5);
-        assert!((dropdown_scale_ratio(0.90) - 0.965).abs() < 1e-5);
-        assert!((dropdown_scale_ratio(1.50) - 1.16).abs() < 1e-5);
-        assert!((dropdown_scale_ratio(1.75) - 1.16).abs() < 1e-5);
+        assert!((dropdown_scale_ratio(0.80) - 0.92).abs() < 1e-5);
+        assert!((dropdown_scale_ratio(0.90) - 0.93).abs() < 1e-5);
+        assert!((dropdown_scale_ratio(1.20) - 1.14).abs() < 1e-5);
+        assert!((dropdown_scale_ratio(1.50) - 1.35).abs() < 1e-5);
+        assert!((dropdown_scale_ratio(1.75) - 1.35).abs() < 1e-5);
 
         // Settings window uses an OS-anchored natural damping curve without dead zones across 80-150%.
         assert!((settings_scale_ratio(1.0) - 1.0).abs() < 1e-5);
-        assert!((settings_scale_ratio(0.80) - 0.90).abs() < 1e-5);
-        assert!((settings_scale_ratio(0.90) - 0.95).abs() < 1e-5);
-        assert!((settings_scale_ratio(1.20) - 1.10).abs() < 1e-5);
-        assert!((settings_scale_ratio(1.25) - 1.125).abs() < 1e-5);
-        assert!((settings_scale_ratio(1.50) - 1.25).abs() < 1e-5);
-        assert!((settings_scale_ratio(1.75) - 1.25).abs() < 1e-5);
+        assert!((settings_scale_ratio(0.80) - 0.84).abs() < 1e-5);
+        assert!((settings_scale_ratio(0.90) - 0.92).abs() < 1e-5);
+        assert!((settings_scale_ratio(1.20) - 1.16).abs() < 1e-5);
+        assert!((settings_scale_ratio(1.25) - 1.20).abs() < 1e-5);
+        assert!((settings_scale_ratio(1.40) - 1.32).abs() < 1e-5);
+        assert!((settings_scale_ratio(1.50) - 1.40).abs() < 1e-5);
+        assert!((settings_scale_ratio(1.75) - 1.40).abs() < 1e-5);
         assert!((settings_scale_ratio(f32::NAN) - 1.0).abs() < 1e-5);
         let mut prev_settings_ratio = 0.0f32;
         for pct in (80u16..=150).step_by(5) {
@@ -978,15 +981,15 @@ mod tests {
         assert!((effective_scale_factor_for_work(1.25, 150, Some(fhd)) - 1.875).abs() < 1e-5);
         assert!((effective_scale_factor_for_work(1.5, 150, Some(fhd)) - 2.25).abs() < 1e-5);
         assert!(
-            (effective_scale_factor_for_mode(1.0, 150, Some(fhd), ScaleMode::Damped) - 1.25).abs()
+            (effective_scale_factor_for_mode(1.0, 150, Some(fhd), ScaleMode::Damped) - 1.40).abs()
                 < 1e-5
         );
         assert!(
-            (effective_scale_factor_for_mode(1.5, 150, Some(fhd), ScaleMode::Damped) - 1.875).abs()
+            (effective_scale_factor_for_mode(1.5, 150, Some(fhd), ScaleMode::Damped) - 2.10).abs()
                 < 1e-5
         );
         assert!(
-            (effective_scale_factor_for_mode(1.25, 80, Some(fhd), ScaleMode::Damped) - 1.125).abs()
+            (effective_scale_factor_for_mode(1.25, 80, Some(fhd), ScaleMode::Damped) - 1.05).abs()
                 < 1e-5
         );
         assert!(
@@ -1110,8 +1113,8 @@ mod tests {
     #[test]
     fn initial_child_logical_size_respects_scale_mode() {
         let (dw, dh) = initial_child_logical_size((520.0, 400.0), 120, ScaleMode::Damped);
-        assert!((dw - 572.0).abs() < 1e-4);
-        assert!((dh - 440.0).abs() < 1e-4);
+        assert!((dw - 603.2).abs() < 1e-3);
+        assert!((dh - 464.0).abs() < 1e-3);
 
         let (fw, fh) = initial_child_logical_size((520.0, 400.0), 120, ScaleMode::Full);
         assert!((fw - 624.0).abs() < 1e-4);

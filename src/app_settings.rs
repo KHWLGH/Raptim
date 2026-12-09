@@ -287,6 +287,7 @@ impl App {
         ui.set_hover_delay(self.settings.hover_delay_ms as i32);
         ui.set_relative_paths(self.settings.relative_paths);
         ui.set_hide_after_launch(self.settings.hide_after_launch);
+        ui.set_launch_on_cursor_screen(self.settings.launch_on_cursor_screen);
         ui.set_protection_log(self.settings.protection_log);
         ui.set_protection_bypass(self.policy.bypass());
         ui.set_fullscreen_protection(self.settings.fullscreen_protection);
@@ -327,6 +328,7 @@ impl App {
         draft.hover_delay_ms = ui.get_hover_delay() as u32;
         draft.relative_paths = ui.get_relative_paths();
         draft.hide_after_launch = ui.get_hide_after_launch();
+        draft.launch_on_cursor_screen = ui.get_launch_on_cursor_screen();
         draft.fullscreen_protection = ui.get_fullscreen_protection();
         draft.protection_log = ui.get_protection_log();
         draft.protected_apps = ui

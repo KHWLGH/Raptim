@@ -531,6 +531,7 @@ pub struct Settings {
     pub hover_delay_ms: u32,
     pub relative_paths: bool,
     pub hide_after_launch: bool,
+    pub launch_on_cursor_screen: bool,
     pub fullscreen_protection: bool,
     /// Opt-in local record of protection decisions; those rows can contain local paths.
     pub protection_log: bool,
@@ -581,6 +582,7 @@ impl Default for Settings {
             hover_delay_ms: 350,
             relative_paths: false,
             hide_after_launch: false,
+            launch_on_cursor_screen: false,
             fullscreen_protection: true,
             protection_log: false,
             protected_apps: vec![],
@@ -680,6 +682,7 @@ mod tests {
         assert!(settings.list_view);
         assert!(!settings.compact_list);
         assert!(!settings.summon_at_cursor);
+        assert!(!settings.launch_on_cursor_screen);
         assert_eq!(settings.ui_scale_percent, DEFAULT_UI_SCALE_PERCENT);
     }
     #[test]
@@ -694,6 +697,7 @@ mod tests {
             Settings::MIDDLE_CLICK_SCOPE_GLOBAL
         );
         assert_eq!(defaults.edge_reveal_delay_ms, 120);
+        assert!(!defaults.launch_on_cursor_screen);
 
         let none_remember = Settings {
             summon_position: None,

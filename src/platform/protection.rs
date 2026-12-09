@@ -57,7 +57,7 @@ fn eq_wide_ascii(slice: &[u16], ascii: &str) -> bool {
             .all(|(&w, b)| w == u16::from(b))
 }
 
-fn rule_matches_path(rule: &str, path: &str) -> bool {
+pub(super) fn rule_matches_path(rule: &str, path: &str) -> bool {
     if rule.is_ascii() && path.is_ascii() {
         rule.len() == path.len()
             && rule.bytes().zip(path.bytes()).all(|(r, p)| {
@@ -200,7 +200,7 @@ fn classify_foreground(settings: &Settings, cache: &mut ProtectionCache) -> Fore
     }
 }
 
-fn query_image_path(pid: u32) -> Option<String> {
+pub(super) fn query_image_path(pid: u32) -> Option<String> {
     unsafe {
         let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
         let handle = OwnedHandle(handle);

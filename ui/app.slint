@@ -1203,6 +1203,7 @@ export component SettingsWindow inherits AppWindow {
     changed hover-delay => { root.hover-delay-index = root.hover-delay == 200 ? 0 : root.hover-delay == 600 ? 2 : 1; }
     in-out property <bool> relative-paths;
     in-out property <bool> hide-after-launch;
+    in-out property <bool> launch-on-cursor-screen;
     in-out property <bool> fullscreen-protection;
     in-out property <bool> protection-log;
     in-out property <bool> protection-bypass;
@@ -1352,6 +1353,13 @@ export component SettingsWindow inherits AppWindow {
                                         selected(_) => { root.double-click = root.double-click-index == 1; root.change(0); }
                                     }
                                     SwitchRow { label: I18n.en ? "Hide after launch" : "打开项目后隐藏"; divider: true; checked <=> root.hide-after-launch; toggled => { root.change(0); } }
+                                    SwitchRow {
+                                        label: I18n.en ? "Open launched apps on cursor's screen" : "在光标所在屏幕打开目标程序";
+                                        description: I18n.en ? "Hints cursor screen on launch and moves newly opened windows there (excludes elevated and existing windows)" : "启动时传入光标所在屏幕并尝试将新打开的窗口移至该屏幕（管理员与已有窗口除外）";
+                                        divider: true;
+                                        checked <=> root.launch-on-cursor-screen;
+                                        toggled => { root.change(0); }
+                                    }
                                     SwitchRow { label: I18n.en ? "Type to search when focused" : "获焦后直接打字搜索"; divider: true; checked <=> root.type-to-search; toggled => { root.change(0); } }
                                     SwitchRow { label: I18n.en ? "Switch categories on hover" : "悬停切换分类"; divider: root.hover-switch; checked <=> root.hover-switch; toggled => { root.change(0); } }
                                     if root.hover-switch: SelectRow { label: I18n.en ? "Hover delay" : "悬停延迟"; divider: false; viewport-height: root.height;
