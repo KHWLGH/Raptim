@@ -247,6 +247,16 @@ pub fn effective_collapse_delay_ms(base_delay_ms: u32, near_edge: bool) -> u64 {
     if near_edge { base.max(250) + 450 } else { base }
 }
 
+pub fn should_reveal_edge(
+    in_trigger_zone: bool,
+    mouse_button_down: bool,
+    drag_hover: bool,
+    elapsed_ms: u64,
+    delay_ms: u32,
+) -> bool {
+    in_trigger_zone && (!mouse_button_down || drag_hover) && elapsed_ms >= u64::from(delay_ms)
+}
+
 /// Clip only pixels that would actually be visible outside the chosen work area.
 /// Off-desktop pixels need no HRGN, so DWM can keep anti-aliased corners while sliding.
 pub fn needs_work_clip(window: Rect, work: Rect, monitors: impl IntoIterator<Item = Rect>) -> bool {
@@ -680,5 +690,18 @@ mod tests {
         assert_eq!(effective_collapse_delay_ms(150, false), 150);
         assert_eq!(effective_collapse_delay_ms(150, true), 700);
         assert_eq!(effective_collapse_delay_ms(450, true), 900);
+    }
+
+    #[test]
+    fn should_reveal_edge_gates_dwell_mouse_button_and_drag_hover() {
+        assert!(!should_reveal_edge(false, false, false, 500, 120));
+        assert!(!should_reveal_edge(true, false, false, 119, 120));
+        assert!(should_reveal_edge(true, false, false, 120, 120));
+        assert!(should_reveal_edge(true, false, false, 0, 0));
+
+        // Held mouse buttons suppress accidental edge reveal unless an OLE drag hover is active.
+        assert!(!should_reveal_edge(true, true, false, 500, 120));
+        assert!(should_reveal_edge(true, true, true, 120, 120));
+        assert!(!should_reveal_edge(true, true, true, 119, 120));
     }
 }

@@ -34,13 +34,13 @@ export global Theme {
     out property <length> radius-lg: 8px * chrome-ratio;
     out property <length> popup-option-height: 28px * popup-ratio;
     out property <length> popup-pad: 4px * popup-ratio;
-    out property <length> popup-font: 13px * popup-ratio;
+    out property <length> popup-font: round(13 * popup-ratio) * 1px;
     out property <length> tip-max-width: 320px * tooltip-ratio;
     out property <length> tip-text-width: 304px * tooltip-ratio;
     out property <length> tip-pad: 8px * tooltip-ratio;
     out property <length> tip-gap: 3px * tooltip-ratio;
-    out property <length> tip-font: 11.5px * tooltip-ratio;
-    out property <length> tip-title-font: 12.5px * tooltip-ratio;
+    out property <length> tip-font: round(12 * tooltip-ratio) * 1px;
+    out property <length> tip-title-font: round(13 * tooltip-ratio) * 1px;
 }
 
 export component HintSurface inherits Rectangle {
@@ -180,7 +180,7 @@ export component SettingRow inherits Rectangle {
         if root.description != "": Text {
             text: root.description;
             color: Theme.muted;
-            font-size: 11.5px;
+            font-size: 12px;
             wrap: word-wrap;
         }
     }
@@ -198,7 +198,34 @@ export component SettingRow inherits Rectangle {
             @children
         }
     }
-    if root.divider: Rectangle { y: parent.height - Theme.hairline; width: 100%; height: Theme.hairline; background: Theme.stroke; }
+    if root.divider: Rectangle { y: parent.height - Theme.hairline; width: 100%; height: Theme.hairline; background: Theme.subtle-stroke; }
+}
+
+export component SettingsSection inherits VerticalLayout {
+    in property <string> title;
+    spacing: 5px;
+    alignment: start;
+    if root.title != "": Text {
+        text: root.title;
+        font-size: 12px;
+        font-weight: 600;
+        color: Theme.muted;
+    }
+    Rectangle {
+        border-radius: Theme.radius-md;
+        background: Theme.navigation;
+        border-width: Theme.hairline;
+        border-color: Theme.stroke;
+        VerticalLayout {
+            padding-left: 10px;
+            padding-right: 10px;
+            padding-top: 2px;
+            padding-bottom: 2px;
+            spacing: 0px;
+            alignment: start;
+            @children
+        }
+    }
 }
 
 export component SwitchRow inherits Rectangle {

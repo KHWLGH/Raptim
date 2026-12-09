@@ -11,6 +11,18 @@ use std::{
 /// full-size bitmap per entry in memory. Older databases still hold 256px blobs.
 const STORE_MAX: u32 = 128;
 
+/// Selects the target physical display edge for an icon at the given logical size and DPI scale.
+pub fn target_physical_edge(logical_px: u32, scale_factor: f32) -> u32 {
+    let scale = if scale_factor.is_nan() {
+        1.0
+    } else {
+        scale_factor.clamp(0.5, 4.0)
+    };
+    (logical_px as f32 * scale)
+        .round()
+        .clamp(16.0, STORE_MAX as f32) as u32
+}
+
 /// Selects the smallest decode size that covers an icon's physical display size.
 pub fn decode_bucket(logical_px: u32, scale_factor: f32) -> u32 {
     let physical_px = (logical_px as f32 * scale_factor.clamp(0.5, 4.0)).ceil() as u32;
@@ -533,141 +545,74 @@ struct Decoded {
 }
 struct Cached {
     key: u64,
-    edge: u32,
     image: slint::Image,
     ghost: slint::Image,
     size: usize,
     touched: u64,
 }
 
-pub fn downscale_for_display(mut image: image::RgbaImage, target_edge: u32) -> PixelBuffer {
+fn target_dimensions(source_width: u32, source_height: u32, target_edge: u32) -> (u32, u32) {
     let target_edge = target_edge.clamp(1, STORE_MAX);
-    let (source_width, source_height) = image.dimensions();
-    if source_width == 0
-        || source_height == 0
-        || (source_width <= target_edge && source_height <= target_edge)
-    {
-        return to_pixel_buffer(image);
-    }
     let scale = target_edge as f64 / source_width.max(source_height) as f64;
     let target_width = ((source_width as f64 * scale).round() as u32).clamp(1, target_edge);
     let target_height = ((source_height as f64 * scale).round() as u32).clamp(1, target_edge);
-
-    while image.width() >= target_width.saturating_mul(2)
-        && image.height() >= target_height.saturating_mul(2)
-    {
-        image = box_half(image);
-    }
-    if image.dimensions() == (target_width, target_height) {
-        to_pixel_buffer(image)
-    } else {
-        resize_pixel_buffer_bilinear(&image, target_width, target_height)
-    }
+    (target_width, target_height)
 }
 
-fn downscale_pixel_buffer_bilinear(source: &PixelBuffer, width: u32, height: u32) -> PixelBuffer {
-    let source_width = source.width();
-    let source_height = source.height();
-    if source_width == 0 || source_height == 0 {
+fn resample_premultiplied(
+    image: &image::RgbaImage,
+    target_width: u32,
+    target_height: u32,
+) -> PixelBuffer {
+    let (source_width, source_height) = image.dimensions();
+    if source_width == 0 || source_height == 0 || target_width == 0 || target_height == 0 {
         return PixelBuffer::new(0, 0);
     }
-    let pixels = source.as_slice();
-    let mut output = PixelBuffer::new(width, height);
+    let mut premul =
+        image::ImageBuffer::<image::Rgba<u16>, Vec<u16>>::new(source_width, source_height);
+    for (dst, src) in premul.pixels_mut().zip(image.pixels()) {
+        let [r, g, b, a] = src.0;
+        let a16 = u16::from(a) * 257;
+        let premul_channel =
+            |c: u8| -> u16 { ((u32::from(c) * u32::from(a) * 257 + 127) / 255) as u16 };
+        *dst = image::Rgba([premul_channel(r), premul_channel(g), premul_channel(b), a16]);
+    }
+    let filter =
+        if source_width.max(source_height) > target_width.max(target_height).saturating_mul(2) {
+            image::imageops::FilterType::Lanczos3
+        } else {
+            image::imageops::FilterType::CatmullRom
+        };
+    let resized = image::imageops::resize(&premul, target_width, target_height, filter);
+    let mut output = PixelBuffer::new(target_width, target_height);
     let output_pixels = output.make_mut_slice();
-    for y in 0..height {
-        let source_y = (((y as f32 + 0.5) * source_height as f32 / height as f32) - 0.5)
-            .clamp(0.0, (source_height - 1) as f32);
-        let y0 = source_y.floor() as u32;
-        let y1 = (y0 + 1).min(source_height - 1);
-        let fy = source_y - y0 as f32;
-        let row0 = (y0 * source_width) as usize;
-        let row1 = (y1 * source_width) as usize;
-        for x in 0..width {
-            let source_x = (((x as f32 + 0.5) * source_width as f32 / width as f32) - 0.5)
-                .clamp(0.0, (source_width - 1) as f32);
-            let x0 = source_x.floor() as u32;
-            let x1 = (x0 + 1).min(source_width - 1);
-            let fx = source_x - x0 as f32;
-            let tl = pixels[row0 + x0 as usize];
-            let tr = pixels[row0 + x1 as usize];
-            let bl = pixels[row1 + x0 as usize];
-            let br = pixels[row1 + x1 as usize];
-            let interp = |a: u8, b: u8, c: u8, d: u8| {
-                let top = f32::from(a) * (1.0 - fx) + f32::from(b) * fx;
-                let bottom = f32::from(c) * (1.0 - fx) + f32::from(d) * fx;
-                (top * (1.0 - fy) + bottom * fy).round() as u8
+    for (dst, src) in output_pixels.iter_mut().zip(resized.pixels()) {
+        let [r16, g16, b16, a16] = src.0;
+        let a8 = ((u32::from(a16) + 128) / 257).min(255) as u8;
+        *dst = if a8 == 0 {
+            slint::Rgba8Pixel::new(0, 0, 0, 0)
+        } else {
+            let unpremul = |c16: u16| -> u8 {
+                ((u32::from(c16) * 255 + u32::from(a16) / 2) / u32::from(a16)).min(255) as u8
             };
-            output_pixels[(y * width + x) as usize] = slint::Rgba8Pixel::new(
-                interp(tl.r, tr.r, bl.r, br.r),
-                interp(tl.g, tr.g, bl.g, br.g),
-                interp(tl.b, tr.b, bl.b, br.b),
-                interp(tl.a, tr.a, bl.a, br.a),
-            );
-        }
+            slint::Rgba8Pixel::new(unpremul(r16), unpremul(g16), unpremul(b16), a8)
+        };
     }
     output
 }
 
-fn box_half(image: image::RgbaImage) -> image::RgbaImage {
-    let width = (image.width() / 2).max(1);
-    let height = (image.height() / 2).max(1);
-    let mut result = image::RgbaImage::new(width, height);
-    for y in 0..height {
-        for x in 0..width {
-            let x0 = (x * 2).min(image.width() - 1);
-            let y0 = (y * 2).min(image.height() - 1);
-            let x1 = (x0 + 1).min(image.width() - 1);
-            let y1 = (y0 + 1).min(image.height() - 1);
-            let pixels = [
-                image.get_pixel(x0, y0).0,
-                image.get_pixel(x1, y0).0,
-                image.get_pixel(x0, y1).0,
-                image.get_pixel(x1, y1).0,
-            ];
-            let mut rgba = [0; 4];
-            for channel in 0..4 {
-                let sum: u16 = pixels.iter().map(|pixel| u16::from(pixel[channel])).sum();
-                rgba[channel] = ((sum + 2) >> 2) as u8;
-            }
-            result.put_pixel(x, y, image::Rgba(rgba));
-        }
-    }
-    result
-}
-
-fn resize_pixel_buffer_bilinear(image: &image::RgbaImage, width: u32, height: u32) -> PixelBuffer {
+pub fn downscale_for_display(image: image::RgbaImage, target_edge: u32) -> PixelBuffer {
+    let target_edge = target_edge.clamp(1, STORE_MAX);
     let (source_width, source_height) = image.dimensions();
-    let mut output = PixelBuffer::new(width, height);
-    let output_pixels = output.make_mut_slice();
-    for y in 0..height {
-        let source_y = (((y as f32 + 0.5) * source_height as f32 / height as f32) - 0.5)
-            .clamp(0.0, (source_height - 1) as f32);
-        let y0 = source_y.floor() as u32;
-        let y1 = (y0 + 1).min(source_height - 1);
-        let fy = source_y - y0 as f32;
-        for x in 0..width {
-            let source_x = (((x as f32 + 0.5) * source_width as f32 / width as f32) - 0.5)
-                .clamp(0.0, (source_width - 1) as f32);
-            let x0 = source_x.floor() as u32;
-            let x1 = (x0 + 1).min(source_width - 1);
-            let fx = source_x - x0 as f32;
-            let top_left = image.get_pixel(x0, y0).0;
-            let top_right = image.get_pixel(x1, y0).0;
-            let bottom_left = image.get_pixel(x0, y1).0;
-            let bottom_right = image.get_pixel(x1, y1).0;
-            let mut rgba = [0; 4];
-            for channel in 0..4 {
-                let top =
-                    f32::from(top_left[channel]) * (1.0 - fx) + f32::from(top_right[channel]) * fx;
-                let bottom = f32::from(bottom_left[channel]) * (1.0 - fx)
-                    + f32::from(bottom_right[channel]) * fx;
-                rgba[channel] = (top * (1.0 - fy) + bottom * fy).round() as u8;
-            }
-            output_pixels[(y * width + x) as usize] =
-                slint::Rgba8Pixel::new(rgba[0], rgba[1], rgba[2], rgba[3]);
-        }
+    if source_width == 0 || source_height == 0 {
+        return to_pixel_buffer(image);
     }
-    output
+    let (target_width, target_height) = target_dimensions(source_width, source_height, target_edge);
+    if (source_width, source_height) == (target_width, target_height) {
+        to_pixel_buffer(image)
+    } else {
+        resample_premultiplied(&image, target_width, target_height)
+    }
 }
 
 pub struct Cache {
@@ -678,8 +623,8 @@ pub struct Cache {
     notify: Arc<Mutex<Box<dyn Fn() + Send>>>,
     active_generation: Arc<AtomicU64>,
     notified: Arc<AtomicBool>,
-    pending: std::collections::HashSet<(i64, u64, u64)>,
-    entries: std::collections::HashMap<i64, Cached>,
+    pending: std::collections::HashSet<(i64, u64, u32, u64)>,
+    entries: std::collections::HashMap<(i64, u32), Cached>,
     clock: u64,
     bytes: usize,
     target_edge: u32,
@@ -722,26 +667,33 @@ impl Cache {
         self.bytes = 0;
         true
     }
-    pub fn touch_or_pending(&mut self, id: i64, key: u64) -> bool {
+    pub fn touch_or_pending_for(&mut self, id: i64, key: u64, edge: u32) -> bool {
+        let edge = edge.clamp(16, STORE_MAX);
         self.clock += 1;
-        if let Some(e) = self.entries.get_mut(&id)
+        if let Some(e) = self.entries.get_mut(&(id, edge))
             && e.key == key
-            && e.edge == self.target_edge
         {
             e.touched = self.clock;
             return true;
         }
-        self.remove(&id);
-        self.pending.contains(&(id, key, self.generation))
+        self.remove_pair(id, edge);
+        self.pending.contains(&(id, key, edge, self.generation))
+    }
+    pub fn touch_or_pending(&mut self, id: i64, key: u64) -> bool {
+        self.touch_or_pending_for(id, key, self.target_edge)
     }
     pub fn request(&mut self, id: i64, key: u64, bytes: &[u8]) {
         self.request_owned(id, key, bytes.to_vec());
     }
     pub fn request_owned(&mut self, id: i64, key: u64, bytes: Vec<u8>) {
-        if self.touch_or_pending(id, key) || bytes.is_empty() || self.pending.len() >= 64 {
+        self.request_owned_for(id, key, self.target_edge, bytes);
+    }
+    pub fn request_owned_for(&mut self, id: i64, key: u64, edge: u32, bytes: Vec<u8>) {
+        let edge = edge.clamp(16, STORE_MAX);
+        if self.touch_or_pending_for(id, key, edge) || bytes.is_empty() || self.pending.len() >= 64
+        {
             return;
         }
-        let edge = self.target_edge;
         let generation = self.generation;
         self.ensure_workers();
         if self.workers.is_empty() {
@@ -757,7 +709,7 @@ impl Cache {
                 generation,
                 data: bytes,
             });
-            self.pending.insert((id, key, generation));
+            self.pending.insert((id, key, edge, generation));
             condition.notify_one();
         }
     }
@@ -784,34 +736,57 @@ impl Cache {
             }
         }
     }
-    pub fn get(&self, id: i64) -> (slint::Image, slint::Image) {
+    pub fn get_for(&self, id: i64, edge: u32) -> (slint::Image, slint::Image) {
+        let edge = edge.clamp(16, STORE_MAX);
         self.entries
-            .get(&id)
+            .get(&(id, edge))
             .map(|e| (e.image.clone(), e.ghost.clone()))
             .unwrap_or_default()
     }
-    pub fn remove(&mut self, id: &i64) {
-        if let Some(e) = self.entries.remove(id) {
+    pub fn get(&self, id: i64) -> (slint::Image, slint::Image) {
+        self.get_for(id, self.target_edge)
+    }
+    fn remove_pair(&mut self, id: i64, edge: u32) {
+        if let Some(e) = self.entries.remove(&(id, edge)) {
             self.bytes -= e.size;
         }
     }
-    pub fn retain(&mut self, ids: &std::collections::HashSet<i64>) {
-        self.entries.retain(|id, _| ids.contains(id));
+    pub fn remove_all(&mut self, id: &i64) {
+        let mut removed = 0usize;
+        self.entries.retain(|&(entry_id, _), e| {
+            if entry_id == *id {
+                removed += e.size;
+                false
+            } else {
+                true
+            }
+        });
+        self.bytes -= removed;
+    }
+    pub fn remove(&mut self, id: &i64) {
+        self.remove_all(id);
+    }
+    pub fn retain_pairs(&mut self, keep: &std::collections::HashSet<(i64, u32)>) {
+        self.entries.retain(|pair, _| keep.contains(pair));
         self.bytes = self.entries.values().map(|e| e.size).sum();
     }
-    pub fn drain(
+    pub fn retain(&mut self, ids: &std::collections::HashSet<i64>) {
+        self.entries.retain(|(id, _), _| ids.contains(id));
+        self.bytes = self.entries.values().map(|e| e.size).sum();
+    }
+    pub fn drain_pairs(
         &mut self,
         keys: &std::collections::HashMap<i64, IconKey>,
-        visible: &std::collections::HashSet<i64>,
-    ) -> Vec<i64> {
+        visible: &std::collections::HashSet<(i64, u32)>,
+    ) -> Vec<(i64, u32)> {
         self.notified
             .store(false, std::sync::atomic::Ordering::SeqCst);
         let mut changed = Vec::new();
         while let Ok(result) = self.receiver.try_recv() {
+            let edge = result.edge.clamp(16, STORE_MAX);
             self.pending
-                .remove(&(result.id, result.key, result.generation));
+                .remove(&(result.id, result.key, edge, result.generation));
             if result.generation != self.generation
-                || result.edge != self.target_edge
                 || keys.get(&result.id).map(|k| k.fingerprint) != Some(result.key)
             {
                 continue;
@@ -826,12 +801,11 @@ impl Cache {
                 .ghost
                 .map(slint::Image::from_rgba8)
                 .unwrap_or_else(|| image.clone());
-            self.remove(&result.id);
+            self.remove_pair(result.id, edge);
             self.entries.insert(
-                result.id,
+                (result.id, edge),
                 Cached {
                     key: result.key,
-                    edge: result.edge,
                     image,
                     ghost,
                     size,
@@ -839,21 +813,33 @@ impl Cache {
                 },
             );
             self.bytes += size;
-            changed.push(result.id);
+            changed.push((result.id, edge));
         }
-        while self.bytes > 12 * 1024 * 1024 {
+        while self.bytes > 16 * 1024 * 1024 {
             let oldest = self
                 .entries
                 .iter()
-                .filter(|(id, _)| !visible.contains(id))
+                .filter(|(pair, _)| !visible.contains(pair))
                 .min_by_key(|(_, e)| e.touched)
-                .map(|(id, _)| *id);
-            let Some(id) = oldest else {
+                .map(|(pair, _)| *pair);
+            let Some((id, edge)) = oldest else {
                 break;
             };
-            self.remove(&id);
+            self.remove_pair(id, edge);
         }
         changed
+    }
+    pub fn drain(
+        &mut self,
+        keys: &std::collections::HashMap<i64, IconKey>,
+        visible: &std::collections::HashSet<i64>,
+    ) -> Vec<i64> {
+        let visible_pairs: std::collections::HashSet<(i64, u32)> =
+            visible.iter().map(|&id| (id, self.target_edge)).collect();
+        self.drain_pairs(keys, &visible_pairs)
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect()
     }
 }
 
@@ -885,9 +871,21 @@ fn icon_worker(
             if active_generation.load(Ordering::Acquire) != job.generation {
                 continue;
             }
-            let display = downscale_for_display(image, job.edge.min(STORE_MAX));
-            let ghost = (display.width() > 48 || display.height() > 48)
-                .then(|| downscale_pixel_buffer_bilinear(&display, 36, 36));
+            let target_edge = job.edge.clamp(1, STORE_MAX);
+            let (source_width, source_height) = image.dimensions();
+            let ghost = if source_width > 0 && source_height > 0 {
+                let (tw, th) = target_dimensions(source_width, source_height, target_edge);
+                (tw > 48 || th > 48).then(|| {
+                    if (source_width, source_height) == (36, 36) {
+                        PixelBuffer::clone_from_slice(image.as_raw(), 36, 36)
+                    } else {
+                        resample_premultiplied(&image, 36, 36)
+                    }
+                })
+            } else {
+                None
+            };
+            let display = downscale_for_display(image, target_edge);
             Decoded {
                 id: job.id,
                 key: job.key,
@@ -961,10 +959,9 @@ mod cache_tests {
         assert!(cache.pending.is_empty());
         for id in 1..=3 {
             cache.entries.insert(
-                id,
+                (id, STORE_MAX),
                 Cached {
                     key: 0,
-                    edge: STORE_MAX,
                     image: Default::default(),
                     ghost: Default::default(),
                     size: 12 * 1024 * 1024,
@@ -974,8 +971,8 @@ mod cache_tests {
         }
         cache.bytes = 36 * 1024 * 1024;
         cache.drain(&Default::default(), &std::collections::HashSet::from([1]));
-        assert!(cache.entries.contains_key(&1));
-        assert!(!cache.entries.contains_key(&2));
+        assert!(cache.entries.contains_key(&(1, STORE_MAX)));
+        assert!(!cache.entries.contains_key(&(2, STORE_MAX)));
         assert_eq!(cache.bytes, 12 * 1024 * 1024);
     }
 
@@ -992,19 +989,30 @@ mod cache_tests {
     }
 
     #[test]
+    fn target_physical_edge_rounds_and_clamps_to_store_bounds() {
+        assert_eq!(target_physical_edge(36, 1.2), 43);
+        assert_eq!(target_physical_edge(24, 1.2), 29);
+        assert_eq!(target_physical_edge(48, 1.5), 72);
+        assert_eq!(target_physical_edge(16, 0.5), 16);
+        assert_eq!(target_physical_edge(18, 0.1), 16);
+        assert_eq!(target_physical_edge(48, 4.0), 128);
+        assert_eq!(target_physical_edge(128, 2.0), 128);
+    }
+
+    #[test]
     fn small_images_reuse_the_decoded_image_as_the_ghost() {
         let png = encode_png_rgba(48, 48);
         let decoded = decode(&png).unwrap();
         assert!(decoded.width() <= 48 && decoded.height() <= 48);
-        let ghost = (decoded.width() > 48 || decoded.height() > 48).then(|| {
-            image::imageops::resize(&decoded, 36, 36, image::imageops::FilterType::Triangle)
-        });
+        let ghost = (decoded.width() > 48 || decoded.height() > 48)
+            .then(|| resample_premultiplied(&decoded, 36, 36));
         assert!(ghost.is_none());
 
         let (tx, rx) = std::sync::mpsc::channel();
         let mut cache = Cache::new(move || {
             let _ = tx.send(());
         });
+        cache.set_target_edge(48);
         assert!(cache.workers.is_empty());
         let key = fingerprint(&png);
         cache.request_owned(7, key, png.clone());
@@ -1021,7 +1029,7 @@ mod cache_tests {
             &std::collections::HashSet::from([7]),
         );
         assert_eq!(changed, [7]);
-        assert_eq!(cache.entries[&7].size, 48 * 48 * 4);
+        assert_eq!(cache.entries[&(7, 48)].size, 48 * 48 * 4);
         assert_eq!(cache.get(7).0.size(), cache.get(7).1.size());
     }
 
@@ -1041,6 +1049,138 @@ mod cache_tests {
         let clamped = downscale_for_display(wide, 48);
         assert_eq!((clamped.width(), clamped.height()), (48, 12));
         assert!(clamped.as_slice().iter().all(|pixel| pixel.a == 80));
+
+        let small = image::RgbaImage::from_pixel(32, 32, image::Rgba([50, 100, 150, 200]));
+        let upscaled = downscale_for_display(small, 43);
+        assert_eq!((upscaled.width(), upscaled.height()), (43, 43));
+        assert!(
+            upscaled
+                .as_slice()
+                .iter()
+                .all(|pixel| *pixel == slint::Rgba8Pixel::new(50, 100, 150, 200))
+        );
+    }
+
+    #[test]
+    fn premultiplied_resampling_preserves_white_edges_without_dark_fringe() {
+        for (src_edge, dst_edge) in [(128u32, 43u32), (64, 43), (32, 43)] {
+            let mut img =
+                image::RgbaImage::from_pixel(src_edge, src_edge, image::Rgba([0, 0, 0, 0]));
+            let lo = src_edge / 4;
+            let hi = src_edge - lo;
+            for y in lo..hi {
+                for x in lo..hi {
+                    img.put_pixel(x, y, image::Rgba([255, 255, 255, 255]));
+                }
+            }
+            let out = downscale_for_display(img, dst_edge);
+            assert_eq!((out.width(), out.height()), (dst_edge, dst_edge));
+            let mut semi_transparent = 0usize;
+            for px in out.as_slice() {
+                if px.a == 0 {
+                    assert_eq!(*px, slint::Rgba8Pixel::new(0, 0, 0, 0));
+                } else if px.a < 255 {
+                    semi_transparent += 1;
+                    assert!(
+                        px.r >= 245 && px.g >= 245 && px.b >= 245,
+                        "expected bright white semi-transparent pixel at {src_edge}->{dst_edge}, got {px:?}"
+                    );
+                }
+            }
+            assert!(
+                semi_transparent > 0,
+                "expected semi-transparent edge pixels for {src_edge}->{dst_edge}"
+            );
+        }
+    }
+
+    #[test]
+    fn multi_edge_cache_coexists_and_remove_all_clears_all_edges() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut cache = Cache::new(move || {
+            let _ = tx.send(());
+        });
+        let png = encode_png_rgba(128, 128);
+        let key = fingerprint(&png);
+        let keys = std::collections::HashMap::from([(
+            7,
+            IconKey {
+                fingerprint: key,
+                index: 0,
+            },
+        )]);
+        let visible = std::collections::HashSet::from([(7, 43), (7, 29), (7, 72)]);
+
+        assert!(!cache.touch_or_pending_for(7, key, 43));
+        assert!(!cache.touch_or_pending_for(7, key, 29));
+        assert!(!cache.touch_or_pending_for(7, key, 72));
+        cache.request_owned_for(7, key, 43, png.clone());
+        cache.request_owned_for(7, key, 29, png.clone());
+        cache.request_owned_for(7, key, 72, png);
+        assert!(cache.touch_or_pending_for(7, key, 43));
+        assert!(cache.touch_or_pending_for(7, key, 29));
+        assert!(cache.touch_or_pending_for(7, key, 72));
+
+        let mut drained = std::collections::HashSet::new();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while drained.len() < 3 {
+            for pair in cache.drain_pairs(&keys, &visible) {
+                drained.insert(pair);
+            }
+            if drained.len() == 3 {
+                break;
+            }
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            assert!(
+                !remaining.is_zero(),
+                "timed out waiting for multi-edge icon decode"
+            );
+            rx.recv_timeout(remaining).unwrap();
+        }
+        assert_eq!(drained, visible);
+        let (img43, ghost43) = cache.get_for(7, 43);
+        let (img29, ghost29) = cache.get_for(7, 29);
+        let (img72, ghost72) = cache.get_for(7, 72);
+        assert_eq!((img43.size().width, img43.size().height), (43, 43));
+        assert_eq!((ghost43.size().width, ghost43.size().height), (43, 43));
+        assert_eq!((img29.size().width, img29.size().height), (29, 29));
+        assert_eq!((ghost29.size().width, ghost29.size().height), (29, 29));
+        assert_eq!((img72.size().width, img72.size().height), (72, 72));
+        assert_eq!((ghost72.size().width, ghost72.size().height), (36, 36));
+        assert!(cache.touch_or_pending_for(7, key, 43));
+        assert!(cache.touch_or_pending_for(7, key, 29));
+        assert!(cache.touch_or_pending_for(7, key, 72));
+
+        cache.retain_pairs(&std::collections::HashSet::from([(7, 43), (7, 29)]));
+        assert_eq!(cache.entries.len(), 2);
+
+        cache.remove_all(&7);
+        assert!(cache.entries.is_empty());
+        assert_eq!(cache.bytes, 0);
+        assert_eq!(cache.get_for(7, 43).0.size().width, 0);
+        assert_eq!(cache.get_for(7, 29).0.size().width, 0);
+        assert_eq!(cache.get_for(7, 72).0.size().width, 0);
+
+        for (id, edge, touched) in [(1, 43, 1), (2, 29, 2)] {
+            cache.entries.insert(
+                (id, edge),
+                Cached {
+                    key: 0,
+                    image: Default::default(),
+                    ghost: Default::default(),
+                    size: 10 * 1024 * 1024,
+                    touched,
+                },
+            );
+        }
+        cache.bytes = 20 * 1024 * 1024;
+        cache.drain_pairs(
+            &Default::default(),
+            &std::collections::HashSet::from([(2, 29)]),
+        );
+        assert!(!cache.entries.contains_key(&(1, 43)));
+        assert!(cache.entries.contains_key(&(2, 29)));
+        assert_eq!(cache.bytes, 10 * 1024 * 1024);
     }
 
     #[test]
@@ -1123,17 +1263,16 @@ mod cache_tests {
     fn changing_target_edge_invalidates_cached_queued_and_pending_icons() {
         let mut cache = Cache::new(|| {});
         cache.entries.insert(
-            3,
+            (3, STORE_MAX),
             Cached {
                 key: 9,
-                edge: STORE_MAX,
                 image: Default::default(),
                 ghost: Default::default(),
                 size: 24,
                 touched: 1,
             },
         );
-        cache.pending.insert((4, 10, cache.generation));
+        cache.pending.insert((4, 10, STORE_MAX, cache.generation));
         cache.queue.0.lock().unwrap().jobs.push_back(Job {
             id: 4,
             key: 10,

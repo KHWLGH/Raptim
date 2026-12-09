@@ -638,10 +638,10 @@ pub(super) fn bind_ui_commands(app: &Rc<RefCell<App>>) {
                 if s.settings_ui.is_none() {
                     return;
                 }
-                s.settings_page = 3;
+                s.settings_page = 4;
                 s.dismiss_update_notice(true);
                 if let Some(ui) = s.settings_ui.as_ref() {
-                    ui.set_page(3);
+                    ui.set_page(4);
                 }
                 s.dialog(if action == 2 {
                     DialogKind::ExportJson

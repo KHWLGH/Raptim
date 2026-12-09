@@ -506,7 +506,12 @@ pub fn step_ui_scale_percent(current: u16, delta: i32) -> u16 {
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
     pub hotkey: String,
+    pub hotkey_enabled: bool,
     pub summon_at_cursor: bool,
+    pub summon_position: Option<u8>,
+    pub middle_click_summon: bool,
+    pub middle_click_long_press: bool,
+    pub middle_click_scope: u8,
     pub autostart: bool,
     pub theme_mode: u8,
     pub language: u8,
@@ -519,6 +524,7 @@ pub struct Settings {
     pub edge_hide: bool,
     pub edge_strip_visible: bool,
     pub edge_strip_width_px: u32,
+    pub edge_reveal_delay_ms: u32,
     pub edge_collapse_delay_ms: u32,
     pub hide_on_focus_loss: bool,
     pub hover_switch: bool,
@@ -530,11 +536,32 @@ pub struct Settings {
     pub protection_log: bool,
     pub protected_apps: Vec<String>,
 }
+impl Settings {
+    pub const SUMMON_POSITION_REMEMBER: u8 = 0;
+    pub const SUMMON_POSITION_CURSOR_SCREEN: u8 = 1;
+    pub const SUMMON_POSITION_AT_CURSOR: u8 = 2;
+    pub const MIDDLE_CLICK_SCOPE_GLOBAL: u8 = 0;
+    pub const MIDDLE_CLICK_SCOPE_DESKTOP_TASKBAR: u8 = 1;
+    pub const DEFAULT_EDGE_REVEAL_DELAY_MS: u32 = 120;
+
+    pub fn effective_summon_position(&self) -> u8 {
+        self.summon_position.unwrap_or(if self.summon_at_cursor {
+            Self::SUMMON_POSITION_AT_CURSOR
+        } else {
+            Self::SUMMON_POSITION_REMEMBER
+        })
+    }
+}
 impl Default for Settings {
     fn default() -> Self {
         Self {
             hotkey: crate::hotkey::DEFAULT.into(),
+            hotkey_enabled: true,
             summon_at_cursor: false,
+            summon_position: None,
+            middle_click_summon: false,
+            middle_click_long_press: true,
+            middle_click_scope: Self::MIDDLE_CLICK_SCOPE_GLOBAL,
             autostart: false,
             theme_mode: 0,
             language: 0,
@@ -547,6 +574,7 @@ impl Default for Settings {
             edge_hide: true,
             edge_strip_visible: true,
             edge_strip_width_px: 1,
+            edge_reveal_delay_ms: Self::DEFAULT_EDGE_REVEAL_DELAY_MS,
             edge_collapse_delay_ms: 250,
             hide_on_focus_loss: false,
             hover_switch: false,
@@ -653,6 +681,59 @@ mod tests {
         assert!(!settings.compact_list);
         assert!(!settings.summon_at_cursor);
         assert_eq!(settings.ui_scale_percent, DEFAULT_UI_SCALE_PERCENT);
+    }
+    #[test]
+    fn settings_summon_and_edge_defaults_and_effective_position() {
+        let defaults = Settings::default();
+        assert!(defaults.hotkey_enabled);
+        assert_eq!(defaults.summon_position, None);
+        assert!(!defaults.middle_click_summon);
+        assert!(defaults.middle_click_long_press);
+        assert_eq!(
+            defaults.middle_click_scope,
+            Settings::MIDDLE_CLICK_SCOPE_GLOBAL
+        );
+        assert_eq!(defaults.edge_reveal_delay_ms, 120);
+
+        let none_remember = Settings {
+            summon_position: None,
+            summon_at_cursor: false,
+            ..Settings::default()
+        };
+        assert_eq!(
+            none_remember.effective_summon_position(),
+            Settings::SUMMON_POSITION_REMEMBER
+        );
+
+        let none_cursor = Settings {
+            summon_position: None,
+            summon_at_cursor: true,
+            ..Settings::default()
+        };
+        assert_eq!(
+            none_cursor.effective_summon_position(),
+            Settings::SUMMON_POSITION_AT_CURSOR
+        );
+
+        let some_screen_false = Settings {
+            summon_position: Some(Settings::SUMMON_POSITION_CURSOR_SCREEN),
+            summon_at_cursor: false,
+            ..Settings::default()
+        };
+        assert_eq!(
+            some_screen_false.effective_summon_position(),
+            Settings::SUMMON_POSITION_CURSOR_SCREEN
+        );
+
+        let some_screen_true = Settings {
+            summon_position: Some(Settings::SUMMON_POSITION_CURSOR_SCREEN),
+            summon_at_cursor: true,
+            ..Settings::default()
+        };
+        assert_eq!(
+            some_screen_true.effective_summon_position(),
+            Settings::SUMMON_POSITION_CURSOR_SCREEN
+        );
     }
     #[test]
     fn ui_scale_steps_cleanly_in_five_percent_increments() {

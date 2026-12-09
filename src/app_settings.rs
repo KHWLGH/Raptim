@@ -14,6 +14,7 @@ impl App {
                 self.events.clone(),
                 &self.data_dir,
                 self.settings_page,
+                self.settings_base_logical,
             ) {
                 Ok(ui) => {
                     self.settings_ui = Some(ui);
@@ -163,7 +164,7 @@ impl App {
             return;
         };
         ui.set_checking_update(false);
-        if !self.settings_open || !ui.window().is_visible() || ui.get_page() != 4 {
+        if !self.settings_open || !ui.window().is_visible() || ui.get_page() != 5 {
             return;
         }
         match status {
@@ -242,8 +243,14 @@ impl App {
         self.main
             .set_hover_delay(self.settings.hover_delay_ms as i32);
         self.sync_edge_ui();
-        self.tray
-            .set_tooltip(&format!("Raptim · {}", self.settings.hotkey));
+        let tooltip = if self.settings.hotkey_enabled {
+            format!("Raptim · {}", self.settings.hotkey)
+        } else if self.settings.middle_click_summon {
+            format!("Raptim · {}", raptim::i18n::t("鼠标中键", "Middle-click"))
+        } else {
+            "Raptim".to_string()
+        };
+        self.tray.set_tooltip(&tooltip);
     }
 
     pub(super) fn sync_settings_ui(&self) {
@@ -252,7 +259,12 @@ impl App {
             return;
         };
         ui.set_hotkey_text(self.settings.hotkey.clone().into());
-        ui.set_summon_at_cursor(self.settings.summon_at_cursor);
+        ui.set_hotkey_enabled(self.settings.hotkey_enabled);
+        ui.set_middle_click_summon(self.settings.middle_click_summon);
+        ui.set_middle_click_long_press(self.settings.middle_click_long_press);
+        ui.set_middle_click_scope(i32::from(self.settings.middle_click_scope));
+        ui.set_summon_position(i32::from(self.settings.effective_summon_position()));
+        ui.set_edge_reveal_delay(self.settings.edge_reveal_delay_ms as i32);
         ui.set_protected_error("".into());
         ui.set_theme_mode(i32::from(self.settings.theme_mode));
         ui.set_language_mode(i32::from(self.settings.language));
@@ -286,7 +298,16 @@ impl App {
         let ui = self.settings_ui.as_ref()?;
         let mut draft = self.settings.clone();
         draft.hotkey = ui.get_hotkey_text().to_string();
-        draft.summon_at_cursor = ui.get_summon_at_cursor();
+        draft.hotkey_enabled = ui.get_hotkey_enabled();
+        draft.middle_click_summon = ui.get_middle_click_summon();
+        draft.middle_click_long_press = ui.get_middle_click_long_press();
+        draft.middle_click_scope = ui.get_middle_click_scope().clamp(0, 1) as u8;
+        let pos = ui.get_summon_position().clamp(
+            i32::from(Settings::SUMMON_POSITION_REMEMBER),
+            i32::from(Settings::SUMMON_POSITION_AT_CURSOR),
+        ) as u8;
+        draft.summon_position = Some(pos);
+        draft.summon_at_cursor = pos == Settings::SUMMON_POSITION_AT_CURSOR;
         draft.theme_mode = ui.get_theme_mode().clamp(0, 2) as u8;
         draft.language = ui.get_language_mode().clamp(0, 2) as u8;
         draft.ui_scale_percent = ui.get_ui_scale_percent().clamp(
@@ -299,6 +320,7 @@ impl App {
         draft.edge_hide = ui.get_edge_hide();
         draft.edge_strip_visible = ui.get_edge_strip_visible();
         draft.edge_strip_width_px = ui.get_edge_strip_width() as u32;
+        draft.edge_reveal_delay_ms = ui.get_edge_reveal_delay().max(0) as u32;
         draft.edge_collapse_delay_ms = ui.get_edge_collapse_delay() as u32;
         draft.hide_on_focus_loss = ui.get_hide_on_focus_loss();
         draft.hover_switch = ui.get_hover_switch();
@@ -381,24 +403,36 @@ impl App {
             }
             return;
         }
-        if draft.hotkey != self.settings.hotkey
-            && let Err(error) = self
-                .hotkey
-                .configure(&draft.hotkey, self.policy.hotkey_enabled())
-        {
-            if let Some(ui) = self.settings_ui.as_ref() {
-                ui.set_hotkey_text(self.settings.hotkey.clone().into());
-                ui.set_hotkey_error(error.into());
+        let hotkey_changed = draft.hotkey_enabled != self.settings.hotkey_enabled
+            || draft.hotkey != self.settings.hotkey;
+        if hotkey_changed {
+            if draft.hotkey_enabled {
+                if let Err(error) = self
+                    .hotkey
+                    .configure(&draft.hotkey, self.policy.hotkey_enabled())
+                {
+                    if let Some(ui) = self.settings_ui.as_ref() {
+                        ui.set_hotkey_text(self.settings.hotkey.clone().into());
+                        ui.set_hotkey_enabled(self.settings.hotkey_enabled);
+                        ui.set_hotkey_error(error.into());
+                    }
+                    return;
+                }
+            } else {
+                self.hotkey.set_enabled(&draft.hotkey, false);
+                if let Some(ui) = self.settings_ui.as_ref() {
+                    ui.set_recording_hotkey(false);
+                }
             }
-            return;
         }
         if draft.autostart != self.settings.autostart
             && let Err(e) = platform::set_autostart(draft.autostart, &self.data_dir)
         {
-            if draft.hotkey != self.settings.hotkey {
-                let _ = self
-                    .hotkey
-                    .configure(&self.settings.hotkey, self.policy.hotkey_enabled());
+            if hotkey_changed {
+                let _ = self.hotkey.configure(
+                    &self.settings.hotkey,
+                    self.settings.hotkey_enabled && self.policy.hotkey_enabled(),
+                );
             }
             self.sync_settings_ui();
             if let Some(ui) = self.settings_ui.as_ref() {
@@ -442,10 +476,11 @@ impl App {
                 self.evaluate();
             }
             Err(e) => {
-                if draft.hotkey != self.settings.hotkey {
-                    let _ = self
-                        .hotkey
-                        .configure(&self.settings.hotkey, self.policy.hotkey_enabled());
+                if hotkey_changed {
+                    let _ = self.hotkey.configure(
+                        &self.settings.hotkey,
+                        self.settings.hotkey_enabled && self.policy.hotkey_enabled(),
+                    );
                 }
                 if draft.autostart != self.settings.autostart {
                     let _ = platform::set_autostart(self.settings.autostart, &self.data_dir);
@@ -639,6 +674,7 @@ fn create_settings(
     events: EventSink,
     data: &std::path::Path,
     initial_page: i32,
+    base_logical: (f32, f32),
 ) -> std::result::Result<SettingsWindow, slint::PlatformError> {
     let settings_ui = SettingsWindow::new()?;
     settings_ui.set_page(initial_page);
@@ -656,9 +692,14 @@ fn create_settings(
             .as_ref()
             .into(),
     );
+    let (init_w, init_h) = windowing::initial_child_logical_size(
+        base_logical,
+        windowing::ui_scale_percent(),
+        windowing::ScaleMode::Damped,
+    );
     settings_ui
         .window()
-        .set_size(slint::LogicalSize::new(520., 400.));
+        .set_size(slint::LogicalSize::new(init_w, init_h));
     install_settings_keys(&settings_ui, events);
     macro_rules! bind {
         ($ui:ident, $callback:ident, |$s:ident $(,$arg:ident)*| $body:block) => {{
@@ -774,21 +815,28 @@ fn create_settings(
     });
     bind!(settings_ui, on_record_hotkey, |s| {
         let allowed = s.allowed(ShowSource::Settings);
-        let Some((enabled, label)) = s.settings_ui.as_ref().map(|ui| {
-            let recording = !ui.get_recording_hotkey();
-            ui.set_recording_hotkey(recording);
-            ui.set_hotkey_error("".into());
-            if allowed {
-                platform::focus(ui.window());
-            }
-            (
-                !recording && s.policy.hotkey_enabled(),
-                s.settings.hotkey.clone(),
-            )
-        }) else {
+        let Some((hotkey_enabled, label, middle_enabled, middle_long_press, middle_desktop_only)) =
+            s.settings_ui.as_ref().map(|ui| {
+                let recording = !ui.get_recording_hotkey();
+                ui.set_recording_hotkey(recording);
+                ui.set_hotkey_error("".into());
+                if allowed {
+                    platform::focus(ui.window());
+                }
+                (
+                    !recording && s.settings.hotkey_enabled && s.policy.hotkey_enabled(),
+                    s.settings.hotkey.clone(),
+                    !recording && s.settings.middle_click_summon && s.policy.hotkey_enabled(),
+                    s.settings.middle_click_long_press,
+                    s.settings.middle_click_scope == Settings::MIDDLE_CLICK_SCOPE_DESKTOP_TASKBAR,
+                )
+            })
+        else {
             return;
         };
-        s.hotkey.set_enabled(&label, enabled);
+        s.hotkey.set_enabled(&label, hotkey_enabled);
+        s.mouse_hook
+            .set_enabled(middle_enabled, middle_long_press, middle_desktop_only);
     });
     bind!(settings_ui, on_reset_hotkey, |s| {
         let Some(ui) = s.settings_ui.as_ref() else {
@@ -797,7 +845,7 @@ fn create_settings(
         ui.set_recording_hotkey(false);
         ui.set_hotkey_text(raptim::hotkey::DEFAULT.into());
         if s.settings.hotkey == raptim::hotkey::DEFAULT {
-            let enabled = s.policy.hotkey_enabled();
+            let enabled = s.settings.hotkey_enabled && s.policy.hotkey_enabled();
             let err = s
                 .hotkey
                 .configure(raptim::hotkey::DEFAULT, enabled)

@@ -245,11 +245,23 @@ pub const SCENES: &[SceneSpec] = &[
         id: "settings-summon",
         group: "设置窗口",
         group_en: "Settings",
-        title: "设置 · 呼出与隐藏",
-        title_en: "Settings · Summon & Hide",
-        description: "录制全局呼出热键、开关呼出时跟随光标，并调节贴边自动收纳、1–12 px 露边宽度、收起延迟与始终置顶。",
-        description_en: "Record global hotkey, toggle follow-cursor summon, and tune edge auto-hide, 1–12 px edge strip width, collapse delay, and topmost.",
+        title: "设置 · 呼出方式",
+        title_en: "Settings · Summon",
+        description: "分组配置键盘全局热键、鼠标中键防冲突长按与生效范围，以及光标所在屏幕或跟随光标的呼出位置。",
+        description_en: "Configure global hotkey, anti-conflict long-press middle-click and scope, plus cursor-screen or at-cursor summon position.",
         in_showcase: true,
+        width: 520.0,
+        height: 400.0,
+    },
+    SceneSpec {
+        id: "settings-edge",
+        group: "设置窗口",
+        group_en: "Settings",
+        title: "设置 · 贴边与窗口",
+        title_en: "Settings · Edge & Window",
+        description: "设置贴边自动收纳、露边宽度与呼出/收起延迟，并控制窗口始终置顶、失焦隐藏与位置恢复。",
+        description_en: "Tune screen-edge auto-hide, strip width, reveal/collapse delays, always-on-top, focus-loss hide, and position reset.",
+        in_showcase: false,
         width: 520.0,
         height: 400.0,
     },
@@ -657,10 +669,21 @@ pub fn render_scene(
             configure_settings(&ui, data, dark, en);
             ui.set_page(1);
             ui.set_hotkey_text(raptim::hotkey::DEFAULT.into());
-            ui.set_summon_at_cursor(false);
+            ui.set_hotkey_enabled(true);
+            ui.set_middle_click_summon(true);
+            ui.set_middle_click_long_press(true);
+            ui.set_middle_click_scope(0);
+            ui.set_summon_position(1);
+            platform.render_component(&ui, dark, scale, scene.width, scene.height)
+        }
+        "settings-edge" => {
+            let ui = SettingsWindow::new().map_err(|e| e.to_string())?;
+            configure_settings(&ui, data, dark, en);
+            ui.set_page(2);
             ui.set_edge_hide(true);
             ui.set_edge_strip_visible(true);
             ui.set_edge_strip_width(3);
+            ui.set_edge_reveal_delay(120);
             ui.set_edge_collapse_delay(250);
             ui.set_keep_topmost(false);
             ui.set_hide_on_focus_loss(false);
@@ -669,7 +692,7 @@ pub fn render_scene(
         "settings-protection" => {
             let ui = SettingsWindow::new().map_err(|e| e.to_string())?;
             configure_settings(&ui, data, dark, en);
-            ui.set_page(2);
+            ui.set_page(3);
             ui.set_fullscreen_protection(true);
             ui.set_protection_bypass(false);
             ui.set_protection_log(false);
@@ -678,7 +701,7 @@ pub fn render_scene(
         "settings-data" => {
             let ui = SettingsWindow::new().map_err(|e| e.to_string())?;
             configure_settings(&ui, data, dark, en);
-            ui.set_page(3);
+            ui.set_page(4);
             ui.set_relative_paths(true);
             ui.set_has_error_log(true);
             ui.set_restore_confirm(false);
@@ -687,14 +710,14 @@ pub fn render_scene(
         "settings-about" => {
             let ui = SettingsWindow::new().map_err(|e| e.to_string())?;
             configure_settings(&ui, data, dark, en);
-            ui.set_page(4);
+            ui.set_page(5);
             ui.set_legal_open(false);
             platform.render_component(&ui, dark, scale, scene.width, scene.height)
         }
         "settings-notices" => {
             let ui = SettingsWindow::new().map_err(|e| e.to_string())?;
             configure_settings(&ui, data, dark, en);
-            ui.set_page(4);
+            ui.set_page(5);
             ui.set_legal_open(true);
             ui.set_legal_tab(1);
             platform.render_component(&ui, dark, scale, scene.width, scene.height)

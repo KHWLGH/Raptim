@@ -71,6 +71,7 @@ struct App {
     protection_cache: platform::ProtectionCache,
     native_epoch: Arc<AtomicU64>,
     hotkey: platform::Hotkey,
+    mouse_hook: platform::MouseHook,
     _foreground: platform::ForegroundWatch,
     tray: platform::Tray,
     last_evaluated: Instant,
@@ -116,7 +117,7 @@ struct App {
     icon_revs: HashMap<i64, u64>,
     icon_rev_counter: u64,
     icon_rows_dirty: bool,
-    visible_icons: std::collections::HashSet<i64>,
+    visible_icons: std::collections::HashSet<(i64, u32)>,
     items_signature: Vec<ItemSignature>,
     results_signature: Vec<ItemSignature>,
     /// Row ids parallel to the `items` and `results` models, so the viewport sweep can read an id
@@ -346,8 +347,20 @@ impl App {
             let hwnd = raptim::docking::docked_hwnd_rect(edge, visible, pad);
             if self.edge_hidden || self.edge_motion.is_some() {
                 platform::set_size_no_activate(self.main.window(), hwnd.width, hwnd.height);
+                windowing::sync_logical_size(
+                    self.main.window(),
+                    hwnd.width.max(1) as u32,
+                    hwnd.height.max(1) as u32,
+                    scale,
+                );
             } else {
                 platform::set_bounds(self.main.window(), hwnd);
+                windowing::sync_logical_size(
+                    self.main.window(),
+                    hwnd.width.max(1) as u32,
+                    hwnd.height.max(1) as u32,
+                    scale,
+                );
                 if let Some(work) = self.dock_work {
                     platform::move_clipped(self.main.window(), (hwnd.x, hwnd.y), work);
                 }
@@ -364,6 +377,12 @@ impl App {
                 .y
                 .clamp(work.y, work.y + (work.height - visible.height).max(0));
             platform::set_bounds(self.main.window(), visible);
+            windowing::sync_logical_size(
+                self.main.window(),
+                visible.width.max(1) as u32,
+                visible.height.max(1) as u32,
+                scale,
+            );
             windowing::invalidate(self.main.window());
         }
     }
@@ -903,22 +922,27 @@ impl App {
                 self.edge_since = now;
             } else if self.edge_hidden {
                 self.edge_hold.clear();
-                if raptim::docking::contains(band, cursor)
+                let in_zone = raptim::docking::contains(band, cursor)
                     || (self.edge_motion.is_some()
                         && geometry.is_some_and(|(actual, _)| {
                             raptim::docking::contains(actual, cursor)
                                 && self
                                     .dock_work
                                     .is_some_and(|work| raptim::docking::contains(work, cursor))
-                        }))
+                        }));
+                let button_down = platform::any_mouse_button_down();
+                let drag_hover = self.main.get_drop_hover();
+                if !in_zone || (button_down && !drag_hover) {
+                    self.edge_since = now;
+                } else if raptim::docking::should_reveal_edge(
+                    in_zone,
+                    button_down,
+                    drag_hover,
+                    self.edge_since.elapsed().as_millis() as u64,
+                    self.settings.edge_reveal_delay_ms,
+                ) && self.allowed(ShowSource::EdgeHover)
                 {
-                    if self.edge_since.elapsed() >= Duration::from_millis(24)
-                        && self.allowed(ShowSource::EdgeHover)
-                    {
-                        self.animate_edge(false);
-                        self.edge_since = now;
-                    }
-                } else {
+                    self.animate_edge(false);
                     self.edge_since = now;
                 }
             } else {
@@ -1038,7 +1062,9 @@ impl App {
         else {
             return;
         };
-        let size = self.main.window().size();
+        if work.width < 160 || work.height < 160 {
+            return;
+        }
         let applied_pad = self.dock_overhang_for(edge);
         let wanted_pad = if self.settings.edge_hide {
             raptim::docking::overhang_px(platform::os_scale_factor(self.main.window()))
@@ -1046,9 +1072,12 @@ impl App {
             0
         };
         let expected = raptim::docking::docked_hwnd_rect(edge, old, applied_pad);
+        let (live_w, live_h) = live_geom
+            .map(|(actual, _)| (actual.width, actual.height))
+            .unwrap_or((expected.width, expected.height));
         if Some(work) == self.dock_work
-            && size.width as i32 == expected.width
-            && size.height as i32 == expected.height
+            && live_w == expected.width
+            && live_h == expected.height
             && applied_pad == wanted_pad
         {
             return;
@@ -1057,22 +1086,22 @@ impl App {
         if !stay_hidden {
             self.reveal_edge();
         }
-        let source_hwnd = if !stay_hidden && let Some((actual, _)) = live_geom {
-            actual
-        } else {
-            windowing::Rect {
-                width: size.width as i32,
-                height: size.height as i32,
-                ..expected
-            }
-        };
-        let visible = raptim::docking::visible_rect_from_hwnd(edge, source_hwnd, applied_pad);
-        let rect = raptim::docking::align_to_edge(edge, visible, work);
-        self.dock = Some((edge, rect));
-        self.dock_work = Some(work);
-        self.sync_dock_overhang();
-        let pad = self.dock_overhang_for(edge);
         if stay_hidden {
+            let rect = raptim::docking::align_to_edge(edge, old, work);
+            self.dock = Some((edge, rect));
+            self.dock_work = Some(work);
+            self.sync_dock_overhang();
+            let pad = self.dock_overhang_for(edge);
+            let hwnd = raptim::docking::docked_hwnd_rect(edge, rect, pad);
+            if applied_pad != pad || live_w != hwnd.width || live_h != hwnd.height {
+                platform::set_size_no_activate(self.main.window(), hwnd.width, hwnd.height);
+                windowing::sync_logical_size(
+                    self.main.window(),
+                    hwnd.width.max(1) as u32,
+                    hwnd.height.max(1) as u32,
+                    self.main.window().scale_factor(),
+                );
+            }
             let strip = self.edge_strip_px();
             platform::move_clipped(
                 self.main.window(),
@@ -1081,8 +1110,29 @@ impl App {
             );
             self.sync_edge_appearance();
         } else {
+            let visible = if let Some((actual, _)) = live_geom {
+                let pad_to_strip = if self.dock_overhang == Some((edge, applied_pad)) {
+                    applied_pad
+                } else {
+                    0
+                };
+                raptim::docking::visible_rect_from_hwnd(edge, actual, pad_to_strip)
+            } else {
+                old
+            };
+            let rect = raptim::docking::align_to_edge(edge, visible, work);
+            self.dock = Some((edge, rect));
+            self.dock_work = Some(work);
+            self.sync_dock_overhang();
+            let pad = self.dock_overhang_for(edge);
             let hwnd = raptim::docking::docked_hwnd_rect(edge, rect, pad);
             platform::set_bounds(self.main.window(), hwnd);
+            windowing::sync_logical_size(
+                self.main.window(),
+                hwnd.width.max(1) as u32,
+                hwnd.height.max(1) as u32,
+                self.main.window().scale_factor(),
+            );
             platform::move_clipped(self.main.window(), (hwnd.x, hwnd.y), work);
             platform::decorate(self.main.window());
         }
@@ -1115,19 +1165,28 @@ impl App {
         }
         let strip = self.edge_strip_px();
         let cursor = platform::cursor();
-        if raptim::docking::contains(raptim::docking::reveal_band(edge, rect, strip), cursor) {
-            if self.edge_since.elapsed() >= Duration::from_millis(24)
-                && self.allowed(ShowSource::EdgeHover)
-            {
-                self.animate_edge(false);
-                self.edge_since = now;
-            }
-        } else {
+        let in_zone =
+            raptim::docking::contains(raptim::docking::reveal_band(edge, rect, strip), cursor);
+        let button_down = platform::any_mouse_button_down();
+        let drag_hover = self.main.get_drop_hover();
+        if !in_zone || (button_down && !drag_hover) {
             self.edge_since = now;
-            let work = self.dock_work.unwrap_or(rect);
-            let approach =
-                raptim::docking::approach_band(edge, work, strip, Self::APPROACH_MARGIN_PX);
-            self.collapsed_far = !raptim::docking::contains(approach, cursor);
+            if !in_zone {
+                let work = self.dock_work.unwrap_or(rect);
+                let approach =
+                    raptim::docking::approach_band(edge, work, strip, Self::APPROACH_MARGIN_PX);
+                self.collapsed_far = !raptim::docking::contains(approach, cursor);
+            }
+        } else if raptim::docking::should_reveal_edge(
+            in_zone,
+            button_down,
+            drag_hover,
+            self.edge_since.elapsed().as_millis() as u64,
+            self.settings.edge_reveal_delay_ms,
+        ) && self.allowed(ShowSource::EdgeHover)
+        {
+            self.animate_edge(false);
+            self.edge_since = now;
         }
         true
     }
@@ -1204,16 +1263,20 @@ impl App {
             self.collections = collections;
             self.entries = entries;
             self.has_icon = has_icon;
-            self.icon_rows_dirty |= all_dirty || !dirty_icons.is_disjoint(&self.visible_icons);
+            self.icon_rows_dirty |= all_dirty
+                || self
+                    .visible_icons
+                    .iter()
+                    .any(|(id, _)| dirty_icons.contains(id));
             if all_dirty {
-                self.icon_cache.retain(&HashSet::new());
+                self.icon_cache.retain_pairs(&HashSet::new());
                 self.icon_revs.clear();
                 self.icon_rev_counter = self.icon_rev_counter.wrapping_add(1).max(1);
                 self.icon_revs
                     .extend(self.has_icon.iter().map(|&id| (id, self.icon_rev_counter)));
             } else {
                 for id in dirty_icons {
-                    self.icon_cache.remove(&id);
+                    self.icon_cache.remove_all(&id);
                     if self.has_icon.contains(&id) {
                         self.bump_icon_rev(id);
                     }
@@ -1345,9 +1408,27 @@ impl App {
         }
     }
 
+    fn grid_icon_logical_px(&self) -> u32 {
+        if self.main.get_list_view() {
+            if self.main.get_compact_list() { 18 } else { 24 }
+        } else {
+            match self.settings.icon_size {
+                0 => 26,
+                1 => 34,
+                _ => 44,
+            }
+        }
+    }
+
     fn display_item(&self, e: &Entry, search: bool) -> Item {
-        let (icon, drag_icon) = if self.visible_icons.contains(&e.id) {
-            self.icon_cache.get(e.id)
+        let logical = if search {
+            24
+        } else {
+            self.grid_icon_logical_px()
+        };
+        let edge = raptim::icons::target_physical_edge(logical, self.main.window().scale_factor());
+        let (icon, drag_icon) = if self.visible_icons.contains(&(e.id, edge)) {
+            self.icon_cache.get_for(e.id, edge)
         } else {
             Default::default()
         };
@@ -1471,13 +1552,18 @@ impl App {
         }
         self.native_epoch
             .store(self.policy.ticket(), Ordering::SeqCst);
+        let recording = self
+            .settings_ui
+            .as_ref()
+            .is_some_and(|ui| ui.get_recording_hotkey());
         self.hotkey.set_enabled(
             &self.settings.hotkey,
-            self.policy.hotkey_enabled()
-                && !self
-                    .settings_ui
-                    .as_ref()
-                    .is_some_and(|ui| ui.get_recording_hotkey()),
+            self.settings.hotkey_enabled && self.policy.hotkey_enabled() && !recording,
+        );
+        self.mouse_hook.set_enabled(
+            self.settings.middle_click_summon && self.policy.hotkey_enabled() && !recording,
+            self.settings.middle_click_long_press,
+            self.settings.middle_click_scope == Settings::MIDDLE_CLICK_SCOPE_DESKTOP_TASKBAR,
         );
         if changed && self.policy.protection() != Protection::Normal {
             if previous == Protection::Normal {
@@ -1571,7 +1657,7 @@ impl App {
             editor.window.set_topmost_window(false);
             platform::topmost(editor.window.window(), false);
         }
-        self.icon_cache.retain(&self.visible_icons);
+        self.icon_cache.retain_pairs(&self.visible_icons);
         self.main.invoke_close_popups();
         self.sync_poll_timer();
     }
@@ -1606,9 +1692,9 @@ impl App {
         platform::set_opacity(self.main.window(), 1.);
     }
 
-    fn position_main_at_cursor(&mut self) -> bool {
+    fn position_main_for_summon(&mut self, at_cursor: bool) -> bool {
         let base = self.main_base_logical.unwrap_or((396.0, 540.0));
-        platform::move_to_cursor(self.main.window(), base, (320.0, 360.0))
+        platform::move_to_cursor_screen(self.main.window(), base, (320.0, 360.0), at_cursor)
     }
 
     fn show_main(&mut self, source: ShowSource) {
@@ -1665,15 +1751,17 @@ impl App {
             }
             return;
         }
-        let follow_cursor = source == ShowSource::Hotkey
-            && self.settings.summon_at_cursor
+        let summon_pos = self.settings.effective_summon_position();
+        let follow_cursor = matches!(source, ShowSource::Hotkey | ShowSource::MiddleClick)
+            && summon_pos != Settings::SUMMON_POSITION_REMEMBER
             && !self.auto_hide_guard().auxiliary_open()
             && self.drag.is_none()
             && !platform::is_sizing(self.main.window());
+        let at_cursor = summon_pos == Settings::SUMMON_POSITION_AT_CURSOR;
         let mut positioned_at_cursor = false;
         if follow_cursor && platform::native_ready(self.main.window()) {
             self.detach_dock_for_reposition();
-            positioned_at_cursor = self.position_main_at_cursor();
+            positioned_at_cursor = self.position_main_for_summon(at_cursor);
             if positioned_at_cursor {
                 self.position_restored = true;
             }
@@ -1697,7 +1785,7 @@ impl App {
         self.initialize_native_state();
         if follow_cursor && !positioned_at_cursor {
             self.detach_dock_for_reposition();
-            self.position_main_at_cursor();
+            self.position_main_for_summon(at_cursor);
         }
         if follow_cursor {
             self.edge_since = Instant::now();
@@ -2118,13 +2206,18 @@ impl App {
             return Ok(());
         };
         let old_hotkey = self.settings.hotkey.clone();
+        let old_hotkey_enabled = self.settings.hotkey_enabled;
         self.hotkey
-            .configure(&data.settings.hotkey, self.policy.hotkey_enabled())
+            .configure(
+                &data.settings.hotkey,
+                data.settings.hotkey_enabled && self.policy.hotkey_enabled(),
+            )
             .map_err(Error::Invalid)?;
         if let Err(error) = self.store.restore(data) {
-            let _ = self
-                .hotkey
-                .configure(&old_hotkey, self.policy.hotkey_enabled());
+            let _ = self.hotkey.configure(
+                &old_hotkey,
+                old_hotkey_enabled && self.policy.hotkey_enabled(),
+            );
             return Err(error);
         }
         self.data_epoch += 1;
@@ -2202,7 +2295,7 @@ impl App {
         }
     }
 
-    fn toggle_hotkey_visibility(&mut self) {
+    fn toggle_summon_visibility(&mut self, source: ShowSource) {
         let can_toggle_off = self.main.window().is_visible()
             && !self.edge_hidden
             && self.edge_progress == 0.
@@ -2224,7 +2317,7 @@ impl App {
                 self.hide_all();
             }
         } else {
-            self.show_main(ShowSource::Hotkey);
+            self.show_main(source);
         }
     }
 
@@ -2397,8 +2490,18 @@ fn run_at_with_mode(
         let ticket = epoch.load(Ordering::SeqCst);
         notify_sink.send(AppEvent::Native(signal, ticket));
     });
-    let hotkey = platform::Hotkey::new(notify.clone(), policy.hotkey_enabled(), &settings.hotkey)
-        .map_err(Error::Invalid)?;
+    let hotkey = platform::Hotkey::new(
+        notify.clone(),
+        settings.hotkey_enabled && policy.hotkey_enabled(),
+        &settings.hotkey,
+    )
+    .map_err(Error::Invalid)?;
+    let mut mouse_hook = platform::MouseHook::new(notify.clone());
+    mouse_hook.set_enabled(
+        settings.middle_click_summon && policy.hotkey_enabled(),
+        settings.middle_click_long_press,
+        settings.middle_click_scope == Settings::MIDDLE_CLICK_SCOPE_DESKTOP_TASKBAR,
+    );
     #[cfg(debug_assertions)]
     eprintln!("hotkey worker ready");
     instance.listen(notify.clone());
@@ -2431,6 +2534,7 @@ fn run_at_with_mode(
         protection_cache: Default::default(),
         native_epoch,
         hotkey,
+        mouse_hook,
         _foreground: foreground,
         tray,
         last_evaluated: Instant::now(),
@@ -2708,6 +2812,9 @@ fn run_at_with_mode(
             Ok(()) => {
                 s.settings = settings;
                 s.sync_main_settings();
+                if s.update_visible_icons() {
+                    s.main.window().request_redraw();
+                }
             }
             Err(e) => s.status(e),
         }

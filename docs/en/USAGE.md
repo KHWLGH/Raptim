@@ -98,7 +98,7 @@ Click the search icon or press `Ctrl+F` to open the live search overlay. When **
 
 | Shortcut | Scope | Action |
 | --- | --- | --- |
-| `Ctrl+Alt+Space` (default) | Global | Summon main window, or collapse/hide if already expanded and focused |
+| `Ctrl+Alt+Space` (default, toggleable) | Global | Summon main window, or collapse/hide if already expanded and focused |
 | `Ctrl+F` | Main window | Open and focus search bar |
 | `Ctrl+N` | Main window | Open Add item window |
 | `Ctrl+,` | Main window | Open Settings window |
@@ -121,50 +121,54 @@ All context menus are owner-drawn in Light/Dark theme with icons and semantic se
 
 - Choose **Standard · 2 Lines** or **Compact · 1 Line** under **List View** in either the title-bar **More** menu or the blank-area context menu. Both menus also offer **Select Multiple**, **Add Item…** / **Add Files…**, **Scan Installed Apps…**, **Icon Size**, and **Sort by Name**. **More** adds **Data**, **Convert Paths**, **Restore Window Position**, **Settings…**, and **Quit**.
 - **Item context menu**: Open / Open file location / Copy target → Edit / Relocate → Run as administrator / Windows native menu / Create desktop shortcut / Refresh icon → Move to / Copy to → Reorder / Path conversion → Delete. Unsupported actions (like elevation or path conversion on URLs) and out-of-bounds moves are disabled automatically.
-- **System tray menu**: Right-click exposes **Show Raptim** / **Restore Window Position**, session toggles (**Pause Auto-Hide**, **Pause Game DND** synced bi-directionally with pin & settings), **Settings**, and **Quit**. Left-clicking the tray icon shows the window.
+- **System tray menu**: Right-click exposes **Show Raptim** / **Restore Window Position**, session toggles (**Pause Auto-Hide**, **Pause Game DND** synced bi-directionally with pin & settings), **Settings**, and **Quit**. Left-clicking the tray icon shows the window. The tray tooltip shows the active global hotkey when enabled, falls back to **Middle-click** if enabled, or `Raptim`.
 
 ## Edge Auto-Hide & Window Controls
 
 With **Auto-hide at screen edge** enabled, dragging the main window within ~14 DIP of the left, right, or top screen edge snaps it there:
 
-- **Hover expand, edge resizing & collapse delay**: Resting the pointer on the edge strip for **24 ms** expands the window; moving out waits **150 / 250 / 450 ms** (default 250 ms) before sliding shut. Native `WM_NCHITTEST` provides wider resize edges and L-shaped corners; hovering a resize border, actively dragging to resize, just finishing a resize, or aiming within ~16 DIP outside a free edge pauses or gently extends auto-collapse so docked windows are easy to resize without immediately snapping shut (moving farther away still collapses at the exact configured delay). Summoning via hotkey, tray, or second instance keeps the window open until pointer/focus leaves so it doesn't collapse immediately.
-- **Edge strip & cloak**: Configure strip visibility and **1–12 physical pixels** width (default 1 px). Disabling **Show edge strip** cloaks the hidden window with DWM while still responding to hover at the edge or hotkeys.
+- **Hover expand, edge resizing & collapse delay**: Resting the pointer on the edge strip for the **Edge reveal delay** (`24 / 120 / 240 / 400 ms` presets, **120 ms** default; automatically suppressed while any mouse button is held down except when dragging external files onto the strip) expands the window; moving out waits **150 / 250 / 450 ms** (default 250 ms) before sliding shut. Native `WM_NCHITTEST` provides wider resize edges and L-shaped corners; hovering a resize border, actively dragging to resize, just finishing a resize, or aiming within ~16 DIP outside a free edge pauses or gently extends auto-collapse so docked windows are easy to resize without immediately snapping shut (moving farther away still collapses at the exact configured delay). Summoning via hotkey, middle-click, tray, or second instance keeps the window open until pointer/focus leaves so it doesn't collapse immediately.
+- **Edge strip & cloak**: Configure strip visibility and **1–12 physical pixels** width (default 1 px). Disabling **Show edge strip** cloaks the hidden window with DWM while still responding to hover at the edge (after the configured reveal delay), hotkeys, middle-click, or tray.
 - **Auxiliary & focus protection**: Opening Settings, Editor, inline rename, or file dialogs pauses focus-loss hide, edge collapse, and normal fullscreen hiding, returning focus cleanly when an active child window closes.
 - **Always on top vs. Pin**: Title-bar **Pin** temporarily keeps the window visible without saving; **Always on top** in Settings persists across restarts and coexists with edge docking.
 - **Reset position**: Recovers an offscreen window (e.g., after disconnecting a monitor) centered inside the nearest monitor's work area.
 
 ## Game Do Not Disturb (DND)
 
-- **Fullscreen protection** (enabled by default): Combines fullscreen window geometry with `SHQueryUserNotificationState` (`D3D` fullscreen, presentation mode, busy) to ignore accidental hotkeys, tray clicks, or edge hovers. Releases after a short debounce (900 ms normal, 3000 ms when `QUNS_BUSY`).
-- **Strict protected apps**: Add up to 100 executable paths in **Settings → Game DND**. Matching foreground processes override temporary pin and auxiliary windows and block global hotkey response.
+- **Fullscreen protection** (enabled by default): Combines fullscreen window geometry with `SHQueryUserNotificationState` (`D3D` fullscreen, presentation mode, busy) to ignore accidental hotkeys, middle-clicks, tray clicks, or edge hovers. Releases after a short debounce (900 ms normal, 3000 ms when `QUNS_BUSY`).
+- **Strict protected apps**: Add up to 100 executable paths in **Settings → Game DND**. Matching foreground processes override temporary pin and auxiliary windows, block global hotkey response, and unhook the middle-click mouse hook.
 - **Session pause & diagnostics**: Check **Pause Game DND** in tray/settings for the current run only, or enable **Log protection decisions** to inspect redacted entries in `protection-log.csv`.
 
 ## Settings Reference
 
-| Tab | Setting | Description & Default |
+Settings are organized into six tabs with grouped Fluent cards (changes apply and save immediately):
+
+| Tab | Card & Setting | Description & Default |
 | --- | --- | --- |
-| **General** | Theme | `Follow system` (default) / `Light` / `Dark` |
-| | Language | `Follow system` (default, matches Windows UI language) / `简体中文` / `English`; applies live without restarting |
-| | UI size | Fine-grained `80%–150%` slider and `−` / `+` steppers in `5%` increments (click percentage pill to reset to `100%`; validates `80%–175%`); scales Main and Editor windows directly with work-area fitting and non-destructive size recovery, while Settings automatically derives an OS-DPI-anchored damped scale (`0.93×–1.18×`, with no separate manual parameter) matching context menus, dropdown popups, and tooltips (with viewport-aware upward flip and right alignment for dropdowns) |
-| | Launch at startup | Writes HKCU `CurrentVersion\Run` with `--data-dir` & `--silent` (off by default); warns if path moved or disabled in Task Manager |
-| | Hide after launch | Automatically hides main window after launching an item (off) |
-| | Launch click | `Single click` (default) / `Double click` |
-| | Type to search when focused | Printable keystrokes open live search immediately (off) |
-| | Switch categories on hover / Hover delay | Auto-select hovered tabs after `200 ms` / `350 ms` (default) / `600 ms` (off) |
-| **Summon & Hide** | Global hotkey | Record shortcut or reset to `Ctrl+Alt+Space` |
-| | Follow cursor on hotkey | Off by default; centers the main window at the pointer inside the cursor monitor's work area (adapting to mixed-DPI displays and detaching from a docked edge) when summoned via global hotkey |
-| | Auto-hide at screen edge / Show strip / Width | Enabled / Enabled / `1` physical px (`1–12`) |
-| | Edge collapse delay | `150 ms` / `250 ms` (default) / `450 ms` |
-| | Always on top | Persisted per machine in `local_state` (off) |
-| | Hide on focus loss | Wait 100 ms + 100 ms fade out when undocked (off) |
-| | Window position off-screen? | **Reset position** centers the window on the nearest display |
-| **Game DND** | Fullscreen protection | Enabled by default |
-| | Pause Game DND | Session-only bypass toggle |
-| | Log protection decisions | Writes path-redacted `protection-log.csv` (off) |
-| | Strict protected apps | Up to 100 full executable paths |
-| **Data** | Data directory | Displays active database folder |
-| | Prefer relative paths for new items | Stores paths relative to the data folder for portable setups (off) |
-| | Data management | **Export**, **Restore**, **Open data folder**, **View error log** (shown when log exists) |
+| **General** | **Appearance** · Theme | `Follow system` (default) / `Light` / `Dark` |
+| | **Appearance** · Language | `Follow system` (default, matches Windows UI language) / `简体中文` / `English`; applies live without restarting |
+| | **Appearance** · UI size | Fine-grained `80%–150%` slider and `−` / `+` steppers in `5%` increments (click percentage pill to reset to `100%`; validates `80%–175%`); scales Main and Editor windows directly with work-area fitting and non-destructive size recovery, while Settings automatically derives an OS-DPI-anchored `0.50` damped scale curve (`0.90×–1.25×`, with no separate manual parameter) so controls and text scale smoothly without bloating the dialog, alongside gentle OS-anchored damping for context menus, dropdown popups, and tooltips (with viewport-aware upward flip and right alignment for dropdowns) |
+| | **Launch & browsing** · Launch click | `Single click` (default) / `Double click` |
+| | **Launch & browsing** · Hide after launch | Automatically hides main window after launching an item (off) |
+| | **Launch & browsing** · Type to search when focused | Printable keystrokes open live search immediately (off) |
+| | **Launch & browsing** · Switch categories on hover / Hover delay | Auto-select hovered tabs after `200 ms` / `350 ms` (default) / `600 ms` (off) |
+| | **System** · Launch at startup | Writes HKCU `CurrentVersion\Run` with `--data-dir` & `--silent` (off by default); warns if path moved or disabled in Task Manager |
+| **Summon** | **Keyboard hotkey** · Enable global hotkey | Enabled by default; disabling unregisters the global hotkey and collapses the shortcut row (edge hover, tray, and middle-click remain usable) |
+| | **Keyboard hotkey** · Global hotkey | Record shortcut or reset to `Ctrl+Alt+Space`; keeps previous shortcut on conflict (hotkey and middle-click hook pause while recording) |
+| | **Middle-click** · Middle-click to show/hide | Off by default; toggles the main window with the middle mouse button. Automatically unhooks under strict Game DND (and blocked by fullscreen protection); ignores held modifier keys (`Ctrl`/`Alt`/`Shift`/`Win`) and synthesized input |
+| | **Middle-click** · Trigger mode | Shown when **Middle-click to show/hide** is on; choose **Long-press (rec.)** (default) or **Single click**. Long-press intercepts `WM_MBUTTONDOWN` immediately and triggers at **240 ms** (consuming down/up cleanly so browsers never auto-scroll or close tabs); releasing early or dragging `> 6 px`, scrolling the wheel, or pressing L/R buttons cancels and replays the native middle-click/drag via tagged `SendInput` (and automatically passes straight through over elevated admin windows due to Windows UIPI). Single click triggers on release within `<= 6 px` and `<= 600 ms`, swallowing clicks only over Raptim, the desktop, or the taskbar |
+| | **Middle-click** · Scope | Shown when **Middle-click to show/hide** is on; choose **Anywhere** (default) or **Desktop & taskbar**. Desktop & taskbar mode leaves middle-clicks inside browsers and other apps untouched while still hiding when Raptim is already open |
+| | **Position** · Summon position | Choose `Last position` (`0`, default), `Cursor screen center` (`1`), or `At cursor` (`2`); applies to both global hotkey and middle-click, adapts to mixed-DPI work areas, and detaches if docked. Legacy `summon_at_cursor` configs map seamlessly (`true` → `At cursor`, `false` → `Last position`) |
+| **Edge & Window** | **Screen-edge auto-hide** · Auto-hide / Show strip / Width | Enabled / Enabled / `1` physical px (`1–12`); sub-rows collapse when edge auto-hide is off |
+| | **Screen-edge auto-hide** · Edge reveal delay | Presets `24 ms (Fast)` / `120 ms (Default)` / `240 ms (Balanced)` / `400 ms (Strict)` (validated `0–1000 ms`); suppresses reveal while mouse buttons are held except when dragging files onto the strip |
+| | **Screen-edge auto-hide** · Edge collapse delay | `150 ms` / `250 ms` (default) / `450 ms` |
+| | **Window behavior** · Always on top | Persisted per machine in `local_state` (off) |
+| | **Window behavior** · Hide on focus loss | Wait 100 ms + 100 ms fade out when undocked (off) |
+| | **Window behavior** · Window position off-screen? | **Reset position** centers the window on the nearest display |
+| **Game DND** | **Protection** · Fullscreen / Pause / Log decisions | Toggles fullscreen protection (on by default), session-only DND bypass, and path-redacted `protection-log.csv` logging |
+| | **Strict protected apps** | Up to 100 full executable paths |
+| **Data** | **Storage & paths** · Data directory / Relative paths | Displays active database folder and toggles storing new item paths relative to it for portable setups (off) |
+| | **Backup & logs** · Export / Restore / Folders | **Export**, **Restore**, **Open data folder**, **View error log** (shown when log exists) |
 | **About** | Version, updates & legal | Shows version/toolchain/engine/storage, manual **Check updates** (read-only GitHub Releases query with a dismissible, auto-expiring non-persistent banner that opens the matching Release URL in your browser—never forced or automatic), GitHub/Issues/Changelog/Copy env info, GPL-3.0-only & third-party notices viewer, Rust & `AboutSlint` links |
 
 ## Backups, Export/Restore, and Troubleshooting
@@ -214,6 +218,8 @@ With **Auto-hide at screen edge** enabled, dragging the main window within ~14 D
 }
 ```
 
+- Optional `settings` fields (`hotkey_enabled`, `summon_position`, `middle_click_summon`, `middle_click_long_press`, `middle_click_scope`, `edge_reveal_delay_ms`) preserve `format_version = 2`, and legacy `summon_at_cursor` exports map seamlessly.
+
 ### Diagnostic Logs
 
 - `error-log.txt`: `<unix_ms> <category> <redacted_message>`
@@ -222,7 +228,8 @@ With **Auto-hide at screen edge** enabled, dragging the main window within ~14 D
 ## FAQ
 
 - **Why didn't clicking the top-right × close the process?** As a resident launcher, `×` hides the window cleanly. Use **Tray → Quit** or **More → Quit** to exit.
-- **Why isn't the hotkey responding during a game?** Either another app claimed the hotkey (check Settings warning) or Game DND blocked it; use **Pause Game DND** in the tray for the current session or enable **Log protection decisions** to diagnose.
-- **Window lost after unplugging an external monitor?** Click **Restore Window Position** in Tray / More, or **Reset position** in Settings → Summon & Hide.
+- **Why isn't the hotkey or middle-click responding (or blocked during a game)?** Make sure **Enable global hotkey** (or **Middle-click to show/hide**) is turned on; check for a hotkey conflict warning in Settings; in **Long-press (rec.)** mode, hold cleanly for ~`240 ms` within `6 px` (early release/drag replays the click; elevated admin windows pass straight through due to UIPI); check **Scope** if set to **Desktop & taskbar**; dragging `> 6 px`, scrolling the wheel, pressing L/R buttons, holding modifiers (`Ctrl`/`Alt`/`Shift`/`Win`), or releasing outside `600 ms` in single-click mode cancels the trigger; or Game DND blocked it (strict protection also unhooks the mouse hook). Use **Pause Game DND** in the tray for the current session or enable **Log protection decisions** to diagnose.
+- **Why does the Settings window scale less aggressively than the Main window?** Main and Editor windows scale directly by **UI size** (`80%–150%`), whereas the Settings window uses a `0.50` damped curve (`0.90×–1.25×`) anchored to OS DPI (matching menus, dropdowns, and tooltips) so text and controls stay crisp without bloating the dialog.
+- **Window lost after unplugging an external monitor?** Click **Restore Window Position** in Tray / More, or **Reset position** in Settings → Edge & Window.
 - **Startup red warning in Settings?** Your `.exe` moved, `--data-dir` changed, or startup was disabled in Windows Task Manager. Toggle **Launch at startup** off and on again (or re-enable in Task Manager).
 - **Web URL added without an icon on restart?** To keep startup offline-first, startup backfill skips URLs; right-click the item and choose **Refresh icon**.

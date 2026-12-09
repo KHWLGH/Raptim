@@ -46,7 +46,7 @@ pub fn settings_scale_ratio(user_scale: f32) -> f32 {
     } else {
         1.0
     };
-    (1.0 + (u - 1.0) * 0.35).clamp(0.93, 1.18)
+    (1.0 + (u - 1.0) * 0.50).clamp(0.90, 1.25)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,6 +67,22 @@ pub fn scale_ratio_for_mode(user_scale: f32, mode: ScaleMode) -> f32 {
         ScaleMode::Full => u,
         ScaleMode::Damped => settings_scale_ratio(u),
     }
+}
+
+/// Computes a child window's initial logical size scaled by `ui_scale_percent` under `mode`.
+pub fn initial_child_logical_size(
+    base_logical: (f32, f32),
+    ui_scale_percent: u16,
+    mode: ScaleMode,
+) -> (f32, f32) {
+    let ratio = scale_ratio_for_mode(
+        f32::from(ui_scale_percent.clamp(
+            crate::model::UI_SCALE_MIN_PERCENT,
+            crate::model::UI_SCALE_MAX_PERCENT,
+        )) / 100.0,
+        mode,
+    );
+    (base_logical.0 * ratio, base_logical.1 * ratio)
 }
 
 /// Computes the effective window scale factor while preventing large UI presets from
@@ -159,6 +175,11 @@ pub fn reconcile_base_logical(
     old_scale: f32,
     min_logical: (f32, f32),
 ) -> (f32, f32) {
+    if let Some(prev) = stored
+        && (work.width < 160 || work.height < 160 || rect.width < 100 || rect.height < 100)
+    {
+        return (prev.0.max(min_logical.0), prev.1.max(min_logical.1));
+    }
     let scale = if old_scale.is_finite() && old_scale > 0. {
         old_scale
     } else {
@@ -231,6 +252,39 @@ pub fn scaled_min_physical_size(
     if let Some(work) = work {
         w = w.min(work.width.max(1) as u32);
         h = h.min(work.height.max(1) as u32);
+    }
+    (w, h)
+}
+
+/// Computes the target physical window size when DPI changes from `old_sf` to `new_sf`.
+pub fn dpi_changed_physical_size(
+    current_phys: (u32, u32),
+    old_sf: f32,
+    new_sf: f32,
+    min_logical: (f32, f32),
+    work: Option<Rect>,
+) -> (u32, u32) {
+    let old = if old_sf.is_finite() && old_sf > 0. {
+        old_sf
+    } else {
+        1.0
+    };
+    let new = if new_sf.is_finite() && new_sf > 0. {
+        new_sf
+    } else {
+        1.0
+    };
+    let logical_w = (current_phys.0.max(1) as f32 / old).max(min_logical.0);
+    let logical_h = (current_phys.1.max(1) as f32 / old).max(min_logical.1);
+    let (min_w, min_h) = scaled_min_physical_size(min_logical.0, min_logical.1, new, work);
+    let mut w = ((logical_w * new).round().max(1.0) as u32).max(min_w);
+    let mut h = ((logical_h * new).round().max(1.0) as u32).max(min_h);
+    if let Some(work) = work
+        && work.width > 0
+        && work.height > 0
+    {
+        w = w.min(work.width as u32);
+        h = h.min(work.height as u32);
     }
     (w, h)
 }
@@ -441,14 +495,17 @@ pub fn prepare_tooltips(window: &slint::Window) {
 }
 
 fn clamp_to_work_area(window: &slint::Window) {
-    if let Some((rect, work)) = crate::platform::geometry(window) {
-        let size = window.size();
-        if rect.width > work.width || rect.height > work.height {
-            window.set_size(slint::PhysicalSize::new(
-                size.width.min(work.width.max(1) as u32),
-                size.height.min(work.height.max(1) as u32),
-            ));
-        }
+    let Some((rect, work)) = crate::platform::geometry(window) else {
+        return;
+    };
+    if work.width < 160 || work.height < 160 {
+        return;
+    }
+    if rect.width > work.width || rect.height > work.height {
+        let w = rect.width.min(work.width).max(1) as u32;
+        let h = rect.height.min(work.height).max(1) as u32;
+        window.set_size(slint::PhysicalSize::new(w, h));
+        sync_logical_size(window, w, h, window.scale_factor());
     }
 }
 
@@ -649,6 +706,11 @@ pub fn centered_position(parent: Rect, child: (i32, i32), work: Rect) -> (i32, i
         x.clamp(work.x, work.x + (work.width - child.0).max(0)),
         y.clamp(work.y, work.y + (work.height - child.1).max(0)),
     )
+}
+
+/// Centers a window of physical `size` within `work`, clamped inside `work`.
+pub fn work_center_position(size: (i32, i32), work: Rect) -> (i32, i32) {
+    centered_position(work, size, work)
 }
 
 /// Centers a window of physical `size` on `cursor`, clamped inside the target monitor's `work` area.
@@ -882,11 +944,12 @@ mod tests {
 
         // Settings window uses an OS-anchored natural damping curve without dead zones across 80-150%.
         assert!((settings_scale_ratio(1.0) - 1.0).abs() < 1e-5);
-        assert!((settings_scale_ratio(0.80) - 0.93).abs() < 1e-5);
-        assert!((settings_scale_ratio(0.90) - 0.965).abs() < 1e-5);
-        assert!((settings_scale_ratio(1.25) - 1.0875).abs() < 1e-5);
-        assert!((settings_scale_ratio(1.50) - 1.175).abs() < 1e-5);
-        assert!((settings_scale_ratio(1.75) - 1.18).abs() < 1e-5);
+        assert!((settings_scale_ratio(0.80) - 0.90).abs() < 1e-5);
+        assert!((settings_scale_ratio(0.90) - 0.95).abs() < 1e-5);
+        assert!((settings_scale_ratio(1.20) - 1.10).abs() < 1e-5);
+        assert!((settings_scale_ratio(1.25) - 1.125).abs() < 1e-5);
+        assert!((settings_scale_ratio(1.50) - 1.25).abs() < 1e-5);
+        assert!((settings_scale_ratio(1.75) - 1.25).abs() < 1e-5);
         assert!((settings_scale_ratio(f32::NAN) - 1.0).abs() < 1e-5);
         let mut prev_settings_ratio = 0.0f32;
         for pct in (80u16..=150).step_by(5) {
@@ -915,17 +978,15 @@ mod tests {
         assert!((effective_scale_factor_for_work(1.25, 150, Some(fhd)) - 1.875).abs() < 1e-5);
         assert!((effective_scale_factor_for_work(1.5, 150, Some(fhd)) - 2.25).abs() < 1e-5);
         assert!(
-            (effective_scale_factor_for_mode(1.0, 150, Some(fhd), ScaleMode::Damped) - 1.175).abs()
+            (effective_scale_factor_for_mode(1.0, 150, Some(fhd), ScaleMode::Damped) - 1.25).abs()
                 < 1e-5
         );
         assert!(
-            (effective_scale_factor_for_mode(1.5, 150, Some(fhd), ScaleMode::Damped) - 1.7625)
-                .abs()
+            (effective_scale_factor_for_mode(1.5, 150, Some(fhd), ScaleMode::Damped) - 1.875).abs()
                 < 1e-5
         );
         assert!(
-            (effective_scale_factor_for_mode(1.25, 80, Some(fhd), ScaleMode::Damped) - 1.1625)
-                .abs()
+            (effective_scale_factor_for_mode(1.25, 80, Some(fhd), ScaleMode::Damped) - 1.125).abs()
                 < 1e-5
         );
         assert!(
@@ -1017,5 +1078,137 @@ mod tests {
             height: 300,
         };
         assert_eq!(cursor_position((150, 150), (400, 540), tiny), (10, 20));
+    }
+
+    #[test]
+    fn work_center_position_handles_normal_negative_and_oversized_rects() {
+        let primary = Rect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1040,
+        };
+        assert_eq!(work_center_position((400, 540), primary), (760, 250));
+
+        let left_monitor = Rect {
+            x: -1920,
+            y: 120,
+            width: 1920,
+            height: 1080,
+        };
+        assert_eq!(work_center_position((600, 700), left_monitor), (-1260, 310));
+
+        let tiny = Rect {
+            x: 10,
+            y: 20,
+            width: 300,
+            height: 300,
+        };
+        assert_eq!(work_center_position((500, 700), tiny), (10, 20));
+    }
+
+    #[test]
+    fn initial_child_logical_size_respects_scale_mode() {
+        let (dw, dh) = initial_child_logical_size((520.0, 400.0), 120, ScaleMode::Damped);
+        assert!((dw - 572.0).abs() < 1e-4);
+        assert!((dh - 440.0).abs() < 1e-4);
+
+        let (fw, fh) = initial_child_logical_size((520.0, 400.0), 120, ScaleMode::Full);
+        assert!((fw - 624.0).abs() < 1e-4);
+        assert!((fh - 480.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn dpi_changed_physical_size_preserves_logical_size_and_clamps_to_work() {
+        let fhd = Rect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1040,
+        };
+        // 100% -> 150% OS DPI at 120% UI scale (1.2 -> 1.8)
+        assert_eq!(
+            dpi_changed_physical_size((480, 600), 1.2, 1.8, (320.0, 360.0), Some(fhd)),
+            (720, 900)
+        );
+        // 150% -> 100% OS DPI at 120% UI scale (1.8 -> 1.2)
+        assert_eq!(
+            dpi_changed_physical_size((720, 900), 1.8, 1.2, (320.0, 360.0), Some(fhd)),
+            (480, 600)
+        );
+        // Work-area clamp on small display
+        let hd = Rect {
+            x: 0,
+            y: 0,
+            width: 1366,
+            height: 728,
+        };
+        assert_eq!(
+            dpi_changed_physical_size((800, 900), 1.0, 2.0, (320.0, 360.0), Some(hd)),
+            (1366, 728)
+        );
+    }
+
+    #[test]
+    fn reconcile_base_logical_ignores_transient_tiny_rects() {
+        let normal_work = Rect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1040,
+        };
+        let normal_rect = Rect {
+            x: 100,
+            y: 100,
+            width: 840,
+            height: 1000,
+        };
+        // Minimized / zero-sized window rect does not overwrite stored size.
+        let preserved = reconcile_base_logical(
+            Some((420.0, 560.0)),
+            Rect {
+                x: -32000,
+                y: -32000,
+                width: 160,
+                height: 28,
+            },
+            normal_work,
+            1.5,
+            (320.0, 360.0),
+        );
+        assert!((preserved.0 - 420.0).abs() < 1e-4);
+        assert!((preserved.1 - 560.0).abs() < 1e-4);
+
+        // Tiny / collapsed work area during display switch does not overwrite stored size.
+        let preserved_work = reconcile_base_logical(
+            Some((420.0, 560.0)),
+            normal_rect,
+            Rect {
+                x: 0,
+                y: 0,
+                width: 100,
+                height: 100,
+            },
+            1.5,
+            (320.0, 360.0),
+        );
+        assert!((preserved_work.0 - 420.0).abs() < 1e-4);
+        assert!((preserved_work.1 - 560.0).abs() < 1e-4);
+
+        // Stored size below min_logical is still floored to min_logical.
+        let floored = reconcile_base_logical(
+            Some((200.0, 250.0)),
+            Rect {
+                x: 0,
+                y: 0,
+                width: 0,
+                height: 0,
+            },
+            normal_work,
+            1.0,
+            (320.0, 360.0),
+        );
+        assert!((floored.0 - 320.0).abs() < 1e-4);
+        assert!((floored.1 - 360.0).abs() < 1e-4);
     }
 }

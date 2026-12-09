@@ -40,23 +40,44 @@ fn apply_common_winit_event(
             platform::refresh_geometry(window);
             *full_frame_pending = true;
         }
-        WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+        WindowEvent::ScaleFactorChanged {
+            scale_factor,
+            inner_size_writer,
+        } => {
             platform::refresh_geometry(window);
             *full_frame_pending = true;
             if std::env::var_os("SLINT_SCALE_FACTOR").is_none() {
-                let work = platform::geometry(window).map(|(_, w)| w);
+                let old_sf = window.scale_factor().max(0.5);
+                let geom = platform::geometry(window);
+                let current_phys = geom
+                    .map(|(r, _)| (r.width.max(1) as u32, r.height.max(1) as u32))
+                    .unwrap_or_else(|| {
+                        let s = platform::surface_size(window);
+                        (s.width.max(1), s.height.max(1))
+                    });
+                let work = geom.map(|(_, w)| w);
                 let eff = windowing::effective_scale_factor_for_mode(
                     *scale_factor as f32,
                     windowing::ui_scale_percent(),
                     work,
                     scale_mode,
                 );
+                let (target_w, target_h) = windowing::dpi_changed_physical_size(
+                    current_phys,
+                    old_sf,
+                    eff,
+                    min_logical,
+                    work,
+                );
+                let mut inner_size_writer = inner_size_writer.clone();
+                let _ = inner_size_writer.request_inner_size(
+                    slint::winit_030::winit::dpi::PhysicalSize::new(target_w, target_h),
+                );
                 windowing::close_popups(window);
                 window.dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged {
                     scale_factor: eff,
                 });
-                let phys = platform::surface_size(window);
-                windowing::sync_logical_size(window, phys.width, phys.height, eff);
+                windowing::sync_logical_size(window, target_w, target_h, eff);
                 let (min_w, min_h) =
                     windowing::scaled_min_physical_size(min_logical.0, min_logical.1, eff, work);
                 platform::set_min_physical_size(window, min_w, min_h);

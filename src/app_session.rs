@@ -258,97 +258,95 @@ impl App {
         if let Some(key) = self.icon_index.get_mut(&id) {
             key.fingerprint = revision;
         }
-        self.icon_cache.remove(&id);
-        self.icon_rows_dirty |= self.visible_icons.contains(&id);
+        self.icon_cache.remove_all(&id);
+        self.icon_rows_dirty |= self.visible_icons.iter().any(|(vid, _)| *vid == id);
         true
     }
     pub(super) fn update_visible_icons(&mut self) -> bool {
         if !self.main.window().is_visible() && self.visible_icons.is_empty() {
             return false;
         }
-        let logical_px = if self.main.get_list_view() {
-            if self.main.get_compact_list() { 18 } else { 24 }
-        } else {
-            match self.settings.icon_size {
-                0 => 28,
-                1 => 36,
-                _ => 48,
-            }
-        };
-        let logical_px = if self.main.get_search_open() {
-            logical_px.max(24)
-        } else {
-            logical_px
-        };
-        let target_edge =
-            raptim::icons::decode_bucket(logical_px, self.main.window().scale_factor());
-        if self.icon_cache.set_target_edge(target_edge) {
-            self.icon_rows_dirty = true;
-        }
-        let mut visible = std::collections::HashSet::new();
-        let mut bands = vec![(
+        let scale_factor = self.main.window().scale_factor();
+        let grid_edge =
+            raptim::icons::target_physical_edge(self.grid_icon_logical_px(), scale_factor);
+        let search_edge = raptim::icons::target_physical_edge(24, scale_factor);
+        let mut raw_bands = vec![(
             self.main.get_items(),
             &self.grid_ids[..],
             self.main.get_grid_first(),
             self.main.get_grid_visible_count().max(36),
+            grid_edge,
         )];
         if self.main.get_search_open() {
-            bands.push((
+            raw_bands.push((
                 self.main.get_results(),
                 &self.result_ids[..],
                 self.main.get_search_first(),
                 self.main.get_search_visible_count().max(12),
+                search_edge,
             ));
         }
         // `grid_first` can overshoot `row_count` right after a rebuild, and unlike `row_data` a
         // slice index would panic on it.
-        let bands: Vec<_> = bands
+        let bands: Vec<_> = raw_bands
             .into_iter()
-            .map(|(model, ids, first, count)| {
+            .map(|(model, ids, first, count, edge)| {
                 let start = (first.max(0) as usize).min(ids.len());
                 let end = (start + count.min(256) as usize).min(ids.len());
-                (model, ids, start, end)
+                (model, ids, start, end, edge)
             })
             .collect();
-        for (_, ids, start, end) in &bands {
-            for id in &ids[*start..*end] {
-                if visible.len() < 224 {
-                    visible.insert(*id);
+        let mut visible_pairs = std::collections::HashSet::new();
+        for (_, ids, start, end, edge) in &bands {
+            for &id in &ids[*start..*end] {
+                if visible_pairs.len() < 256 {
+                    visible_pairs.insert((id, *edge));
                 }
             }
         }
-        let mut missing_ids = Vec::new();
-        for &id in &visible {
+        let mut missing_pairs = Vec::new();
+        let mut missing_ids_set = std::collections::HashSet::new();
+        for &(id, edge) in &visible_pairs {
             if !self.has_icon.contains(&id) {
-                self.icon_cache.remove(&id);
+                self.icon_cache.remove_all(&id);
                 continue;
             }
             if let Some(&raptim::icons::IconKey { fingerprint, .. }) = self.icon_index.get(&id)
-                && !self.icon_cache.touch_or_pending(id, fingerprint)
+                && !self.icon_cache.touch_or_pending_for(id, fingerprint, edge)
             {
-                missing_ids.push(id);
+                missing_pairs.push((id, edge));
+                missing_ids_set.insert(id);
             }
         }
-        if let Ok(icons) = self.store.icon_bytes_batch(&missing_ids) {
-            for (id, bytes) in icons {
-                if let Some(&raptim::icons::IconKey { fingerprint, .. }) = self.icon_index.get(&id)
-                {
-                    self.icon_cache.request_owned(id, fingerprint, bytes);
+        if !missing_ids_set.is_empty() {
+            let missing_ids: Vec<i64> = missing_ids_set.into_iter().collect();
+            if let Ok(icons) = self.store.icon_bytes_batch(&missing_ids) {
+                let by_id: HashMap<i64, Vec<u8>> = icons.into_iter().collect();
+                for (id, edge) in missing_pairs {
+                    if let Some(bytes) = by_id.get(&id)
+                        && let Some(&raptim::icons::IconKey { fingerprint, .. }) =
+                            self.icon_index.get(&id)
+                    {
+                        self.icon_cache
+                            .request_owned_for(id, fingerprint, edge, bytes.clone());
+                    }
                 }
             }
         }
-        let changed_rows = self.icon_cache.drain(&self.icon_index, &visible);
+        let changed_rows = self
+            .icon_cache
+            .drain_pairs(&self.icon_index, &visible_pairs);
         let changed =
             (!changed_rows.is_empty()).then(|| changed_rows.into_iter().collect::<HashSet<_>>());
         let icons_invalidated = std::mem::take(&mut self.icon_rows_dirty);
-        if visible == self.visible_icons && changed.is_none() && !icons_invalidated {
+        if visible_pairs == self.visible_icons && changed.is_none() && !icons_invalidated {
             return false;
         }
         // Rows hold their icon reference until they leave the band, so the sweep covers the
         // previous band too.
         let previous = std::mem::take(&mut self.icon_bands);
         let mut rows_changed = false;
-        for (index, (model, ids, start, end)) in bands.iter().enumerate() {
+        for (index, (model, ids, start, end, edge)) in bands.iter().enumerate() {
             // A band with no history means its model was just rebuilt: `display_item` ran before
             // `visible_icons` was cleared, so those rows carry icons from the old band and every
             // row in range has to be rewritten.
@@ -358,18 +356,20 @@ impl App {
                 let Some(&id) = ids.get(i) else {
                     continue;
                 };
-                let now_in = (*start..*end).contains(&i) && visible.contains(&id);
-                let was_in = (was_start..was_end).contains(&i) && self.visible_icons.contains(&id);
+                let pair = (id, *edge);
+                let now_in = (*start..*end).contains(&i) && visible_pairs.contains(&pair);
+                let was_in =
+                    (was_start..was_end).contains(&i) && self.visible_icons.contains(&pair);
                 if tracked
                     && now_in == was_in
                     && !icons_invalidated
-                    && !changed.as_ref().is_some_and(|rows| rows.contains(&id))
+                    && !changed.as_ref().is_some_and(|rows| rows.contains(&pair))
                 {
                     continue;
                 }
                 if let Some(mut item) = model.row_data(i) {
                     let (icon, drag) = if now_in {
-                        self.icon_cache.get(id)
+                        self.icon_cache.get_for(id, *edge)
                     } else {
                         Default::default()
                     };
@@ -383,7 +383,7 @@ impl App {
             }
             self.icon_bands.push((*start, *end));
         }
-        self.visible_icons = visible;
+        self.visible_icons = visible_pairs;
         rows_changed
     }
     pub(super) fn schedule_interaction(&self) {
@@ -458,6 +458,9 @@ impl App {
             return;
         };
         let rect = self.dock.map_or(actual, |(_, r)| r);
+        if work.width < 160 || work.height < 160 || rect.width < 100 || rect.height < 100 {
+            return;
+        }
         let scale = self.main.window().scale_factor().max(0.5);
         let base = windowing::reconcile_base_logical(
             self.main_base_logical,

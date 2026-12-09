@@ -88,6 +88,7 @@ pub enum ShowSource {
     /// Appended so the integer the metrics log records stays comparable across releases.
     NativeMenu,
     EdgeHover,
+    MiddleClick,
 }
 
 pub struct DisplayPolicy {
@@ -241,6 +242,8 @@ mod tests {
         policy.update(windowed, now + Duration::from_millis(900), false);
         assert!(!policy.allows(ShowSource::EdgeHover, protected_ticket));
         assert!(policy.allows(ShowSource::EdgeHover, policy.ticket()));
+        assert!(policy.allows(ShowSource::MiddleClick, policy.ticket()));
+        assert_eq!(ShowSource::MiddleClick as u8, 9);
 
         signals.notification = Notification::PresentationMode;
         assert_eq!(decide(signals), Protection::Fullscreen);

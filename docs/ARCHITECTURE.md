@@ -34,7 +34,7 @@ flowchart TB
   end
   subgraph LIB["核心库 · src/lib.rs"]
     CORE["model · storage · paths · search<br/>icons · i18n · menus · policy<br/>docking · gestures · hotkey<br/>importing · launch · session<br/>commands · diagnostics · windowing"]
-    PLAT["platform/windows_impl.rs<br/>autostart · dialogs · discovery<br/>drop_target · fluent_menu · frame_clock<br/>hotkey_worker · protection · release_check<br/>shell_actions · tray · web_icon"]
+    PLAT["platform/windows_impl.rs<br/>autostart · dialogs · discovery<br/>drop_target · fluent_menu · frame_clock<br/>hotkey_worker · mouse_hook · protection<br/>release_check · shell_actions · tray · web_icon"]
     CORE --> PLAT
   end
   DB[("raptim.db<br/>SQLite WAL<br/>error-log.txt<br/>protection-log.csv")]
@@ -51,20 +51,20 @@ flowchart TB
 | `src/main.rs` | 启动参数解析、单实例接入、`App` 状态机、语言热切换（`apply_language`）、全局界面缩放同步（`apply_ui_scale` / `step_ui_scale`）与 500 ms 常规巡检 |
 | `src/app_editor.rs` | 添加/编辑窗口会话生命周期、图标提取防过期与未保存保护 |
 | `src/app_events.rs` | 后台工作线程、原生钩子与 UI 线程之间的强类型事件分发（`AppEvent`，含 `StepUiScale` / `ScaleChanged`） |
-| `src/app_input.rs` | winit 事件钩子、`ScaleFactorChanged` 有效缩放改写、OS 脏区消费、IME 组合态保护、拖拽防误触与键盘导航 |
-| `src/app_session.rs` | 贴边保护恢复、外部拖放注册、可见带图标刷新、树形目标选择与批量整理 |
-| `src/app_settings.rs` | 设置窗口按需创建、双语 `notice_items`、配置同步校验与注册表开机启动联动 |
+| `src/app_input.rs` | winit 事件钩子、`ScaleFactorChanged` 有效缩放与 `inner_size_writer.request_inner_size` / `dpi_changed_physical_size` 重算、OS 脏区消费、IME 组合态保护、拖拽防误触与键盘导航 |
+| `src/app_session.rs` | 贴边保护恢复、外部拖放注册、多尺寸 `(id, edge)` 可见带图标刷新（网格与搜索 24 DIP 并存）、`save_window` 极小/瞬态几何保护、树形目标选择与批量整理 |
+| `src/app_settings.rs` | 设置窗口按需创建（`initial_child_logical_size` 阻尼预缩放）、双语 `notice_items`、托盘提示回退、配置同步校验（含中键/呼出位置/贴边延迟与热键开关回滚）、录制期暂停热键与鼠标钩子联动 |
 | `src/app_tools.rs` | 已安装软件扫描导入、失效项目巡检与就地重定位 |
 | `src/ui_commands.rs` | 右键/「更多」菜单上下文快照、命令路由及路径转换预览 |
 | `src/i18n.rs` | `Locale::{ZhCn, EnUs}`、无锁 `ACTIVE_LOCALE`、BCP-47 标签解析与运行时 `t()` 双语文案查找 |
-| `src/model.rs` | 六类 `Target`、网址归一化（`normalize_url`）、`Entry`（base64 图标字段）、界面缩放精细步进（`UI_SCALE_STEP_PERCENT = 5` / `step_ui_scale_percent`）、`Settings` 与 `Export` |
-| `src/storage.rs` | SQLite 读写、WAL 事务管理、`DEFERRED` 快照 `PRAGMA data_version` 与覆盖索引 `dup_key` 校验、元数据懒加载与批量读图标（`take_initial_state` / `entries_meta` / `icon_bytes_batch`）及 JSON 导出恢复校验 |
+| `src/model.rs` | 六类 `Target`、网址归一化（`normalize_url`）、`Entry`（base64 图标字段）、界面缩放精细步进（`UI_SCALE_STEP_PERCENT = 5` / `step_ui_scale_percent`）、`Settings`（含 `hotkey_enabled` / `summon_position` / `middle_click_summon` / `middle_click_long_press` / `edge_reveal_delay_ms` 与 `effective_summon_position` 兼容映射）与 `Export` |
+| `src/storage.rs` | SQLite 读写、WAL 事务管理、`DEFERRED` 快照 `PRAGMA data_version` 与覆盖索引 `dup_key` 校验、元数据懒加载与批量读图标（`take_initial_state` / `entries_meta` / `icon_bytes_batch`）、`validate_settings`（含 `summon_position <= 2` 与 `edge_reveal_delay_ms <= 1000`）及 JSON 导出恢复校验 |
 | `src/paths.rs` | 基准路径规范化、长路径前缀剥离、零分配绝对路径/展示路径格式化与同盘相对/盘根相对（`\...`）转换 |
 | `src/search.rs` | 基于 `pinyin`（无声调）的懒初始化增量搜索索引（单分配 NUL 字符区、惰性 `OnceCell` ID 索引、`u64` 指纹与 `query_filtered`），支持多词、全拼、首字母与驼峰匹配 |
-| `src/icons.rs` | 128 px `Lanczos3` 入库编码、按显示尺寸分档（`32/48/64/96/128 px`）惰性多线程解码池、盒式减半/双线性运行期缩放、单调 `generation` 防 ABA 与 12 MiB LRU 缓存 |
+| `src/icons.rs` | 128 px `Lanczos3` 入库编码、1:1 物理显示目标（`target_physical_edge`，保留 `decode_bucket` 兼容）、预乘 Alpha `Rgba<u16>` 重采样（>2× 降采样 `Lanczos3`，其余 `CatmullRom`）与 `36×36` 拖拽缩略图、惰性多线程解码池、单调 `generation` 防 ABA 及多尺寸 `(id, edge)` 16 MiB LRU 缓存 |
 | `src/menus.rs` | 纯数据双语菜单树（`tree` / `tree_for_locale`）与区域归属校验（`region`） |
-| `src/policy.rs` | 全屏/严格应用保护决策、`DisplayPolicy` 延迟释放状态机与单调 `ticket` |
-| `src/docking.rs` | 贴边吸附几何、贴边过伸（`DOCK_OVERHANG_DIP`）、临界阻尼动画与收起外观状态 |
+| `src/policy.rs` | 全屏/严格应用保护决策、`DisplayPolicy` 延迟释放状态机、`hotkey_enabled()`（非 `Strict`）、`ShowSource`（含 `MiddleClick`）与单调 `ticket` |
+| `src/docking.rs` | 贴边吸附几何、贴边过伸（`DOCK_OVERHANG_DIP`）、`should_reveal_edge` 悬停/按键抑制判定、临界阻尼动画与收起外观状态 |
 | `src/gestures.rs` | `DragGuard`（180 ms / 12 DIP）与 `CompositionGuard`（IME preedit 游标区判定） |
 | `src/hotkey.rs` | 全局热键字符串与物理键名解析校验 |
 | `src/importing.rs` | 外部拖入文件路径展开与文本网址批量构造 |
@@ -72,9 +72,9 @@ flowchart TB
 | `src/session.rs` | 本机窗口状态（`WindowState`）、搜索范围、交互轮询间隔与 `NoticeQueue` |
 | `src/commands.rs` | 路径转换预览与集合排序命令封装 |
 | `src/diagnostics.rs` | 常开 `error-log.txt` 与按需 `protection-log.csv` 写入、路径脱敏与半段截断 |
-| `src/windowing.rs` | Slint 1.18.0 软件渲染脏区刷新桥接、分层界面缩放计算与应用（`ACTIVE_UI_SCALE_PERCENT` / `ScaleMode` / `settings_scale_ratio` / `effective_scale_factor_for_mode` / `menu_scale_factor` / `dropdown_scale_ratio` / `reconcile_base_logical` / `sync_logical_size` / `apply_window_scale_with_mode` / `ChildScale` / `cursor_position`）、Tooltip 外框剥离与子窗口焦点交还 |
-| `src/platform/windows_impl.rs` | Win32 HWND 子类化、DWM 属性、显示器原生缩放与最小物理尺寸更新（`os_scale_factor` / `monitor_work_and_scale_at` / `move_to_cursor` / `set_min_physical_size`）、单实例命名事件、原生剪贴板、窗口几何与子模块（含 `dialogs` / `tray` 等）统一重导出 |
-| `ui/app.slint` · `ui/chrome.slint` | Fluent 风格主窗、编辑窗、设置窗、公共组件、全局 `I18n`（动态切换 `Segoe UI` / `Microsoft YaHei UI`）与 `Theme` 分层缩放令牌（`ui-scale` / `popup-scale` / `tooltip-scale` / `hairline` / 同心圆角） |
+| `src/windowing.rs` | Slint 1.18.0 软件渲染脏区刷新桥接、分层界面缩放计算与应用（`ACTIVE_UI_SCALE_PERCENT` / `ScaleMode` / `settings_scale_ratio` `0.50` 阻尼 `[0.90, 1.25]` / `initial_child_logical_size` / `dpi_changed_physical_size` / `work_center_position` / `effective_scale_factor_for_mode` / `menu_scale_factor` / `dropdown_scale_ratio` / `reconcile_base_logical` / `sync_logical_size` / `clamp_to_work_area` / `apply_window_scale_with_mode` / `ChildScale` / `cursor_position`）、Tooltip 外框剥离与子窗口焦点交还 |
+| `src/platform/windows_impl.rs` | Win32 HWND 子类化、DWM 属性、显示器原生缩放与最小物理尺寸更新（`os_scale_factor` / `monitor_work_and_scale_at` / `move_to_cursor_screen` / `any_mouse_button_down` / `set_min_physical_size`）、单实例命名事件、原生剪贴板、窗口几何及子模块（含 `mouse_hook` / `dialogs` / `tray` 等）统一重导出 |
+| `ui/app.slint` · `ui/chrome.slint` | Fluent 风格主窗（静态最小尺寸 `320px × 360px`）、编辑窗、设置窗（呼出与隐藏新控件）、公共组件、像素整数对齐字号（`12px`/`13px`/`14px` 与 `round(...) * 1px`）、全局 `I18n`（动态切换 `Segoe UI` / `Microsoft YaHei UI`）与 `Theme` 分层缩放令牌（`ui-scale` / `popup-scale` / `tooltip-scale` / `hairline` / 同心圆角） |
 | `build.rs` · `.cargo/config.toml` | 编译期注入清单/图标资源、`RAPTIM_RUST_VERSION` 及裁剪 SQLite 非必需扩展 |
 
 ## 线程与事件模型
@@ -92,6 +92,7 @@ config:
 flowchart LR
   subgraph BG["后台线程与系统钩子"]
     HK["hotkey_worker<br/>独立消息泵 WM_HOTKEY"]
+    MH["mouse_hook<br/>惰性 WH_MOUSE_LL 钩子"]
     TRAY["tray<br/>托盘点击与原生菜单"]
     FG["ForegroundWatch<br/>WinEvent 前台窗口<br/>与显示变化"]
     INST["Instance<br/>按数据目录哈希隔离命名事件"]
@@ -102,15 +103,18 @@ flowchart LR
   SINK["EventSink<br/>mpsc + flush_events"]
   UI["UI 主线程 (App)<br/>Slint winit 事件循环<br/>SQLite 读写"]
 
-  HK & TRAY & FG & INST & FC -->|"NativeSignal + ticket"| SINK
+  HK & MH & TRAY & FG & INST & FC -->|"NativeSignal + ticket"| SINK
   ICON -->|"AppEvent (epoch 校验)"| SINK
   SINK --> UI
 ```
 
 - **单调防过期与非丢弃唤醒机制**：`EventSink` 使用 `SeqCst` 原子标志合并冗余唤醒并在 UI 借用冲突时以零延迟定时器重试（不丢弃排队事件）。来自平台监视的异步 `NativeSignal` 若可能产生窗体显示副作用，会携带调度当时的 `policy.ticket()`，进入 UI 线程后若保护等级或旁路状态已变更即直接丢弃。图标回填、应用图标提取、软件发现与失效检查同样绑定 `data_epoch` / `icon_epoch` / `editor_generation` / `discover_generation`，防止旧会话回调污染当前界面。
+- **惰性鼠标中键钩子与防冲突拦截（`src/platform/mouse_hook.rs`）**：`MouseHook` 仅在首次收到 `set_enabled(true, ...)` 请求（即 `settings.middle_click_summon && policy.hotkey_enabled() && !recording`）时惰性创建 `edge-mouse-hook` 工作线程（`128 KiB` 栈），在其独立的 Win32 `GetMessageW` 消息循环上安装全局 `WH_MOUSE_LL` 钩子；当关闭该功能、正在录制热键或进入 `Protection::Strict` 时立即 `UnhookWindowsHookEx`、清理计时器并重置状态。`mouse_hook_proc` 读取线程局部 `HOOK_STATE` 并以纯状态机 `MiddleClickMachine` 决策，跳过自身 `RAPTIM_REPLAY_MAGIC` 与 `LLMHF_INJECTED` 注入输入，在 `WM_MBUTTONDOWN` 按下时识别目标窗口 `TargetKind`（`OwnWindow` / `DesktopOrTaskbar` / `ElevatedApp` UIPI 检测 / `OtherApp`）并应用 `middle_click_scope`（全局或仅桌面与任务栏）：
+  - **拦截长按模式**（默认）：除 UIPI 保护的高完整性进程 `ElevatedApp` 直接透传外，立即吞掉按下（`LRESULT(1)`）并在工作线程以世代计数启动 `240 ms` `SetTimer`；按住满 `240 ms` 且位移 ≤ `6 px` 时直接发送 `MOUSE_HOOK_TRIGGER` 并吞掉后续 `WM_MBUTTONUP`（浏览器全程无自动滚屏与关标签冲突）；若未到期松开或出现超过 `6 px` 位移/滚轮/左右键/修饰键取消，则立即停止计时器并通过带 `RAPTIM_REPLAY_MAGIC` 标记的 `SendInput` 回放完整点击或按下事件。
+  - **单击模式**：按 `6 px` 位移与 `600 ms` 时限识别单击；若光标在自身窗口、桌面或任务栏则吞掉按键对避免点穿，普通应用内透传放行；所有触发均投递 `NativeSignal::MiddleClickSummon` → `toggle_summon_visibility(ShowSource::MiddleClick)` → `DisplayPolicy::allows` 门控。
 - **低功耗空闲与动画调度**：
   - 主窗口、设置与编辑窗口全部隐藏且保护态为 `Normal` 时，500 ms 常规评估停止轮询（`should_poll_tick` 返回 `false`），后台完全零轮询等待系统唤醒信号。
-  - 贴边收纳态使用 `collapsed_probe` 检测鼠标与停靠揭示带的距离：鼠标位于 96 px 接近带（`APPROACH_MARGIN_PX`）外时降频至 **32 ms**，进入接近带内恢复 **16 ms**；未贴边失焦淡出期间为 **8 ms**。收纳态复用 500 ms 巡检校准工作区和感应带。
+  - 贴边收纳态使用 `collapsed_probe` 检测鼠标与停靠揭示带的距离：鼠标位于 96 px 接近带（`APPROACH_MARGIN_PX`）外时降频至 **32 ms**，进入接近带内恢复 **16 ms**；展开触发在 `tick_window` 与 `collapsed_probe` 两处统一经过 `docking::should_reveal_edge` 校验驻留时间（`edge_reveal_delay_ms`，默认 `120 ms`）并结合 `platform::any_mouse_button_down()` 与 `drop_hover` 抑制按键拖拽期间误展开；未贴边失焦淡出期间为 **8 ms**。收纳态复用 500 ms 巡检校准工作区和感应带。
   - 贴边滑动动画由专用线程 `FrameClock`（高分辨率可等待定时器配合 `DwmGetCompositionTimingInfo` 计算下一次 VBlank 时刻）按单帧未确认队列推进，不阻塞 UI 线程，静止或隐藏后立即休眠。
 
 ## 核心启动与唤出时序
@@ -157,7 +161,7 @@ sequenceDiagram
 | --- | --- |
 | `collections` | `id`, `parent_id`（外键自引用 `ON DELETE RESTRICT`）, `name`, `position` |
 | `entries` | `id`, `collection_id`, `payload`（不含图标的条目 JSON）, `position`, `icon BLOB`, `dup_key TEXT` |
-| `settings` | 单行配置表（`id=1`），存储 `Settings` JSON（含 `language`、`ui_scale_percent` 等）；缺失字段按默认值补齐，拒绝未知字段 |
+| `settings` | 单行配置表（`id=1`），存储 `Settings` JSON（含 `language`、`ui_scale_percent`、`hotkey_enabled`、`summon_position`、`middle_click_summon`、`middle_click_long_press`、`middle_click_scope`、`edge_reveal_delay_ms` 等）；保持 `user_version = 2` / `format_version = 2` 不变，缺失字段按默认值补齐（并通过 `effective_summon_position()` 向后兼容旧版 `summon_at_cursor`），拒绝未知字段 |
 | `local_state` | 单行本机状态表（`id=1`），存储窗口坐标、尺寸、显示器名、贴边方向、`always_on_top` 及最后分组/分类；**不随 JSON 导出** |
 
 ### `dup_key` 统一去重与索引设计
@@ -195,8 +199,10 @@ sequenceDiagram
 
 - **Slint 1.18.0 渲染桥接与全局缩放（`src/windowing.rs`）**：
   - 精确锁定 `slint` / `i-slint-core` / `slint-build = "=1.18.0"`。在 Windows 下，winit 软件渲染表面在窗口隐藏再重显或切换分层属性后可能复用了已清空的像素缓冲，因此通过 `WindowInner` + `mark_dirty_region` 在显示、缩放、DWM 合成/DPI 变化及 `WM_PAINT` 时同步补标逻辑脏区。
-  - 全局界面缩放采用**主界面与设置/瞬态浮层分层缩放**设计：原子状态 `ACTIVE_UI_SCALE_PERCENT`（`80%–175%` 校验范围，UI 精细调节 `80%–150%` 步进 `5%`）经 `effective_scale_factor_for_mode(os_scale, percent, work, mode)` 计算有效缩放因子（自动适配当前显示器工作区，避免大档位把最小布局顶出屏幕），派发 Slint `ScaleFactorChanged` 后同步关闭过期弹出层并显式派发 `WindowEvent::Resized`（`sync_logical_size`），确保工作区贴边限幅时逻辑几何不滞后；各窗口通过 `reconcile_base_logical` 保留未被工作区裁切的基线逻辑尺寸，使放大后切回默认档位无损还原。其中主窗口与编辑窗口按 `ScaleMode::Full` 跟随用户缩放比例，设置窗口按 `ScaleMode::Damped` 自动衍生锚定系统 DPI 的自然阻尼缩放（`settings_scale_ratio`，`0.93×–1.18×`，无独立手动参数），且在 `sync_theme_scale_for` 中仍以全局缩放比例计算设置窗内下拉弹层与提示缩放以避免双重阻尼。对于瞬态浮层，`platform::fluent_menu` 与 `HintSurface` 锚定系统原生 DPI 并施加阻尼（`menu_scale_ratio`，相对 OS DPI 限幅在 `0.95×–1.12×`），`SettingsSelect` / `ScrollSelect` 下拉弹层采用 `dropdown_scale_ratio`（`0.96×–1.16×`）并支持按视口自动向上翻转与右对齐（长列表由 `ScrollSelect` 提供滚动回退）；`Theme.hairline` 与 `chrome-ratio` 将主要分割线/浮层描边稳定在 1 OS-DIP、将大卡片圆角与阴影压回 DWM 8 DIP 同心视觉边界，窄窗下的设置页同步启用紧凑双行排布；若外部显式设置 `SLINT_SCALE_FACTOR` 环境变量则尊重外部覆盖。
-  - **热键呼出跟随光标**：开启 `settings.summon_at_cursor` 后，`show_main(ShowSource::Hotkey)` 在通过 `DisplayPolicy` 门控且无辅助窗口/拖拽/改框时，通过 `platform::move_to_cursor` 查询光标所在显示器工作区与原生 DPI（`GetDpiForMonitor`），经 `windowing::cursor_position` 居中定位并钳制在工作区内（若原处于贴边态先无闪烁脱离边缘与过伸），混合 DPI 跨屏时同步刷新有效缩放因子与最小物理尺寸。
+  - 全局界面缩放采用**主界面与设置/瞬态浮层分层缩放**设计：原子状态 `ACTIVE_UI_SCALE_PERCENT`（`80%–175%` 校验范围，UI 精细调节 `80%–150%` 步进 `5%`）经 `effective_scale_factor_for_mode(os_scale, percent, work, mode)` 计算有效缩放因子（自动适配当前显示器工作区，避免大档位把最小布局顶出屏幕），派发 Slint `ScaleFactorChanged` 后同步关闭过期弹出层并显式派发 `WindowEvent::Resized`（`sync_logical_size`），确保工作区贴边限幅时逻辑几何不滞后；各窗口通过 `reconcile_base_logical` 保留未被工作区裁切的基线逻辑尺寸（同时拦截 `work < 160` 或 `rect < 100` 等极小/最小化瞬态几何，与 `app_session::save_window` 协同防止状态污染），使放大后切回默认档位无损还原。其中主窗口与编辑窗口按 `ScaleMode::Full` 跟随用户缩放比例，设置窗口按 `ScaleMode::Damped` 自动衍生锚定系统 DPI 的 `0.50` 阻尼缩放曲线（`settings_scale_ratio`，限幅 `0.90×–1.25×`，无独立手动参数），并在 `create_settings` 时即以 `initial_child_logical_size` 预置初始逻辑尺寸避免首次呈现时以 100% 闪烁；`sync_theme_scale_for` 中仍以全局缩放比例计算设置窗内下拉弹层与提示缩放以避免双重阻尼。对于瞬态浮层，`platform::fluent_menu` 与 `HintSurface` 锚定系统原生 DPI 并施加阻尼（`menu_scale_ratio`，相对 OS DPI 限幅在 `0.95×–1.12×`），`SettingsSelect` / `ScrollSelect` 下拉弹层采用 `dropdown_scale_ratio`（`0.96×–1.16×`）并支持按视口自动向上翻转与右对齐（长列表由 `ScrollSelect` 提供滚动回退）；`Theme.hairline` 与 `chrome-ratio` 将主要分割线/浮层描边稳定在 1 OS-DIP、将大卡片圆角与阴影压回 DWM 8 DIP 同心视觉边界，窄窗下的设置页同步启用紧凑双行排布；若外部显式设置 `SLINT_SCALE_FACTOR` 环境变量则尊重外部覆盖。
+  - **窗口防回缩与跨 DPI 一致性（`ui/app.slint`、`src/app_input.rs`、`src/windowing.rs`、`src/main.rs`）**：`MainWindow` 改为静态 `min-width: 320px; min-height: 360px;`（不再随 `inset-left/right/top` 动态变更），消除停靠/脱离停靠时反复触发 Slint `layout_constraints()` 导致 winit 逻辑尺寸回缩；`app_input` 在收到 `WindowEvent::ScaleFactorChanged` 时结合 `dpi_changed_physical_size` 计算目标物理尺寸并显式调用 `inner_size_writer.request_inner_size`、`sync_logical_size` 与 `set_min_physical_size`；`windowing::clamp_to_work_area` 与 `sync_dock_geometry_with` 统一读取 `platform::geometry` 实时 HWND 尺寸而非滞后的 `window.size()`，并在 `stay_hidden` 状态下仅对齐贴边坐标与按需同步过伸尺寸。
+  - **图标与文本锐度管线（`src/icons.rs`、`src/app_session.rs`、`src/main.rs`、`ui/chrome.slint`、`ui/app.slint`）**：`update_visible_icons` 与 `display_item` 通过 `icons::target_physical_edge` 按逻辑尺寸与窗口缩放比计算 1:1 目标物理边长（网格 `26/34/44` DIP、常规列表 `24` DIP、紧凑列表 `18` DIP、搜索结果 `24` DIP）；`downscale_for_display` 与 `resample_premultiplied` 将解码图转入预乘 Alpha `Rgba<u16>` 空间后重采样（降采样超过 2× 时使用 `Lanczos3`，其余含轻度放大使用 `CatmullRom`，`36×36` 拖拽缩略图复用同一重采样器），消除非预乘缩放导致的边缘暗边与半透明锯齿；`icons::Cache` 以 `(id, edge)` 为键缓存并维护 `16 MiB` LRU 上限（最多追踪 256 个可见 `(id, edge)` 对），使主网格与搜索列表的不同尺寸图标并存而不互相淘汰。界面字体同步消除分数像素：`ui/chrome.slint` 将 `popup-font`、`tip-font`、`tip-title-font` 通过 `round(...) * 1px` 对齐整数像素并将 `SettingRow` 描述设为 `12px`，`ui/app.slint` 将所有 `11.5px`/`12.5px`/`14.5px` 统一收敛为 `12px`/`13px`/`14px`，防止软件渲染器出现不均裁切。
+  - **热键与中键呼出位置（`src/windowing.rs`、`src/platform/windows_impl.rs`、`src/main.rs`）**：通过 `ShowSource::Hotkey` 或 `ShowSource::MiddleClick` 唤出主窗口且无辅助窗口/拖拽/改框时，读取 `settings.effective_summon_position()`（`0` 记住上次位置 / `1` 光标所在屏幕居中 / `2` 跟随光标位置）；非 `0` 模式先调用 `detach_dock_for_reposition` 无闪烁脱离边缘，再经 `position_main_for_summon` → `platform::move_to_cursor_screen` 查询光标所在显示器工作区与 `GetDpiForMonitor` 原生 DPI，分别按 `centered_position` 或 `windowing::cursor_position` 定位并钳制在工作区内，混合 DPI 跨屏时同步刷新有效缩放因子与最小物理尺寸。
   - `prepare_tooltips` 在绘制前移除 Slint 1.18 `ToolTipImpl` 外部冗余边框矩形，使全局提示统一由 `HintSurface` 控制表面与紧凑圆角。
   - `close_child` 关闭前台子窗口时先将焦点返还主窗口并刷新重绘，后台关闭则不抢焦点也不唤出已隐藏主窗口。
 - **贴边过伸与不重建框原则（`src/docking.rs`、`src/platform/windows_impl.rs`）**：
@@ -207,15 +213,15 @@ sequenceDiagram
 
 ## 单元测试分布
 
-全仓库共在 **32 个源文件**（`src/` 29 个、`examples/ui_preview/` 3 个）中维护了 **34 个 `#[cfg(test)]` 单元测试模块**（`src/` 31 个、`examples/ui_preview/` 3 个），全部聚焦于不依赖真机图形窗口的纯逻辑与核心不变量：
+全仓库共在 **33 个源文件**（`src/` 30 个、`examples/ui_preview/` 3 个）中维护了 **35 个 `#[cfg(test)]` 单元测试模块**（`src/` 32 个、`examples/ui_preview/` 3 个），全部聚焦于不依赖真机图形窗口的纯逻辑与核心不变量：
 
 | 范围 | 模块路径 | 核心验证点 |
 | --- | --- | --- |
-| 模型、路径与存储 | `src/model.rs`、`src/paths.rs`、`src/storage.rs` | 网址规范化、窗口模式参与 `dup_key`、界面缩放档位步进、无文件系统探测校验、跨盘与相对路径往返、条目 CRUD/查重/覆盖索引/外部 `data_version` 校验/批量读图标、JSON 导出恢复事务及冲突库兼容打开 |
-| 检索、导入与启动 | `src/search.rs`、`src/icons.rs`、`src/importing.rs`、`src/launch.rs` | 全拼/首字母/驼峰/多词与作用域过滤排序、排除文件路径、12 MiB LRU 淘汰、单调 `generation` 防 ABA 与队列清理、拖拽文件与网址分类、OS 错误码映射与可重定位性分类 |
-| 双语、菜单、策略与窗口几何 | `src/i18n.rs`、`src/menus.rs`、`src/policy.rs`、`src/docking.rs`、`src/windowing.rs` | BCP-47 语言标签解析与无全局副作用解析、五类双语菜单树命令号唯一性及与 `Region` 双向映射、`bypass`/`Strict`/`Fullscreen` 优先级与延迟降级、`ticket` 过期过滤、停靠过伸与阻尼动画、L 形角落缩放命中与贴边外扩缓冲、物理脏区逻辑坐标转换、阻尼浮层缩放、工作区限幅与基线逻辑尺寸保持 |
+| 模型、路径与存储 | `src/model.rs`、`src/paths.rs`、`src/storage.rs` | 网址规范化、窗口模式参与 `dup_key`、界面缩放档位步进、呼出位置/中键/贴边延迟默认值及 `summon_at_cursor` 兼容映射、无文件系统探测校验、跨盘与相对路径往返、条目 CRUD/查重/覆盖索引/外部 `data_version` 校验/批量读图标、JSON 导出恢复事务、设置越界拒绝及冲突库兼容打开 |
+| 检索、导入与启动 | `src/search.rs`、`src/icons.rs`、`src/importing.rs`、`src/launch.rs` | 全拼/首字母/驼峰/多词与作用域过滤排序、排除文件路径、`target_physical_edge` 1:1 计算、预乘 Alpha 无暗边重采样、多尺寸 `(id, edge)` 缓存并存与 16 MiB LRU 淘汰、单调 `generation` 防 ABA 与队列清理、拖拽文件与网址分类、OS 错误码映射与可重定位性分类 |
+| 双语、菜单、策略与窗口几何 | `src/i18n.rs`、`src/menus.rs`、`src/policy.rs`、`src/docking.rs`、`src/windowing.rs` | BCP-47 语言标签解析与无全局副作用解析、五类双语菜单树命令号唯一性及与 `Region` 双向映射、`bypass`/`Strict`/`Fullscreen` 优先级与延迟降级、`ShowSource::MiddleClick` 与 `ticket` 过期过滤、停靠过伸与阻尼动画、L 形角落缩放命中与贴边外扩缓冲、`should_reveal_edge` 驻留与按键抑制、物理脏区逻辑坐标转换、阻尼浮层与 `0.90–1.25` 设置缩放、`work_center_position` / `initial_child_logical_size` / `dpi_changed_physical_size`、工作区限幅及 `reconcile_base_logical` 瞬态极小矩形保护 |
 | 输入、会话、事件与工具 | `src/gestures.rs`、`src/hotkey.rs`、`src/session.rs`、`src/diagnostics.rs`、`src/app_events.rs`、`src/app_tools.rs`、`src/main.rs` | 180 ms/12 DIP 拖拽防误触与快滑取消、IME preedit 组合状态、热键解析规范化、搜索范围与跨平台 `NoticeQueue` 合并/截断、日志脱敏与行边界半段截断、`EventSink` 唤醒合并、`shell:`/`::{`/`PATH` 失效判定及可打印搜索字符过滤 |
-| Windows 原生平台与预览工具 | `src/platform/{dialogs,discovery,drop_target,frame_clock,hotkey_worker,protection,release_check,shell_actions,web_icon,windows_impl}.rs`、`examples/ui_preview/{main,compose,scenes}.rs` | 临时文件原子替换导出、已安装软件图标提取与过滤、模拟 `IDataObject` 解析 Unicode/`text/x-moz-url`/取消不入库、`FrameClock` 帧同步代际、热键冲突不重复轮询与显式重试、全屏/严格保护判定、GitHub Releases 语义版本比对与发布链接校验、`.lnk`/`.url` 往返读写、`<link>` 大小写与 PNG 缩略解析、工作目录回退、子窗口 Z 序与 OS 脏区合并、无头预览 CLI 与窗口画框合成 |
+| Windows 原生平台与预览工具 | `src/platform/{dialogs,discovery,drop_target,frame_clock,hotkey_worker,mouse_hook,protection,release_check,shell_actions,web_icon,windows_impl}.rs`、`examples/ui_preview/{main,compose,scenes}.rs` | 临时文件原子替换导出、已安装软件图标提取与过滤、模拟 `IDataObject` 解析 Unicode/`text/x-moz-url`/取消不入库、`FrameClock` 帧同步代际、热键冲突不重复轮询与显式重试、`MiddleClickMachine` 拦截长按与 `SendInput` 回放状态转换、桌面/任务栏类名识别、6 px 拖动/滚轮/按键/修饰键取消、时间戳回绕与 `MouseHook` 惰性初始化、全屏/严格保护判定、GitHub Releases 语义版本比对与发布链接校验、`.lnk`/`.url` 往返读写、`<link>` 大小写与 PNG 缩略解析、工作目录回退、子窗口 Z 序与 OS 脏区合并、无头预览 CLI 与窗口画框合成 |
 
 ## 安全与网络边界
 

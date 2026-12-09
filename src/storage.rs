@@ -1648,11 +1648,33 @@ pub fn validate_settings(settings: &Settings) -> Result<()> {
         ));
     }
     crate::hotkey::parse(&settings.hotkey).map_err(Error::Invalid)?;
+    if settings
+        .summon_position
+        .is_some_and(|v| v > Settings::SUMMON_POSITION_AT_CURSOR)
+    {
+        return Err(Error::Invalid(
+            crate::i18n::t("呼出位置选项无效", "Invalid summon position option.").into(),
+        ));
+    }
+    if settings.middle_click_scope > Settings::MIDDLE_CLICK_SCOPE_DESKTOP_TASKBAR {
+        return Err(Error::Invalid(
+            crate::i18n::t("中键生效范围选项无效", "Invalid middle-click scope option.").into(),
+        ));
+    }
     if !(1..=12).contains(&settings.edge_strip_width_px) {
         return Err(Error::Invalid(
             crate::i18n::t(
                 "露边宽度应为 1–12 个物理像素",
                 "Edge strip width must be 1–12 physical pixels.",
+            )
+            .into(),
+        ));
+    }
+    if settings.edge_reveal_delay_ms > 1000 {
+        return Err(Error::Invalid(
+            crate::i18n::t(
+                "贴边呼出延迟应在 0–1000 ms 之间",
+                "Edge reveal delay must be between 0 and 1000 ms.",
             )
             .into(),
         ));
@@ -2217,5 +2239,126 @@ mod tests {
         assert_eq!(legacy.ui_scale_percent, DEFAULT_UI_SCALE_PERCENT);
         assert!(!legacy.summon_at_cursor);
         assert!(validate_settings(&legacy).is_ok());
+    }
+
+    #[test]
+    fn summon_and_edge_settings_roundtrip_and_validation() {
+        let mut store = Store::open(Path::new(":memory:")).unwrap();
+        let mut settings = store.settings().unwrap();
+        settings.hotkey_enabled = false;
+        settings.summon_position = Some(Settings::SUMMON_POSITION_CURSOR_SCREEN);
+        settings.middle_click_summon = true;
+        settings.middle_click_long_press = false;
+        settings.middle_click_scope = Settings::MIDDLE_CLICK_SCOPE_DESKTOP_TASKBAR;
+        settings.edge_reveal_delay_ms = 450;
+        store.save_settings(&settings).unwrap();
+
+        let loaded = store.settings().unwrap();
+        assert!(!loaded.hotkey_enabled);
+        assert_eq!(
+            loaded.summon_position,
+            Some(Settings::SUMMON_POSITION_CURSOR_SCREEN)
+        );
+        assert!(loaded.middle_click_summon);
+        assert!(!loaded.middle_click_long_press);
+        assert_eq!(
+            loaded.middle_click_scope,
+            Settings::MIDDLE_CLICK_SCOPE_DESKTOP_TASKBAR
+        );
+        assert_eq!(loaded.edge_reveal_delay_ms, 450);
+
+        let exported = serde_json::to_vec(&store.export().unwrap()).unwrap();
+        store.save_settings(&Settings::default()).unwrap();
+        store
+            .restore(&serde_json::from_slice(&exported).unwrap())
+            .unwrap();
+        let restored = store.settings().unwrap();
+        assert!(!restored.hotkey_enabled);
+        assert_eq!(
+            restored.summon_position,
+            Some(Settings::SUMMON_POSITION_CURSOR_SCREEN)
+        );
+        assert!(restored.middle_click_summon);
+        assert!(!restored.middle_click_long_press);
+        assert_eq!(
+            restored.middle_click_scope,
+            Settings::MIDDLE_CLICK_SCOPE_DESKTOP_TASKBAR
+        );
+        assert_eq!(restored.edge_reveal_delay_ms, 450);
+
+        settings.middle_click_long_press = true;
+        store.save_settings(&settings).unwrap();
+        assert!(store.settings().unwrap().middle_click_long_press);
+
+        for (raw, expected_pos) in [
+            (
+                r#"{"hotkey":"Ctrl+Alt+Space","summon_at_cursor":false}"#,
+                Settings::SUMMON_POSITION_REMEMBER,
+            ),
+            (
+                r#"{"hotkey":"Ctrl+Alt+Space","summon_at_cursor":true}"#,
+                Settings::SUMMON_POSITION_AT_CURSOR,
+            ),
+        ] {
+            let legacy: Settings = serde_json::from_str(raw).unwrap();
+            assert!(legacy.hotkey_enabled);
+            assert_eq!(legacy.summon_position, None);
+            assert!(!legacy.middle_click_summon);
+            assert!(legacy.middle_click_long_press);
+            assert_eq!(
+                legacy.middle_click_scope,
+                Settings::MIDDLE_CLICK_SCOPE_GLOBAL
+            );
+            assert_eq!(legacy.edge_reveal_delay_ms, 120);
+            assert_eq!(legacy.effective_summon_position(), expected_pos);
+            assert!(validate_settings(&legacy).is_ok());
+        }
+
+        for valid_pos in [
+            None,
+            Some(Settings::SUMMON_POSITION_REMEMBER),
+            Some(Settings::SUMMON_POSITION_CURSOR_SCREEN),
+            Some(Settings::SUMMON_POSITION_AT_CURSOR),
+        ] {
+            let s = Settings {
+                summon_position: valid_pos,
+                ..Settings::default()
+            };
+            assert!(validate_settings(&s).is_ok(), "{valid_pos:?}");
+        }
+        for valid_delay in [0, 120, 1000] {
+            let s = Settings {
+                edge_reveal_delay_ms: valid_delay,
+                ..Settings::default()
+            };
+            assert!(validate_settings(&s).is_ok(), "{valid_delay}");
+        }
+
+        let bad_pos = Settings {
+            summon_position: Some(3),
+            ..Settings::default()
+        };
+        assert!(matches!(
+            validate_settings(&bad_pos),
+            Err(Error::Invalid(_))
+        ));
+
+        let bad_scope = Settings {
+            middle_click_scope: 2,
+            ..Settings::default()
+        };
+        assert!(matches!(
+            validate_settings(&bad_scope),
+            Err(Error::Invalid(_))
+        ));
+
+        let bad_delay = Settings {
+            edge_reveal_delay_ms: 1001,
+            ..Settings::default()
+        };
+        assert!(matches!(
+            validate_settings(&bad_delay),
+            Err(Error::Invalid(_))
+        ));
     }
 }

@@ -154,6 +154,7 @@ pub enum NativeSignal {
     TrayToggleProtectionBypass,
     DisplayChanged,
     SystemThemeChanged,
+    MiddleClickSummon,
 }
 impl NativeSignal {
     pub fn requires_ticket(&self) -> bool {
@@ -164,6 +165,7 @@ impl NativeSignal {
                 | Self::TraySettings
                 | Self::TrayRestorePosition
                 | Self::SecondaryInstanceSummon
+                | Self::MiddleClickSummon
         )
     }
 }
@@ -698,6 +700,13 @@ pub fn cursor() -> (i32, i32) {
 }
 pub fn mouse_down() -> bool {
     unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0 }
+}
+pub fn any_mouse_button_down() -> bool {
+    unsafe {
+        [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON]
+            .into_iter()
+            .any(|vk| (GetAsyncKeyState(i32::from(vk.0)) as u16 & 0x8000) != 0)
+    }
 }
 pub fn has_mouse_capture(window: &slint::Window) -> bool {
     native_handle(window).is_some_and(|hwnd| unsafe { GetCapture() == hwnd })
@@ -1279,10 +1288,11 @@ pub fn monitor_work_and_scale_at(
 pub fn work_area_at(point: (i32, i32)) -> Option<crate::windowing::Rect> {
     monitor_work_and_scale_at(point).map(|(work, _)| work)
 }
-pub fn move_to_cursor(
+pub fn move_to_cursor_screen(
     window: &slint::Window,
     logical_size: (f32, f32),
     min_logical: (f32, f32),
+    at_cursor: bool,
 ) -> bool {
     let point = cursor();
     let Some((work, monitor_scale)) = monitor_work_and_scale_at(point) else {
@@ -1310,7 +1320,12 @@ pub fn move_to_cursor(
         effective_scale,
         Some(work),
     );
-    let (x, y) = crate::windowing::cursor_position(point, (width_u as i32, height_u as i32), work);
+    let size = (width_u as i32, height_u as i32);
+    let (x, y) = if at_cursor {
+        crate::windowing::cursor_position(point, size, work)
+    } else {
+        crate::windowing::centered_position(work, size, work)
+    };
     crate::windowing::close_popups(window);
     // Move to the cursor's monitor first so Windows associates per-monitor DPI before resizing.
     window.set_position(slint::PhysicalPosition::new(x, y));
@@ -1329,6 +1344,13 @@ pub fn move_to_cursor(
         window.set_position(slint::PhysicalPosition::new(x, y));
     }
     true
+}
+pub fn move_to_cursor(
+    window: &slint::Window,
+    logical_size: (f32, f32),
+    min_logical: (f32, f32),
+) -> bool {
+    move_to_cursor_screen(window, logical_size, min_logical, true)
 }
 thread_local! {
     static MONITOR_CACHE: RefCell<Option<Vec<crate::windowing::Rect>>> = const { RefCell::new(None) };
@@ -1945,6 +1967,8 @@ mod fluent_menu;
 mod frame_clock;
 #[path = "hotkey_worker.rs"]
 mod hotkey_worker;
+#[path = "mouse_hook.rs"]
+mod mouse_hook;
 #[path = "protection.rs"]
 mod protection;
 #[path = "release_check.rs"]
@@ -1963,6 +1987,7 @@ pub use discovery::{
 };
 pub use frame_clock::FrameClock;
 pub use hotkey_worker::Hotkey;
+pub use mouse_hook::MouseHook;
 pub use protection::{ForegroundWatch, ProtectionCache, collect_signals, protection};
 pub use release_check::{ReleaseInfo, UpdateStatus, check_github_release};
 pub use shell_actions::{

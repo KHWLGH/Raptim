@@ -126,7 +126,12 @@ impl App {
                 }
                 use platform::NativeSignal;
                 match signal {
-                    NativeSignal::HotkeyPressed => self.toggle_hotkey_visibility(),
+                    NativeSignal::HotkeyPressed => {
+                        self.toggle_summon_visibility(ShowSource::Hotkey)
+                    }
+                    NativeSignal::MiddleClickSummon => {
+                        self.toggle_summon_visibility(ShowSource::MiddleClick)
+                    }
                     NativeSignal::StatusMessage(text) => self.status(text),
                     NativeSignal::TrayShow => self.show_main(ShowSource::Tray),
                     NativeSignal::TraySettings => self.show_settings(),
