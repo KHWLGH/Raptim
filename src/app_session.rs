@@ -420,9 +420,7 @@ impl App {
             self.interaction_timer.stop();
             return;
         };
-        // A launcher drag reaches this on every Moved event. A timer already counting down at
-        // the same interval needs no teardown; inside its own callback `running()` is already
-        // false, so the self-rearm below still goes through.
+        // Keep the probe armed even when a nested native event loop has the App borrowed.
         let delay = Duration::from_millis(delay);
         if self.interaction_timer.running() && self.interaction_timer.interval() == delay {
             return;
@@ -430,26 +428,14 @@ impl App {
         self.interaction_timer.stop();
         let weak = self.weak_self.clone();
         self.interaction_timer
-            .start(slint::TimerMode::SingleShot, delay, move || {
-                if let Some(app) = weak.upgrade() {
-                    if let Ok(mut app) = app.try_borrow_mut() {
-                        if !app.collapsed_probe() {
-                            app.tick_window(true);
-                        }
-                        app.schedule_interaction();
-                    } else {
-                        let retry = weak.clone();
-                        slint::Timer::single_shot(Duration::ZERO, move || {
-                            if let Some(app) = retry.upgrade()
-                                && let Ok(mut app) = app.try_borrow_mut()
-                            {
-                                if !app.collapsed_probe() {
-                                    app.tick_window(true);
-                                }
-                                app.schedule_interaction();
-                            }
-                        });
+            .start(slint::TimerMode::Repeated, delay, move || {
+                if let Some(app) = weak.upgrade()
+                    && let Ok(mut app) = app.try_borrow_mut()
+                {
+                    if !app.collapsed_probe() {
+                        app.tick_window(true);
                     }
+                    app.schedule_interaction();
                 }
             });
     }
@@ -467,7 +453,7 @@ impl App {
         {
             return;
         }
-        let Some((actual, work)) = platform::geometry(self.main.window()) else {
+        let Some((actual, work)) = self.main_geometry() else {
             return;
         };
         let rect = self.dock.map_or(actual, |(_, r)| r);
@@ -489,7 +475,7 @@ impl App {
             y: rect.y,
             width: base.0,
             height: base.1,
-            monitor: platform::monitor_name(self.main.window()),
+            monitor: platform::monitor_name(rect),
             edge: self.dock.map(|(e, _)| match e {
                 raptim::docking::Edge::Left => 0,
                 raptim::docking::Edge::Right => 1,

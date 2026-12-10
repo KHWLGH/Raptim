@@ -10,6 +10,10 @@
 
 [简体中文草稿](changelog/unreleased/zh-CN.md) · [English Draft](changelog/unreleased/en-US.md)
 
+## [0.1.6] - 2026-12-10
+
+[简体中文](changelog/0.1.6/zh-CN.md) · [English](changelog/0.1.6/en-US.md)
+
 ## [0.1.5] - 2026-12-06
 
 [简体中文](changelog/0.1.5/zh-CN.md) · [English](changelog/0.1.5/en-US.md)

@@ -116,7 +116,7 @@ powershell -File scripts/verify.ps1 -TargetDir C:\Temp\raptim-target -Jobs 1
 # Render showcase scenes (zh default, Light + Dark, 2x DPI, Windows corners + shadows) + HTML gallery
 powershell -File scripts/preview.ps1
 
-# Render all 22 scenes in English across both themes
+# Render all 23 scenes in English across both themes
 powershell -File scripts/preview.ps1 -Preset all -Lang en -Theme both
 
 # Use backdrop card framing or select specific scenes

@@ -2,7 +2,7 @@
 
 # Usage Guide
 
-This guide covers Raptim's CLI flags, daily interactions, keyboard shortcuts, settings, and data export/restore workflows. For internal design details see [Architecture](ARCHITECTURE.md); for build and verify instructions see [Development & Build](DEVELOPMENT.md).
+This guide covers Raptim 0.1.6, including its CLI flags, daily interactions, keyboard shortcuts, settings, and database backup and restore. For internal design details see [Architecture](ARCHITECTURE.md); for build and verify instructions see [Development & Build](DEVELOPMENT.md).
 
 - [Getting Started and CLI Flags](#getting-started-and-cli-flags)
 - [Window Layout & Browsing](#window-layout--browsing)
@@ -128,7 +128,7 @@ All context menus are owner-drawn in Light/Dark theme with icons and semantic se
 With **Auto-hide at screen edge** enabled, dragging the main window within ~14 DIP of the left, right, or top screen edge snaps it there:
 
 - **Hover expand, edge resizing & collapse delay**: Resting the pointer on the edge strip for the **Edge reveal delay** (`24 / 120 / 240 / 400 ms` presets, **120 ms** default; automatically suppressed while any mouse button is held down except when dragging external files onto the strip) expands the window; moving out waits **150 / 250 / 450 ms** (default 250 ms) before sliding shut. Native `WM_NCHITTEST` provides wider resize edges and L-shaped corners; hovering a resize border, actively dragging to resize, just finishing a resize, or aiming within ~16 DIP outside a free edge pauses or gently extends auto-collapse so docked windows are easy to resize without immediately snapping shut (moving farther away still collapses at the exact configured delay). Summoning via hotkey, middle-click, tray, or second instance keeps the window open until pointer/focus leaves so it doesn't collapse immediately.
-- **Edge strip & cloak**: Configure strip visibility and **1–12 physical pixels** width (default 1 px). Disabling **Show edge strip** cloaks the hidden window with DWM while still responding to hover at the edge (after the configured reveal delay), hotkeys, middle-click, or tray.
+- **Edge strip & cloak**: Configure strip visibility and **1–12 physical pixels** width (default 1 px). Disabling **Show edge strip** cloaks the hidden window with DWM while still responding to hover at the edge (after the configured reveal delay), hotkeys, middle-click, or tray. At a shared screen edge, hover on the side of the monitor where you docked the launcher.
 - **Auxiliary & focus protection**: Opening Settings, Editor, inline rename, or file dialogs pauses focus-loss hide, edge collapse, and normal fullscreen hiding, returning focus cleanly when an active child window closes.
 - **Always on top vs. Pin**: Title-bar **Pin** temporarily keeps the window visible without saving; **Always on top** in Settings persists across restarts and coexists with edge docking.
 - **Reset position**: Recovers an offscreen window (e.g., after disconnecting a monitor) centered inside the nearest monitor's work area.

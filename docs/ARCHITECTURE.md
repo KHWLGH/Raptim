@@ -114,6 +114,7 @@ flowchart LR
   - **单击模式**：按 `6 px` 位移与 `600 ms` 时限识别单击；若光标在自身窗口、桌面或任务栏则吞掉按键对避免点穿，普通应用内透传放行；所有触发均投递 `NativeSignal::MiddleClickSummon` → `toggle_summon_visibility(ShowSource::MiddleClick)` → `DisplayPolicy::allows` 门控。
 - **低功耗空闲与动画调度**：
   - 主窗口、设置与编辑窗口全部隐藏且保护态为 `Normal` 时，500 ms 常规评估停止轮询（`should_poll_tick` 返回 `false`），后台完全零轮询等待系统唤醒信号。
+  - 悬停探测定时器在界面线程暂时忙碌时保留下一次检测机会。窗口滑动或收纳时，根据展开位置确定停靠屏幕和感应带。允许唤出后若 Windows 仍将原生窗口标记为隐藏，则重新显示窗口。
   - 贴边收纳态使用 `collapsed_probe` 检测鼠标与停靠揭示带的距离：鼠标位于 96 px 接近带（`APPROACH_MARGIN_PX`）外时降频至 **32 ms**，进入接近带内恢复 **16 ms**；展开触发在 `tick_window` 与 `collapsed_probe` 两处统一经过 `docking::should_reveal_edge` 校验驻留时间（`edge_reveal_delay_ms`，默认 `120 ms`）并结合 `platform::any_mouse_button_down()` 与 `drop_hover` 抑制按键拖拽期间误展开；未贴边失焦淡出期间为 **8 ms**。收纳态复用 500 ms 巡检校准工作区和感应带。
   - 贴边滑动动画由专用线程 `FrameClock`（高分辨率可等待定时器配合 `DwmGetCompositionTimingInfo` 计算下一次 VBlank 时刻）按单帧未确认队列推进，不阻塞 UI 线程，静止或隐藏后立即休眠。
 

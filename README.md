@@ -73,7 +73,7 @@ Raptim 可以把常用的程序、文件、文件夹、网址和系统应用集�
     <td width="50%" valign="top">
       <strong>📌 贴边自动收纳与随时呼出</strong><br />
       <sub><code>EDGE DOCK · HOTKEY</code></sub><br /><br />
-      可吸附屏幕左/右/上边缘自动收起，支持自定义露边宽度、临界阻尼滑动动画、全局热键（默认 <code>Ctrl+Alt+Space</code>，可选呼出时跟随光标）与托盘呼出。
+      可吸附屏幕左/右/上边缘自动收起，在原停靠屏幕边缘悬停即可展开。支持自定义露边宽度、临界阻尼滑动动画、全局热键（默认 <code>Ctrl+Alt+Space</code>）、鼠标中键与托盘呼出。
     </td>
   </tr>
   <tr>
@@ -85,7 +85,7 @@ Raptim 可以把常用的程序、文件、文件夹、网址和系统应用集�
     <td width="50%" valign="top">
       <strong>💾 单库离线便携与外观定制</strong><br />
       <sub><code>SQLITE WAL · UI SCALE · I18N</code></sub><br /><br />
-      数据保存在同级目录 <code>raptim.db</code>（或由 <code>--data-dir</code> 指定），支持SQLite 在线备份与恢复、浅深色主题、中英文热切换与 <code>80%–150%</code> 精细界面缩放。
+      数据保存在同级目录 <code>raptim.db</code>（或由 <code>--data-dir</code> 指定），支持 SQLite 在线备份与恢复、浅深色主题、中英文热切换与 <code>80%–150%</code> 精细界面缩放。
     </td>
   </tr>
 </table>
@@ -135,12 +135,12 @@ Raptim 可以把常用的程序、文件、文件夹、网址和系统应用集�
   </tr>
   <tr>
     <td width="50%" align="center">
-      <strong>设置 · 呼出与贴边收纳</strong><br />
-      <sub>全局热键录制、贴边自动隐藏、露边宽度与始终置顶</sub><br /><br />
+      <strong>设置 · 呼出方式</strong><br />
+      <sub>全局热键、鼠标中键触发方式与呼出位置</sub><br /><br />
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/previews/dark/settings-summon.png" />
         <source media="(prefers-color-scheme: light)" srcset="docs/previews/light/settings-summon.png" />
-        <img src="docs/previews/light/settings-summon.png" alt="设置呼出与隐藏页" width="420" />
+        <img src="docs/previews/light/settings-summon.png" alt="呼出方式设置页" width="420" />
       </picture>
     </td>
     <td width="50%" align="center">
@@ -219,12 +219,32 @@ Raptim 可以把常用的程序、文件、文件夹、网址和系统应用集�
       </picture>
     </td>
   </tr>
+  <tr>
+    <td width="50%" align="center">
+      <strong>设置 · 贴边与窗口</strong><br />
+      <sub>露边宽度、悬停呼出与收起延迟、窗口行为</sub><br /><br />
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/previews/dark/settings-edge.png" />
+        <source media="(prefers-color-scheme: light)" srcset="docs/previews/light/settings-edge.png" />
+        <img src="docs/previews/light/settings-edge.png" alt="设置 · 贴边与窗口" width="420" />
+      </picture>
+    </td>
+    <td width="50%" align="center">
+      <strong>设置 · 数据</strong><br />
+      <sub>SQLite 备份与恢复、数据目录及相对路径</sub><br /><br />
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/previews/dark/settings-data.png" />
+        <source media="(prefers-color-scheme: light)" srcset="docs/previews/light/settings-data.png" />
+        <img src="docs/previews/light/settings-data.png" alt="设置 · 数据" width="420" />
+      </picture>
+    </td>
+  </tr>
 </table>
 
 </details>
 
 > [!TIP]
-> 如需本地无头生成全部 22 个界面（含紧凑列表、批量整理、路径转换、失效检查及图库页），可运行 `powershell -File scripts/preview.ps1 -Preset all`。详见[界面预览生成工具](docs/DEVELOPMENT.md#界面预览生成工具)。
+> 如需本地无头生成全部 23 个界面（含紧凑列表、批量整理、路径转换、失效检查及图库页），可运行 `powershell -File scripts/preview.ps1 -Preset all`。详见[界面预览生成工具](docs/DEVELOPMENT.md#界面预览生成工具)。
 
 ## 性能与轻量化实测
 
@@ -339,7 +359,7 @@ cargo run --release --locked
 | [技术架构](docs/ARCHITECTURE.md) | 模块划分、事件模型、SQLite 存储结构、防打扰状态机与窗口边界 |
 | [开发与构建](docs/DEVELOPMENT.md) | 环境要求、编译配置、无头验证脚本、测试边界与更新日志流程 |
 | [性能基准与边界](docs/PERFORMANCE.md) | 存储与启动实测数据、图标缓存策略及 DWM 合成器已知边界 |
-| [更新日志](CHANGELOG.md) | 版本发布索引与各版本变更记录（最新 [0.1.5](changelog/0.1.5/zh-CN.md) · [English](changelog/0.1.5/en-US.md)） |
+| [更新日志](CHANGELOG.md) | 版本发布索引与各版本变更记录（最新 [0.1.6](changelog/0.1.6/zh-CN.md) · [English](changelog/0.1.6/en-US.md)） |
 | [许可证 (GPL-3.0-only)](LICENSE) · [第三方组件](THIRD_PARTY_NOTICES.md) | GNU GPLv3 协议全文、直接依赖许可核查与内置资产归属 |
 
 <details>

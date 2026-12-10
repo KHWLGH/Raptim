@@ -234,7 +234,7 @@ impl App {
             AppEvent::DockDpiChanged(edge, width, height) => {
                 if let Some((current, old)) = self.dock
                     && current == edge
-                    && let Some((_, work)) = platform::geometry(self.main.window())
+                    && let Some((_, work)) = self.main_geometry()
                 {
                     let visible = raptim::docking::align_to_edge(
                         edge,

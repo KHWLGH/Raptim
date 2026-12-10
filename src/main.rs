@@ -495,7 +495,7 @@ impl App {
         windowing::set_ui_scale_percent(self.settings.ui_scale_percent);
         if std::env::var_os("SLINT_SCALE_FACTOR").is_none()
             && platform::native_ready(self.main.window())
-            && let Some((actual_rect, work)) = platform::geometry(self.main.window())
+            && let Some((actual_rect, work)) = self.main_geometry()
         {
             let old_sf = self.main.window().scale_factor().max(0.5);
             let os_sf = platform::os_scale_factor(self.main.window());
@@ -716,6 +716,20 @@ impl App {
         self.edge_since = Instant::now();
     }
 
+    fn reveal_hovered_edge(&mut self) {
+        if !self.allowed(ShowSource::EdgeHover) {
+            return;
+        }
+        if !platform::is_native_visible(self.main.window())
+            && let Err(error) = platform::show_without_activation(self.main.window())
+        {
+            self.status(error);
+            return;
+        }
+        self.animate_edge(false);
+        self.edge_since = Instant::now();
+    }
+
     /// Deterministic collapsed state, used when protection interrupts an in-flight slide.
     fn settle_edge_hidden(&mut self) {
         self.edge_motion = None;
@@ -812,7 +826,7 @@ impl App {
             self.edge_since = now;
             return;
         }
-        let geometry = platform::geometry(self.main.window());
+        let geometry = self.main_geometry();
         if self.was_sizing {
             self.was_sizing = false;
             self.resize_grace_until = Some(now + Duration::from_millis(700));
@@ -947,10 +961,8 @@ impl App {
                     drag_hover,
                     self.edge_since.elapsed().as_millis() as u64,
                     self.settings.edge_reveal_delay_ms,
-                ) && self.allowed(ShowSource::EdgeHover)
-                {
-                    self.animate_edge(false);
-                    self.edge_since = now;
+                ) {
+                    self.reveal_hovered_edge();
                 }
             } else {
                 let os_scale = platform::os_scale_factor(self.main.window());
@@ -1052,8 +1064,16 @@ impl App {
         }
     }
 
+    fn main_geometry(&self) -> Option<(windowing::Rect, windowing::Rect)> {
+        // While sliding or collapsed, most of the HWND can lie on the adjacent monitor.
+        let expanded = self
+            .dock
+            .and_then(|(_, rect)| (self.edge_hidden || self.edge_motion.is_some()).then_some(rect));
+        platform::geometry_for_dock(self.main.window(), expanded)
+    }
+
     fn sync_dock_geometry(&mut self) {
-        self.sync_dock_geometry_with(platform::geometry(self.main.window()));
+        self.sync_dock_geometry_with(self.main_geometry());
     }
 
     fn sync_dock_geometry_with(&mut self, live_geom: Option<(windowing::Rect, windowing::Rect)>) {
@@ -1190,10 +1210,8 @@ impl App {
             drag_hover,
             self.edge_since.elapsed().as_millis() as u64,
             self.settings.edge_reveal_delay_ms,
-        ) && self.allowed(ShowSource::EdgeHover)
-        {
-            self.animate_edge(false);
-            self.edge_since = now;
+        ) {
+            self.reveal_hovered_edge();
         }
         true
     }
@@ -2365,7 +2383,8 @@ impl App {
             && !self.edge_hidden
             && self.edge_progress == 0.
             && self.edge_motion.is_none()
-            && platform::app_has_focus()
+            && platform::window_active(self.main.window())
+            && platform::is_native_visible(self.main.window())
             && self.editor.is_none()
             && !self.settings_open
             && !self.file_dialog_open()

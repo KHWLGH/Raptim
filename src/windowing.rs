@@ -595,7 +595,7 @@ pub fn show(window: &slint::Window) -> Result<(), slint::PlatformError> {
         crate::platform::decorate(window);
         mark_full_frame(window);
     }
-    window.show()?;
+    crate::platform::show_window(window)?;
     crate::platform::decorate(window);
     clamp_to_work_area(window);
     invalidate(window);

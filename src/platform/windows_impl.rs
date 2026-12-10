@@ -586,6 +586,19 @@ pub fn is_native_visible(window: &slint::Window) -> bool {
     native_handle(window).is_some_and(|hwnd| unsafe { IsWindowVisible(hwnd).as_bool() })
 }
 
+pub fn show_window(window: &slint::Window) -> Result<(), slint::PlatformError> {
+    window.show()?;
+    // Slint can already consider the window shown when Windows has hidden its HWND.
+    if let Some(hwnd) = native_handle(window) {
+        unsafe {
+            if !IsWindowVisible(hwnd).as_bool() {
+                let _ = ShowWindow(hwnd, SW_SHOWNA);
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn surface_paintable(window: &slint::Window) -> bool {
     let Some(hwnd) = native_handle(window) else {
         return false;
@@ -864,7 +877,7 @@ pub fn show_without_activation(window: &slint::Window) -> Result<(), slint::Plat
     unsafe {
         let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
         SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_NOACTIVATE.0 as isize);
-        let result = window.show();
+        let result = show_window(window);
         SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex);
         result
     }
@@ -1978,36 +1991,46 @@ pub fn apply_window_theme(window: &slint::Window, theme_mode: u8, force_redraw: 
 pub fn geometry(
     window: &slint::Window,
 ) -> Option<(crate::windowing::Rect, crate::windowing::Rect)> {
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    use slint::winit_030::WinitWindowAccessor;
-    window
-        .with_winit_window(|w| {
-            let RawWindowHandle::Win32(h) = w.window_handle().ok()?.as_raw() else {
-                return None;
-            };
-            unsafe {
-                let hwnd = HWND(h.hwnd.get() as _);
-                let mut r = RECT::default();
-                GetWindowRect(hwnd, &mut r).ok()?;
-                let mut info = MONITORINFO {
-                    cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-                    ..Default::default()
-                };
-                if !GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut info)
-                    .as_bool()
-                {
-                    return None;
-                }
-                let cv = |r: RECT| crate::windowing::Rect {
-                    x: r.left,
-                    y: r.top,
-                    width: r.right - r.left,
-                    height: r.bottom - r.top,
-                };
-                Some((cv(r), cv(info.rcWork)))
-            }
-        })
-        .flatten()
+    geometry_for_dock(window, None)
+}
+
+fn monitor_for_rect(rect: crate::windowing::Rect) -> HMONITOR {
+    let bounds = RECT {
+        left: rect.x,
+        top: rect.y,
+        right: rect.x.saturating_add(rect.width),
+        bottom: rect.y.saturating_add(rect.height),
+    };
+    unsafe { MonitorFromRect(&bounds, MONITOR_DEFAULTTONEAREST) }
+}
+
+pub fn geometry_for_dock(
+    window: &slint::Window,
+    expanded: Option<crate::windowing::Rect>,
+) -> Option<(crate::windowing::Rect, crate::windowing::Rect)> {
+    let hwnd = native_handle(window)?;
+    unsafe {
+        let mut r = RECT::default();
+        GetWindowRect(hwnd, &mut r).ok()?;
+        let monitor = expanded.map_or_else(
+            || MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST),
+            monitor_for_rect,
+        );
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(monitor, &mut info).as_bool() {
+            return None;
+        }
+        let cv = |r: RECT| crate::windowing::Rect {
+            x: r.left,
+            y: r.top,
+            width: r.right - r.left,
+            height: r.bottom - r.top,
+        };
+        Some((cv(r), cv(info.rcWork)))
+    }
 }
 pub fn app_has_focus() -> bool {
     unsafe {
@@ -2072,15 +2095,15 @@ pub fn show_menu(
     fluent_menu::show(window, items, background)
 }
 
-pub fn monitor_name(window: &slint::Window) -> String {
-    use slint::winit_030::WinitWindowAccessor;
-    window
-        .with_winit_window(|w| {
-            w.current_monitor()
-                .and_then(|m| m.name())
-                .unwrap_or_default()
-        })
-        .unwrap_or_default()
+pub fn monitor_name(rect: crate::windowing::Rect) -> String {
+    let mut info = MONITORINFOEXW::default();
+    info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+    if unsafe { GetMonitorInfoW(monitor_for_rect(rect), (&raw mut info).cast()) }.as_bool() {
+        let len = info.szDevice.iter().take_while(|&&c| c != 0).count();
+        String::from_utf16_lossy(&info.szDevice[..len])
+    } else {
+        String::new()
+    }
 }
 pub fn restore_saved(window: &slint::Window, state: &crate::session::WindowState) {
     use slint::winit_030::WinitWindowAccessor;

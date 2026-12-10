@@ -119,7 +119,7 @@ powershell -File scripts/verify.ps1 -TargetDir C:\Temp\raptim-target -Jobs 1
 # 生成默认精选场景（浅色 + 深色，2x DPI，带 Windows 11 圆角与阴影）及本地图库
 powershell -File scripts/preview.ps1
 
-# 生成全部 22 个场景（含紧凑列表、浮层、编辑器与设置分页）。加 -Lang en 可渲染英文界面
+# 生成全部 23 个场景（含紧凑列表、浮层、编辑器与设置分页）。加 -Lang en 可渲染英文界面
 powershell -File scripts/preview.ps1 -Preset all -Theme both
 powershell -File scripts/preview.ps1 -Preset all -Lang en -Theme both
 

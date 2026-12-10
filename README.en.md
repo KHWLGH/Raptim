@@ -73,7 +73,7 @@ Built natively with **Rust**, **Slint**, and embedded **SQLite**, Raptim require
     <td width="50%" valign="top">
       <strong>📌 Edge Auto-Hide &amp; Flexible Summon</strong><br />
       <sub><code>EDGE DOCK · HOTKEY</code></sub><br /><br />
-      Dock to left, right, or top screen edges with configurable 1–12 px visible strip, critically damped slide animation, hide-on-focus-loss, always-on-top, system tray, and global hotkey (<code>Ctrl+Alt+Space</code> default, with optional follow-cursor summon).
+      Dock to the left, right, or top edge and hover on the same monitor to reveal the launcher. Supports a configurable 1–12 px strip, critically damped slide animation, hide-on-focus-loss, always-on-top, tray, middle-click, and global hotkey (<code>Ctrl+Alt+Space</code> by default).
     </td>
   </tr>
   <tr>
@@ -135,12 +135,12 @@ Built natively with **Rust**, **Slint**, and embedded **SQLite**, Raptim require
   </tr>
   <tr>
     <td width="50%" align="center">
-      <strong>Settings · Summon &amp; Hide</strong><br />
-      <sub>Global hotkey recorder, edge auto-hide, strip width, and always on top</sub><br /><br />
+      <strong>Settings · Summon</strong><br />
+      <sub>Global hotkey, middle-click gestures, and summon position</sub><br /><br />
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/previews/en/dark/settings-summon.png" />
         <source media="(prefers-color-scheme: light)" srcset="docs/previews/en/light/settings-summon.png" />
-        <img src="docs/previews/en/light/settings-summon.png" alt="Settings Summon and Hide" width="420" />
+        <img src="docs/previews/en/light/settings-summon.png" alt="Summon settings" width="420" />
       </picture>
     </td>
     <td width="50%" align="center">
@@ -219,12 +219,32 @@ Built natively with **Rust**, **Slint**, and embedded **SQLite**, Raptim require
       </picture>
     </td>
   </tr>
+  <tr>
+    <td width="50%" align="center">
+      <strong>Settings · Edge &amp; Window</strong><br />
+      <sub>Edge strip width, reveal and collapse delays, and window behavior</sub><br /><br />
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/previews/en/dark/settings-edge.png" />
+        <source media="(prefers-color-scheme: light)" srcset="docs/previews/en/light/settings-edge.png" />
+        <img src="docs/previews/en/light/settings-edge.png" alt="Settings · Edge &amp; Window" width="420" />
+      </picture>
+    </td>
+    <td width="50%" align="center">
+      <strong>Settings · Data</strong><br />
+      <sub>SQLite backup and restore, data directory, and relative paths</sub><br /><br />
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/previews/en/dark/settings-data.png" />
+        <source media="(prefers-color-scheme: light)" srcset="docs/previews/en/light/settings-data.png" />
+        <img src="docs/previews/en/light/settings-data.png" alt="Settings · Data" width="420" />
+      </picture>
+    </td>
+  </tr>
 </table>
 
 </details>
 
 > [!TIP]
-> To render all 22 UI scenes locally, including the compact list, run `powershell -File scripts/preview.ps1 -Preset all -Lang en`. See [Headless UI Preview Generator](docs/en/DEVELOPMENT.md#headless-ui-preview-generator).
+> To render all 23 UI scenes locally, including the compact list, run `powershell -File scripts/preview.ps1 -Preset all -Lang en`. See [Headless UI Preview Generator](docs/en/DEVELOPMENT.md#headless-ui-preview-generator).
 
 ## Performance & Lightweight Benchmarks
 
@@ -339,7 +359,7 @@ The compiled executable is placed at `target/release/raptim.exe`. Supported laun
 | [Architecture](docs/en/ARCHITECTURE.md) | Module layout, threading & events, SQLite schema, `dup_key` deduplication, policy state machine, and Win32/DWM boundaries |
 | [Development & Build](docs/en/DEVELOPMENT.md) | Environment setup, Cargo/SQLite build config, headless verification gate, preview generator, tests, and changelog workflow |
 | [Performance & Boundaries](docs/en/PERFORMANCE.md) | Storage and startup benchmarks, icon cache budget, edge frame-write findings, and rejected optimizations |
-| [Changelog](CHANGELOG.md) | Release index (`zh-CN` & `en-US`; latest [0.1.5](changelog/0.1.5/en-US.md)) |
+| [Changelog](CHANGELOG.md) | Release index (`zh-CN` & `en-US`; latest [0.1.6](changelog/0.1.6/en-US.md)) |
 | [License (GPL-3.0-only)](LICENSE) · [Third-Party Notices](THIRD_PARTY_NOTICES.md) | Full GNU GPLv3 text, direct dependency license review, and asset attribution |
 
 <details>
