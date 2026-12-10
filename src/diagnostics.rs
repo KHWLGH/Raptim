@@ -11,6 +11,7 @@ use std::{
 static DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
 static WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
 static PROTECTION_LOG: AtomicBool = AtomicBool::new(false);
+const CSV_HEADER: &[u8] = b"elapsed,kind,source,protection,detail\n";
 const LIMIT: u64 = 512 * 1024;
 
 /// Called once the data directory is resolved; records before this are only reportable in a dialog.
@@ -51,7 +52,12 @@ fn append(name: &str, text: &str) {
         .unwrap_or(false)
         && let Ok(all) = std::fs::read(&path)
     {
-        let _ = std::fs::write(&path, truncate_log_bytes(&all));
+        let tail = truncate_log_bytes(&all);
+        if name == "protection-log.csv" {
+            let _ = std::fs::write(&path, [CSV_HEADER, tail].concat());
+        } else {
+            let _ = std::fs::write(&path, tail);
+        }
     }
     if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&path) {
         let _ = file.write_all(text.as_bytes());
@@ -95,7 +101,7 @@ pub fn set_protection_log(enabled: bool) {
             .map(|m| m.len() == 0)
             .unwrap_or(true);
         if empty && let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&path) {
-            let _ = file.write_all(b"elapsed,kind,source,protection,detail\n");
+            let _ = file.write_all(CSV_HEADER);
         }
     }
 }
@@ -121,27 +127,28 @@ pub fn error_log_path() -> Option<PathBuf> {
     DATA_DIR.get().map(|dir| dir.join("error-log.txt"))
 }
 
-fn replace_ascii_ci(text: &str, needle: &str, replacement: &str) -> String {
-    if needle.is_empty() {
-        return text.to_string();
+fn replace_path(text: &str, path: &str, replacement: &str) -> String {
+    if path.is_empty() {
+        return text.to_owned();
     }
-    let lower = text.to_ascii_lowercase();
-    let needle_low = needle.to_ascii_lowercase();
-    let mut out = String::with_capacity(text.len());
-    let mut cursor = 0;
-    while let Some(rel) = lower[cursor..].find(&needle_low) {
-        let start = cursor + rel;
-        let end = start + needle_low.len();
-        if text.is_char_boundary(start) && text.is_char_boundary(end) {
-            out.push_str(&text[cursor..start]);
-            out.push_str(replacement);
-            cursor = end;
-        } else {
-            break;
+    let mut output = String::with_capacity(text.len());
+    let mut remaining = text.chars();
+    while !remaining.as_str().is_empty() {
+        let mut candidate = remaining.clone();
+        let matches = path.chars().all(|expected| {
+            candidate.next().is_some_and(|actual| {
+                (matches!(actual, '/' | '\\') && matches!(expected, '/' | '\\'))
+                    || actual.to_lowercase().eq(expected.to_lowercase())
+            })
+        });
+        if matches {
+            output.push_str(replacement);
+            remaining = candidate;
+        } else if let Some(ch) = remaining.next() {
+            output.push(ch);
         }
     }
-    out.push_str(&text[cursor..]);
-    out
+    output
 }
 
 /// Diagnostic files are the one thing a user is asked to share, so drop the home directory and
@@ -152,15 +159,15 @@ pub fn redact(text: &str) -> String {
         let raw = dir.to_string_lossy();
         let normal = crate::paths::normal_path(dir);
         let normal_str = normal.to_string_lossy();
-        out = replace_ascii_ci(&out, &raw, "<数据目录>");
+        out = replace_path(&out, &raw, "<数据目录>");
         if normal_str != raw {
-            out = replace_ascii_ci(&out, &normal_str, "<数据目录>");
+            out = replace_path(&out, &normal_str, "<数据目录>");
         }
     }
     if let Some(home) = std::env::var_os("USERPROFILE") {
         let home = home.to_string_lossy();
         if !home.is_empty() {
-            out = replace_ascii_ci(&out, &home, "<用户>");
+            out = replace_path(&out, &home, "<用户>");
         }
     }
     out
@@ -169,6 +176,17 @@ pub fn redact(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn redact_matches_unicode_case_and_mixed_separators() {
+        assert_eq!(
+            replace_path(
+                r"at c:/USERS/Élodie/Downloads",
+                r"C:\Users\élodie",
+                "<home>"
+            ),
+            "at <home>/Downloads"
+        );
+    }
     #[test]
     fn error_records_land_in_the_data_directory_and_are_redacted() {
         let dir = tempfile::tempdir().unwrap();
@@ -217,6 +235,23 @@ mod tests {
             2,
             "header must not duplicate on re-enable"
         );
+        set_protection_log(true);
+        for _ in 0..2 {
+            let mut file = OpenOptions::new().append(true).open(&log).unwrap();
+            file.write_all(&b"1,test,test,test,padding\n".repeat(LIMIT as usize / 20))
+                .unwrap();
+            drop(file);
+            protection("transition", "test", "test", "after rotation");
+            let rows = std::fs::read_to_string(&log).unwrap();
+            assert!(rows.as_bytes().starts_with(CSV_HEADER));
+            assert_eq!(
+                rows.matches("elapsed,kind,source,protection,detail")
+                    .count(),
+                1
+            );
+            assert!(rows.ends_with("after rotation\n"));
+        }
+        set_protection_log(false);
     }
     #[test]
     fn redaction_shortens_the_two_leading_path_shapes() {

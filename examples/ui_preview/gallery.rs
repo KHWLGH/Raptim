@@ -90,13 +90,13 @@ fn build_html(entries: &[RenderedEntry], meta: &GalleryMeta) -> String {
         if let Some(light) = &meta.overview_light {
             let esc = escape_html(light);
             overview_html.push_str(&format!(
-                r#"<figure class="overview-card" data-theme="light"><img src="{esc}" alt="{light_alt}" onclick="openLightbox('{esc}', '{light_alt}')"/><figcaption><span>{light_alt}</span><code>{esc}</code></figcaption></figure>"#
+                r#"<figure class="overview-card" data-theme="light"><img src="{esc}" alt="{light_alt}" data-src="{esc}" data-title="{light_alt}" onclick="openLightbox(this.dataset.src, this.dataset.title)"/><figcaption><span>{light_alt}</span><code>{esc}</code></figcaption></figure>"#
             ));
         }
         if let Some(dark) = &meta.overview_dark {
             let esc = escape_html(dark);
             overview_html.push_str(&format!(
-                r#"<figure class="overview-card" data-theme="dark"><img src="{esc}" alt="{dark_alt}" onclick="openLightbox('{esc}', '{dark_alt}')"/><figcaption><span>{dark_alt}</span><code>{esc}</code></figcaption></figure>"#
+                r#"<figure class="overview-card" data-theme="dark"><img src="{esc}" alt="{dark_alt}" data-src="{esc}" data-title="{dark_alt}" onclick="openLightbox(this.dataset.src, this.dataset.title)"/><figcaption><span>{dark_alt}</span><code>{esc}</code></figcaption></figure>"#
             ));
         }
         overview_html.push_str("</div></section>");
@@ -114,14 +114,15 @@ fn build_html(entries: &[RenderedEntry], meta: &GalleryMeta) -> String {
         let dark_esc = escape_html(dark);
         let primary_rel = if !light.is_empty() { light } else { dark };
         let primary_esc = escape_html(primary_rel);
+        let raw_title = &entry.title;
         let md_snippet = if !light.is_empty() && !dark.is_empty() {
             if en {
-                format!("![{title} (Light)]({light}) / ![{title} (Dark)]({dark})")
+                format!("![{raw_title} (Light)]({light}) / ![{raw_title} (Dark)]({dark})")
             } else {
-                format!("![{title}]({light}) / ![{title}（深色）]({dark})")
+                format!("![{raw_title}]({light}) / ![{raw_title}（深色）]({dark})")
             }
         } else {
-            format!("![{title}]({primary_rel})")
+            format!("![{raw_title}]({primary_rel})")
         };
         let md_esc = escape_html(&md_snippet);
 
@@ -140,12 +141,12 @@ fn build_html(entries: &[RenderedEntry], meta: &GalleryMeta) -> String {
         };
         if !light.is_empty() {
             shots_html.push_str(&format!(
-                r#"<div class="shot" data-shot="light" onclick="openLightbox('{light_esc}', '{light_title}')"><span class="shot-badge">{light_badge}</span><img loading="lazy" src="{light_esc}" alt="{light_title}"/></div>"#
+                r#"<div class="shot" data-shot="light" data-src="{light_esc}" data-title="{light_title}" onclick="openLightbox(this.dataset.src, this.dataset.title)"><span class="shot-badge">{light_badge}</span><img loading="lazy" src="{light_esc}" alt="{light_title}"/></div>"#
             ));
         }
         if !dark.is_empty() {
             shots_html.push_str(&format!(
-                r#"<div class="shot shot-dark" data-shot="dark" onclick="openLightbox('{dark_esc}', '{dark_title}')"><span class="shot-badge">{dark_badge}</span><img loading="lazy" src="{dark_esc}" alt="{dark_title}"/></div>"#
+                r#"<div class="shot shot-dark" data-shot="dark" data-src="{dark_esc}" data-title="{dark_title}" onclick="openLightbox(this.dataset.src, this.dataset.title)"><span class="shot-badge">{dark_badge}</span><img loading="lazy" src="{dark_esc}" alt="{dark_title}"/></div>"#
             ));
         }
 
@@ -167,8 +168,8 @@ fn build_html(entries: &[RenderedEntry], meta: &GalleryMeta) -> String {
   </div>
   <div class="shots">{shots_html}</div>
   <div class="card-actions">
-    <button type="button" onclick="copyText('{primary_esc}', '{copy_path_toast}')">{copy_path_label}</button>
-    <button type="button" onclick="copyText('{md_esc}', '{copy_md_toast}')">{copy_md_label}</button>
+    <button type="button" data-copy="{primary_esc}" data-notice="{copy_path_toast}" onclick="copyText(this.dataset.copy, this.dataset.notice)">{copy_path_label}</button>
+    <button type="button" data-copy="{md_esc}" data-notice="{copy_md_toast}" onclick="copyText(this.dataset.copy, this.dataset.notice)">{copy_md_label}</button>
   </div>
 </article>"#,
             entry.width, entry.height

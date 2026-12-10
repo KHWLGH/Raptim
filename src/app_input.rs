@@ -25,9 +25,10 @@ fn apply_common_winit_event(
     events: &EventSink,
     full_frame_pending: &mut bool,
     modifiers: &mut slint::winit_030::winit::keyboard::ModifiersState,
-    min_logical: (f32, f32),
-    scale_mode: windowing::ScaleMode,
+    scale: ((f32, f32), windowing::ScaleMode),
+    main: Option<&slint::Weak<MainWindow>>,
 ) -> Option<slint::winit_030::EventResult> {
+    let (min_logical, scale_mode) = scale;
     use slint::winit_030::{EventResult, winit::event::WindowEvent};
     match event {
         WindowEvent::ModifiersChanged(value) => *modifiers = value.state(),
@@ -62,8 +63,29 @@ fn apply_common_winit_event(
                     work,
                     scale_mode,
                 );
-                let (target_w, target_h) = windowing::dpi_changed_physical_size(
-                    current_phys,
+                let dock = main.and_then(slint::Weak::upgrade).and_then(|ui| {
+                    use raptim::docking::Edge;
+                    let edge = match ui.get_dock_edge() {
+                        0 => Edge::Left,
+                        1 => Edge::Right,
+                        2 => Edge::Top,
+                        _ => return None,
+                    };
+                    Some((edge, (ui.get_dock_overhang() * old_sf).round() as u32))
+                });
+                let pad_axes = |edge, pad| {
+                    if edge == raptim::docking::Edge::Top {
+                        (0, pad)
+                    } else {
+                        (pad, 0)
+                    }
+                };
+                let old_pad = dock.map_or((0, 0), |(edge, pad)| pad_axes(edge, pad));
+                let (visible_w, visible_h) = windowing::dpi_changed_physical_size(
+                    (
+                        current_phys.0.saturating_sub(old_pad.0),
+                        current_phys.1.saturating_sub(old_pad.1),
+                    ),
                     old_sf,
                     eff,
                     min_logical,
@@ -71,6 +93,14 @@ fn apply_common_winit_event(
                 );
                 let (min_w, min_h) =
                     windowing::scaled_min_physical_size(min_logical.0, min_logical.1, eff, work);
+                let new_pad = dock.map_or((0, 0), |(edge, _)| {
+                    pad_axes(
+                        edge,
+                        raptim::docking::overhang_px(*scale_factor as f32) as u32,
+                    )
+                });
+                let (target_w, target_h) = (visible_w + new_pad.0, visible_h + new_pad.1);
+                let (min_w, min_h) = (min_w + new_pad.0, min_h + new_pad.1);
                 let pre_min = windowing::pre_resize_min_physical_size(current_phys, (min_w, min_h));
                 platform::set_min_physical_size(window, pre_min.0, pre_min.1);
                 let mut inner_size_writer = inner_size_writer.clone();
@@ -103,6 +133,9 @@ fn apply_common_winit_event(
                     });
                 }
                 windowing::invalidate(window);
+                if let Some((edge, _)) = dock {
+                    events.send(AppEvent::DockDpiChanged(edge, visible_w, visible_h));
+                }
                 events.send(AppEvent::ScaleChanged);
                 return Some(EventResult::PreventDefault);
             }
@@ -231,8 +264,8 @@ pub(super) fn install_keys(
             &events,
             &mut full_frame_pending,
             &mut modifiers,
-            min_logical,
-            windowing::ScaleMode::Full,
+            (min_logical, windowing::ScaleMode::Full),
+            drag_guard.as_ref(),
         ) {
             return result;
         }
@@ -285,8 +318,8 @@ pub(super) fn install_settings_keys(ui: &SettingsWindow, events: EventSink) {
             &events,
             &mut full_frame_pending,
             &mut modifiers,
-            (470.0, 340.0),
-            windowing::ScaleMode::Damped,
+            ((470.0, 340.0), windowing::ScaleMode::Damped),
+            None,
         ) {
             return result;
         }
@@ -409,10 +442,6 @@ pub(super) fn bind_main_input(main: &MainWindow, events: EventSink) {
                     ui.invoke_escape();
                     return true;
                 }
-                if ui.get_batch_confirm() && key.logical == &Key::Named(NamedKey::Enter) {
-                    ui.invoke_batch_execute(2, 0);
-                    return true;
-                }
                 return control
                     && matches!(
                         key.logical,
@@ -437,6 +466,7 @@ pub(super) fn bind_main_input(main: &MainWindow, events: EventSink) {
             if control
                 && !alt
                 && !super_key
+                && ui.get_inline_kind() == 0
                 && matches!(key.logical, Key::Character(c) if c.eq_ignore_ascii_case("f"))
             {
                 ui.invoke_focus_search();
@@ -534,6 +564,20 @@ pub(super) fn bind_main_input(main: &MainWindow, events: EventSink) {
                         ui.invoke_reveal_result(next as i32);
                     }
                     return true;
+                }
+                if ui.get_batch_mode() {
+                    if !ui.get_search_focused()
+                        && !control
+                        && !alt
+                        && !shift
+                        && ui.get_selected_id() != 0
+                        && (matches!(key.logical, Key::Named(NamedKey::Enter | NamedKey::Space))
+                            || matches!(key.logical, Key::Character(c) if c.as_str() == " "))
+                    {
+                        ui.invoke_launch(ui.get_selected_id());
+                        return true;
+                    }
+                    return false;
                 }
                 if key.logical == &Key::Named(NamedKey::Enter) && ui.get_selected_id() != 0 {
                     if shift && !control && !alt {
@@ -674,9 +718,7 @@ pub(super) fn bind_main_input(main: &MainWindow, events: EventSink) {
             use slint::winit_030::winit::event::WindowEvent;
             match event {
                 WindowEvent::Moved(_) => window_events.send(AppEvent::WindowMoved),
-                WindowEvent::Focused(_)
-                | WindowEvent::Resized(_)
-                | WindowEvent::ScaleFactorChanged { .. } => {
+                WindowEvent::Focused(_) | WindowEvent::Resized(_) => {
                     window_events.send(AppEvent::WindowInteraction);
                 }
                 _ => {}

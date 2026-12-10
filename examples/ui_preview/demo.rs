@@ -135,8 +135,7 @@ fn glyph_sdf(glyph: Glyph, u: f32, v: f32) -> f32 {
         Glyph::StoreBag => {
             let bag = sdf_box(u, v - 0.05, 0.22, 0.18, 0.04);
             let handle = sdf_ring(u, v + 0.13, 0.0, 0.0, 0.10, 0.028).max(v + 0.13);
-            let grid = sdf_box(u, v - 0.05, 0.09, 0.09, 0.01);
-            bag.min(handle).max(-grid.min(0.0) * 0.0)
+            bag.min(handle).max(0.0)
         }
         Glyph::Palette => {
             let ring = sdf_ring(u, v, 0.0, 0.0, 0.20, 0.045);
@@ -368,47 +367,41 @@ fn default_discover_items(en: bool) -> Vec<DiscoverOption> {
             0,
             "Visual Studio Code",
             r"C:\Program Files\Microsoft VS Code\Code.exe",
-            0,
         ),
         (
             true,
             1,
             t("Windows 终端", "Windows Terminal"),
             "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App",
-            5,
         ),
         (
             false,
             2,
             "7-Zip File Manager",
             r"C:\Program Files\7-Zip\7zFM.exe",
-            0,
         ),
         (
             true,
             3,
             "PowerToys",
             r"C:\Program Files\PowerToys\PowerToys.exe",
-            0,
         ),
         (
             false,
             4,
             "OBS Studio",
             r"C:\Program Files\obs-studio\bin\64bit\obs64.exe",
-            0,
         ),
-        (false, 5, "Notion", r"D:\Apps\Notion\Notion.exe", 0),
+        (false, 5, "Notion", r"D:\Apps\Notion\Notion.exe"),
         (
             false,
             6,
             "Spotify",
             "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify",
-            5,
         ),
     ]
     .into_iter()
-    .map(|(checked, index, name, detail, _kind)| DiscoverOption {
+    .map(|(checked, index, name, detail)| DiscoverOption {
         checked,
         index,
         name: name.into(),

@@ -329,7 +329,7 @@ The compiled executable is placed at `target/release/raptim.exe`. Supported laun
 ```
 
 > [!IMPORTANT]
-> **Backup tip**: Raptim does not maintain automatic internal database backups. Before backing up or replacing data, exit Raptim cleanly and copy the entire data directory (including `raptim.db`, `raptim.db-wal`, and `raptim.db-shm`). See [Usage Guide](docs/en/USAGE.md#backups-exportrestore-and-troubleshooting).
+> **Backup tip**: JSON export and restore both have a **32 MiB** file limit. For larger libraries, back up the full data directory. Raptim does not maintain automatic internal database backups. Before backing up or replacing data, exit Raptim cleanly and copy the entire data directory (including `raptim.db`, `raptim.db-wal`, and `raptim.db-shm`). See [Usage Guide](docs/en/USAGE.md#backups-exportrestore-and-troubleshooting).
 
 ## Documentation
 

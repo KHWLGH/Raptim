@@ -25,7 +25,6 @@ use windows::{
 static EXPORT_TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 pub fn write_export_atomic(path: &Path, export: &crate::model::Export) -> std::io::Result<()> {
-    let bytes = serde_json::to_vec_pretty(export).map_err(std::io::Error::other)?;
     let mut temp_name = path.as_os_str().to_os_string();
     temp_name.push(format!(
         ".raptim-tmp-{}-{}",
@@ -40,7 +39,13 @@ pub fn write_export_atomic(path: &Path, export: &crate::model::Export) -> std::i
             .create_new(true)
             .open(&temp_path)?;
         created = true;
-        file.write_all(&bytes)?;
+        let mut buffer = std::io::BufWriter::new(&mut file);
+        serde_json::to_writer_pretty(&mut buffer, export).map_err(std::io::Error::other)?;
+        buffer.flush()?;
+        drop(buffer);
+        if file.metadata()?.len() > crate::storage::MAX_EXPORT_BYTES as u64 {
+            return Err(std::io::Error::other(crate::storage::export_limit_message()));
+        }
         file.sync_all()?;
         drop(file);
 
@@ -228,6 +233,30 @@ mod tests {
                 .name,
             "Replacement"
         );
+        let previous = std::fs::read(&destination).unwrap();
+        let item = crate::model::Entry {
+            icon: vec![0; 256 * 1024],
+            id: 1,
+            collection_id: 1,
+            name: "Test".into(),
+            aliases: String::new(),
+            notes: String::new(),
+            position: 0,
+            target: crate::model::Target::Url {
+                url: "https://example.org/".into(),
+            },
+        };
+        replacement.entries = (1..=97)
+            .map(|id| crate::model::Entry {
+                id,
+                target: crate::model::Target::Url {
+                    url: format!("https://example.org/{id}"),
+                },
+                ..item.clone()
+            })
+            .collect();
+        assert!(write_export_atomic(&destination, &replacement).is_err());
+        assert_eq!(std::fs::read(&destination).unwrap(), previous);
         assert_eq!(
             std::fs::read_dir(directory.path())
                 .unwrap()

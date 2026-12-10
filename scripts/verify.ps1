@@ -41,7 +41,7 @@ function Invoke-Gate([string]$name, [scriptblock]$body) {
             } else {
                 "$_"
             }
-            Write-Output $line
+            Write-Host $line
             $line
         }
         $code = $LASTEXITCODE
@@ -51,7 +51,7 @@ function Invoke-Gate([string]$name, [scriptblock]$body) {
     }
     if ($code -ne 0) {
         $joined = $captured -join "`n"
-        if ($joined -match 'os error 32|Access is denied|build-script-build') {
+        if ($joined -match 'os error 32|os error 5|Access is denied') {
             $resolved = Resolve-Path $resolvedTargetDir -ErrorAction SilentlyContinue
             if (-not $resolved) { $resolved = $resolvedTargetDir }
             Write-Warning ("Build file lock detected (likely real-time AV scanning '{0}'). Add '{1}', '~/.cargo', and '~/.rustup' to AV exclusions, remove any quarantined build-script-build.exe, or re-run with -TargetDir <excluded_dir> -Jobs 1." -f $resolvedTargetDir, $resolved)

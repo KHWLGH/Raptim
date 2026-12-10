@@ -1,6 +1,6 @@
 export { Palette } from "std-widgets.slint";
 export { Theme, I18n } from "chrome.slint";
-import { Button, LineEdit, TextEdit, CheckBox, Switch, Slider, ListView, ScrollView, Palette, AboutSlint } from "std-widgets.slint";
+import { Button, LineEdit, TextEdit, CheckBox, Slider, ListView, ScrollView, Palette, AboutSlint } from "std-widgets.slint";
 import { AppWindow, TitleBar, IconButton, Theme, I18n, SettingRow, SettingsSection, SwitchRow, SelectRow, SettingsSelect, ScrollSelect, StepperButton, HintSurface, SimpleHint, BatchActionButton, ToastBar, ElevationShadow } from "chrome.slint";
 
 export struct NavItem { id: int, name: string }
@@ -11,6 +11,26 @@ export struct AppOption { name: string, aumid: string }
 export struct DiscoverOption { checked: bool, index: int, name: string, detail: string }
 export struct BrokenOption { id: int, name: string, target: string, reason: string, relocatable: bool }
 export struct NoticeItem { name: string, version: string, license: string, detail: string }
+
+component ModalScrim inherits FocusScope {
+    in property <bool> first-focused;
+    in property <bool> last-focused;
+    callback focus-first;
+    callback focus-last;
+    focus-on-click: false;
+    focus-on-tab-navigation: false;
+    capture-key-pressed(event) => {
+        if (event.text == Key.Backtab || (event.text == Key.Tab && event.modifiers.shift)) && root.first-focused {
+            root.focus-last(); return accept;
+        }
+        if event.text == Key.Tab && !event.modifiers.shift && root.last-focused {
+            root.focus-first(); return accept;
+        }
+        return reject;
+    }
+    Rectangle { background: Theme.scrim; TouchArea { } }
+    @children
+}
 
 component PixelWidthInput inherits Rectangle {
     in-out property <int> value: 1;
@@ -310,7 +330,7 @@ export component MainWindow inherits AppWindow {
     callback batch-node(int);
     callback batch-tree-key(int);
     public function focus-batch-tree() { batch-tree.focus-tree(); }
-    callback batch-start(int);
+    callback batch-start();
     callback batch-all;
     callback batch-cancel;
     callback batch-execute(int, int);
@@ -341,7 +361,7 @@ export component MainWindow inherits AppWindow {
 
     in property <bool> busy;
     out property <bool> search-focused: search-input.has-focus;
-    callback search(string);
+    callback search();
     callback choose-group(int);
     callback choose-category(int);
     callback launch(int);
@@ -369,7 +389,6 @@ export component MainWindow inherits AppWindow {
     in property <[Item]> results;
     in property <[ScopeNode]> scopes;
     in property <bool> scope-selected;
-    in property <[NavItem]> delete-destinations;
     in property <[string]> delete-names;
     in-out property <int> delete-target;
     in-out property <bool> collection-delete;
@@ -378,9 +397,8 @@ export component MainWindow inherits AppWindow {
     in property <string> conversion-summary;
     in property <string> conversion-details;
     in-out property <bool> search-open;
-    in-out property <int> saved-selection;
+    private property <int> saved-selection;
     in-out property <int> inline-kind;
-    in-out property <int> inline-id;
     in-out property <string> inline-text;
     in-out property <string> inline-error;
     in-out property <string> delete-name;
@@ -414,13 +432,13 @@ export component MainWindow inherits AppWindow {
     in property <string> relocate-name;
     in property <string> relocate-target;
     in property <string> relocate-message;
-    public function show-more() { root.native-menu(0,0); }
+    function show-more() { root.native-menu(0,0); }
 
     out property <bool> interacting: root.batch-mode || root.more-open || root.search-open || root.conversion-open || root.collection-delete || root.confirm-delete || root.relocate-open || root.discover-open || root.broken-open;
     changed discover-open => { if !root.discover-open { root.panel-closed(0); } }
     changed broken-open => { if !root.broken-open { root.panel-closed(1); } }
     changed conversion-open => { if !root.conversion-open { root.panel-closed(2); } }
-    public function dismiss-search() { root.search-open = false; root.query = ""; root.search(""); root.restore-grid-focus(); }
+    function dismiss-search() { root.search-open = false; root.query = ""; root.search(); root.restore-grid-focus(); }
     public function reveal-result(index: int) {
         if index * search-results.row-height < -search-results.content-y { search-results.content-y = -index * search-results.row-height; }
         else if (index + 1) * search-results.row-height > -search-results.content-y + search-results.visible-height {
@@ -443,7 +461,7 @@ export component MainWindow inherits AppWindow {
         search-input.focus();
         // Move caret after the seeded character so subsequent keystrokes append instead of prepending.
         search-input.set-selection-offsets(2147483647, 2147483647);
-        root.search(ch);
+        root.search();
     }
     callback settings;
     callback quit;
@@ -455,8 +473,8 @@ export component MainWindow inherits AppWindow {
     callback can-drop(data-transfer) -> bool;
     callback drop-before(data-transfer, int, bool) -> bool;
     public function focus-search() { if !root.search-open { root.saved-selection = root.selected-id; } root.search-open = true; search-input.focus(); search-input.select-all(); }
-    public function clear-search() { root.query = ""; root.search(""); search-input.focus(); }
-    public function submit-search() { if root.results.length > 0 { root.launch(root.selected-id != 0 ? root.selected-id : root.results[0].id); } }
+    function clear-search() { root.query = ""; root.search(); search-input.focus(); }
+    function submit-search() { if root.results.length > 0 { root.launch(root.selected-id != 0 ? root.selected-id : root.results[0].id); } }
     public function close-popups() { root.more-open = false; grid-focus.focus(); }
     public function focus-inline-name() { inline-name.focus(); inline-name.select-all(); }
     grid-focus := FocusScope { key-pressed(event) => {
@@ -475,7 +493,7 @@ export component MainWindow inherits AppWindow {
             Rectangle { visible: root.search-open; horizontal-stretch: 1; min-width: root.search-open ? 204px : 0px;
                 HorizontalLayout { spacing: 4px;
                     SettingsSelect { width: 104px; popup-min-width: 112px; viewport-height: root.height; horizontal-stretch: 0; model: I18n.en ? ["All", "Group", "Category"] : ["全部", "当前分组", "当前分类"]; current-index <=> root.search-scope; accessible-name: I18n.en ? "Search scope" : "搜索范围"; selected(_) => { root.search-scope-changed(); } }
-                    search-input := LineEdit { min-width: 64px; height: 28px; text <=> root.query; placeholder-text: I18n.en ? "Search items" : "搜索项目"; accessible-label: I18n.en ? "Search saved items" : "搜索已收录项目"; edited(value) => { root.search(value); } accepted => { if !root.composing { root.submit-search(); } } }
+                    search-input := LineEdit { enabled: !root.batch-confirm; min-width: 64px; height: 28px; text <=> root.query; placeholder-text: I18n.en ? "Search items" : "搜索项目"; accessible-label: I18n.en ? "Search saved items" : "搜索已收录项目"; edited(_) => { root.search(); } accepted => { if !root.composing { root.submit-search(); } } }
                     IconButton { icon: @image-url("icons/close.svg"); label: root.query == "" ? (I18n.en ? "Close search" : "关闭搜索") : (I18n.en ? "Clear search" : "清空搜索"); clicked => { if root.query == "" { root.dismiss-search(); } else { root.clear-search(); } } }
                 }
             }
@@ -547,7 +565,7 @@ export component MainWindow inherits AppWindow {
                             property <length> col-gap: root.list-view ? 0px : 4px;
                             property <length> cell-width: max(0px, (self.visible-width - self.col-gap * (self.columns - 1)) / self.columns);
                             property <length> row-height: root.list-view ? (root.compact-list ? 30px : 48px) : root.icon-size == 0 ? 78px : root.icon-size == 2 ? 106px : 92px;
-                            for row in ceil(root.items.length / content.columns) + (root.batch-mode && root.items.length > 0 ? 1 : 0): Rectangle {
+                            for row in ceil(root.items.length / content.columns) + (root.batch-mode && root.items.length > 0 ? ceil(48px / content.row-height) : 0): Rectangle {
                             height: content.row-height;
                             for col in max(0, min(content.columns, root.items.length - row * content.columns)): Tile {
                                 property <int> item-index: row * content.columns + col;
@@ -704,15 +722,18 @@ export component MainWindow inherits AppWindow {
             }
         }
     }
-    if root.batch-confirm: Rectangle { background: Theme.scrim; TouchArea { }
+    if root.batch-confirm: ModalScrim {
+        init => { batch-cancel-button.focus(); }
+        first-focused: batch-cancel-button.has-focus; last-focused: batch-delete-button.has-focus;
+        focus-first => { batch-cancel-button.focus(); } focus-last => { batch-delete-button.focus(); }
         Rectangle { x: 14px; y: (parent.height - self.height) / 2; width: parent.width - 28px; height: self.preferred-height; background: Theme.elevated; border-width: Theme.hairline; border-color: Theme.stroke; border-radius: Theme.radius-lg;
             VerticalLayout { padding: 14px; spacing: 10px;
                 Text { text: I18n.en ? "Delete " + root.batch-count + (root.batch-count == 1 ? " selected item?" : " selected items?") : "删除选中的 " + root.batch-count + " 个项目？"; color: Palette.foreground; font-size: 15px; font-weight: 600; }
                 Text { text: I18n.en ? "Only launcher entries are removed; original files remain." : "只删除启动器记录，原文件保留。"; color: Palette.alternate-foreground; wrap: word-wrap; }
                 if root.batch-error != "": Text { text: root.batch-error; color: Theme.danger; wrap: word-wrap; }
                 HorizontalLayout { alignment: end; spacing: 8px;
-                    Button { text: I18n.en ? "Cancel" : "取消"; clicked => { root.batch-confirm = false; root.focus-browser(); } }
-                    Button { text: I18n.en ? "Delete" : "删除"; primary: true; clicked => { root.batch-execute(2,0); } }
+                    batch-cancel-button := Button { text: I18n.en ? "Cancel" : "取消"; clicked => { root.batch-confirm = false; root.focus-browser(); } }
+                    batch-delete-button := Button { text: I18n.en ? "Delete" : "删除"; primary: true; clicked => { root.batch-execute(2,0); } }
                 }
             }
         }
@@ -732,6 +753,7 @@ export component MainWindow inherits AppWindow {
     }
     if root.conversion-open: Rectangle { background: Theme.scrim; TouchArea { clicked => { root.conversion-open = false; root.focus-browser(); } }
         Rectangle { x: 10px; y: 38px; width: parent.width - 20px; height: parent.height - 46px; background: Theme.elevated; border-radius: Theme.radius-lg; border-width: Theme.hairline; border-color: Theme.stroke;
+            TouchArea { }
             VerticalLayout { padding: 10px; spacing: 8px;
                 Text { text: root.conversion-relative ? (I18n.en ? "Convert to relative paths" : "转换为相对路径") : (I18n.en ? "Convert to absolute paths" : "转换为绝对路径"); font-size: 14px; font-weight: 600; color: Palette.foreground; }
                 HorizontalLayout { alignment: start; spacing: 8px; Button { text: I18n.en ? "Select all" : "全选"; clicked => { root.scope-all(true); } } Button { text: I18n.en ? "Clear" : "清空"; clicked => { root.scope-all(false); } } }
@@ -798,6 +820,7 @@ export component MainWindow inherits AppWindow {
             x: 10px; y: root.discover-open ? 38px : 46px; width: parent.width - 20px; height: parent.height - 46px;
             animate y { duration: 150ms; easing: ease-out; }
             background: Theme.elevated; border-width: Theme.hairline; border-color: Theme.stroke; border-radius: Theme.radius-lg;
+            TouchArea { }
             VerticalLayout { padding: 10px; spacing: 8px;
                 Text { text: I18n.en ? "Scan & import installed apps" : "扫描导入已安装软件"; font-size: 14px; font-weight: 600; color: Palette.foreground; }
                 Text { text: (I18n.en ? "Destination: " : "导入目标：") + root.discover-target-name; color: Palette.alternate-foreground; font-size: 12px; overflow: elide; }
@@ -805,7 +828,7 @@ export component MainWindow inherits AppWindow {
                 HorizontalLayout { spacing: 8px; alignment: start;
                     Button { text: I18n.en ? "Select all" : "全选"; enabled: !root.discover-loading && root.discover-items.length > 0; clicked => { root.discover-all(true); } }
                     Button { text: I18n.en ? "Select none" : "全不选"; enabled: !root.discover-loading && root.discover-items.length > 0; clicked => { root.discover-all(false); } }
-                    Text { text: root.discover-loading ? (I18n.en ? "Scanning Start Menu and installed apps…" : "正在扫描开始菜单与应用列表…") : (I18n.en ? "Selected " : "已选 ") + root.discover-selected-count + " / " + root.discover-items.length; color: Palette.alternate-foreground; vertical-alignment: center; font-size: 12px; }
+                    Text { text: root.discover-loading ? (I18n.en ? "Scanning Start Menu and installed apps…" : "正在扫描开始菜单与应用列表…") : (I18n.en ? "Selected " : "已选 ") + root.discover-selected-count + (I18n.en ? " · Shown " : " · 当前显示 ") + root.discover-items.length; color: Palette.alternate-foreground; vertical-alignment: center; font-size: 12px; }
                 }
                 ListView { vertical-stretch: 1;
                     for option in root.discover-items: Rectangle {
@@ -849,6 +872,7 @@ export component MainWindow inherits AppWindow {
         Rectangle {
             x: 10px; y: 38px; width: parent.width - 20px; height: parent.height - 46px;
             background: Theme.elevated; border-width: Theme.hairline; border-color: Theme.stroke; border-radius: Theme.radius-lg;
+            TouchArea { }
             VerticalLayout { padding: 10px; spacing: 8px;
                 Text { text: I18n.en ? "Broken item check" : "失效项目检查"; font-size: 14px; font-weight: 600; color: Palette.foreground; }
                 Text { text: root.broken-loading ? (I18n.en ? "Checking local paths and installed apps…" : "正在检查本地路径与已安装应用…") : root.broken-items.length == 0 ? (I18n.en ? "All local paths and app targets are valid." : "所有本地路径与应用目标均有效。") : (I18n.en ? "Found " + root.broken-items.length + (root.broken-items.length == 1 ? " broken target (URLs skipped):" : " broken targets (URLs skipped):") : "发现 " + root.broken-items.length + " 个失效目标（未检查网页地址）："); color: Palette.alternate-foreground; font-size: 12px; wrap: word-wrap; }
@@ -976,8 +1000,8 @@ export component EditorWindow inherits AppWindow {
                                 source: root.entry-icon.width > 0 ? root.entry-icon : root.kind == 2 ? @image-url("icons/folder.svg") : root.kind == 3 ? @image-url("icons/web.svg") : root.kind == 1 ? @image-url("icons/file.svg") : root.kind == 5 ? @image-url("icons/app.svg") : root.kind == 4 ? @image-url("icons/shortcut.svg") : @image-url("icons/program.svg");
                                 colorize: root.entry-icon.width > 0 ? #0000 : (root.kind == 2 ? #b68422 : root.kind == 3 ? #278879 : root.kind == 5 ? #8065b9 : Palette.accent-background);
                             }
-                            Button { text: I18n.en ? "Choose icon" : "选择图标"; clicked => { root.browse-icon(); } }
-                            Button { text: root.kind == 3 ? (I18n.en ? "Fetch web icon" : "提取网页图标") : root.kind == 5 ? (I18n.en ? "Extract app icon" : "提取应用图标") : (I18n.en ? "Extract from target" : "从目标提取"); clicked => { root.reset-icon(); } }
+                            Button { enabled: !root.saving; text: I18n.en ? "Choose icon" : "选择图标"; clicked => { root.browse-icon(); } }
+                            Button { enabled: !root.saving; text: root.kind == 3 ? (I18n.en ? "Fetch web icon" : "提取网页图标") : root.kind == 5 ? (I18n.en ? "Extract app icon" : "提取应用图标") : (I18n.en ? "Extract from target" : "从目标提取"); clicked => { root.reset-icon(); } }
                         }
                         HorizontalLayout { spacing: 10px;
                             VerticalLayout { width: 128px; spacing: 6px;
@@ -1043,14 +1067,17 @@ export component EditorWindow inherits AppWindow {
             }
         }
     }
-    if root.discard-confirm: Rectangle { background: Theme.scrim; TouchArea { }
+    if root.discard-confirm: ModalScrim {
+        init => { keep-button.focus(); }
+        first-focused: keep-button.has-focus; last-focused: discard-button.has-focus;
+        focus-first => { keep-button.focus(); } focus-last => { discard-button.focus(); }
         Rectangle { x: 16px; width: parent.width - 32px; height: discard-form.preferred-height; y: (parent.height - self.height) / 2; background: Theme.elevated; border-radius: Theme.radius-lg; border-width: Theme.hairline; border-color: Theme.stroke;
             discard-form := VerticalLayout { padding: 14px; spacing: 10px;
                 Text { text: I18n.en ? "Discard unsaved changes?" : "放弃未保存的更改？"; font-size: 15px; font-weight: 600; color: Palette.foreground; }
                 Text { text: I18n.en ? "Closing now will discard your edits." : "关闭后将丢失本次编辑的内容。"; color: Palette.alternate-foreground; wrap: word-wrap; }
                 HorizontalLayout { spacing: 8px; alignment: end;
-                    Button { text: I18n.en ? "Keep editing" : "继续编辑"; clicked => { root.discard-confirm = false; root.keep-editing(); } }
-                    Button { text: I18n.en ? "Discard" : "放弃更改"; clicked => { root.discard(); } }
+                    keep-button := Button { text: I18n.en ? "Keep editing" : "继续编辑"; clicked => { root.discard-confirm = false; root.keep-editing(); } }
+                    discard-button := Button { text: I18n.en ? "Discard" : "放弃更改"; clicked => { root.discard(); } }
                 }
             }
         }
@@ -1134,24 +1161,59 @@ component StripWidthSlider inherits Slider {
     changed(v) => { if round(v) != root.width-value { root.width-value = round(v); root.edited(); } }
 }
 
-component UiScaleSlider inherits Slider {
+component UiScaleSlider inherits Rectangle {
     in-out property <int> scale-value: 100;
+    in property <int> applied-value;
     callback committed(int);
-    minimum: 80;
-    maximum: 150;
-    step: 5;
-    value: clamp(root.scale-value, 80, 150);
-    changed scale-value => {
-        if round(self.value) != clamp(root.scale-value, 80, 150) {
-            self.value = clamp(root.scale-value, 80, 150);
-        }
-    }
-    changed(v) => {
-        root.scale-value = clamp(round(v / 5) * 5, 80, 150);
-    }
-    released(v) => {
-        root.scale-value = clamp(round(v / 5) * 5, 80, 150);
+    function commit-value(next: float) {
+        root.scale-value = clamp(round(next / 5) * 5, 80, 150);
+        slider.value = root.scale-value;
         root.committed(root.scale-value);
+    }
+    changed scale-value => {
+        if round(slider.value) != clamp(root.scale-value, 80, 150) { slider.value = clamp(root.scale-value, 80, 150); }
+    }
+    slider := Slider {
+        width: parent.width; height: parent.height;
+        accessible-action-set-value(v) => { if v.is-float() { root.commit-value(v.to-float()); } }
+        accessible-action-increment => { root.commit-value(root.scale-value + 5); }
+        accessible-action-decrement => { root.commit-value(root.scale-value - 5); }
+        minimum: 80;
+        maximum: 150;
+        step: 5;
+        value: clamp(root.scale-value, 80, 150);
+        changed(v) => {
+            root.scale-value = clamp(round(v / 5) * 5, 80, 150);
+        }
+        released(v) => { root.commit-value(v); }
+    }
+    // The Fluent slider reports a release for keyboard input, but has no pointer-cancel callback.
+    TouchArea {
+        property <bool> dragging;
+        property <length> grab-offset;
+        function update-draft() {
+            let fraction = (self.mouse-x - 10px - self.grab-offset) / (self.width - 20px);
+            root.scale-value = clamp(round((80 + fraction * 70) / 5) * 5, 80, 150);
+            slider.value = root.scale-value;
+        }
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.cancel && self.dragging {
+                self.dragging = false;
+                root.scale-value = root.applied-value;
+                slider.value = root.applied-value;
+            } else if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
+                slider.focus();
+                let center = 10px + (self.width - 20px) * (slider.value - 80) / 70;
+                self.grab-offset = abs(self.mouse-x - center) <= 10px ? self.mouse-x - center : 0px;
+                self.dragging = true;
+                self.update-draft();
+            } else if event.button == PointerEventButton.left && event.kind == PointerEventKind.up && self.dragging {
+                self.update-draft();
+                self.dragging = false;
+                root.commit-value(root.scale-value);
+            }
+        }
+        moved => { if self.dragging { self.update-draft(); } }
     }
 }
 
@@ -1231,6 +1293,7 @@ export component SettingsWindow inherits AppWindow {
     callback confirm-restore; callback cancel; callback restore-position; callback open-data-dir; callback open-error-log;
     changed legal-open => { if !root.legal-open { root.legal-closed(); } }
     changed page => {
+        if root.recording-hotkey { root.captured-hotkey(""); }
         settings-scroll.content-y = 0px;
     }
     VerticalLayout {
@@ -1285,6 +1348,7 @@ export component SettingsWindow inherits AppWindow {
                                         UiScaleSlider {
                                             width: 92px; height: 28px;
                                             scale-value <=> root.ui-scale-draft;
+                                            applied-value: root.ui-scale-percent;
                                             committed(next) => {
                                                 if next != root.ui-scale-percent {
                                                     root.ui-scale-percent = next;
@@ -1669,8 +1733,16 @@ export component SettingsWindow inherits AppWindow {
                                         Text { text: "Copyright (C) 2026 KHWLGH"; font-size: 12px; color: Palette.foreground; }
                                         Text { text: I18n.en ? "Released under GNU General Public License v3.0 (GPL-3.0-only), provided as-is without any warranty." : "本软件基于 GNU General Public License v3.0（GPL-3.0-only）开源发布，按现状提供且不附带任何担保。"; wrap: word-wrap; font-size: 12px; color: Theme.muted; }
                                         HorizontalLayout { padding-top: 2px; spacing: 8px; alignment: start;
-                                            Button { height: 28px; text: I18n.en ? "View license" : "查看开源许可证"; clicked => { root.open-legal(0); } }
-                                            Button { height: 28px; text: I18n.en ? "Third-party notices" : "第三方组件说明"; clicked => { root.open-legal(1); } }
+                                            property <int> opener: -1;
+                                            property <bool> modal-open: root.legal-open;
+                                            changed modal-open => {
+                                                if !self.modal-open && self.opener >= 0 {
+                                                    if self.opener == 0 { license-button.focus(); } else { notices-button.focus(); }
+                                                    self.opener = -1;
+                                                }
+                                            }
+                                            license-button := Button { height: 28px; text: I18n.en ? "View license" : "查看开源许可证"; clicked => { parent.opener = 0; root.open-legal(0); } }
+                                            notices-button := Button { height: 28px; text: I18n.en ? "Third-party notices" : "第三方组件说明"; clicked => { parent.opener = 1; root.open-legal(1); } }
                                         }
                                     }
                                 }
@@ -1735,29 +1807,24 @@ export component SettingsWindow inherits AppWindow {
                         }
                     }
                 }
-                ToastBar {
-                    x: 16px; width: parent.width - 34px;
-                    container-height: parent.height;
-                    bottom-offset: 10px;
-                    text: root.status;
-                    dismiss => { root.status = ""; }
-                }
+
             }
         }
     }
-    if root.legal-open: Rectangle {
+    if root.legal-open: ModalScrim {
+        init => { legal-close.focus(); }
+        first-focused: license-tab.has-focus; last-focused: footer-close.has-focus;
+        focus-first => { license-tab.focus(); } focus-last => { footer-close.focus(); }
         x: 0px; y: 0px; width: 100%; height: 100%;
-        background: Theme.scrim;
-        TouchArea { }
         Rectangle {
             x: 16px; y: 16px; width: parent.width - 32px; height: parent.height - 32px;
             background: Theme.elevated; border-radius: Theme.radius-lg; border-width: Theme.hairline; border-color: Theme.stroke;
             VerticalLayout { padding: 12px; spacing: 8px;
                 HorizontalLayout { spacing: 8px;
-                    Button { height: 28px; primary: root.legal-tab == 0; text: I18n.en ? "GPL-3.0 License" : "GPL-3.0 许可证"; clicked => { root.open-legal(0); } }
+                    license-tab := Button { height: 28px; primary: root.legal-tab == 0; text: I18n.en ? "GPL-3.0 License" : "GPL-3.0 许可证"; clicked => { root.open-legal(0); } }
                     Button { height: 28px; primary: root.legal-tab == 1; text: I18n.en ? "Third-party" : "第三方组件"; clicked => { root.open-legal(1); } }
                     Rectangle { horizontal-stretch: 1; }
-                    IconButton { icon: @image-url("icons/close.svg"); label: I18n.en ? "Close" : "关闭"; clicked => { root.legal-open = false; } }
+                    legal-close := Button { text: I18n.en ? "Close" : "关闭"; clicked => { root.legal-open = false; } }
                 }
                 if root.legal-tab == 0: Rectangle {
                     vertical-stretch: 1; border-radius: Theme.radius-md; background: Palette.background; border-width: Theme.hairline; border-color: Theme.stroke;
@@ -1770,10 +1837,6 @@ export component SettingsWindow inherits AppWindow {
                             }
                         }
                     }
-                }
-                if root.legal-tab == 0: HorizontalLayout { alignment: end; spacing: 8px;
-                    Button { height: 28px; text: I18n.en ? "Copy full text" : "复制全文"; clicked => { root.copy-license(); } }
-                    Button { height: 28px; primary: true; text: I18n.en ? "Close" : "关闭"; clicked => { root.legal-open = false; } }
                 }
                 if root.legal-tab == 1: ListView {
                     vertical-stretch: 1;
@@ -1798,11 +1861,18 @@ export component SettingsWindow inherits AppWindow {
                     text: I18n.en ? "All other transitive dependencies use permissive licenses compatible with GPL-3.0-only. The bundled Rust logo follows CC BY 4.0. App and web icons extracted at runtime stay in your local database and are not redistributed." : "其余传递依赖均采用与 GPL-3.0-only 兼容的宽松开源许可。内置 Rust 标志遵循 CC BY 4.0 协议，运行期提取的本机与网页图标仅保存在本地数据库中，不随软件分发。";
                     wrap: word-wrap; font-size: 12px; color: Theme.muted;
                 }
-                if root.legal-tab == 1: HorizontalLayout { alignment: end; spacing: 8px;
-                    Button { height: 28px; primary: true; text: I18n.en ? "Close" : "关闭"; clicked => { root.legal-open = false; } }
+                HorizontalLayout { alignment: end; spacing: 8px;
+                    if root.legal-tab == 0: Button { height: 28px; text: I18n.en ? "Copy full text" : "复制全文"; clicked => { root.copy-license(); } }
+                    footer-close := Button { height: 28px; primary: true; text: I18n.en ? "Close" : "关闭"; clicked => { root.legal-open = false; } }
                 }
             }
         }
     }
+    ToastBar {
+        x: 16px; width: parent.width - 32px;
+        container-height: parent.height;
+        bottom-offset: 10px;
+        text: root.status;
+        dismiss => { root.status = ""; }
+    }
 }
-

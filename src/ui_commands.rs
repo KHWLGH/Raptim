@@ -30,7 +30,7 @@ impl App {
         if kind == 0 {
             return true;
         }
-        let id = i64::from(self.main.get_inline_id());
+        let id = self.inline_id;
         let name = self.main.get_inline_text().to_string();
         let result = match kind {
             1 => self
@@ -173,18 +173,15 @@ impl App {
         match action {
             0 | 1 => {
                 self.main.set_inline_kind(if action == 0 { 3 } else { 4 });
-                self.main.set_inline_id(
-                    source
-                        .as_ref()
-                        .map_or(self.group, |c| c.parent_id.unwrap_or(c.id))
-                        as i32,
-                );
+                self.inline_id = source
+                    .as_ref()
+                    .map_or(self.group, |c| c.parent_id.unwrap_or(c.id));
                 self.main.set_inline_text("".into());
             }
             2 => {
                 if let Some(c) = source {
                     self.main.set_inline_kind(1);
-                    self.main.set_inline_id(id);
+                    self.inline_id = i64::from(id);
                     self.main.set_inline_text(c.name.into());
                 }
             }
@@ -216,8 +213,8 @@ impl App {
                         .collect();
                     self.main
                         .set_delete_names(strings(destinations.iter().map(|d| d.name.to_string())));
-                    self.main
-                        .set_delete_destinations(Rc::new(VecModel::from(destinations)).into());
+                    self.delete_destinations =
+                        destinations.into_iter().map(|d| i64::from(d.id)).collect();
                     self.main.set_delete_target(0);
                     self.main.set_delete_discard(false);
                     self.main.set_collection_delete(true);
@@ -352,7 +349,7 @@ fn movement(ids: &[i64], id: i64) -> (bool, bool) {
 /// Routes the list-management block the two grid menus share.
 fn dispatch_manage(ui: &MainWindow, command: u32) {
     match command {
-        30 => ui.invoke_batch_start(0),
+        30 => ui.invoke_batch_start(),
         40 => ui.invoke_add(),
         41 => ui.invoke_add_files(),
         42..=45 => ui.invoke_view_change(command as i32 - 42),
@@ -405,8 +402,6 @@ fn dispatch_item(
             ui.set_inline_error("".into());
             ui.set_confirm_delete(true);
         }
-        // 复制到 is tested first because its command numbers satisfy `>= MOVE_BASE` too, and
-        // 移动到 can only be that when the destination list is longer than the gap between bases.
         _ if command >= menus::COPY_BASE => {
             if let Some(target) = target(menus::COPY_BASE) {
                 ui.invoke_copy_to(id, target);
@@ -515,8 +510,8 @@ pub(super) fn bind_ui_commands(app: &Rc<RefCell<App>>) {
             s.store.delete_collection(id)
         } else if discard {
             s.store.delete_collection_with_contents(id)
-        } else if let Some(d) = s.main.get_delete_destinations().row_data(index as usize) {
-            s.store.migrate_delete(id, i64::from(d.id))
+        } else if let Some(d) = s.delete_destinations.get(index as usize).copied() {
+            s.store.migrate_delete(id, d)
         } else {
             Err(Error::Invalid(
                 raptim::i18n::t(
@@ -663,14 +658,7 @@ pub(super) fn bind_ui_commands(app: &Rc<RefCell<App>>) {
                     }
                 });
             }
-            6 => {
-                s.show_main(ShowSource::Restore);
-                s.dock = None;
-                s.edge_hold.clear();
-                s.sync_dock_overhang();
-                platform::restore_position(s.main.window());
-                platform::decorate(s.main.window());
-            }
+            6 => s.restore_main_position(),
             7 => {
                 let scope = s.current_scope();
                 if let Err(e) = s.store.sort_names(&scope) {
@@ -735,7 +723,7 @@ pub(super) fn bind_ui_commands(app: &Rc<RefCell<App>>) {
                     let app_weak = s.weak_self.clone();
                     s.main.set_more_open(true);
                     slint::Timer::single_shot(Duration::ZERO, move || {
-                        let open = app_weak.upgrade().is_none_or(|app| {
+                        let open = app_weak.upgrade().is_some_and(|app| {
                             app.try_borrow_mut()
                                 .is_ok_and(|mut state| state.allowed(ShowSource::NativeMenu))
                         });

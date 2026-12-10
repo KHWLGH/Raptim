@@ -75,7 +75,7 @@ powershell -File scripts/verify.ps1 -Prune
 
 > 若系统 PowerShell 执行策略禁止运行未签名本地脚本，请改用 `powershell -ExecutionPolicy Bypass -File scripts/verify.ps1`。
 
-脚本按顺序执行以下四项检查，任一环节失败即中止：
+脚本逐行显示 Cargo 输出，任一环节失败时保留原始诊断并中止。资源编译器按 SDK 数字版本探测，缺少 `rc.exe` 会使构建失败。门禁按以下顺序执行。
 
 1. `cargo fmt --check`
 2. `cargo clippy --all-targets --locked -- -D warnings`

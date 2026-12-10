@@ -49,25 +49,27 @@ pub fn fetch(url: &str) -> Vec<u8> {
     if !matches!(page.scheme(), "http" | "https") {
         return Vec::new();
     }
-    let started = std::time::Instant::now();
+    let deadline = std::time::Instant::now() + ATTEMPT_BUDGET;
+    let mut base = page.clone();
     let mut sessions = HttpSession::default();
-    let mut candidates = match get(&mut sessions, &page, PAGE_LIMIT, true) {
+    let mut candidates = match get(&mut sessions, &page, PAGE_LIMIT, true, deadline) {
         Some(page_response) if page_response.ok() && page_response.is_html() => {
-            icon_links(&String::from_utf8_lossy(&page_response.body), &page)
+            base = page_response.url;
+            icon_links(&String::from_utf8_lossy(&page_response.body), &base)
         }
         _ => Vec::new(),
     };
     candidates.truncate(SIDE_ATTEMPTS);
-    if let Ok(fallback) = page.join("/favicon.ico") {
+    if let Ok(fallback) = base.join("/favicon.ico") {
         candidates.push(fallback);
     }
     for candidate in candidates {
         // A host that stalls costs its full timeout per request; give up on the whole entry rather
         // than holding a background slot for half a minute.
-        if started.elapsed() > ATTEMPT_BUDGET {
+        if std::time::Instant::now() >= deadline {
             break;
         }
-        if let Some(answer) = get(&mut sessions, &candidate, IMAGE_LIMIT, false)
+        if let Some(answer) = get(&mut sessions, &candidate, IMAGE_LIMIT, false, deadline)
             && answer.ok()
             && let Some(png) = to_png(&answer.body)
         {
@@ -90,7 +92,7 @@ fn icon_links(html: &str, page: &Url) -> Vec<Url> {
         let Some(href) = attribute(&names, &values, "href") else {
             continue;
         };
-        if let Ok(resolved) = page.join(href.trim())
+        if let Ok(resolved) = page.join(&href.trim().replace("&amp;", "&"))
             && matches!(resolved.scheme(), "http" | "https")
         {
             let declared = declared_edge(&names);
@@ -207,6 +209,7 @@ fn to_png(bytes: &[u8]) -> Option<Vec<u8>> {
 /// because the server named an image type on it: a 404 stub, a 500 trace page and a captive portal
 /// that answers 200 with HTML all pass a content-type test, and none of them is what was asked for.
 struct Response {
+    url: Url,
     status: u16,
     content_type: String,
     body: Vec<u8>,
@@ -244,7 +247,7 @@ impl HttpSession {
                 if loopback {
                     WINHTTP_ACCESS_TYPE_NO_PROXY
                 } else {
-                    WINHTTP_ACCESS_TYPE_DEFAULT_PROXY
+                    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY
                 },
                 PCWSTR::null(),
                 PCWSTR::null(),
@@ -269,6 +272,7 @@ fn get(
     url: &Url,
     limit: usize,
     truncate_at_limit: bool,
+    deadline: std::time::Instant,
 ) -> Option<Response> {
     let host = url.host_str()?;
     let secure = url.scheme() == "https";
@@ -307,7 +311,21 @@ fn get(
         }
         let _request = Handle(request);
         let _ = WinHttpAddRequestHeaders(request, &accepts, WINHTTP_ADDREQ_FLAG_ADD);
+        let set_remaining = || -> Option<()> {
+            let left = deadline.checked_duration_since(std::time::Instant::now())?;
+            let ms = i32::try_from(left.as_millis()).ok()?.max(1);
+            WinHttpSetTimeouts(
+                request,
+                ms.min(2000),
+                ms.min(3000),
+                ms.min(3000),
+                ms.min(3000),
+            )
+            .ok()
+        };
+        set_remaining()?;
         WinHttpSendRequest(request, None, None, 0, 0, 0).ok()?;
+        set_remaining()?;
         WinHttpReceiveResponse(request, std::ptr::null_mut()).ok()?;
         // Read as text, not `WINHTTP_FLAG_NUMBER`: `header` decodes a UTF-16 buffer, which is what
         // the string form of the status code is. An unreadable status counts as "not 2xx" (0), so a
@@ -321,6 +339,7 @@ fn get(
         let mut buffer = vec![0u8; 16 * 1024];
         loop {
             let mut available = 0u32;
+            set_remaining()?;
             WinHttpQueryDataAvailable(request, &mut available).ok()?;
             if available == 0 {
                 break;
@@ -335,6 +354,7 @@ fn get(
             }
             let want = (available as usize).min(chunk_limit);
             let mut read = 0u32;
+            set_remaining()?;
             WinHttpReadData(
                 request,
                 buffer.as_mut_ptr() as *mut c_void,
@@ -357,7 +377,22 @@ fn get(
                 break;
             }
         }
+        if std::time::Instant::now() >= deadline {
+            return None;
+        }
+        let mut length = 0;
+        let _ = WinHttpQueryOption(request, WINHTTP_OPTION_URL, None, &mut length);
+        let mut buffer = vec![0u16; length as usize / 2 + 1];
+        WinHttpQueryOption(
+            request,
+            WINHTTP_OPTION_URL,
+            Some(buffer.as_mut_ptr().cast()),
+            &mut length,
+        )
+        .ok()?;
+        let final_url = String::from_utf16_lossy(&buffer[..length as usize / 2]);
         Some(Response {
+            url: Url::parse(final_url.trim_end_matches('\0')).ok()?,
             status,
             content_type: kind,
             body,
@@ -397,7 +432,7 @@ pub(super) fn get_json(
             if is_loopback(host) {
                 WINHTTP_ACCESS_TYPE_NO_PROXY
             } else {
-                WINHTTP_ACCESS_TYPE_DEFAULT_PROXY
+                WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY
             },
             PCWSTR::null(),
             PCWSTR::null(),
@@ -530,6 +565,59 @@ mod tests {
         .into_iter()
         .map(|url| url.to_string())
         .collect()
+    }
+
+    #[test]
+    fn redirected_page_resolves_its_own_relative_icon_and_query() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        use std::time::{Duration, Instant};
+
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        listener.set_nonblocking(true).unwrap();
+        let server = std::thread::spawn(move || {
+            let deadline = Instant::now() + ATTEMPT_BUDGET;
+            while Instant::now() < deadline {
+                let (mut socket, _) = match listener.accept() {
+                    Ok(connection) => connection,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                        continue;
+                    }
+                    Err(e) => panic!("{e}"),
+                };
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut headers = BufReader::new(&socket).lines();
+                let first = headers.next().unwrap().unwrap();
+                for line in headers {
+                    if line.unwrap().is_empty() {
+                        break;
+                    }
+                }
+                let path = first.split_whitespace().nth(1).unwrap();
+                let (status, extra, body) = match path {
+                    "/start" => ("302 Found", "Location: /nested/page", Vec::new()),
+                    "/nested/page" => (
+                        "200 OK",
+                        "Content-Type: text/html",
+                        b"<link rel='icon' href='icon.png?a=1&amp;b=2'>".to_vec(),
+                    ),
+                    "/nested/icon.png?a=1&b=2" => ("200 OK", "Content-Type: image/png", png(32)),
+                    _ => ("404 Not Found", "Content-Type: text/plain", Vec::new()),
+                };
+                write!(socket, "HTTP/1.1 {status}\r\n{extra}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
+                socket.write_all(&body).unwrap();
+                if path.starts_with("/nested/icon.png") || status.starts_with("404") {
+                    return;
+                }
+            }
+        });
+        let image = fetch(&format!("{origin}/start"));
+        server.join().unwrap();
+        assert_eq!(image::load_from_memory(&image).unwrap().width(), 32);
     }
 
     #[test]

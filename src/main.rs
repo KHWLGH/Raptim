@@ -93,7 +93,7 @@ struct App {
     update_release_url: Option<String>,
     update_notice_timer: slint::Timer,
     installed_apps: Vec<(String, String)>,
-    drag: Option<((i32, i32), (i32, i32))>,
+    dragging: bool,
     was_sizing: bool,
     resize_grace_until: Option<Instant>,
     dock: Option<(raptim::docking::Edge, windowing::Rect)>,
@@ -133,6 +133,8 @@ struct App {
     eligible: Option<((i32, i64, i64), std::collections::HashSet<i64>)>,
     scope_selection: std::collections::HashSet<i64>,
     conversion_preview: Option<raptim::commands::ConversionPreview>,
+    inline_id: i64,
+    delete_destinations: Vec<i64>,
     delete_collection_id: i64,
     /// Entry the relocate panel is pointing at; 0 when nothing is armed. Kept on the Rust side
     /// so the panel's display properties stay strings and no id crosses the Slint int boundary.
@@ -153,6 +155,7 @@ struct App {
     discovered_checked: Vec<bool>,
     discover_generation: u64,
     discover_collection: i64,
+    broken_generation: u64,
     broken_items: Vec<BrokenEntry>,
 }
 
@@ -263,8 +266,8 @@ impl App {
             file_dialog: self.file_dialog_open(),
             pinned: self.main.get_pinned(),
             interaction: self.main.get_interacting()
-                || self.main.get_drop_hover()
-                || self.drag.is_some()
+                || (self.main.get_drop_hover() && !self.edge_hidden)
+                || self.dragging
                 || platform::is_sizing(self.main.window())
                 || windowing::has_popup(self.main.window()),
         }
@@ -428,7 +431,6 @@ impl App {
         if let Some(editor) = &self.editor {
             editor.window.global::<I18n>().set_en(en);
         }
-        self.tray.refresh_language();
         windowing::invalidate(self.main.window());
         if let Some(ui) = self.settings_ui.as_ref() {
             windowing::invalidate(ui.window());
@@ -794,7 +796,7 @@ impl App {
         // protection escalates, and a stranded drag would block save_window and pin
         // auto_hide_guard's interaction flag forever.
         if !self.main.window().is_visible() || self.policy.protection() != Protection::Normal {
-            self.drag = None;
+            self.dragging = false;
             self.was_sizing = false;
             self.resize_grace_until = None;
             self.edge_motion = None;
@@ -833,9 +835,9 @@ impl App {
         // A launcher drag turns every WM_MOUSEMOVE into a Moved event, so this path runs far
         // more often than the interaction timer. Only the button state matters until it ends;
         // the activation styling catches up on the first tick afterwards.
-        if self.drag.is_some() {
+        if self.dragging {
             if !platform::mouse_down() {
-                self.drag = None;
+                self.dragging = false;
                 if self.settings.edge_hide
                     && let Some((raw, work)) = geometry
                 {
@@ -895,6 +897,10 @@ impl App {
                         && geometry
                             .is_some_and(|(rect, _)| raptim::docking::contains(rect, cursor)))));
         if paused {
+            if self.dock.is_none() {
+                self.focus_hide.reset();
+                platform::set_opacity(self.main.window(), 1.);
+            }
             if self.edge_progress > 0. || self.edge_motion.is_some() {
                 self.animate_edge(false);
             } else {
@@ -1147,7 +1153,7 @@ impl App {
             return false;
         };
         if self.edge_motion.is_some()
-            || self.drag.is_some()
+            || self.dragging
             || self.protected_edge_waiting
             || !self.settings.edge_hide
             || self.main.get_search_open()
@@ -1320,7 +1326,12 @@ impl App {
                 (c.id, name)
             })
             .collect();
-        self.rebuild_navigation()
+        self.browsing.selected.retain(|id| ids.contains(id));
+        self.rebuild_navigation()?;
+        if self.main.get_batch_mode() {
+            self.update_selection();
+        }
+        Ok(())
     }
 
     fn rebuild_navigation(&mut self) -> Result<()> {
@@ -1536,6 +1547,22 @@ impl App {
         self.evaluate();
     }
 
+    fn sync_summon_inputs(&mut self) {
+        let recording = self
+            .settings_ui
+            .as_ref()
+            .is_some_and(|ui| ui.get_recording_hotkey());
+        self.hotkey.set_enabled(
+            &self.settings.hotkey,
+            self.settings.hotkey_enabled && self.policy.hotkey_enabled() && !recording,
+        );
+        self.mouse_hook.set_enabled(
+            self.settings.middle_click_summon && self.policy.hotkey_enabled() && !recording,
+            self.settings.middle_click_long_press,
+            self.settings.middle_click_scope == Settings::MIDDLE_CLICK_SCOPE_DESKTOP_TASKBAR,
+        );
+    }
+
     fn apply_protection(&mut self, signal: Protection, now: Instant, hold: bool) {
         let previous = self.policy.protection();
         let changed = self.policy.update(signal, now, hold);
@@ -1552,19 +1579,7 @@ impl App {
         }
         self.native_epoch
             .store(self.policy.ticket(), Ordering::SeqCst);
-        let recording = self
-            .settings_ui
-            .as_ref()
-            .is_some_and(|ui| ui.get_recording_hotkey());
-        self.hotkey.set_enabled(
-            &self.settings.hotkey,
-            self.settings.hotkey_enabled && self.policy.hotkey_enabled() && !recording,
-        );
-        self.mouse_hook.set_enabled(
-            self.settings.middle_click_summon && self.policy.hotkey_enabled() && !recording,
-            self.settings.middle_click_long_press,
-            self.settings.middle_click_scope == Settings::MIDDLE_CLICK_SCOPE_DESKTOP_TASKBAR,
-        );
+        self.sync_summon_inputs();
         if changed && self.policy.protection() != Protection::Normal {
             if previous == Protection::Normal {
                 self.save_window(true);
@@ -1591,8 +1606,8 @@ impl App {
     }
 
     fn allowed(&mut self, source: ShowSource) -> bool {
-        let ticket = self.policy.ticket();
         self.evaluate();
+        let ticket = self.policy.ticket();
         let allowed = self.policy.allows(source, ticket);
         if !allowed {
             raptim::diagnostics::protection(
@@ -1626,6 +1641,10 @@ impl App {
     }
 
     fn hide_windows(&mut self) {
+        if let Some(ui) = &self.settings_ui {
+            ui.set_recording_hotkey(false);
+        }
+        self.sync_summon_inputs();
         let was_visible = self.main.window().is_visible();
         self.save_window(true);
         self.edge_hold.clear();
@@ -1662,7 +1681,7 @@ impl App {
         self.sync_poll_timer();
     }
 
-    fn detach_dock_for_reposition(&mut self) {
+    fn detach_dock_for_reposition(&mut self, resize_here: bool) {
         if self.position_restored
             && let Some((actual, work)) = platform::geometry(self.main.window())
         {
@@ -1684,12 +1703,36 @@ impl App {
         self.focus_hide.reset();
         self.dock = None;
         self.dock_work = None;
-        self.dock_overhang = None;
-        self.main.set_dock_edge(-1);
-        self.main.set_dock_overhang(0.);
-        self.sync_main_resize_edges();
+        if resize_here {
+            self.sync_dock_overhang();
+        } else {
+            // The cursor-screen placement applies the destination monitor's size and minimum.
+            self.dock_overhang = None;
+            self.main.set_dock_edge(-1);
+            self.main.set_dock_overhang(0.);
+            self.sync_main_resize_edges();
+        }
         self.sync_edge_ui();
         platform::set_opacity(self.main.window(), 1.);
+    }
+
+    fn restore_main_position(&mut self) {
+        if !self.allowed(ShowSource::Restore) {
+            return;
+        }
+        self.show_main_after_allowed(ShowSource::Restore, false);
+        if !self.main.window().is_visible() {
+            return;
+        }
+        self.detach_dock_for_reposition(true);
+        platform::finish_edge_motion(self.main.window());
+        platform::restore_position(self.main.window());
+        platform::decorate(self.main.window());
+        self.sync_edge_appearance();
+        self.apply_main_topmost(self.wants_topmost());
+        self.schedule_interaction();
+        self.save_window(true);
+        windowing::invalidate(self.main.window());
     }
 
     fn position_main_for_summon(&mut self, at_cursor: bool) -> bool {
@@ -1755,12 +1798,12 @@ impl App {
         let follow_cursor = matches!(source, ShowSource::Hotkey | ShowSource::MiddleClick)
             && summon_pos != Settings::SUMMON_POSITION_REMEMBER
             && !self.auto_hide_guard().auxiliary_open()
-            && self.drag.is_none()
+            && !self.dragging
             && !platform::is_sizing(self.main.window());
         let at_cursor = summon_pos == Settings::SUMMON_POSITION_AT_CURSOR;
         let mut positioned_at_cursor = false;
         if follow_cursor && platform::native_ready(self.main.window()) {
-            self.detach_dock_for_reposition();
+            self.detach_dock_for_reposition(false);
             positioned_at_cursor = self.position_main_for_summon(at_cursor);
             if positioned_at_cursor {
                 self.position_restored = true;
@@ -1784,7 +1827,7 @@ impl App {
         }
         self.initialize_native_state();
         if follow_cursor && !positioned_at_cursor {
-            self.detach_dock_for_reposition();
+            self.detach_dock_for_reposition(false);
             self.position_main_for_summon(at_cursor);
         }
         if follow_cursor {
@@ -1939,14 +1982,13 @@ impl App {
             ));
             return;
         }
-        self.quitting = true;
+        self.quitting = false;
         if self.editor_dirty() {
             if self.allowed(ShowSource::Editor) {
                 let topmost = self.child_topmost();
                 let editor = self.editor.as_ref().unwrap();
                 editor.window.set_topmost_window(topmost);
-                editor.window.set_discard_confirm(true);
-                let _ = self.show_child_window(
+                let result = self.show_child_window(
                     editor.window.window(),
                     windowing::ChildScale {
                         initial: None,
@@ -1954,6 +1996,15 @@ impl App {
                         mode: windowing::ScaleMode::Full,
                     },
                 );
+                match result {
+                    Ok(()) => {
+                        editor.window.set_picker_open(false);
+                        editor.window.set_collection_open(false);
+                        editor.window.set_discard_confirm(true);
+                        self.quitting = true;
+                    }
+                    Err(error) => self.status(error),
+                }
             }
             return;
         }
@@ -2088,7 +2139,7 @@ impl App {
                 self.add_protected_app(value);
             }
             DialogKind::ExportJson => {
-                let export = self.store.export()?;
+                let export = self.store.backup_snapshot()?;
                 let sink = self.events.clone();
                 std::thread::spawn(move || {
                     let result = platform::dialogs::write_export_atomic(&path, &export)
@@ -2110,24 +2161,15 @@ impl App {
                 use std::io::Read;
                 let mut bytes = Vec::new();
                 std::fs::File::open(path)?
-                    .take(32 * 1024 * 1024 + 1)
+                    .take(raptim::storage::MAX_EXPORT_BYTES as u64 + 1)
                     .read_to_end(&mut bytes)?;
-                if bytes.len() > 32 * 1024 * 1024 {
+                if bytes.len() > raptim::storage::MAX_EXPORT_BYTES {
                     return Err(Error::Invalid(
-                        raptim::i18n::t("导出文件超过 32 MB", "Export file exceeds 32 MB").into(),
+                        raptim::i18n::t("导出文件超过 32 MiB", "Export file exceeds 32 MiB").into(),
                     ));
                 }
                 let data: Export = serde_json::from_slice(&bytes)?;
-                raptim::storage::validate_export(&data)?;
-                if let Some(name) = self.store.export_clash(&data.entries) {
-                    return Err(Error::Invalid(if raptim::i18n::is_en() {
-                        format!(
-                            "Different representations point to the same target in one category: {name}; no changes made"
-                        )
-                    } else {
-                        format!("同一分类内有指向同一目标的不同写法：{name}；未改动数据")
-                    }));
-                }
+                self.store.validate_restore(&data)?;
                 if let Some(ui) = self.settings_ui.as_ref() {
                     ui.set_status(
                         if raptim::i18n::is_en() {
@@ -2192,6 +2234,12 @@ impl App {
     }
 
     fn restore(&mut self) -> Result<()> {
+        if self.file_dialog_open() {
+            return Err(Error::Invalid(
+                raptim::i18n::t("请先关闭文件选择窗口", "Please close the file dialog first")
+                    .into(),
+            ));
+        }
         if self.importing || !self.pending_files.is_empty() || self.main.get_busy() {
             return Err(Error::Invalid(
                 raptim::i18n::t(
@@ -2229,10 +2277,31 @@ impl App {
             return Err(error);
         }
         self.data_epoch += 1;
+        self.broken_generation = self.broken_generation.wrapping_add(1);
+        self.discover_generation = self.discover_generation.wrapping_add(1);
+        self.main.set_confirm_delete(false);
+        self.main.set_collection_delete(false);
+        self.main.set_conversion_open(false);
+        self.main.set_discover_open(false);
+        self.main.set_broken_open(false);
+        self.main.set_relocate_open(false);
+        self.main.set_inline_kind(0);
+        self.main.set_drop_hover(false);
+        self.main.invoke_close_popups();
+        self.dismiss_search_state();
+        self.main.set_selected_id(0);
+        self.delete_collection_id = 0;
+        self.delete_destinations.clear();
+        self.inline_id = 0;
+        self.relocate_pending = 0;
+        self.conversion_preview = None;
+        self.scope_selection.clear();
         self.clear_batch();
         self.browsing.views.clear();
         self.browsing.group_categories.clear();
         self.settings = self.store.settings()?;
+        raptim::paths::resolve_protected_apps(&mut self.settings, &self.data_dir);
+        raptim::diagnostics::set_protection_log(self.settings.protection_log);
         self.apply_language();
         self.apply_ui_scale();
         self.sync_settings_ui();
@@ -2285,7 +2354,7 @@ impl App {
                             && s.settings.edge_hide
                             && s.edge_hidden
                             && s.edge_motion.is_none()
-                            && s.drag.is_none()
+                            && !s.dragging
                             && s.policy.allows(ShowSource::Restore, s.policy.ticket())
                         {
                             s.sync_dock_geometry();
@@ -2456,7 +2525,8 @@ fn run_at_with_mode(
     let mut store = Store::open(&data_dir.join("raptim.db"))?;
     store.ensure_categories()?;
     let initial = store.take_initial_state()?;
-    let settings = initial.settings.clone();
+    let mut settings = initial.settings.clone();
+    raptim::paths::resolve_protected_apps(&mut settings, &data_dir);
     windowing::set_ui_scale_percent(settings.ui_scale_percent);
     raptim::i18n::apply_language_mode(settings.language);
     raptim::diagnostics::set_protection_log(settings.protection_log);
@@ -2568,7 +2638,7 @@ fn run_at_with_mode(
         update_check_generation: 0,
         update_release_url: None,
         update_notice_timer: Default::default(),
-        drag: None,
+        dragging: false,
         was_sizing: false,
         resize_grace_until: None,
         dock: None,
@@ -2603,6 +2673,8 @@ fn run_at_with_mode(
         eligible: None,
         scope_selection: Default::default(),
         conversion_preview: None,
+        inline_id: 0,
+        delete_destinations: Vec::new(),
         delete_collection_id: 0,
         relocate_pending: 0,
         search_was_open: false,
@@ -2621,6 +2693,7 @@ fn run_at_with_mode(
         discovered_checked: Vec::new(),
         discover_generation: 0,
         discover_collection: 0,
+        broken_generation: 0,
         broken_items: Vec::new(),
     }));
     app.borrow_mut().weak_self = Rc::downgrade(&app);
@@ -2681,7 +2754,7 @@ fn run_at_with_mode(
             });
         }};
     }
-    bind!(main, on_search, |s, _query| {
+    bind!(main, on_search, |s| {
         s.reset_batch_selection();
         s.main.set_selected_id(0);
         s.render_search();
@@ -2836,8 +2909,7 @@ fn run_at_with_mode(
         s.edge_hold.clear();
         s.sync_dock_overhang();
         platform::decorate(s.main.window());
-        let p = s.main.window().position();
-        s.drag = Some((platform::cursor(), (p.x, p.y)));
+        s.dragging = true;
         s.schedule_interaction();
         platform::begin_launcher_drag(s.main.window());
     });
@@ -2900,7 +2972,7 @@ fn run_at_with_mode(
         s.render_search();
         s.update_visible_icons();
     });
-    bind!(main, on_batch_start, |s, _id| {
+    bind!(main, on_batch_start, |s| {
         if s.editor.is_some() || s.importing || s.file_dialog_open() {
             return;
         }
@@ -3160,7 +3232,6 @@ fn main() {
 mod unit_tests {
     use super::*;
     use app_input::{KeyAction, type_search_char};
-    use app_tools::command_exists;
     use slint::winit_030::winit::keyboard::{Key, ModifiersState, NamedKey};
 
     #[test]
@@ -3212,12 +3283,9 @@ mod unit_tests {
     }
 
     #[test]
-    fn detects_permission_errors_and_bare_commands_on_path() {
+    fn detects_permission_errors_on_path() {
         assert!(is_permission_error("attempt to write a readonly database"));
         assert!(is_permission_error("拒绝访问"));
         assert!(!is_permission_error("invalid input"));
-        assert!(command_exists("cmd"));
-        assert!(!command_exists("C:\\Windows\\System32\\cmd.exe"));
-        assert!(!command_exists("raptim_definitely_missing_binary_xyz"));
     }
 }

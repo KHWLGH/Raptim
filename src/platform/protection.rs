@@ -341,7 +341,7 @@ impl ForegroundWatch {
                 // which the loop below provides.
                 let hook = SetWinEventHook(
                     EVENT_SYSTEM_FOREGROUND,
-                    EVENT_SYSTEM_MOVESIZEEND,
+                    EVENT_SYSTEM_MINIMIZEEND,
                     None,
                     Some(foreground_event_proc),
                     0,

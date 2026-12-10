@@ -93,7 +93,7 @@ pub enum ShowSource {
 
 pub struct DisplayPolicy {
     protection: Protection,
-    release_since: Option<Instant>,
+    release_since: Option<(Protection, Instant)>,
     generation: u64,
     bypass: bool,
 }
@@ -120,8 +120,12 @@ impl DisplayPolicy {
             self.protection = signal;
         } else {
             let wait = if hold { 3000 } else { 900 };
-            let since = *self.release_since.get_or_insert(now);
-            if now.saturating_duration_since(since) >= Duration::from_millis(wait) {
+            let (candidate, since) = self.release_since.get_or_insert((signal, now));
+            if *candidate != signal {
+                *candidate = signal;
+                *since = now;
+            }
+            if now.saturating_duration_since(*since) >= Duration::from_millis(wait) {
                 self.protection = signal;
                 self.release_since = None;
             }
@@ -198,6 +202,16 @@ mod tests {
             }),
             Protection::Fullscreen
         );
+    }
+
+    #[test]
+    fn changing_release_target_restarts_debounce() {
+        let mut p = DisplayPolicy::default();
+        let now = Instant::now();
+        p.update(Protection::Strict, now, false);
+        p.update(Protection::Fullscreen, now, false);
+        assert!(!p.update(Protection::Normal, now + Duration::from_millis(900), false));
+        assert!(p.update(Protection::Normal, now + Duration::from_millis(1800), false));
     }
 
     #[test]

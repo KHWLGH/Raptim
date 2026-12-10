@@ -15,7 +15,6 @@ const REQUEST_HEADERS: &str =
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReleaseInfo {
     pub version: String,
-    pub tag: String,
     pub html_url: String,
 }
 
@@ -111,7 +110,7 @@ pub fn evaluate_release_response(current_version: &str, status: u16, body: &[u8]
     if is_newer(current_version, &latest) {
         UpdateStatus::Available(ReleaseInfo {
             version: latest,
-            tag: release.tag_name,
+
             html_url: validate_release_url(&release.html_url),
         })
     } else {
@@ -186,7 +185,7 @@ mod tests {
             evaluate_release_response("0.1.3", 200, newer),
             UpdateStatus::Available(ReleaseInfo {
                 version: "0.1.4".into(),
-                tag: "v0.1.4".into(),
+
                 html_url: "https://github.com/KHWLGH/Raptim/releases/tag/v0.1.4".into(),
             })
         );

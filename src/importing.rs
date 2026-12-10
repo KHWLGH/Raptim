@@ -71,7 +71,9 @@ pub fn file_entries(paths: Vec<(PathBuf, i64)>) -> Result<Vec<Entry>> {
             }
             .unwrap_or(path.as_os_str())
             .to_string_lossy()
-            .into_owned();
+            .chars()
+            .take(200)
+            .collect();
             let entry = Entry {
                 icon: crate::platform::shell_icon(&path),
                 id: 0,

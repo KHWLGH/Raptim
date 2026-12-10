@@ -85,6 +85,13 @@ pub fn display_target<'a>(target: &'a Target, base: &Path) -> Cow<'a, str> {
         )
     }
 }
+/// Resolve portable protection rules once when applying settings. Input validation still
+/// runs on the original spelling so a malformed rule cannot become valid by joining it.
+pub fn resolve_protected_apps(settings: &mut crate::model::Settings, base: &Path) {
+    for rule in &mut settings.protected_apps {
+        *rule = absolute(rule, base).to_string_lossy().into_owned();
+    }
+}
 pub fn convert(value: &str, base: &Path, relative: bool) -> Result<String> {
     if value.is_empty() {
         return Ok(String::new());
@@ -115,6 +122,9 @@ pub fn convert(value: &str, base: &Path, relative: bool) -> Result<String> {
         ));
     }
     let up = a.len().saturating_sub(common);
+    if up == 1 && common == b.len() {
+        return Ok("..\\".into());
+    }
     if up == 0 && common == b.len() {
         return Ok(".\\".into());
     }
@@ -251,6 +261,13 @@ mod tests {
 
     #[test]
     fn relative_conversion_roundtrips() {
+        let base = Path::new(r"C:\Apps\Data");
+        let parent = Target::Folder {
+            path: r"C:\Apps".into(),
+        };
+        let relative = convert_target(&parent, base, true).unwrap();
+        relative.validate().unwrap();
+        assert_eq!(resolve_for_shell(&relative, base), parent);
         let cases = [
             (r"C:\Portable\Raptim", r"C:\Portable\Raptim", r".\"),
             (

@@ -477,9 +477,16 @@ unsafe fn icon_by_index(index: i32) -> Vec<u8> {
             let _ = DestroyIcon(icon);
             return vec![];
         };
+        if bits.is_null() {
+            let _ = DeleteObject(bitmap.into());
+            let _ = DeleteDC(dc);
+            let _ = DestroyIcon(icon);
+            return vec![];
+        }
         let old = SelectObject(dc, bitmap.into());
         std::ptr::write_bytes(bits, 0, (size * size * 4) as usize);
         let result = DrawIconEx(dc, 0, 0, icon, size, size, 0, None, DI_NORMAL);
+        let _ = windows::Win32::Graphics::Gdi::GdiFlush();
         let mut bytes =
             std::slice::from_raw_parts(bits as *const u8, (size * size * 4) as usize).to_vec();
         // Legacy mask-based icons have no alpha. Drawing on white and black
@@ -487,6 +494,7 @@ unsafe fn icon_by_index(index: i32) -> Vec<u8> {
         if bytes.as_chunks::<4>().0.iter().all(|p| p[3] == 0) {
             std::ptr::write_bytes(bits, 255, (size * size * 4) as usize);
             if DrawIconEx(dc, 0, 0, icon, size, size, 0, None, DI_NORMAL).is_ok() {
+                let _ = windows::Win32::Graphics::Gdi::GdiFlush();
                 let white =
                     std::slice::from_raw_parts(bits as *const u8, (size * size * 4) as usize);
                 for (p, w) in bytes

@@ -6,7 +6,6 @@ use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY
 const MOUSE_HOOK_CONTROL: u32 = WM_APP + 12;
 const MOUSE_HOOK_TRIGGER: u32 = WM_APP + 13;
 const MOUSE_HOOK_ARM_TIMER: u32 = WM_APP + 14;
-const MOUSE_HOOK_CANCEL_TIMER: u32 = WM_APP + 15;
 const MOUSE_HOOK_REPLAY_CLICK: u32 = WM_APP + 16;
 const MOUSE_HOOK_REPLAY_DOWN: u32 = WM_APP + 17;
 
@@ -37,10 +36,9 @@ pub struct HookConfig {
 pub enum SideEffect {
     None,
     ArmTimer(u64),
-    CancelTimer,
     TriggerSummon,
     ReplayClick,
-    ReplayDownOnly,
+    ReplayDownOnly(u64),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,6 +73,7 @@ enum GestureState {
         epoch: u64,
     },
     ConsumedHold,
+    ReplayQueued(u64),
     ReplayedDown,
     ClickTracking {
         x: i32,
@@ -123,7 +122,6 @@ impl MiddleClickMachine {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn on_down(
         &mut self,
         x: i32,
@@ -132,9 +130,8 @@ impl MiddleClickMachine {
         config: HookConfig,
         target: TargetKind,
         modifiers_down: bool,
-        injected: bool,
     ) -> HookDecision {
-        if !config.enabled || modifiers_down || injected {
+        if !config.enabled || modifiers_down {
             self.state = GestureState::Idle;
             return HookDecision::pass();
         }
@@ -173,10 +170,10 @@ impl MiddleClickMachine {
         match &mut self.state {
             GestureState::PendingIntercept { x: dx, y: dy, .. } => {
                 if x.abs_diff(*dx) > MAX_DRAG_PX as u32 || y.abs_diff(*dy) > MAX_DRAG_PX as u32 {
-                    self.state = GestureState::ReplayedDown;
+                    self.state = GestureState::ReplayQueued(self.next_gen);
                     HookDecision {
                         swallow: false,
-                        effect: SideEffect::ReplayDownOnly,
+                        effect: SideEffect::ReplayDownOnly(self.next_gen),
                     }
                 } else {
                     HookDecision::pass()
@@ -200,10 +197,10 @@ impl MiddleClickMachine {
     pub fn on_cancel(&mut self) -> HookDecision {
         match &mut self.state {
             GestureState::PendingIntercept { .. } => {
-                self.state = GestureState::ReplayedDown;
+                self.state = GestureState::ReplayQueued(self.next_gen);
                 HookDecision {
                     swallow: false,
-                    effect: SideEffect::ReplayDownOnly,
+                    effect: SideEffect::ReplayDownOnly(self.next_gen),
                 }
             }
             GestureState::ClickTracking { cancelled, .. } => {
@@ -214,6 +211,14 @@ impl MiddleClickMachine {
         }
     }
 
+    fn begin_replay(&mut self, epoch: u64) -> bool {
+        if self.state != GestureState::ReplayQueued(epoch) {
+            return false;
+        }
+        self.state = GestureState::ReplayedDown;
+        true
+    }
+
     pub fn on_timer(&mut self, timer_gen: u64, modifiers_down: bool) -> HookDecision {
         let GestureState::PendingIntercept { epoch, .. } = self.state else {
             return HookDecision::pass();
@@ -222,10 +227,10 @@ impl MiddleClickMachine {
             return HookDecision::pass();
         }
         if modifiers_down {
-            self.state = GestureState::ReplayedDown;
+            self.state = GestureState::ReplayQueued(self.next_gen);
             HookDecision {
                 swallow: false,
-                effect: SideEffect::ReplayDownOnly,
+                effect: SideEffect::ReplayDownOnly(self.next_gen),
             }
         } else {
             self.state = GestureState::ConsumedHold;
@@ -236,20 +241,11 @@ impl MiddleClickMachine {
         }
     }
 
-    pub fn on_up(
-        &mut self,
-        x: i32,
-        y: i32,
-        time_ms: u32,
-        modifiers_down: bool,
-        injected: bool,
-    ) -> HookDecision {
+    pub fn on_up(&mut self, x: i32, y: i32, time_ms: u32, modifiers_down: bool) -> HookDecision {
         match std::mem::replace(&mut self.state, GestureState::Idle) {
-            GestureState::PendingIntercept { .. } => HookDecision::swallow(if injected {
-                SideEffect::CancelTimer
-            } else {
-                SideEffect::ReplayClick
-            }),
+            GestureState::PendingIntercept { .. } | GestureState::ReplayQueued(_) => {
+                HookDecision::swallow(SideEffect::ReplayClick)
+            }
             GestureState::ConsumedHold => HookDecision::swallow(SideEffect::None),
             GestureState::ReplayedDown | GestureState::Idle => HookDecision::pass(),
             GestureState::ClickTracking {
@@ -261,7 +257,6 @@ impl MiddleClickMachine {
             } => {
                 let clean = !cancelled
                     && !modifiers_down
-                    && !injected
                     && x.abs_diff(dx) <= MAX_DRAG_PX as u32
                     && y.abs_diff(dy) <= MAX_DRAG_PX as u32
                     && time_ms.wrapping_sub(down_time) <= SHORT_CLICK_MAX_MS;
@@ -428,6 +423,14 @@ unsafe fn any_modifier_down() -> bool {
         .any(|vk| unsafe { (GetAsyncKeyState(i32::from(vk.0)) as u16 & 0x8000) != 0 })
 }
 
+fn replay_down(epoch: u64) -> bool {
+    let pending = HOOK_STATE.with(|cell| cell.borrow_mut().machine.begin_replay(epoch));
+    if pending {
+        send_middle_button(true, false);
+    }
+    pending
+}
+
 fn send_middle_button(down: bool, up: bool) {
     let mut inputs = [INPUT::default(); 2];
     let mut count = 0usize;
@@ -496,9 +499,9 @@ unsafe extern "system" fn mouse_hook_proc(code: i32, wparam: WPARAM, lparam: LPA
                 WM_MBUTTONDOWN => {
                     let modifiers = unsafe { any_modifier_down() };
                     let target = target.unwrap_or(TargetKind::OtherApp);
-                    state.machine.on_down(
-                        info.pt.x, info.pt.y, info.time, config, target, modifiers, false,
-                    )
+                    state
+                        .machine
+                        .on_down(info.pt.x, info.pt.y, info.time, config, target, modifiers)
                 }
                 WM_MOUSEMOVE => {
                     if state.machine.is_tracking_move() {
@@ -514,7 +517,7 @@ unsafe extern "system" fn mouse_hook_proc(code: i32, wparam: WPARAM, lparam: LPA
                     let modifiers = unsafe { any_modifier_down() };
                     state
                         .machine
-                        .on_up(info.pt.x, info.pt.y, info.time, modifiers, false)
+                        .on_up(info.pt.x, info.pt.y, info.time, modifiers)
                 }
                 _ => HookDecision::pass(),
             };
@@ -533,10 +536,6 @@ unsafe extern "system" fn mouse_hook_proc(code: i32, wparam: WPARAM, lparam: LPA
                             LPARAM(0),
                         );
                     }
-                    SideEffect::CancelTimer => {
-                        let _ =
-                            PostThreadMessageW(tid, MOUSE_HOOK_CANCEL_TIMER, WPARAM(0), LPARAM(0));
-                    }
                     SideEffect::TriggerSummon => {
                         let _ = PostThreadMessageW(tid, MOUSE_HOOK_TRIGGER, WPARAM(0), LPARAM(0));
                     }
@@ -544,9 +543,13 @@ unsafe extern "system" fn mouse_hook_proc(code: i32, wparam: WPARAM, lparam: LPA
                         let _ =
                             PostThreadMessageW(tid, MOUSE_HOOK_REPLAY_CLICK, WPARAM(0), LPARAM(0));
                     }
-                    SideEffect::ReplayDownOnly => {
-                        let _ =
-                            PostThreadMessageW(tid, MOUSE_HOOK_REPLAY_DOWN, WPARAM(0), LPARAM(0));
+                    SideEffect::ReplayDownOnly(epoch) => {
+                        let _ = PostThreadMessageW(
+                            tid,
+                            MOUSE_HOOK_REPLAY_DOWN,
+                            WPARAM(epoch as usize),
+                            LPARAM(0),
+                        );
                     }
                 }
             }
@@ -637,19 +640,16 @@ impl MouseHook {
                         }
                         MOUSE_HOOK_ARM_TIMER => {
                             let req_gen = message.wParam.0 as u64;
-                            kill_active_timer(&mut active_timer);
                             let still_pending = HOOK_STATE.with(|cell| {
                                 cell.borrow().machine.active_timer_gen() == Some(req_gen)
                             });
                             if still_pending && hook.is_some() {
+                                kill_active_timer(&mut active_timer);
                                 let id = SetTimer(None, 0, LONG_PRESS_THRESHOLD_MS, None);
                                 if id != 0 {
                                     active_timer = Some((id, req_gen));
                                 }
                             }
-                        }
-                        MOUSE_HOOK_CANCEL_TIMER => {
-                            kill_active_timer(&mut active_timer);
                         }
                         WM_TIMER => {
                             if active_timer.is_some_and(|(id, _)| id == message.wParam.0)
@@ -665,26 +665,23 @@ impl MouseHook {
                                     SideEffect::TriggerSummon if hook.is_some() => {
                                         worker_notify(NativeSignal::MiddleClickSummon);
                                     }
-                                    SideEffect::ReplayDownOnly => {
-                                        send_middle_button(true, false);
+                                    SideEffect::ReplayDownOnly(epoch) => {
+                                        replay_down(epoch);
                                     }
                                     _ => {}
                                 }
                             }
                         }
                         MOUSE_HOOK_TRIGGER => {
-                            kill_active_timer(&mut active_timer);
                             if hook.is_some() {
                                 worker_notify(NativeSignal::MiddleClickSummon);
                             }
                         }
                         MOUSE_HOOK_REPLAY_CLICK => {
-                            kill_active_timer(&mut active_timer);
                             send_middle_button(true, true);
                         }
                         MOUSE_HOOK_REPLAY_DOWN => {
-                            kill_active_timer(&mut active_timer);
-                            send_middle_button(true, false);
+                            replay_down(message.wParam.0 as u64);
                         }
                         _ => {}
                     }
@@ -778,15 +775,7 @@ mod tests {
     #[test]
     fn long_press_swallows_and_triggers_on_clean_timer() {
         let mut m = MiddleClickMachine::new();
-        let down = m.on_down(
-            100,
-            200,
-            1000,
-            LONG_GLOBAL,
-            TargetKind::OtherApp,
-            false,
-            false,
-        );
+        let down = m.on_down(100, 200, 1000, LONG_GLOBAL, TargetKind::OtherApp, false);
         assert!(down.swallow);
         let SideEffect::ArmTimer(epoch) = down.effect else {
             panic!("expected ArmTimer");
@@ -810,7 +799,7 @@ mod tests {
         assert!(!m.is_tracking_move());
 
         // Matching release is swallowed cleanly so browser sees neither down nor up.
-        let up = m.on_up(106, 194, 1300, false, false);
+        let up = m.on_up(106, 194, 1300, false);
         assert_eq!(up, HookDecision::swallow(SideEffect::None));
         assert!(!m.is_tracking_move());
     }
@@ -818,20 +807,12 @@ mod tests {
     #[test]
     fn short_release_before_timer_replays_full_click() {
         let mut m = MiddleClickMachine::new();
-        let down = m.on_down(
-            100,
-            200,
-            1000,
-            LONG_GLOBAL,
-            TargetKind::OtherApp,
-            false,
-            false,
-        );
+        let down = m.on_down(100, 200, 1000, LONG_GLOBAL, TargetKind::OtherApp, false);
         let SideEffect::ArmTimer(epoch) = down.effect else {
             panic!("expected ArmTimer");
         };
 
-        let up = m.on_up(102, 201, 1090, false, false);
+        let up = m.on_up(102, 201, 1090, false);
         assert_eq!(up, HookDecision::swallow(SideEffect::ReplayClick));
         assert_eq!(m.active_timer_gen(), None);
 
@@ -842,15 +823,7 @@ mod tests {
     #[test]
     fn drag_or_cancel_before_timer_replays_down_and_lets_real_up_pass() {
         let mut m = MiddleClickMachine::new();
-        let down = m.on_down(
-            100,
-            200,
-            1000,
-            LONG_GLOBAL,
-            TargetKind::OtherApp,
-            false,
-            false,
-        );
+        let down = m.on_down(100, 200, 1000, LONG_GLOBAL, TargetKind::OtherApp, false);
         let SideEffect::ArmTimer(epoch) = down.effect else {
             panic!("expected ArmTimer");
         };
@@ -860,24 +833,17 @@ mod tests {
             mv,
             HookDecision {
                 swallow: false,
-                effect: SideEffect::ReplayDownOnly,
+                effect: SideEffect::ReplayDownOnly(epoch),
             }
         );
         assert_eq!(m.active_timer_gen(), None);
         assert_eq!(m.on_timer(epoch, false), HookDecision::pass());
+        assert!(m.begin_replay(epoch));
         // Physical button release passes straight through to pair with replayed down.
-        assert_eq!(m.on_up(140, 200, 1500, false, false), HookDecision::pass());
+        assert_eq!(m.on_up(140, 200, 1500, false), HookDecision::pass());
 
         // Wheel/other button cancel also replays down and lets real up pass.
-        let down2 = m.on_down(
-            50,
-            50,
-            2000,
-            LONG_GLOBAL,
-            TargetKind::OtherApp,
-            false,
-            false,
-        );
+        let down2 = m.on_down(50, 50, 2000, LONG_GLOBAL, TargetKind::OtherApp, false);
         let SideEffect::ArmTimer(gen2) = down2.effect else {
             panic!("expected ArmTimer");
         };
@@ -885,32 +851,28 @@ mod tests {
             m.on_cancel(),
             HookDecision {
                 swallow: false,
-                effect: SideEffect::ReplayDownOnly,
+                effect: SideEffect::ReplayDownOnly(gen2),
             }
         );
         assert_eq!(m.on_timer(gen2, false), HookDecision::pass());
-        assert_eq!(m.on_up(50, 50, 2200, false, false), HookDecision::pass());
+        assert_eq!(
+            m.on_up(50, 50, 2200, false),
+            HookDecision::swallow(SideEffect::ReplayClick)
+        );
+        assert!(!m.begin_replay(gen2));
     }
 
     #[test]
     fn elevated_apps_and_out_of_scope_targets_pass_through() {
         let mut m = MiddleClickMachine::new();
         assert_eq!(
-            m.on_down(
-                10,
-                20,
-                1000,
-                LONG_GLOBAL,
-                TargetKind::ElevatedApp,
-                false,
-                false
-            ),
+            m.on_down(10, 20, 1000, LONG_GLOBAL, TargetKind::ElevatedApp, false),
             HookDecision::pass()
         );
-        assert_eq!(m.on_up(10, 20, 1300, false, false), HookDecision::pass());
+        assert_eq!(m.on_up(10, 20, 1300, false), HookDecision::pass());
 
         assert_eq!(
-            m.on_down(10, 20, 2000, LONG_SHELL, TargetKind::OtherApp, false, false),
+            m.on_down(10, 20, 2000, LONG_SHELL, TargetKind::OtherApp, false),
             HookDecision::pass()
         );
         assert!(
@@ -920,23 +882,14 @@ mod tests {
                 3000,
                 LONG_SHELL,
                 TargetKind::DesktopOrTaskbar,
-                false,
                 false
             )
             .swallow
         );
         m.reset();
         assert!(
-            m.on_down(
-                10,
-                20,
-                4000,
-                LONG_SHELL,
-                TargetKind::OwnWindow,
-                false,
-                false
-            )
-            .swallow
+            m.on_down(10, 20, 4000, LONG_SHELL, TargetKind::OwnWindow, false)
+                .swallow
         );
     }
 
@@ -945,18 +898,10 @@ mod tests {
         let mut m = MiddleClickMachine::new();
 
         // Other app: passes through to OS/browser cleanly while still triggering on clean short click.
-        let d_other = m.on_down(
-            100,
-            100,
-            1000,
-            CLICK_GLOBAL,
-            TargetKind::OtherApp,
-            false,
-            false,
-        );
+        let d_other = m.on_down(100, 100, 1000, CLICK_GLOBAL, TargetKind::OtherApp, false);
         assert!(!d_other.swallow);
         assert_eq!(
-            m.on_up(106, 94, 1600, false, false),
+            m.on_up(106, 94, 1600, false),
             HookDecision {
                 swallow: false,
                 effect: SideEffect::TriggerSummon,
@@ -964,30 +909,14 @@ mod tests {
         );
 
         // Slow click > 600 ms does not trigger.
-        m.on_down(
-            100,
-            100,
-            2000,
-            CLICK_GLOBAL,
-            TargetKind::OtherApp,
-            false,
-            false,
-        );
-        assert_eq!(m.on_up(100, 100, 2601, false, false), HookDecision::pass());
+        m.on_down(100, 100, 2000, CLICK_GLOBAL, TargetKind::OtherApp, false);
+        assert_eq!(m.on_up(100, 100, 2601, false), HookDecision::pass());
 
         // OwnWindow / DesktopOrTaskbar swallows down+up pair so click does not leak through.
-        let d_own = m.on_down(
-            100,
-            100,
-            3000,
-            CLICK_GLOBAL,
-            TargetKind::OwnWindow,
-            false,
-            false,
-        );
+        let d_own = m.on_down(100, 100, 3000, CLICK_GLOBAL, TargetKind::OwnWindow, false);
         assert!(d_own.swallow);
         assert_eq!(
-            m.on_up(100, 100, 3120, false, false),
+            m.on_up(100, 100, 3120, false),
             HookDecision::swallow(SideEffect::TriggerSummon)
         );
     }
@@ -996,15 +925,7 @@ mod tests {
     fn stale_generation_modifiers_and_wraparound_are_handled() {
         let mut m = MiddleClickMachine::new();
         let SideEffect::ArmTimer(gen1) = m
-            .on_down(
-                10,
-                10,
-                1000,
-                LONG_GLOBAL,
-                TargetKind::OtherApp,
-                false,
-                false,
-            )
+            .on_down(10, 10, 1000, LONG_GLOBAL, TargetKind::OtherApp, false)
             .effect
         else {
             panic!("expected ArmTimer");
@@ -1014,10 +935,11 @@ mod tests {
             m.on_timer(gen1, true),
             HookDecision {
                 swallow: false,
-                effect: SideEffect::ReplayDownOnly,
+                effect: SideEffect::ReplayDownOnly(gen1),
             }
         );
-        assert_eq!(m.on_up(10, 10, 1400, true, false), HookDecision::pass());
+        assert!(m.begin_replay(gen1));
+        assert_eq!(m.on_up(10, 10, 1400, true), HookDecision::pass());
 
         // Single-click u32 timestamp wraparound.
         let down_time = u32::MAX - 100;
@@ -1028,10 +950,9 @@ mod tests {
             CLICK_GLOBAL,
             TargetKind::OtherApp,
             false,
-            false,
         );
         assert_eq!(
-            m.on_up(200, 300, 50, false, false),
+            m.on_up(200, 300, 50, false),
             HookDecision {
                 swallow: false,
                 effect: SideEffect::TriggerSummon,
@@ -1044,9 +965,8 @@ mod tests {
             CLICK_GLOBAL,
             TargetKind::OtherApp,
             false,
-            false,
         );
-        assert_eq!(m.on_up(200, 300, 600, false, false), HookDecision::pass());
+        assert_eq!(m.on_up(200, 300, 600, false), HookDecision::pass());
     }
 
     #[test]

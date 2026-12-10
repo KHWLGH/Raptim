@@ -76,10 +76,6 @@ impl Tray {
         }
     }
 
-    pub fn refresh_language(&self) {
-        // Each popup uses the active locale when it is built.
-    }
-
     pub fn set_states(&self, paused: bool, protection_bypassed: bool) {
         self.state.paused.store(paused, Ordering::Relaxed);
         self.state

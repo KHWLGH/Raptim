@@ -325,7 +325,7 @@ fn new_paint(scale: f32, frame_scale: f32, dark: bool) -> Paint {
                 },
                 13,
             ),
-            icons: font(w!("Segoe Fluent Icons"), 15),
+            icons: font(w!("Segoe MDL2 Assets"), 15),
         }
     }
 }

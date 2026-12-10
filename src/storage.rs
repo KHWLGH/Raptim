@@ -24,6 +24,15 @@ pub struct Store {
     dirty_icons: HashSet<i64>,
     all_icons_dirty: bool,
 }
+pub const MAX_EXPORT_BYTES: usize = 32 * 1024 * 1024;
+pub fn export_limit_message() -> &'static str {
+    crate::i18n::t(
+        "备份超过可恢复的 32 MiB 上限",
+        "Backup exceeds the 32 MiB restore limit",
+    )
+}
+pub const MAX_COLLECTIONS: usize = 10_000;
+const MAX_ENTRIES: usize = 100_000;
 const SCHEMA_VERSION: u32 = 2;
 type ValidatedEntries = (Vec<Entry>, HashSet<i64>, Vec<(i64, String)>, i64);
 type InitialSnapshot = (InitialState, Vec<(i64, String)>, i64);
@@ -298,6 +307,16 @@ impl Store {
             [],
             |r| r.get(0),
         )?;
+        let mut copy_ids = allocate_ids(
+            &tx,
+            "entries",
+            if copy && destination.is_some() {
+                selected.len()
+            } else {
+                0
+            },
+        )?
+        .into_iter();
         for entry in selected {
             if let Some(dest) = destination {
                 let entry_id = entry.id;
@@ -311,8 +330,8 @@ impl Store {
                 let dup_key = self.dup_key(&updated);
                 if copy {
                     tx.execute(
-                        "INSERT INTO entries(collection_id,payload,position,icon,dup_key) SELECT ?1,?2,?3,icon,?4 FROM entries WHERE id=?5",
-                        params![dest, payload, position, dup_key, entry_id],
+                        "INSERT INTO entries(id,collection_id,payload,position,icon,dup_key) SELECT ?6,?1,?2,?3,icon,?4 FROM entries WHERE id=?5",
+                        params![dest, payload, position, dup_key, entry_id, copy_ids.next().unwrap()],
                     )?;
                 } else {
                     tx.execute(
@@ -336,6 +355,7 @@ impl Store {
             let tx = self.conn.transaction()?;
             normalize_categories(&tx)?;
             tx.commit()?;
+            self.initial_state = None;
         }
         Ok(())
     }
@@ -488,9 +508,7 @@ impl Store {
     /// A whole-library replacement, checked against the identity that will actually be indexed.
     /// Two rows that only *spell* the same target differently pass `validate_export`, which compares
     /// the raw value on purpose so an export stays legal whatever directory the database sits in,
-    /// and then land on one `dup_key` — after which every edit of either is refused. Only the import
-    /// path asks this: `restore` itself stays lax, so sorting and reordering keep working on a
-    /// library that already holds a pair.
+    /// and then land on one `dup_key` — after which every edit of either is refused. Both preview and replacement check it.
     pub fn export_clash(&self, entries: &[Entry]) -> Option<String> {
         let keys: Vec<String> = entries.iter().map(|e| self.dup_key(e)).collect();
         let mut taken = HashSet::new();
@@ -521,7 +539,10 @@ impl Store {
             .collect::<std::result::Result<_, _>>()?)
     }
     pub fn entries(&self) -> Result<Vec<Entry>> {
-        let mut statement = self.conn.prepare_cached(
+        self.collect_entries(&self.conn, false)
+    }
+    fn collect_entries(&self, conn: &Connection, for_backup: bool) -> Result<Vec<Entry>> {
+        let mut statement = conn.prepare_cached(
             "SELECT id,collection_id,payload,position,icon FROM entries ORDER BY position,id",
         )?;
         let rows = statement.query_map([], |r| {
@@ -533,8 +554,17 @@ impl Store {
             Ok(entry)
         })?;
         let mut entries = Vec::with_capacity(self.last_entry_count);
+        let mut minimum_bytes = 0usize;
         for row in rows {
-            entries.push(row?);
+            let entry = row?;
+            if for_backup {
+                // Compact metadata with zero IDs and an empty icon is a lower bound on pretty JSON.
+                minimum_bytes += Self::payload_of(&entry)?.len() + entry.icon.len().div_ceil(3) * 4;
+                if minimum_bytes > MAX_EXPORT_BYTES {
+                    return Err(Error::Invalid(export_limit_message().into()));
+                }
+            }
+            entries.push(entry);
         }
         Ok(entries)
     }
@@ -853,7 +883,9 @@ impl Store {
                 .prepare_cached("SELECT collection_id,payload,position FROM entries WHERE id=?1")?
                 .query_row([old.id], |r| {
                     Ok((r.get(0)?, json_from_row(r, 1)?, r.get(2)?))
-                })?;
+                })
+                .optional()?
+                .ok_or_else(Self::stale_preview)?;
             if collection_id != old.collection_id
                 || position != old.position
                 || entry.name != old.name
@@ -912,7 +944,11 @@ impl Store {
         name: &str,
     ) -> Result<i64> {
         validate_name(name)?;
-        let all = self.collections()?;
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        let all = Self::collections_in(&tx)?;
         if let Some(parent) = parent_id {
             if !all.iter().any(|c| c.id == parent && c.parent_id.is_none()) || id == Some(parent) {
                 return Err(Error::Invalid(
@@ -936,7 +972,7 @@ impl Store {
         if all.iter().any(|c| {
             Some(c.id) != id
                 && c.parent_id == parent_id
-                && c.name.to_lowercase() == name.trim().to_lowercase()
+                && c.name.trim().to_lowercase() == name.trim().to_lowercase()
         }) {
             return Err(Error::Invalid(
                 crate::i18n::t(
@@ -947,7 +983,6 @@ impl Store {
             ));
         }
         if let Some(id) = id {
-            let tx = self.conn.transaction()?;
             if tx.execute(
                 "UPDATE collections SET parent_id=?1,name=?2 WHERE id=?3",
                 params![parent_id, name.trim(), id],
@@ -961,13 +996,13 @@ impl Store {
             tx.commit()?;
             Ok(id)
         } else {
-            let tx = self.conn.transaction()?;
-            tx.execute("INSERT INTO collections(parent_id,name,position) VALUES(?1,?2,(SELECT coalesce(max(position),-1)+1 FROM collections))", params![parent_id, name.trim()])?;
-            let id = tx.last_insert_rowid();
+            let ids = allocate_ids(&tx, "collections", if parent_id.is_none() { 2 } else { 1 })?;
+            let id = ids[0];
+            tx.execute("INSERT INTO collections(id,parent_id,name,position) VALUES(?3,?1,?2,(SELECT coalesce(max(position),-1)+1 FROM collections))", params![parent_id, name.trim(), id])?;
             if parent_id.is_none() {
                 tx.execute(
-                    "INSERT INTO collections(parent_id,name,position) VALUES(?1,?2,0)",
-                    params![id, crate::i18n::default_category_name()],
+                    "INSERT INTO collections(id,parent_id,name,position) VALUES(?3,?1,?2,0)",
+                    params![id, crate::i18n::default_category_name(), ids[1]],
                 )?;
             }
             tx.commit()?;
@@ -1035,7 +1070,11 @@ impl Store {
         entry.validate()?;
         let payload = Self::payload_of(entry)?;
         let dup_key = self.dup_key(entry);
-        let clash: bool = self.conn.query_row(
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        let clash: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM entries WHERE collection_id=?1 AND dup_key=?2 AND id<>?3)",
             params![entry.collection_id, dup_key, entry.id],
             |r| r.get(0),
@@ -1050,9 +1089,10 @@ impl Store {
             ));
         }
         let id = if entry.id == 0 {
-            self.conn.execute("INSERT INTO entries(collection_id,payload,position,icon,dup_key) VALUES(?1,?2,(SELECT coalesce(max(position),-1)+1 FROM entries),?3,?4)", params![entry.collection_id, payload, entry.icon.as_slice(), dup_key])?;
-            self.conn.last_insert_rowid()
-        } else if self.conn.execute(
+            let new_id = allocate_ids(&tx, "entries", 1)?[0];
+            tx.execute("INSERT INTO entries(id,collection_id,payload,position,icon,dup_key) VALUES(?5,?1,?2,(SELECT coalesce(max(position),-1)+1 FROM entries),?3,?4)", params![entry.collection_id, payload, entry.icon.as_slice(), dup_key, new_id])?;
+            new_id
+        } else if tx.execute(
             "UPDATE entries SET collection_id=?1,payload=?2,icon=?3,dup_key=?4 WHERE id=?5",
             params![
                 entry.collection_id,
@@ -1067,9 +1107,12 @@ impl Store {
                 crate::i18n::t("项目已不存在", "Item no longer exists.").into(),
             ));
         } else {
-            self.dirty_icons.insert(entry.id);
             entry.id
         };
+        tx.commit()?;
+        if entry.id != 0 {
+            self.dirty_icons.insert(id);
+        }
         Ok(id)
     }
     /// Only the icon column. The backfill used to go through `save_entry`, which rewrote the
@@ -1130,9 +1173,17 @@ impl Store {
     }
     /// One drop/picker operation commits atomically; repeated targets are skipped.
     pub fn add_entries(&mut self, entries: &[Entry]) -> Result<(usize, usize)> {
+        self.add_entries_with_ids(entries)
+            .map(|(ids, skipped)| (ids.len(), skipped))
+    }
+    pub fn add_entries_with_ids(&mut self, entries: &[Entry]) -> Result<(Vec<i64>, usize)> {
         // Only the dedup columns are read. The previous shape re-parsed every payload, icon bytes
         // included, to answer "is this target already here".
-        let mut keys = Self::slots_of(&self.conn, &[])?;
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        let mut keys = Self::slots_of(&tx, &[])?;
         keys.reserve(entries.len());
         let mut rows = Vec::with_capacity(entries.len());
         for entry in entries {
@@ -1142,7 +1193,7 @@ impl Store {
                 rows.push((entry, Self::payload_of(entry)?, dup_key));
             }
         }
-        let tx = self.conn.transaction()?;
+        let ids = allocate_ids(&tx, "entries", rows.len())?;
         let mut next_position: i64 = tx.query_row(
             "SELECT coalesce(max(position),-1)+1 FROM entries",
             [],
@@ -1150,15 +1201,16 @@ impl Store {
         )?;
         {
             let mut statement = tx.prepare_cached(
-                "INSERT INTO entries(collection_id,payload,position,icon,dup_key) VALUES(?1,?2,?3,?4,?5)",
+                "INSERT INTO entries(id,collection_id,payload,position,icon,dup_key) VALUES(?6,?1,?2,?3,?4,?5)",
             )?;
-            for (entry, payload, dup_key) in &rows {
+            for ((entry, payload, dup_key), id) in rows.iter().zip(&ids) {
                 statement.execute(params![
                     entry.collection_id,
                     payload,
                     next_position,
                     entry.icon.as_slice(),
-                    dup_key
+                    dup_key,
+                    id
                 ])?;
                 next_position += 1;
             }
@@ -1166,7 +1218,7 @@ impl Store {
         tx.commit()?;
         let accepted = rows.len();
         self.last_entry_count += accepted;
-        Ok((accepted, entries.len() - accepted))
+        Ok((ids, entries.len() - accepted))
     }
     pub fn move_at(&mut self, id: i64, before: i64, after: bool) -> Result<()> {
         let all = self.entry_positions()?;
@@ -1234,15 +1286,36 @@ impl Store {
         Ok(())
     }
     pub fn export(&self) -> Result<Export> {
-        Ok(Export {
+        self.export_snapshot(false)
+    }
+    pub fn backup_snapshot(&self) -> Result<Export> {
+        let data = self.export_snapshot(true)?;
+        self.validate_restore(&data)?;
+        Ok(data)
+    }
+    fn export_snapshot(&self, for_backup: bool) -> Result<Export> {
+        let tx = self.conn.unchecked_transaction()?;
+        let data = Export {
             format_version: SCHEMA_VERSION,
-            collections: self.collections()?,
-            entries: self.entries()?,
-            settings: self.settings()?,
-        })
+            collections: Self::collections_in(&tx)?,
+            entries: self.collect_entries(&tx, for_backup)?,
+            settings: Self::settings_in(&tx)?,
+        };
+        tx.commit()?;
+        Ok(data)
+    }
+    pub fn validate_restore(&self, data: &Export) -> Result<()> {
+        validate_export(data)?;
+        if let Some(name) = self.export_clash(&data.entries) {
+            return Err(Error::Invalid(format!(
+                "{}: {name}",
+                crate::i18n::t("分类内有重复目标", "Duplicate target in category")
+            )));
+        }
+        Ok(())
     }
     pub fn restore(&mut self, data: &Export) -> Result<()> {
-        validate_export(data)?;
+        self.validate_restore(data)?;
         // Resolved while `&self` is still free: the transaction holds it mutably afterwards.
         let keys: Vec<String> = data.entries.iter().map(|e| self.dup_key(e)).collect();
         let tx = self.conn.transaction()?;
@@ -1260,7 +1333,7 @@ impl Store {
                 params![
                     collection.id,
                     collection.parent_id,
-                    collection.name,
+                    collection.name.trim(),
                     collection.position
                 ],
             )?;
@@ -1286,6 +1359,7 @@ impl Store {
         tx.commit()?;
         self.all_icons_dirty = true;
         self.dirty_icons.clear();
+        self.initial_state = None;
         self.last_entry_count = data.entries.len();
         Ok(())
     }
@@ -1556,6 +1630,44 @@ impl Store {
         Ok(())
     }
 }
+/// Reserve representable IDs under the caller's write transaction. Imported libraries may
+/// already use i32::MAX, in which case deleted or never-used lower IDs are available.
+fn allocate_ids(conn: &Connection, table: &str, count: usize) -> Result<Vec<i64>> {
+    if count == 0 {
+        return Ok(Vec::new());
+    }
+    let limit = match table {
+        "entries" => MAX_ENTRIES,
+        "collections" => MAX_COLLECTIONS,
+        _ => unreachable!(),
+    };
+    let size: usize = conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))?;
+    if size.saturating_add(count) > limit {
+        return Err(Error::Invalid(
+            crate::i18n::t(
+                "数据量超出当前版本限制",
+                "Data exceeds current version limits.",
+            )
+            .into(),
+        ));
+    }
+    let last: i64 = conn.query_row(
+        &format!("SELECT coalesce(max(id),0) FROM {table}"),
+        [],
+        |r| r.get(0),
+    )?;
+    if last <= i64::from(i32::MAX) - count as i64 {
+        return Ok((last + 1..=last + count as i64).collect());
+    }
+    let mut stmt = conn.prepare(&format!("SELECT id FROM {table}"))?;
+    let used = stmt
+        .query_map([], |r| r.get::<_, i64>(0))?
+        .collect::<rusqlite::Result<HashSet<_>>>()?;
+    Ok((1..=i64::from(i32::MAX))
+        .filter(|id| !used.contains(id))
+        .take(count)
+        .collect())
+}
 fn normalize_categories(conn: &Connection) -> Result<()> {
     let groups: Vec<i64> = conn
         .prepare("SELECT id FROM collections WHERE parent_id IS NULL")?
@@ -1601,8 +1713,8 @@ fn normalize_categories(conn: &Connection) -> Result<()> {
             name = format!("{base_name} {suffix}");
             suffix += 1;
         }
-        conn.execute("INSERT INTO collections(parent_id,name,position) VALUES(?1,?2,(SELECT coalesce(max(position),-1)+1 FROM collections))", params![group,name])?;
-        let category = conn.last_insert_rowid();
+        let category = allocate_ids(conn, "collections", 1)?[0];
+        conn.execute("INSERT INTO collections(id,parent_id,name,position) VALUES(?3,?1,?2,(SELECT coalesce(max(position),-1)+1 FROM collections))", params![group,name,category])?;
         conn.execute(
             "UPDATE entries SET collection_id=?1 WHERE collection_id=?2",
             params![category, group],
@@ -1724,7 +1836,20 @@ pub fn validate_export(data: &Export) -> Result<()> {
             ),
         }));
     }
-    validate_library(&data.collections, &data.entries, &data.settings)
+    validate_library(&data.collections, &data.entries, &data.settings)?;
+    let mut targets = HashSet::with_capacity(data.entries.len());
+    for e in &data.entries {
+        if !targets.insert((e.collection_id, e.target.duplicate_key())) {
+            return Err(Error::Invalid(
+                crate::i18n::t(
+                    "同一分类存在重复目标",
+                    "Duplicate target within the same category.",
+                )
+                .into(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn validate_library(
@@ -1732,7 +1857,7 @@ fn validate_library(
     items: &[Entry],
     settings: &Settings,
 ) -> Result<()> {
-    if collections.len() > 10000 || items.len() > 100000 {
+    if collections.len() > MAX_COLLECTIONS || items.len() > MAX_ENTRIES {
         return Err(Error::Invalid(
             crate::i18n::t(
                 "数据量超出当前版本限制",
@@ -1785,7 +1910,6 @@ fn validate_library(
         }
     }
     let mut entries = HashSet::with_capacity(items.len());
-    let mut targets = HashSet::with_capacity(items.len());
     for e in items {
         e.validate()?;
         if e.id <= 0
@@ -1797,15 +1921,6 @@ fn validate_library(
                 crate::i18n::t(
                     "项目编号重复或分类不存在",
                     "Duplicate item ID or missing category.",
-                )
-                .into(),
-            ));
-        }
-        if !targets.insert((e.collection_id, e.target.duplicate_key())) {
-            return Err(Error::Invalid(
-                crate::i18n::t(
-                    "同一分类存在重复目标",
-                    "Duplicate target within the same category.",
                 )
                 .into(),
             ));
@@ -1831,6 +1946,118 @@ mod tests {
             },
             position: 0,
         }
+    }
+
+    #[test]
+    fn legacy_duplicates_open_but_cannot_be_added_or_restored() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db");
+        let mut store = Store::open(&path).unwrap();
+        store.save_entry(&entry()).unwrap();
+        store.conn.execute_batch("INSERT INTO entries(collection_id,payload,position,icon,dup_key) SELECT collection_id,payload,position+1,icon,dup_key FROM entries").unwrap();
+        drop(store);
+        let mut store = Store::open(&path).unwrap();
+        assert_eq!(store.take_initial_state().unwrap().entries.len(), 2);
+        assert!(store.save_entry(&entry()).is_err());
+        assert!(store.backup_snapshot().is_err());
+        assert!(store.restore(&store.export().unwrap()).is_err());
+    }
+
+    #[test]
+    fn concurrent_adds_claim_a_target_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db");
+        let mut single = Store::open(&path).unwrap();
+        let mut batch = Store::open(&path).unwrap();
+        let barrier = std::sync::Barrier::new(2);
+        let results = std::thread::scope(|scope| {
+            let one = scope.spawn(|| {
+                barrier.wait();
+                usize::from(single.save_entry(&entry()).is_ok())
+            });
+            barrier.wait();
+            let (added, _) = batch.add_entries(&[entry()]).unwrap();
+            one.join().unwrap() + added
+        });
+        assert_eq!(results, 1);
+        assert_eq!(single.entries().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn category_repair_refreshes_first_snapshot_and_moves_direct_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db");
+        let mut store = Store::open(&path).unwrap();
+        store.save_entry(&entry()).unwrap();
+        store
+            .conn
+            .execute_batch("UPDATE entries SET collection_id=1; DELETE FROM collections WHERE id=2")
+            .unwrap();
+        drop(store);
+        let mut store = Store::open(&path).unwrap();
+        store.ensure_categories().unwrap();
+        let state = store.take_initial_state().unwrap();
+        assert_eq!(state.collections, store.collections().unwrap());
+        assert!(
+            state
+                .collections
+                .iter()
+                .any(|c| c.id == state.entries[0].collection_id && c.parent_id == Some(1))
+        );
+    }
+
+    #[test]
+    fn restored_names_ids_and_resolved_targets_stay_valid() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("db");
+        let mut store = Store::open(&db).unwrap();
+        let mut data = store.export().unwrap();
+        data.collections[1].id = i32::MAX.into();
+        data.collections[1].name = " Work ".into();
+        let original = Entry {
+            id: i32::MAX.into(),
+            collection_id: i32::MAX.into(),
+            target: Target::File {
+                path: r".\one".into(),
+            },
+            ..entry()
+        };
+        data.entries.push(original.clone());
+        store.restore(&data).unwrap();
+        assert_eq!(store.take_initial_state().unwrap().entries.len(), 1);
+        assert!(store.save_collection(None, Some(1), "work").is_err());
+        let dest = store.save_collection(None, Some(1), "Other").unwrap();
+        store
+            .batch_entries(&[original.id], Some(dest), true)
+            .unwrap();
+        data.entries.push(Entry {
+            id: 1,
+            target: Target::File {
+                path: dir.path().join("one").to_string_lossy().into(),
+            },
+            ..original
+        });
+        assert!(store.restore(&data).is_err());
+        drop(store);
+        let reopened = Store::open(&db).unwrap();
+        assert_eq!(reopened.entries().unwrap().len(), 2);
+        assert_eq!(reopened.collections().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn adding_a_group_reserves_capacity_for_its_default_category() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db");
+        let mut store = Store::open(&path).unwrap();
+        store.conn.execute_batch("WITH RECURSIVE n(i) AS (VALUES(3) UNION ALL SELECT i+1 FROM n WHERE i<9999) INSERT INTO collections SELECT i,1,'category-'||i,i FROM n").unwrap();
+        assert!(store.save_collection(None, None, "Extra").is_err());
+        store.save_collection(None, Some(1), "Last").unwrap();
+        assert!(store.save_collection(None, Some(1), "Overflow").is_err());
+        drop(store);
+        assert_eq!(
+            Store::open(&path).unwrap().collections().unwrap().len(),
+            MAX_COLLECTIONS
+        );
     }
 
     #[test]

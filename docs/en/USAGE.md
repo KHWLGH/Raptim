@@ -70,7 +70,7 @@ Click **+** or press `Ctrl+N` to open the editor window:
 | `App AUMID` | Opens the in-window `shell:AppsFolder` app picker to select installed Store/UWP apps and extract their icons |
 
 - **Category picker**: Keyboard-friendly group/category tree (`Enter` to select, `Esc` closes the tree overlay without losing form edits).
-- **Icons & image drop**: Extracts up to 256 px Shell icons and downscales to 128 px PNG. Web URL favicons are fetched on save, external drop, or manual **Refresh icon** (startup icon backfill never connects to the internet). Drag any PNG, JPEG, or ICO image (up to 16 MB, 4096×4096) onto the editor to use a custom icon.
+- **Icons & image drop**: Extracts up to 256 px Shell icons and downscales to 128 px PNG. Web URL favicons are fetched on save, external drop (only for newly added URLs), or manual **Refresh icon** (startup icon backfill never connects to the internet). Drag any PNG, JPEG, or ICO image (up to 16 MB, 4096×4096) onto the editor to use a custom icon.
 - **Unsaved changes guard**: Prompts before discarding modified fields; `Ctrl+Enter` saves immediately.
 
 ### Drag-and-Drop & Bulk Import
@@ -167,7 +167,7 @@ Settings are organized into six tabs with grouped Fluent cards (changes apply an
 | | **Window behavior** · Hide on focus loss | Wait 100 ms + 100 ms fade out when undocked (off) |
 | | **Window behavior** · Window position off-screen? | **Reset position** centers the window on the nearest display |
 | **Game DND** | **Protection** · Fullscreen / Pause / Log decisions | Toggles fullscreen protection (on by default), session-only DND bypass, and path-redacted `protection-log.csv` logging |
-| | **Strict protected apps** | Up to 100 full executable paths |
+| | **Strict protected apps** | Up to 100 executable paths. Paths starting with `.\` or `..\` resolve against the current data directory |
 | **Data** | **Storage & paths** · Data directory / Relative paths | Displays active database folder and toggles storing new item paths relative to it for portable setups (off) |
 | | **Backup & logs** · Export / Restore / Folders | **Export**, **Restore**, **Open data folder**, **View error log** (shown when log exists) |
 | **About** | Version, updates & legal | Shows version/toolchain/engine/storage, manual **Check updates** (read-only GitHub Releases query with a dismissible, auto-expiring non-persistent banner that opens the matching Release URL in your browser—never forced or automatic), GitHub/Issues/Changelog/Copy env info, GPL-3.0-only & third-party notices viewer, Rust & `AboutSlint` links |
@@ -175,7 +175,7 @@ Settings are organized into six tabs with grouped Fluent cards (changes apply an
 ## Backups, Export/Restore, and Troubleshooting
 
 - **Full folder backup**: Exit Raptim completely before copying your data folder (`raptim.db` + `raptim.db-wal` + `raptim.db-shm`) so WAL frames are preserved.
-- **JSON Export & Restore**: Exports groups, entries, Base64 icons, and portable settings (`language`, `theme_mode`, `hotkey`, etc.) while keeping host-specific `local_state` separate. Restore runs a strict pre-flight structure & duplicate check, then replaces database contents in one atomic transaction.
+- **JSON Export & Restore**: Exports groups, entries, Base64 icons, and portable settings (`language`, `theme_mode`, `hotkey`, etc.) while keeping host-specific `local_state` separate. Restore runs a strict pre-flight structure & duplicate check, then replaces database contents in one atomic transaction. Export and restore both enforce a **32 MiB** file limit. Export replaces the destination only after the temporary file is complete and within the limit. Use a full folder backup for larger libraries. Restore closes pending deletions and tools and applies the restored protection-log setting immediately.
 - **Launch relocation**: Missing file/folder/shortcut targets, offline drives, or unreachable network paths open the in-window **Relocate** dialog, updating only the path while preserving arguments, working dir, and run mode.
 - **Error log**: `error-log.txt` records launch errors, unrouted commands, and panics with redacted user/data paths and auto-truncates above 512 KiB.
 

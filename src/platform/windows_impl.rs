@@ -1416,16 +1416,11 @@ pub fn move_to_cursor_screen(
     if size_changed || scale_changed {
         window.set_size(slint::PhysicalSize::new(width_u, height_u));
         crate::windowing::sync_logical_size(window, width_u, height_u, effective_scale);
+    }
+    if window.position() != slint::PhysicalPosition::new(x, y) {
         window.set_position(slint::PhysicalPosition::new(x, y));
     }
     true
-}
-pub fn move_to_cursor(
-    window: &slint::Window,
-    logical_size: (f32, f32),
-    min_logical: (f32, f32),
-) -> bool {
-    move_to_cursor_screen(window, logical_size, min_logical, true)
 }
 thread_local! {
     static MONITOR_CACHE: RefCell<Option<Vec<crate::windowing::Rect>>> = const { RefCell::new(None) };
@@ -1818,19 +1813,16 @@ fn ensure_launcher(window: &slint::Window) {
 pub struct LauncherProbe(Option<HWND>);
 impl LauncherProbe {
     pub fn ensure(&mut self, window: &slint::Window) {
-        let cached = self
+        if self
             .0
-            .filter(|hwnd| unsafe { IsWindow(Some(*hwnd)).as_bool() });
-        let hwnd = match cached {
-            Some(hwnd) => hwnd,
-            None => {
-                let Some(hwnd) = native_handle(window) else {
-                    return;
-                };
-                self.0 = Some(hwnd);
-                hwnd
-            }
+            .is_some_and(|hwnd| unsafe { !GetPropW(hwnd, w!("Raptim.Launcher")).is_invalid() })
+        {
+            return;
+        }
+        let Some(hwnd) = native_handle(window) else {
+            return;
         };
+        self.0 = Some(hwnd);
         unsafe {
             if GetPropW(hwnd, w!("Raptim.Launcher")).is_invalid() {
                 launcher_window(window);
@@ -2118,11 +2110,6 @@ pub fn restore_saved(window: &slint::Window, state: &crate::session::WindowState
         target_scale
     };
     if let Some(work) = work {
-        if std::env::var_os("SLINT_SCALE_FACTOR").is_none() {
-            window.dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged {
-                scale_factor: effective_scale,
-            });
-        }
         let (width_u, height_u) = crate::windowing::scaled_physical_size(
             state.width,
             state.height,
@@ -2147,6 +2134,11 @@ pub fn restore_saved(window: &slint::Window, state: &crate::session::WindowState
         // Move to the destination monitor first so winit adjusts DPI and minimum-size constraints
         // before resizing across monitors with different scale factors.
         window.set_position(slint::PhysicalPosition::new(x, y));
+        if std::env::var_os("SLINT_SCALE_FACTOR").is_none() {
+            window.dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged {
+                scale_factor: effective_scale,
+            });
+        }
         window.set_size(slint::PhysicalSize::new(width as u32, height as u32));
         crate::windowing::sync_logical_size(window, width as u32, height as u32, effective_scale);
         window.set_position(slint::PhysicalPosition::new(x, y));

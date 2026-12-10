@@ -294,7 +294,7 @@ unsafe extern "system" fn shell_proc(
                     .as_ref()
                     .is_some_and(|m| m.HandleMenuMsg(msg, wp, lp).is_ok())
             {
-                return LRESULT(0);
+                return LRESULT(isize::from(matches!(msg, WM_DRAWITEM | WM_MEASUREITEM)));
             }
         }
         DefSubclassProc(hwnd, msg, wp, lp)

@@ -29,7 +29,14 @@ fn find_rc() -> Option<std::path::PathBuf> {
             .filter_map(|e| e.ok().map(|e| e.path()))
             .filter(|p| p.is_dir())
             .collect();
-        versions.sort();
+        versions.sort_by_cached_key(|dir| {
+            dir.file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .split('.')
+                .filter_map(|n| n.parse::<u32>().ok())
+                .collect::<Vec<_>>()
+        });
         for dir in versions.into_iter().rev() {
             let candidate = dir.join(arch).join("rc.exe");
             if candidate.is_file() {
@@ -60,7 +67,9 @@ fn main() {
             "cargo:rustc-link-arg-bin=raptim=/MANIFESTINPUT:{}",
             manifest.display()
         );
-        if let (Some(rc), Some(out_dir)) = (find_rc(), std::env::var_os("OUT_DIR")) {
+        {
+            let rc = find_rc().expect("Windows SDK rc.exe required to embed the application icon");
+            let out_dir = std::env::var_os("OUT_DIR").expect("Cargo OUT_DIR");
             let res = std::path::PathBuf::from(out_dir).join("raptim.res");
             let status = std::process::Command::new(rc)
                 .current_dir(&dir)

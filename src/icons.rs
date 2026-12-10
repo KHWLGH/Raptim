@@ -679,14 +679,14 @@ impl Cache {
         self.remove_pair(id, edge);
         self.pending.contains(&(id, key, edge, self.generation))
     }
-    pub fn touch_or_pending(&mut self, id: i64, key: u64) -> bool {
-        self.touch_or_pending_for(id, key, self.target_edge)
-    }
     pub fn request(&mut self, id: i64, key: u64, bytes: &[u8]) {
         self.request_owned(id, key, bytes.to_vec());
     }
     pub fn request_owned(&mut self, id: i64, key: u64, bytes: Vec<u8>) {
         self.request_owned_for(id, key, self.target_edge, bytes);
+    }
+    pub fn available_slots(&self) -> usize {
+        64usize.saturating_sub(self.pending.len())
     }
     pub fn request_owned_for(&mut self, id: i64, key: u64, edge: u32, bytes: Vec<u8>) {
         let edge = edge.clamp(16, STORE_MAX);
@@ -762,9 +762,6 @@ impl Cache {
             }
         });
         self.bytes -= removed;
-    }
-    pub fn remove(&mut self, id: &i64) {
-        self.remove_all(id);
     }
     pub fn retain_pairs(&mut self, keep: &std::collections::HashSet<(i64, u32)>) {
         self.entries.retain(|pair, _| keep.contains(pair));
@@ -879,7 +876,10 @@ fn icon_worker(
                     if (source_width, source_height) == (36, 36) {
                         PixelBuffer::clone_from_slice(image.as_raw(), 36, 36)
                     } else {
-                        resample_premultiplied(&image, 36, 36)
+                        {
+                            let (w, h) = target_dimensions(source_width, source_height, 36);
+                            resample_premultiplied(&image, w, h)
+                        }
                     }
                 })
             } else {
@@ -1100,7 +1100,7 @@ mod cache_tests {
         let mut cache = Cache::new(move || {
             let _ = tx.send(());
         });
-        let png = encode_png_rgba(128, 128);
+        let png = encode_png_rgba(128, 64);
         let key = fingerprint(&png);
         let keys = std::collections::HashMap::from([(
             7,
@@ -1141,12 +1141,12 @@ mod cache_tests {
         let (img43, ghost43) = cache.get_for(7, 43);
         let (img29, ghost29) = cache.get_for(7, 29);
         let (img72, ghost72) = cache.get_for(7, 72);
-        assert_eq!((img43.size().width, img43.size().height), (43, 43));
-        assert_eq!((ghost43.size().width, ghost43.size().height), (43, 43));
-        assert_eq!((img29.size().width, img29.size().height), (29, 29));
-        assert_eq!((ghost29.size().width, ghost29.size().height), (29, 29));
-        assert_eq!((img72.size().width, img72.size().height), (72, 72));
-        assert_eq!((ghost72.size().width, ghost72.size().height), (36, 36));
+        assert_eq!((img43.size().width, img43.size().height), (43, 22));
+        assert_eq!((ghost43.size().width, ghost43.size().height), (43, 22));
+        assert_eq!((img29.size().width, img29.size().height), (29, 15));
+        assert_eq!((ghost29.size().width, ghost29.size().height), (29, 15));
+        assert_eq!((img72.size().width, img72.size().height), (72, 36));
+        assert_eq!((ghost72.size().width, ghost72.size().height), (36, 18));
         assert!(cache.touch_or_pending_for(7, key, 43));
         assert!(cache.touch_or_pending_for(7, key, 29));
         assert!(cache.touch_or_pending_for(7, key, 72));

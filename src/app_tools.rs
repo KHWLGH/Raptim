@@ -42,6 +42,19 @@ impl App {
 
     pub(super) fn apply_relocate(&mut self, value: String) -> Result<()> {
         let id = self.relocate_pending;
+        if self
+            .editor
+            .as_ref()
+            .is_some_and(|session| session.original.id == id)
+        {
+            return Err(Error::Invalid(
+                raptim::i18n::t(
+                    "请先关闭此项目的编辑窗口",
+                    "Close the editor for this item first",
+                )
+                .into(),
+            ));
+        }
         let Some(original) = self.entries.iter().find(|e| e.id == id).cloned() else {
             self.relocate_pending = 0;
             return Ok(());
@@ -183,7 +196,7 @@ impl App {
             new_entries.push(Entry {
                 id: 0,
                 collection_id: target_collection,
-                name: app.name.clone(),
+                name: app.name.chars().take(200).collect(),
                 aliases: String::new(),
                 notes: String::new(),
                 target,
@@ -249,7 +262,8 @@ impl App {
             .map(|e| (e.id, e.name.clone(), e.target.clone()))
             .collect();
         let data_dir = self.data_dir.clone();
-        let epoch = self.data_epoch;
+        self.broken_generation = self.broken_generation.wrapping_add(1);
+        let epoch = self.broken_generation;
         let sink = self.events.clone();
         std::thread::spawn(move || {
             let needs_apps = entries
@@ -265,7 +279,6 @@ impl App {
             };
             let mut found = Vec::new();
             for (entry_id, entry_name, entry_target) in entries {
-                let raw = entry_target.value();
                 let resolved = raptim::paths::resolve_for_shell(&entry_target, &data_dir);
                 let reason = match &resolved {
                     Target::Url { .. } => None,
@@ -281,7 +294,7 @@ impl App {
                     }
                     Target::Folder { path } => {
                         let p = std::path::Path::new(path);
-                        if !target_is_broken(raw, true, false, p.is_dir(), false) {
+                        if p.is_dir() {
                             None
                         } else {
                             Some(raptim::i18n::t(
@@ -294,13 +307,7 @@ impl App {
                     | Target::File { path }
                     | Target::Shortcut { path, .. } => {
                         let p = std::path::Path::new(path);
-                        if !target_is_broken(
-                            raw,
-                            false,
-                            matches!(entry_target, Target::Program { .. }),
-                            p.exists(),
-                            matches!(entry_target, Target::Program { .. }) && command_exists(raw),
-                        ) {
+                        if p.is_file() {
                             None
                         } else {
                             Some(raptim::i18n::t(
@@ -361,107 +368,5 @@ impl App {
             self.main.set_selected_id(0);
         }
         self.report_refresh();
-    }
-}
-
-fn is_special_shell_target(raw: &str) -> bool {
-    let raw = raw.trim().trim_matches('"').to_ascii_lowercase();
-    raw.starts_with("shell:") || raw.starts_with("::{")
-}
-
-fn target_is_broken(raw: &str, folder: bool, program: bool, exists: bool, on_path: bool) -> bool {
-    !is_special_shell_target(raw) && !exists && !(program && !folder && on_path)
-}
-
-pub(super) fn command_exists(command: &str) -> bool {
-    let trimmed = command.trim().trim_matches('"');
-    if trimmed.is_empty()
-        || trimmed.contains('\\')
-        || trimmed.contains('/')
-        || trimmed.contains(':')
-    {
-        return false;
-    }
-    let Some(path_var) = std::env::var_os("PATH") else {
-        return false;
-    };
-    let has_ext = std::path::Path::new(trimmed).extension().is_some();
-    let exts: Vec<String> = if has_ext {
-        vec![String::new()]
-    } else {
-        std::env::var("PATHEXT")
-            .unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_string())
-            .split(';')
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string)
-            .collect()
-    };
-    for dir in std::env::split_paths(&path_var) {
-        for ext in &exts {
-            let candidate = if ext.is_empty() {
-                dir.join(trimmed)
-            } else {
-                dir.join(format!("{trimmed}{ext}"))
-            };
-            if candidate.is_file() {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-#[cfg(test)]
-mod broken_target_tests {
-    use super::*;
-
-    #[test]
-    fn recognizes_special_targets_path_commands_and_missing_paths() {
-        assert!(!target_is_broken("notepad.exe", false, true, false, true));
-        assert!(!target_is_broken("cmd", false, true, false, true));
-        assert!(command_exists("notepad.exe"));
-        assert!(command_exists("cmd"));
-        assert!(!target_is_broken(
-            "notepad.exe",
-            false,
-            true,
-            false,
-            command_exists("notepad.exe")
-        ));
-        assert!(!target_is_broken(
-            "cmd",
-            false,
-            true,
-            false,
-            command_exists("cmd")
-        ));
-        assert!(!target_is_broken(
-            "shell:Desktop",
-            true,
-            false,
-            false,
-            false
-        ));
-        assert!(!target_is_broken(
-            "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}",
-            false,
-            false,
-            false,
-            false
-        ));
-        assert!(target_is_broken(
-            "C:\\missing\\tool.exe",
-            false,
-            true,
-            false,
-            false
-        ));
-        assert!(target_is_broken(
-            "C:\\missing\\folder",
-            true,
-            false,
-            false,
-            false
-        ));
     }
 }

@@ -112,6 +112,13 @@ impl App {
     }
 
     pub(super) fn save_editor(&mut self) {
+        if self
+            .editor
+            .as_ref()
+            .is_some_and(|e| e.window.get_discard_confirm())
+        {
+            return;
+        }
         if self.icon_pending {
             if let Some(e) = &self.editor {
                 e.window.set_error(
@@ -185,7 +192,8 @@ impl App {
             self.saving_editor = false;
             self.icon_epoch += 1;
             self.icon_pending = false;
-            if let Some(session) = &self.editor {
+            if let Some(session) = &mut self.editor {
+                session.icon_attempted = false;
                 session.window.set_saving(false);
             }
         }
@@ -329,7 +337,13 @@ pub(super) fn open_editor(app: &Rc<RefCell<App>>, id: i64) -> bool {
         let Some(mut entry) = state.entries.iter().find(|e| e.id == id).cloned() else {
             return false;
         };
-        entry.icon = state.store.icon_bytes(id).unwrap_or_default();
+        entry.icon = match state.store.icon_bytes(id) {
+            Ok(icon) => icon,
+            Err(error) => {
+                state.status(error);
+                return false;
+            }
+        };
         entry
     };
     let ui = match EditorWindow::new() {
@@ -435,6 +449,9 @@ pub(super) fn open_editor(app: &Rc<RefCell<App>>, id: i64) -> bool {
     });
     bind!(on_keep_editing, |s: &mut App| {
         s.quitting = false;
+        if let Some(session) = &s.editor {
+            session.window.invoke_focus_name();
+        }
     });
     let weak = Rc::downgrade(app);
     ui.window().on_close_requested(move || {
@@ -527,7 +544,7 @@ pub(super) fn open_editor(app: &Rc<RefCell<App>>, id: i64) -> bool {
         original: entry,
         collections,
     });
-    let opened = if let Err(e) = state.show_child_window(
+    if let Err(e) = state.show_child_window(
         ui.window(),
         windowing::ChildScale {
             initial: Some(editor_initial),
@@ -535,13 +552,12 @@ pub(super) fn open_editor(app: &Rc<RefCell<App>>, id: i64) -> bool {
             mode: windowing::ScaleMode::Full,
         },
     ) {
+        state.drop_editor();
         state.status(e);
-        false
-    } else {
-        state.sync_all_scale_themes();
-        state.apply_theme();
-        true
-    };
+        return false;
+    }
+    state.sync_all_scale_themes();
+    state.apply_theme();
     state.sync_poll_timer();
     let sink = state.events.clone();
     slint::Timer::single_shot(Duration::ZERO, move || {
@@ -552,5 +568,5 @@ pub(super) fn open_editor(app: &Rc<RefCell<App>>, id: i64) -> bool {
     }) {
         state.extract_editor_icon();
     }
-    opened
+    true
 }

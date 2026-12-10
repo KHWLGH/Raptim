@@ -21,7 +21,7 @@ impl LaunchMatchHint {
     pub(super) fn from_target(target: &Target) -> Self {
         match target {
             Target::Program { path, .. } => Self {
-                expected_exe: exe_name_from_path(path),
+                expected_exe: normalized_executable_path(path),
                 is_folder: false,
                 is_uwp: false,
             },
@@ -38,7 +38,7 @@ impl LaunchMatchHint {
             Target::Shortcut { path, .. } => {
                 match shell_actions::resolve_lnk_file(Path::new(path)) {
                     Some(Target::Program { path, .. }) => Self {
-                        expected_exe: exe_name_from_path(&path),
+                        expected_exe: normalized_executable_path(&path),
                         is_folder: false,
                         is_uwp: false,
                     },
@@ -46,11 +46,6 @@ impl LaunchMatchHint {
                         expected_exe: None,
                         is_folder: true,
                         is_uwp: false,
-                    },
-                    Some(Target::App { .. }) => Self {
-                        expected_exe: None,
-                        is_folder: false,
-                        is_uwp: true,
                     },
                     _ => Self::default(),
                 }
@@ -60,13 +55,9 @@ impl LaunchMatchHint {
     }
 }
 
-fn exe_name_from_path(path: &str) -> Option<String> {
+fn normalized_executable_path(path: &str) -> Option<String> {
     let trimmed = path.trim().trim_matches('"');
-    let name = trimmed.rsplit(['\\', '/']).next()?.trim();
-    if name.is_empty() {
-        return None;
-    }
-    let lower = name.to_lowercase();
+    let lower = trimmed.replace('/', "\\").to_lowercase();
     lower.ends_with(".exe").then_some(lower)
 }
 
@@ -425,8 +416,15 @@ fn relocate_hwnd(
         if source_monitor == target_monitor {
             return true;
         }
+        let maximized = IsZoomed(hwnd).as_bool();
+        if maximized {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        }
         let mut rect = RECT::default();
         if GetWindowRect(hwnd, &mut rect).is_err() {
+            if maximized {
+                let _ = ShowWindow(hwnd, SW_SHOWMAXIMIZED);
+            }
             return false;
         }
         let (_, src_work, src_scale) =
@@ -438,10 +436,6 @@ fn relocate_hwnd(
             target_work,
             target_scale,
         );
-        let maximized = IsZoomed(hwnd).as_bool();
-        if maximized {
-            let _ = ShowWindow(hwnd, SW_RESTORE);
-        }
         if SetWindowPos(
             hwnd,
             None,
@@ -453,6 +447,9 @@ fn relocate_hwnd(
         )
         .is_err()
         {
+            if maximized {
+                let _ = ShowWindow(hwnd, SW_SHOWMAXIMIZED);
+            }
             return false;
         }
         if (src_scale - target_scale).abs() > 0.01 {
@@ -485,12 +482,7 @@ pub(super) fn spawn_relocate_watcher(
             let own_pid = unsafe { GetCurrentProcessId() };
             let start = Instant::now();
             let timeout = Duration::from_millis(3500);
-            let generic_hint = launched_pid.is_none()
-                && hint.expected_exe.is_none()
-                && !hint.is_folder
-                && !hint.is_uwp;
-
-            let matched = loop {
+            let (matched, matched_pid) = loop {
                 if LAUNCH_WATCH_GEN.load(Ordering::SeqCst) != my_gen || start.elapsed() >= timeout {
                     return;
                 }
@@ -522,26 +514,13 @@ pub(super) fn spawn_relocate_watcher(
                     })
                     .or_else(|| {
                         let expected = hint.expected_exe.as_deref()?;
-                        candidates.iter().find(|c| {
-                            c.image_path
-                                .as_deref()
-                                .and_then(exe_name_from_path)
-                                .as_deref()
-                                == Some(expected)
-                        })
+                        candidates
+                            .iter()
+                            .find(|c| c.image_path.as_deref() == Some(expected))
                     });
 
                 if let Some(candidate) = exact {
-                    break candidate.hwnd;
-                }
-
-                if generic_hint || start.elapsed() >= Duration::from_millis(120) {
-                    let fg = unsafe { GetForegroundWindow() };
-                    if !fg.0.is_null()
-                        && let Some(candidate) = candidates.iter().find(|c| c.hwnd == fg)
-                    {
-                        break candidate.hwnd;
-                    }
+                    break (candidate.hwnd, candidate.pid);
                 }
 
                 thread::sleep(Duration::from_millis(40));
@@ -566,7 +545,9 @@ pub(super) fn spawn_relocate_watcher(
                 return;
             }
             unsafe {
-                if IsWindow(Some(matched)).as_bool()
+                let mut pid = 0;
+                GetWindowThreadProcessId(matched, Some(&mut pid));
+                if pid == matched_pid
                     && IsWindowVisible(matched).as_bool()
                     && !IsIconic(matched).as_bool()
                     && !is_cloaked(matched)
@@ -698,16 +679,16 @@ mod tests {
     }
 
     #[test]
-    fn extracts_exe_names_and_target_match_hints() {
+    fn matches_executable_paths_and_target_hints() {
         assert_eq!(
-            exe_name_from_path(r#"  "C:\Program Files\App\Code.EXE" "#).as_deref(),
-            Some("code.exe")
+            normalized_executable_path(r#"  "C:\Program Files\App\Code.EXE" "#).as_deref(),
+            Some(r"c:\program files\app\code.exe")
         );
         assert_eq!(
-            exe_name_from_path("./Tools/笔记工具.exe").as_deref(),
-            Some("笔记工具.exe")
+            normalized_executable_path("./Tools/笔记工具.exe").as_deref(),
+            Some(r".\tools\笔记工具.exe")
         );
-        assert_eq!(exe_name_from_path(r"C:\Docs\readme.txt"), None);
+        assert_eq!(normalized_executable_path(r"C:\Docs\readme.txt"), None);
 
         assert_eq!(
             LaunchMatchHint::from_target(&Target::Program {
@@ -718,7 +699,7 @@ mod tests {
                 show: ShowMode::Normal,
             }),
             LaunchMatchHint {
-                expected_exe: Some("notepad.exe".into()),
+                expected_exe: Some(r"c:\windows\system32\notepad.exe".into()),
                 is_folder: false,
                 is_uwp: false,
             }

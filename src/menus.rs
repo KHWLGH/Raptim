@@ -3,7 +3,6 @@
 //! Trees are built here, from plain data, so their contents are provable without a window: a real
 //! popup needs an HWND (`fluent_menu::show` bails when `native_handle` returns `None`), so this is
 //! the only place the menu can be inspected by a test.
-#![allow(clippy::upper_case_acronyms)]
 
 /// A context menu row that shows a contact card is a bug, not a default: every action must name
 /// its own glyph. Kept as a constant so tests can forbid it.
@@ -109,7 +108,7 @@ pub struct MenuContext {
 const BATCH_BASE: u32 = 30;
 const VIEW_BASE: u32 = 40;
 pub const MOVE_BASE: u32 = 100;
-pub const COPY_BASE: u32 = 10_000;
+pub const COPY_BASE: u32 = MOVE_BASE + crate::storage::MAX_COLLECTIONS as u32;
 
 /// Which dispatch arm of `ui_commands` handles a command. A tree may only emit ids its kind's
 /// region accepts; the test over both directions is what keeps the two menus built here from
@@ -468,6 +467,43 @@ mod tests {
                 assert_eq!(seen.len(), total);
             }
         }
+    }
+
+    #[test]
+    fn move_and_copy_commands_are_disjoint_at_library_capacity() {
+        let count = crate::storage::MAX_COLLECTIONS - 1;
+        let ctx = MenuContext {
+            groups: vec![MenuNode {
+                id: 1,
+                name: "root".into(),
+            }],
+            destinations: (0..count)
+                .map(|index| MenuDestination {
+                    id: index as i32 + 2,
+                    parent: 1,
+                    name: index.to_string(),
+                    holds_entry: false,
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let items = tree(1, &ctx);
+        let mut commands = std::collections::HashSet::new();
+        walk(&items, &mut |item| {
+            if item.command >= MOVE_BASE {
+                assert!(commands.insert(item.command));
+                let base = if item.command >= COPY_BASE {
+                    COPY_BASE
+                } else {
+                    MOVE_BASE
+                };
+                assert_eq!(
+                    ctx.destinations[(item.command - base) as usize].name,
+                    item.label
+                );
+            }
+        });
+        assert_eq!(commands.len(), count * 2);
     }
 
     #[test]

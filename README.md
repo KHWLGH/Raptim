@@ -329,7 +329,7 @@ cargo run --release --locked
 ```
 
 > [!IMPORTANT]
-> **备份提示**：软件不提供内置自动备份。如需备份或迁移数据，请先退出 Raptim，再将整个数据目录（包含 `raptim.db`、`raptim.db-wal` 与 `raptim.db-shm`）一并复制。详见[使用指南](docs/USAGE.md#数据备份导出恢复与故障排查)。
+> **备份提示**：JSON 导出与恢复的文件上限均为 **32 MiB**。超过上限时，请使用整个数据目录备份。软件不提供内置自动备份。如需备份或迁移数据，请先退出 Raptim，再将整个数据目录（包含 `raptim.db`、`raptim.db-wal` 与 `raptim.db-shm`）一并复制。详见[使用指南](docs/USAGE.md#数据备份导出恢复与故障排查)。
 
 ## 文档导航
 

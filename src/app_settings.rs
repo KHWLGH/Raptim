@@ -225,11 +225,11 @@ impl App {
                     .into(),
                 );
             }
-            platform::UpdateStatus::Failed(_) => {
+            platform::UpdateStatus::Failed(detail) => {
                 ui.set_status(
-                    raptim::i18n::t(
-                        "检查更新失败，请检查网络连接",
-                        "Update check failed; check your network connection",
+                    format!(
+                        "{}: {detail}",
+                        raptim::i18n::t("检查更新失败", "Update check failed")
                     )
                     .into(),
                 );
@@ -380,7 +380,7 @@ impl App {
             }
             return;
         }
-        let Some(draft) = self.settings_value() else {
+        let Some(mut draft) = self.settings_value() else {
             return;
         };
         if let Err(e) = raptim::storage::validate_settings(&draft) {
@@ -398,6 +398,7 @@ impl App {
             }
             return;
         }
+        raptim::paths::resolve_protected_apps(&mut draft, &self.data_dir);
         if field == 1
             && let Some(ui) = self.settings_ui.as_ref()
         {
@@ -507,6 +508,13 @@ impl App {
                 .to_lowercase()
         };
         let path = path.trim().trim_matches('"').to_string();
+        let path = if (Target::File { path: path.clone() }).validate().is_ok() {
+            raptim::paths::absolute(&path, &self.data_dir)
+                .to_string_lossy()
+                .into_owned()
+        } else {
+            path
+        };
         if path.is_empty() {
             return;
         }
@@ -825,6 +833,9 @@ fn create_settings(
     });
     bind!(settings_ui, on_record_hotkey, |s| {
         let allowed = s.allowed(ShowSource::Settings);
+        if !allowed {
+            return;
+        }
         let Some((hotkey_enabled, label, middle_enabled, middle_long_press, middle_desktop_only)) =
             s.settings_ui.as_ref().map(|ui| {
                 let recording = !ui.get_recording_hotkey();
@@ -866,7 +877,7 @@ fn create_settings(
             }
             s.evaluate();
         } else {
-            s.apply_settings(2);
+            s.apply_settings(0);
         }
     });
     bind!(settings_ui, on_captured_hotkey, |s, value| {
@@ -878,7 +889,7 @@ fn create_settings(
             match raptim::hotkey::parse(&value) {
                 Ok(shortcut) => {
                     ui.set_hotkey_text(shortcut.label.into());
-                    s.apply_settings(2);
+                    s.apply_settings(0);
                 }
                 Err(error) => {
                     ui.set_hotkey_error(error.into());
@@ -900,8 +911,11 @@ fn create_settings(
         s.dialog(DialogKind::ProtectedApp);
     });
     bind!(settings_ui, on_add_protected_app, |s, value| {
+        let previous = s.settings.protected_apps.len();
         s.add_protected_app(value.to_string());
-        if let Some(ui) = s.settings_ui.as_ref() {
+        if s.settings.protected_apps.len() > previous
+            && let Some(ui) = s.settings_ui.as_ref()
+        {
             ui.set_protected_input("".into());
         }
     });
@@ -922,13 +936,7 @@ fn create_settings(
         }
     });
     bind!(settings_ui, on_restore_position, |s| {
-        s.show_main(ShowSource::Restore);
-        s.dock = None;
-        s.edge_hold.clear();
-        s.sync_dock_overhang();
-        platform::restore_position(s.main.window());
-        platform::decorate(s.main.window());
-        s.save_window(true);
+        s.restore_main_position();
     });
     bind!(settings_ui, on_open_data_dir, |s| {
         let data_dir = s.data_dir.clone();

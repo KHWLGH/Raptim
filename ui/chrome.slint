@@ -506,8 +506,8 @@ export component SelectRow inherits Rectangle {
         divider: root.divider;
         control-width: root.control-width;
         SettingsSelect {
-            width: 136px;
-            popup-min-width: 136px;
+            width: root.control-width;
+            popup-min-width: root.control-width;
             align-right: true;
             viewport-height: root.viewport-height;
             enabled: root.enabled;
@@ -621,6 +621,11 @@ export component ScrollSelect inherits Rectangle {
         forward-focus: popup-focus;
 
         popup-focus := FocusScope {
+            function reveal-current() {
+                let top = root.current-index * Theme.popup-option-height;
+                options.content-y = clamp(options.content-y, -top, min(0px, options.visible-height - top - Theme.popup-option-height));
+            }
+            init => { self.reveal-current(); }
             key-pressed(event) => {
                 if event.text == Key.Escape {
                     popup.close();
@@ -628,11 +633,13 @@ export component ScrollSelect inherits Rectangle {
                 }
                 if event.text == Key.UpArrow && root.current-index > 0 {
                     root.current-index -= 1;
+                    self.reveal-current();
                     root.selected(root.current-value);
                     return accept;
                 }
                 if event.text == Key.DownArrow && root.current-index + 1 < root.model.length {
                     root.current-index += 1;
+                    self.reveal-current();
                     root.selected(root.current-value);
                     return accept;
                 }
@@ -651,7 +658,7 @@ export component ScrollSelect inherits Rectangle {
                 border-width: Theme.hairline;
                 border-color: Theme.elevated-stroke;
 
-                ScrollView {
+                options := ScrollView {
                     x: Theme.popup-pad;
                     y: Theme.popup-pad;
                     width: parent.width - Theme.popup-pad * 2;

@@ -136,7 +136,20 @@ impl App {
             if self.settings.edge_hide
                 && let Some((r, work)) = platform::geometry(self.main.window())
             {
-                self.dock = raptim::docking::dock(r, work, 0);
+                self.dock = self
+                    .saved_window
+                    .edge
+                    .and_then(|value| {
+                        use raptim::docking::{Edge, align_to_edge};
+                        let edge = match value {
+                            0 => Edge::Left,
+                            1 => Edge::Right,
+                            2 => Edge::Top,
+                            _ => return None,
+                        };
+                        Some((edge, align_to_edge(edge, r, work)))
+                    })
+                    .or_else(|| raptim::docking::dock(r, work, 0));
                 self.dock_work = Some(work);
                 self.sync_dock_overhang();
                 if self.dock.is_some() && !self.edge_hidden {
@@ -208,23 +221,22 @@ impl App {
             }
             raptim::importing::ExternalDrop::Text(text) => {
                 match raptim::importing::url_entries(&text, destination)
-                    .and_then(|entries| self.store.add_entries(&entries))
+                    .and_then(|entries| self.store.add_entries_with_ids(&entries))
                 {
-                    Ok((added, duplicates)) => {
+                    Ok((ids, duplicates)) => {
+                        let added = ids.len();
                         self.status(if raptim::i18n::is_en() {
                             format!("Added {added} item(s), skipped {duplicates} duplicate(s)")
                         } else {
                             format!("已添加 {added} 项，跳过 {duplicates} 项重复目标")
                         });
                         self.report_refresh();
-                        let wanted: Vec<_> = self
-                            .entries
-                            .iter()
-                            .filter(|e| {
-                                !self.has_icon.contains(&e.id)
-                                    && matches!(e.target, Target::Url { .. })
+                        let wanted = ids
+                            .into_iter()
+                            .filter_map(|id| {
+                                let entry = self.entries.get(self.icon_index.get(&id)?.index)?;
+                                Some((id, entry.target.clone()))
                             })
-                            .map(|e| (e.id, e.target.clone()))
                             .collect();
                         self.fill_icons(wanted);
                     }
@@ -304,6 +316,11 @@ impl App {
                 }
             }
         }
+        let changed_rows = self
+            .icon_cache
+            .drain_pairs(&self.icon_index, &visible_pairs);
+        let changed =
+            (!changed_rows.is_empty()).then(|| changed_rows.into_iter().collect::<HashSet<_>>());
         let mut missing_pairs = Vec::new();
         let mut missing_ids_set = std::collections::HashSet::new();
         for &(id, edge) in &visible_pairs {
@@ -312,6 +329,7 @@ impl App {
                 continue;
             }
             if let Some(&raptim::icons::IconKey { fingerprint, .. }) = self.icon_index.get(&id)
+                && missing_pairs.len() < self.icon_cache.available_slots()
                 && !self.icon_cache.touch_or_pending_for(id, fingerprint, edge)
             {
                 missing_pairs.push((id, edge));
@@ -333,11 +351,6 @@ impl App {
                 }
             }
         }
-        let changed_rows = self
-            .icon_cache
-            .drain_pairs(&self.icon_index, &visible_pairs);
-        let changed =
-            (!changed_rows.is_empty()).then(|| changed_rows.into_iter().collect::<HashSet<_>>());
         let icons_invalidated = std::mem::take(&mut self.icon_rows_dirty);
         if visible_pairs == self.visible_icons && changed.is_none() && !icons_invalidated {
             return false;
@@ -399,7 +412,7 @@ impl App {
             // launcher must not ask for the animation rate just because it lacks focus.
             self.dock.is_none() && self.focus_hide_active(),
             self.dock.is_some()
-                || self.drag.is_some()
+                || self.dragging
                 || self.was_sizing
                 || platform::is_sizing(self.main.window()),
             self.collapsed_far,
@@ -447,7 +460,7 @@ impl App {
     }
     pub(super) fn save_window(&mut self, force: bool) {
         if (!force
-            && (self.drag.is_some()
+            && (self.dragging
                 || self.edge_motion.is_some()
                 || platform::is_sizing(self.main.window())))
             || !self.main.window().is_visible()

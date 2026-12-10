@@ -75,7 +75,7 @@ powershell -File scripts/verify.ps1 -Prune
 
 > If your Windows PowerShell execution policy blocks unsigned local scripts, invoke `powershell -ExecutionPolicy Bypass -File scripts/verify.ps1`.
 
-Checks executed in order (aborts immediately on first failure):
+The gate prints Cargo output as it arrives and stops at the first failure, keeping its diagnostic visible. The build looks for `rc.exe` in numeric SDK version order and fails if the resource compiler is missing. The checks run in the following order.
 
 1. `cargo fmt --check`
 2. `cargo clippy --all-targets --locked -- -D warnings`

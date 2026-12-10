@@ -29,6 +29,7 @@ pub(super) enum AppEvent {
     StepCategory(i32),
     StepUiScale(i32),
     ScaleChanged,
+    DockDpiChanged(raptim::docking::Edge, u32, u32),
     EditorIconReady {
         epoch: u64,
         requested_target: String,
@@ -121,8 +122,11 @@ impl App {
     pub(super) fn handle_event(&mut self, event: AppEvent) {
         match event {
             AppEvent::Native(signal, ticket) => {
-                if signal.requires_ticket() && ticket != self.policy.ticket() {
-                    return;
+                if signal.requires_ticket() {
+                    self.evaluate();
+                    if ticket != self.policy.ticket() {
+                        return;
+                    }
                 }
                 use platform::NativeSignal;
                 match signal {
@@ -136,17 +140,7 @@ impl App {
                     NativeSignal::TrayShow => self.show_main(ShowSource::Tray),
                     NativeSignal::TraySettings => self.show_settings(),
                     NativeSignal::TrayQuit => self.request_quit(),
-                    NativeSignal::TrayRestorePosition => {
-                        if self.allowed(ShowSource::Restore) {
-                            self.show_main(ShowSource::Restore);
-                            self.dock = None;
-                            self.edge_hold.clear();
-                            self.sync_dock_overhang();
-                            platform::restore_position(self.main.window());
-                            platform::decorate(self.main.window());
-                            windowing::invalidate(self.main.window());
-                        }
-                    }
+                    NativeSignal::TrayRestorePosition => self.restore_main_position(),
                     NativeSignal::SecondaryInstanceSummon => {
                         self.show_main(ShowSource::SecondaryInstance)
                     }
@@ -221,7 +215,7 @@ impl App {
                 if self
                     .editor
                     .as_ref()
-                    .is_some_and(|e| e.generation == generation)
+                    .is_some_and(|e| e.generation == generation && !e.window.get_discard_confirm())
                     && !self.file_dialog_open()
                     && !self.saving_editor
                     && let Err(e) = self.file_selected(DialogKind::EditorIcon, path)
@@ -233,6 +227,45 @@ impl App {
             AppEvent::ExternalDrop(drop_data) => self.handle_external_drop(drop_data),
             AppEvent::StepCategory(step) => self.step_category(step),
             AppEvent::StepUiScale(delta) => self.step_ui_scale(delta),
+            AppEvent::DockDpiChanged(edge, width, height) => {
+                if let Some((current, old)) = self.dock
+                    && current == edge
+                    && let Some((_, work)) = platform::geometry(self.main.window())
+                {
+                    let visible = raptim::docking::align_to_edge(
+                        edge,
+                        windowing::Rect {
+                            width: width as i32,
+                            height: height as i32,
+                            ..old
+                        },
+                        work,
+                    );
+                    self.dock = Some((edge, visible));
+                    self.dock_work = Some(work);
+                    self.sync_dock_overhang();
+                    if self.edge_hidden && self.edge_motion.is_none() {
+                        let pos = raptim::docking::hidden_hwnd_position(
+                            edge,
+                            visible,
+                            self.edge_strip_px(),
+                            self.dock_overhang_for(edge),
+                        );
+                        platform::move_clipped(self.main.window(), pos, work);
+                    } else if self.edge_motion.is_none() {
+                        let bounds = raptim::docking::docked_hwnd_rect(
+                            edge,
+                            visible,
+                            self.dock_overhang_for(edge),
+                        );
+                        if platform::geometry(self.main.window())
+                            .is_some_and(|(actual, _)| actual != bounds)
+                        {
+                            platform::set_bounds(self.main.window(), bounds);
+                        }
+                    }
+                }
+            }
             AppEvent::ScaleChanged => {
                 self.sync_dock_overhang();
                 self.sync_edge_ui();
@@ -252,13 +285,15 @@ impl App {
                     if session.window.get_target().as_str() != requested_target {
                         session.icon_attempted = false;
                         session.window.set_saving(false);
-                        session.window.set_error(
-                            raptim::i18n::t(
-                                "目标已更改，请重新保存",
-                                "Target changed; please save again",
-                            )
-                            .into(),
-                        );
+                        if self.saving_editor {
+                            session.window.set_error(
+                                raptim::i18n::t(
+                                    "目标已更改，请重新保存",
+                                    "Target changed; please save again",
+                                )
+                                .into(),
+                            );
+                        }
                         self.saving_editor = false;
                         return;
                     }
@@ -414,7 +449,7 @@ impl App {
                 }
             }
             AppEvent::BrokenCheckReady { epoch, items } => {
-                if epoch == self.data_epoch && self.main.get_broken_open() {
+                if epoch == self.broken_generation && self.main.get_broken_open() {
                     self.broken_items = items;
                     self.main.set_broken_loading(false);
                     self.sync_broken_ui();

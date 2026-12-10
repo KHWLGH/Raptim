@@ -191,6 +191,8 @@ impl IDropTarget_Impl for Target_Impl {
             unsafe {
                 *effect = DROPEFFECT_COPY;
             }
+        } else {
+            (self.listener)(DropEvent::Leave);
         }
         self.accepted.set(false);
         Ok(())
@@ -198,7 +200,7 @@ impl IDropTarget_Impl for Target_Impl {
 }
 pub struct Registration {
     hwnd: HWND,
-    _target: IDropTarget,
+    target: Option<IDropTarget>,
 }
 impl Registration {
     pub fn new(
@@ -215,6 +217,7 @@ impl Registration {
         }
         .into();
         if let Err(e) = unsafe { RegisterDragDrop(hwnd, &target) } {
+            drop(target);
             unsafe {
                 OleUninitialize();
             }
@@ -222,7 +225,7 @@ impl Registration {
         }
         Ok(Self {
             hwnd,
-            _target: target,
+            target: Some(target),
         })
     }
 }
@@ -230,6 +233,7 @@ impl Drop for Registration {
     fn drop(&mut self) {
         unsafe {
             let _ = RevokeDragDrop(self.hwnd);
+            drop(self.target.take());
             OleUninitialize();
         }
     }
