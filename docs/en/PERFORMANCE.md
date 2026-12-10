@@ -12,7 +12,7 @@ This document records Raptim's measured baselines, caching strategies, Win32 edg
 
 ## Storage & Startup Benchmarks
 
-Raptim stores item icons in a dedicated `icon BLOB` column outside `entries.payload` JSON text, encodes JSON exports in Base64, and materializes `dup_key` on write so duplicate validation never has to scan and deserialize the entire table.
+Raptim stores item icons in a dedicated `icon BLOB` column outside `entries.payload` JSON text, retains raw icon BLOBs in SQLite backups and reads Base64 icons from legacy JSON, and materializes `dup_key` on write so duplicate validation never has to scan and deserialize the entire table.
 
 Measured before vs. after on the same machine using a **300-item / 7.34 MB synthetic icon fixture** (recorded in commit `764b608`):
 

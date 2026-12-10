@@ -126,7 +126,7 @@ powershell -File scripts/preview.ps1 -Preset all -Lang en -Theme both
 # 使用展示卡片底色导出，或只渲染指定场景
 powershell -File scripts/preview.ps1 -Frame card -Scenes "main-grid,main-search,settings-about"
 
-# 基于已有数据目录或导出 JSON 渲染真实项目列表（不新建空库）
+# 基于已有数据目录或旧版导出 JSON 渲染真实项目列表（不新建空库）
 powershell -File scripts/preview.ps1 -DataDir C:\Temp\RaptimTrial
 powershell -File scripts/preview.ps1 -ImportJson C:\Temp\raptim-export.json
 ```
@@ -146,7 +146,7 @@ cargo run --release --locked --example ui_preview -- --help
 当前自动化测试聚焦于**核心纯逻辑与关键数据不变量**，不在 CI/常规提交中维护脆弱的界面坐标、像素色值或静态文案断言：
 
 - **自动化单元测试覆盖范围**：
-  - `model` / `paths` / `storage`：目标校验、网址补全、界面缩放档位步进与 `ui_scale_percent` 校验、相对路径往返、`dup_key` 统一查重、已含撞车库兼容打开、JSON 导出/恢复事务与设置校验。
+  - `model` / `paths` / `storage`：目标校验、网址补全、界面缩放档位步进与 `ui_scale_percent` 校验、相对路径往返、`dup_key` 统一查重、已含撞车库兼容打开、超过 32 MiB 的 SQLite 在线备份、事务恢复与旧 JSON 兼容与设置校验。
   - `search`：排除文件路径、全拼/首字母/驼峰/多词匹配与增量更新。
   - `docking` / `windowing` / `policy` / `session`：停靠过伸几何、阻尼动画与失焦淡出曲线、物理更新矩形转换与界面缩放尺寸限幅/居中计算、保护决策优先级、轮询间隔与 `NoticeQueue` 合并规则。
   - `menus` / `i18n`：五类双语菜单树命令号唯一性及与 `region()` 双向路由一致性；BCP-47 语言标签解析与无全局状态副作用的语言解析测试。

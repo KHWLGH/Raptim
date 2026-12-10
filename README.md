@@ -85,7 +85,7 @@ Raptim 可以把常用的程序、文件、文件夹、网址和系统应用集�
     <td width="50%" valign="top">
       <strong>💾 单库离线便携与外观定制</strong><br />
       <sub><code>SQLITE WAL · UI SCALE · I18N</code></sub><br /><br />
-      数据保存在同级目录 <code>raptim.db</code>（或由 <code>--data-dir</code> 指定），支持校验型 JSON 导出恢复、浅深色主题、中英文热切换与 <code>80%–150%</code> 精细界面缩放。
+      数据保存在同级目录 <code>raptim.db</code>（或由 <code>--data-dir</code> 指定），支持SQLite 在线备份与恢复、浅深色主题、中英文热切换与 <code>80%–150%</code> 精细界面缩放。
     </td>
   </tr>
 </table>
@@ -329,7 +329,7 @@ cargo run --release --locked
 ```
 
 > [!IMPORTANT]
-> **备份提示**：JSON 导出与恢复的文件上限均为 **32 MiB**。超过上限时，请使用整个数据目录备份。软件不提供内置自动备份。如需备份或迁移数据，请先退出 Raptim，再将整个数据目录（包含 `raptim.db`、`raptim.db-wal` 与 `raptim.db-shm`）一并复制。详见[使用指南](docs/USAGE.md#数据备份导出恢复与故障排查)。
+> 在「设置 → 数据」点击「备份数据库」可在运行中保存独立的 `.db` 快照，支持超过 32 MiB 的数据库。「恢复备份」也接受旧 JSON v2 文件。详见[使用指南](docs/USAGE.md#数据备份导出恢复与故障排查)。
 
 ## 文档导航
 

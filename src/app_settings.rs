@@ -59,7 +59,7 @@ impl App {
     pub(super) fn close_settings(&mut self) {
         if matches!(
             self.file_dialog_kind,
-            Some(DialogKind::ProtectedApp | DialogKind::ExportJson | DialogKind::RestoreJson)
+            Some(DialogKind::ProtectedApp | DialogKind::BackupDatabase | DialogKind::RestoreBackup)
         ) {
             self.status(raptim::i18n::t(
                 "请先关闭文件选择窗口",
@@ -87,6 +87,7 @@ impl App {
             self.settings_base_logical = logical_size;
         }
         self.dismiss_update_notice(true);
+        self.restore_generation = self.restore_generation.wrapping_add(1);
         self.pending_import = None;
         self.focus_hide.reset();
         self.edge_since = Instant::now();
@@ -625,8 +626,8 @@ pub(super) fn notice_items() -> ModelRc<NoticeItem> {
             "0.23.1",
             "MIT OR Apache-2.0",
             raptim::i18n::t(
-                "JSON 导入导出时的图标 Base64 编解码",
-                "Icon Base64 encoding and decoding for JSON export/restore",
+                "旧 JSON 备份的图标 Base64 兼容",
+                "Base64 icons in legacy JSON backups",
             ),
         ),
         (
@@ -634,8 +635,8 @@ pub(super) fn notice_items() -> ModelRc<NoticeItem> {
             "1.0.229 / 1.0.151",
             "MIT OR Apache-2.0",
             raptim::i18n::t(
-                "配置、本机窗口状态与 JSON 导入导出的序列化",
-                "Serialization for settings, window state, and JSON export/restore",
+                "配置、本机窗口状态与旧 JSON 备份的序列化",
+                "Serialization for settings, window state, and legacy JSON backups",
             ),
         ),
         (
@@ -923,10 +924,10 @@ fn create_settings(
         s.remove_protected(index);
     });
     bind!(settings_ui, on_export_data, |s| {
-        s.dialog(DialogKind::ExportJson);
+        s.dialog(DialogKind::BackupDatabase);
     });
     bind!(settings_ui, on_import_data, |s| {
-        s.dialog(DialogKind::RestoreJson);
+        s.dialog(DialogKind::RestoreBackup);
     });
     bind!(settings_ui, on_confirm_restore, |s| {
         if let Err(e) = s.restore()

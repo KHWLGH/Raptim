@@ -311,8 +311,8 @@ fn default_notice_items(en: bool) -> Vec<NoticeItem> {
             "0.23.1",
             "MIT OR Apache-2.0",
             t(
-                "JSON 导入导出时的图标 Base64 编解码",
-                "Icon Base64 encoding and decoding for JSON export/restore",
+                "旧 JSON 备份的图标 Base64 兼容",
+                "Base64 icons in legacy JSON backups",
             ),
         ),
         (
@@ -320,8 +320,8 @@ fn default_notice_items(en: bool) -> Vec<NoticeItem> {
             "1.0.229 / 1.0.151",
             "MIT OR Apache-2.0",
             t(
-                "配置、本机窗口状态与 JSON 导入导出的序列化",
-                "Serialization for settings, window state, and JSON export/restore",
+                "配置、本机窗口状态与旧 JSON 备份的序列化",
+                "Serialization for settings, window state, and legacy JSON backups",
             ),
         ),
         (

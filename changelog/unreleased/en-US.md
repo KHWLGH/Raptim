@@ -11,12 +11,14 @@
 
 ## Changed
 
+- Save a standalone SQLite `.db` snapshot while Raptim is running, including libraries over 32 MiB. Restore preserves host window state and accepts legacy JSON v2 backups.
+
 - **Six-tab Fluent card layout in Settings**: Reorganized Settings into **General / Summon / Edge & Window / Game DND / Data / About** using a reusable `SettingsSection` card component, collapsing dependent sub-options under global hotkey, middle-click, and edge auto-hide toggles, and updating command routing and preview scenes (`settings-edge`).
 - **Lifted Settings & popup damped scaling curves**: Updated `settings_scale_ratio` to an OS-DPI-anchored `0.80` damping curve (`0.84×–1.40×`), raised dropdown (`0.70` damping, `0.92×–1.35×`) and menu/tooltip (`0.45` damping, `0.92×–1.24×`) caps, and pre-sized new `SettingsWindow` instances via `initial_child_logical_size(..., ScaleMode::Damped)` so Settings and dropdowns stay proportionate at higher UI scales without flashing at 100%.
 
 ## Fixed
 
-- Fixed stale startup snapshots after category repair, whitespace in category names, exhausted IDs and capacity, concurrent duplicate checks, and overlapping menu commands in large libraries. JSON exports and restores share a 32 MiB limit. Restore invalidates pending operations on the previous library.
+- Fixed stale startup snapshots after category repair, whitespace in category names, exhausted IDs and capacity, concurrent duplicate checks, and overlapping menu commands in large libraries. Restore invalidates pending operations on the previous library.
 - Fixed races between saving and icon extraction, relocation during editing, stale quit requests under protection, batch search shortcuts, and stale scan results and counts. Confirmation dialogs contain keyboard focus, dropdowns scroll to the selection, and accessibility actions commit UI scale changes.
 - Fixed dock reset and mixed-DPI geometry, middle-button drag replay, empty drops, moving maximized windows, and protection release timing. URL drops fetch icons only for new entries. Relative icon links use the final page URL after redirects. Icon and update requests use system proxy settings.
 

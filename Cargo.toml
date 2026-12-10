@@ -13,7 +13,7 @@ build = "build.rs"
 slint = { version = "=1.18.0", default-features = false, features = ["std", "renderer-software", "compat-1-2", "accessibility", "unstable-winit-030"] }
 # Small, version-pinned repaint bridge; see src/windowing.rs.
 i-slint-core = { version = "=1.18.0", default-features = false }
-rusqlite = { version = "0.37", features = ["bundled"] }
+rusqlite = { version = "0.37", features = ["bundled", "backup"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"

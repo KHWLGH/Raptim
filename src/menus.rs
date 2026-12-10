@@ -163,8 +163,8 @@ fn tree_for_locale(kind: i32, ctx: &MenuContext, locale: crate::i18n::Locale) ->
                 MenuItem::submenu(
                     s("数据", "Data"),
                     vec![
-                        MenuItem::action(s("导出…", "Export…"), 1).icon('\u{e74e}'),
-                        MenuItem::action(s("恢复…", "Restore…"), 2).icon('\u{e8e5}'),
+                        MenuItem::action(s("备份数据库…", "Back up database…"), 1).icon('\u{e74e}'),
+                        MenuItem::action(s("恢复备份…", "Restore backup…"), 2).icon('\u{e8e5}'),
                         MenuItem::separator(),
                         MenuItem::action(s("检查失效项目…", "Check Broken Items…"), 3)
                             .icon('\u{e9ce}'),

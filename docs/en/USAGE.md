@@ -169,19 +169,21 @@ Settings are organized into six tabs with grouped Fluent cards (changes apply an
 | **Game DND** | **Protection** · Fullscreen / Pause / Log decisions | Toggles fullscreen protection (on by default), session-only DND bypass, and path-redacted `protection-log.csv` logging |
 | | **Strict protected apps** | Up to 100 executable paths. Paths starting with `.\` or `..\` resolve against the current data directory |
 | **Data** | **Storage & paths** · Data directory / Relative paths | Displays active database folder and toggles storing new item paths relative to it for portable setups (off) |
-| | **Backup & logs** · Export / Restore / Folders | **Export**, **Restore**, **Open data folder**, **View error log** (shown when log exists) |
+| | **Backup & logs** · Backups and folders | **Back up database**, **Restore backup**, **Open data folder**, **View error log** (shown when log exists) |
 | **About** | Version, updates & legal | Shows version/toolchain/engine/storage, manual **Check updates** (read-only GitHub Releases query with a dismissible, auto-expiring non-persistent banner that opens the matching Release URL in your browser—never forced or automatic), GitHub/Issues/Changelog/Copy env info, GPL-3.0-only & third-party notices viewer, Rust & `AboutSlint` links |
 
 ## Backups, Export/Restore, and Troubleshooting
 
 - **Full folder backup**: Exit Raptim completely before copying your data folder (`raptim.db` + `raptim.db-wal` + `raptim.db-shm`) so WAL frames are preserved.
-- **JSON Export & Restore**: Exports groups, entries, Base64 icons, and portable settings (`language`, `theme_mode`, `hotkey`, etc.) while keeping host-specific `local_state` separate. Restore runs a strict pre-flight structure & duplicate check, then replaces database contents in one atomic transaction. Export and restore both enforce a **32 MiB** file limit. Export replaces the destination only after the temporary file is complete and within the limit. Use a full folder backup for larger libraries. Restore closes pending deletions and tools and applies the restored protection-log setting immediately.
+- **Back up database** in **Settings → Data** saves a standalone `.db` snapshot while Raptim is running. It includes committed WAL changes, original icon bytes and host state. The completed temporary file replaces the selected destination. SQLite backups can exceed 32 MiB.
+- **Restore backup** checks the database and duplicate targets relative to the current data folder, then displays collection and item counts. Confirm to replace collections, entries, icons and settings in one transaction. Window position, dock edge and always-on-top settings stay local. A write failure rolls back. Create a backup first if you want to keep the previous library.
+- **Migrate a legacy backup** by selecting a JSON v2 file (up to 32 MiB) under **Restore backup**. After restoring it, choose **Back up database** to save a `.db` file. Older JSON-only restore dialogs cannot read the new backups.
 - **Launch relocation**: Missing file/folder/shortcut targets, offline drives, or unreachable network paths open the in-window **Relocate** dialog, updating only the path while preserving arguments, working dir, and run mode.
 - **Error log**: `error-log.txt` records launch errors, unrouted commands, and panics with redacted user/data paths and auto-truncates above 512 KiB.
 
 ## File & Log Formats
 
-### JSON Export (`format_version = 2`)
+### Legacy JSON restore format (`format_version = 2`)
 
 ```json
 {

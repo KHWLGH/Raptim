@@ -1636,8 +1636,8 @@ export component SettingsWindow inherits AppWindow {
                                             property <length> needed: data-b1.width + data-b2.width + data-b3.width + (root.has-error-log ? data-b4.width + 18px : 12px);
                                             property <bool> wrap: self.needed > self.width;
                                             height: self.wrap ? 62px : 28px;
-                                            data-b1 := Button { x: 0px; y: 0px; min-width: 68px; height: 28px; text: I18n.en ? "Export" : "导出"; clicked => { root.export-data(); } }
-                                            data-b2 := Button { x: data-b1.width + 6px; y: 0px; min-width: 68px; height: 28px; text: I18n.en ? "Restore" : "恢复"; clicked => { root.import-data(); } }
+                                            data-b1 := Button { x: 0px; y: 0px; min-width: 68px; height: 28px; text: I18n.en ? "Back up database" : "备份数据库"; clicked => { root.export-data(); } }
+                                            data-b2 := Button { x: data-b1.width + 6px; y: 0px; min-width: 68px; height: 28px; text: I18n.en ? "Restore backup" : "恢复备份"; clicked => { root.import-data(); } }
                                             data-b3 := Button { x: parent.wrap ? 0px : data-b2.x + data-b2.width + 6px; y: parent.wrap ? 34px : 0px; height: 28px; text: I18n.en ? "Open data folder" : "打开数据目录"; clicked => { root.open-data-dir(); } }
                                             data-b4 := Button { visible: root.has-error-log; enabled: root.has-error-log; x: data-b3.x + data-b3.width + 6px; y: data-b3.y; height: 28px; text: I18n.en ? "View error log" : "查看错误日志"; clicked => { root.open-error-log(); } }
                                         }

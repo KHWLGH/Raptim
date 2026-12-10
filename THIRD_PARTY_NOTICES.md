@@ -9,12 +9,12 @@
 | 组件 | 锁定版本 | 上游许可证 | 用途说明 |
 | --- | --- | --- | --- |
 | `slint` / `i-slint-core` / `slint-build` | `1.18.0` | `GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0` | **本项目采用 `GPL-3.0-only` 路径**；「设置 → 关于」保留官方 `AboutSlint` 组件作为技术归属展示 |
-| `rusqlite` | `0.37.0` | `MIT` | 本地数据持久化；`bundled` 特性内嵌 SQLite 源码（上游公共领域声明） |
+| `rusqlite` | `0.37.0` | `MIT` | 本地数据持久化与 SQLite 在线备份（`backup`）；`bundled` 特性内嵌 SQLite 源码（上游公共领域声明） |
 | `windows` / `windows-core` | `0.62.2` | `MIT OR Apache-2.0` | Win32 窗口、Shell、DWM、WinHTTP、OLE 拖放、系统托盘、原生对话框、剪贴板与热键接口 |
 | `image` | `0.25.10` | `MIT OR Apache-2.0` | PNG / JPEG / ICO 图标读取、缩放与编码 |
 | `pinyin` | `0.10.0` | `MIT` | 离线无声调拼音与首字母检索（`plain` 特性） |
-| `base64` | `0.23.1` | `MIT OR Apache-2.0` | JSON 导出中的图标字节编码与解码 |
-| `serde` / `serde_json` | `1.0.229` / `1.0.151` | `MIT OR Apache-2.0` | 设置、本机状态与 JSON v2 导出序列化 |
+| `base64` | `0.23.1` | `MIT OR Apache-2.0` | 旧 JSON v2 图标兼容 |
+| `serde` / `serde_json` | `1.0.229` / `1.0.151` | `MIT OR Apache-2.0` | 设置、本机状态与 旧 JSON v2 数据序列化 |
 | `url` | `2.5.8` | `MIT OR Apache-2.0` | 网址格式解析、规范化与图标链接拼接 |
 | `thiserror` | `2.0.20` | `MIT OR Apache-2.0` | 统一错误类型派生 |
 | `raw-window-handle` | `0.6.2` | `MIT OR Apache-2.0 OR Zlib` | 跨层读取 Win32 原生 `HWND` 句柄 |

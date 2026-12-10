@@ -5,8 +5,8 @@ use super::*;
 pub(super) enum DialogKind {
     EditorTarget,
     ProtectedApp,
-    ExportJson,
-    RestoreJson,
+    BackupDatabase,
+    RestoreBackup,
     AddFiles,
     EditorIcon,
     RelocateTarget,
@@ -52,7 +52,11 @@ pub(super) enum AppEvent {
         value: String,
     },
     FilesPicked(Vec<PathBuf>),
-    ExportFinished(std::result::Result<(), String>),
+    RestorePrepared {
+        generation: u64,
+        result: std::result::Result<Box<PreparedRestore>, String>,
+    },
+    BackupFinished(std::result::Result<(), String>),
     LaunchFinished(Option<Failure>),
     DiscoveredAppsReady {
         generation: u64,
@@ -401,10 +405,29 @@ impl App {
                     self.report_dialog_error(&e);
                 }
             }
-            AppEvent::ExportFinished(result) => {
+            AppEvent::RestorePrepared { generation, result } => {
+                if generation == self.restore_generation
+                    && let Some(ui) = &self.settings_ui
+                {
+                    match result {
+                        Ok(data) => {
+                            let (collections, entries) = data.counts();
+                            ui.set_status(if raptim::i18n::is_en() {
+                                format!("Will restore {collections} collection(s) and {entries} item(s)")
+                            } else {
+                                format!("将恢复 {collections} 个分组/分类、{entries} 个项目")
+                            }.into());
+                            self.pending_import = Some(*data);
+                            ui.set_restore_confirm(true);
+                        }
+                        Err(error) => ui.set_status(error.into()),
+                    }
+                }
+            }
+            AppEvent::BackupFinished(result) => {
                 if let Some(ui) = self.settings_ui.as_ref() {
                     match result {
-                        Ok(()) => ui.set_status(raptim::i18n::t("已导出", "Exported").into()),
+                        Ok(()) => ui.set_status(raptim::i18n::t("已备份", "Backup saved").into()),
                         Err(error) => ui.set_status(error.into()),
                     }
                 }

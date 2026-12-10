@@ -4,7 +4,6 @@ use super::{ComGuard, wide};
 use std::{
     ffi::OsStr,
     fs::OpenOptions,
-    io::Write,
     os::windows::ffi::OsStrExt,
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
@@ -22,30 +21,60 @@ use windows::{
     core::{HRESULT, PCWSTR},
 };
 
-static EXPORT_TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+static BACKUP_TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
-pub fn write_export_atomic(path: &Path, export: &crate::model::Export) -> std::io::Result<()> {
+pub fn write_backup_atomic(path: &Path, database: &Path) -> crate::model::Result<()> {
+    use crate::model::Error;
+    if !path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("db"))
+    {
+        return Err(Error::Invalid(
+            crate::i18n::t(
+                "请使用 .db 扩展名保存备份",
+                "Save the backup with a .db extension",
+            )
+            .into(),
+        ));
+    }
+    if path.try_exists()? && path.canonicalize()? == database.canonicalize()? {
+        return Err(Error::Invalid(
+            crate::i18n::t(
+                "请选择当前数据库以外的备份文件",
+                "Choose a backup file other than the active database",
+            )
+            .into(),
+        ));
+    }
+    // A journal belongs to the existing destination, never to the new snapshot.
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let mut sidecar = path.as_os_str().to_owned();
+        sidecar.push(suffix);
+        if Path::new(&sidecar).try_exists()? {
+            return Err(Error::Invalid(
+                crate::i18n::t(
+                    "目标数据库有活动日志，请选择其他备份文件",
+                    "The destination has a database journal. Choose another backup file.",
+                )
+                .into(),
+            ));
+        }
+    }
     let mut temp_name = path.as_os_str().to_os_string();
     temp_name.push(format!(
         ".raptim-tmp-{}-{}",
         std::process::id(),
-        EXPORT_TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        BACKUP_TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed)
     ));
     let temp_path = PathBuf::from(temp_name);
     let mut created = false;
     let result = (|| {
-        let mut file = OpenOptions::new()
+        let file = OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&temp_path)?;
         created = true;
-        let mut buffer = std::io::BufWriter::new(&mut file);
-        serde_json::to_writer_pretty(&mut buffer, export).map_err(std::io::Error::other)?;
-        buffer.flush()?;
-        drop(buffer);
-        if file.metadata()?.len() > crate::storage::MAX_EXPORT_BYTES as u64 {
-            return Err(std::io::Error::other(crate::storage::export_limit_message()));
-        }
+        crate::storage::Store::write_backup(database, &temp_path)?;
         file.sync_all()?;
         drop(file);
 
@@ -188,81 +217,6 @@ pub fn error_message_box(title: &str, description: &str) {
                 | MB_ICONERROR
                 | MB_SETFOREGROUND
                 | windows::Win32::UI::WindowsAndMessaging::MB_TOPMOST,
-        );
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::model::{Collection, Export, Settings};
-
-    #[test]
-    fn atomic_export_creates_and_replaces_without_leaving_temporary_files() {
-        let directory = tempfile::tempdir().unwrap();
-        let destination = directory.path().join("library.json");
-        let export = Export {
-            format_version: 2,
-            collections: vec![Collection {
-                id: 1,
-                parent_id: None,
-                name: "Group".into(),
-                position: 0,
-            }],
-            entries: Vec::new(),
-            settings: Settings::default(),
-        };
-
-        write_export_atomic(&destination, &export).unwrap();
-        let first = std::fs::read(&destination).unwrap();
-        assert_eq!(
-            serde_json::from_slice::<Export>(&first)
-                .unwrap()
-                .collections[0]
-                .name,
-            "Group"
-        );
-
-        let mut replacement = export.clone();
-        replacement.collections[0].name = "Replacement".into();
-        write_export_atomic(&destination, &replacement).unwrap();
-        assert_eq!(
-            serde_json::from_slice::<Export>(&std::fs::read(&destination).unwrap())
-                .unwrap()
-                .collections[0]
-                .name,
-            "Replacement"
-        );
-        let previous = std::fs::read(&destination).unwrap();
-        let item = crate::model::Entry {
-            icon: vec![0; 256 * 1024],
-            id: 1,
-            collection_id: 1,
-            name: "Test".into(),
-            aliases: String::new(),
-            notes: String::new(),
-            position: 0,
-            target: crate::model::Target::Url {
-                url: "https://example.org/".into(),
-            },
-        };
-        replacement.entries = (1..=97)
-            .map(|id| crate::model::Entry {
-                id,
-                target: crate::model::Target::Url {
-                    url: format!("https://example.org/{id}"),
-                },
-                ..item.clone()
-            })
-            .collect();
-        assert!(write_export_atomic(&destination, &replacement).is_err());
-        assert_eq!(std::fs::read(&destination).unwrap(), previous);
-        assert_eq!(
-            std::fs::read_dir(directory.path())
-                .unwrap()
-                .filter_map(Result::ok)
-                .count(),
-            1
         );
     }
 }

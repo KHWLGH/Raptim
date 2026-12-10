@@ -122,7 +122,7 @@ powershell -File scripts/preview.ps1 -Preset all -Lang en -Theme both
 # Use backdrop card framing or select specific scenes
 powershell -File scripts/preview.ps1 -Lang en -Frame card -Scenes "main-grid,main-search,settings-about"
 
-# Render real items from an existing Raptim data dir or JSON export (never creates an empty DB)
+# Render real items from an existing Raptim data dir or legacy JSON export (never creates an empty DB)
 powershell -File scripts/preview.ps1 -Lang en -DataDir C:\Temp\RaptimTrial
 powershell -File scripts/preview.ps1 -Lang en -ImportJson C:\Temp\raptim-export.json
 ```
@@ -142,7 +142,7 @@ cargo run --release --locked --example ui_preview -- --help
 Automated tests focus on **core pure logic and data invariants**, avoiding fragile UI pixel, coordinate, or static copy snapshots:
 
 - **Covered by automated unit tests**:
-  - `model` / `paths` / `storage`: target validation, URL completion, UI scale preset stepping & `ui_scale_percent` validation, relative/absolute path roundtrips, unified `dup_key` checking, opening legacy duplicate DBs safely, transactional JSON export/restore, and settings validation.
+  - `model` / `paths` / `storage`: target validation, URL completion, UI scale preset stepping & `ui_scale_percent` validation, relative/absolute path roundtrips, unified `dup_key` checking, opening legacy duplicate DBs safely, online SQLite backups over 32 MiB, transactional restore, legacy JSON compatibility, and settings validation.
   - `search`: target-path exclusion, Pinyin/initials/camelCase/multi-word ranking, incremental index sync.
   - `i18n` / `menus`: BCP-47 locale tag parsing, lock-free locale resolution (tests never mutate global `ACTIVE_LOCALE`), menu command uniqueness & bidirectional `region()` routing across Chinese and English trees.
   - `docking` / `windowing` / `policy` / `session`: edge overhang geometry, critically damped motion, focus-loss fade, physical-to-logical dirty rect conversion & UI scale clamping/recentering math, protection rule precedence, polling intervals, and `NoticeQueue` coalescing.

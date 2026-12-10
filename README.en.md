@@ -85,7 +85,7 @@ Built natively with **Rust**, **Slint**, and embedded **SQLite**, Raptim require
     <td width="50%" valign="top">
       <strong>💾 Portable Storage &amp; Display Customization</strong><br />
       <sub><code>SQLITE WAL · UI SCALE · I18N</code></sub><br /><br />
-      Stores everything in <code>raptim.db</code> beside the executable or under <code>--data-dir</code>, supports validated JSON export/restore, Light/Dark themes, live bilingual switching, and <code>80%–150%</code> fine-grained UI scaling.
+      Stores everything in <code>raptim.db</code> beside the executable or under <code>--data-dir</code>, supports online SQLite backup and restore, Light/Dark themes, live bilingual switching, and <code>80%–150%</code> fine-grained UI scaling.
     </td>
   </tr>
 </table>
@@ -329,13 +329,13 @@ The compiled executable is placed at `target/release/raptim.exe`. Supported laun
 ```
 
 > [!IMPORTANT]
-> **Backup tip**: JSON export and restore both have a **32 MiB** file limit. For larger libraries, back up the full data directory. Raptim does not maintain automatic internal database backups. Before backing up or replacing data, exit Raptim cleanly and copy the entire data directory (including `raptim.db`, `raptim.db-wal`, and `raptim.db-shm`). See [Usage Guide](docs/en/USAGE.md#backups-exportrestore-and-troubleshooting).
+> Use **Settings → Data → Back up database** to save a standalone `.db` snapshot while Raptim is running, including databases over 32 MiB. **Restore backup** also accepts legacy JSON v2 files. See [Usage Guide](docs/en/USAGE.md#backups-exportrestore-and-troubleshooting).
 
 ## Documentation
 
 | Document | Contents |
 | --- | --- |
-| [Usage Guide](docs/en/USAGE.md) | CLI flags, daily interactions, shortcuts, all settings, JSON export/restore, and troubleshooting |
+| [Usage Guide](docs/en/USAGE.md) | CLI flags, daily interactions, shortcuts, all settings, database backups, legacy JSON restore, and troubleshooting |
 | [Architecture](docs/en/ARCHITECTURE.md) | Module layout, threading & events, SQLite schema, `dup_key` deduplication, policy state machine, and Win32/DWM boundaries |
 | [Development & Build](docs/en/DEVELOPMENT.md) | Environment setup, Cargo/SQLite build config, headless verification gate, preview generator, tests, and changelog workflow |
 | [Performance & Boundaries](docs/en/PERFORMANCE.md) | Storage and startup benchmarks, icon cache budget, edge frame-write findings, and rejected optimizations |

@@ -6,7 +6,7 @@ use raptim::{
     model::*,
     platform,
     policy::{DisplayPolicy, Protection, ShowSource, decide},
-    storage::{InitialState, Store},
+    storage::{InitialState, PreparedRestore, Store},
     windowing,
 };
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
@@ -140,7 +140,8 @@ struct App {
     /// so the panel's display properties stay strings and no id crosses the Slint int boundary.
     relocate_pending: i64,
     search_was_open: bool,
-    pending_import: Option<Export>,
+    pending_import: Option<PreparedRestore>,
+    restore_generation: u64,
     quitting: bool,
     file_dialog_kind: Option<DialogKind>,
     dialog_collection: i64,
@@ -2034,6 +2035,13 @@ impl App {
             }),
             _ => false,
         };
+        if kind == DialogKind::RestoreBackup {
+            self.restore_generation = self.restore_generation.wrapping_add(1);
+            self.pending_import = None;
+            if let Some(ui) = &self.settings_ui {
+                ui.set_restore_confirm(false);
+            }
+        }
         self.file_dialog_kind = Some(kind);
         self.user_summon_edge();
         self.dialog_collection = self.collection;
@@ -2055,14 +2063,14 @@ impl App {
                 DialogKind::ProtectedApp => {
                     platform::pick_file(Some((raptim::i18n::t("程序", "Programs"), &["exe"])))
                 }
-                DialogKind::ExportJson => platform::save_file(
-                    Some((raptim::i18n::t("Raptim 导出", "Raptim Export"), &["json"])),
-                    "raptim-export.json",
+                DialogKind::BackupDatabase => platform::save_file(
+                    Some((raptim::i18n::t("Raptim 备份", "Raptim backup"), &["db"])),
+                    "raptim-backup.db",
                 ),
                 DialogKind::EditorWorkingDir => platform::pick_folder(),
-                DialogKind::RestoreJson => platform::pick_file(Some((
-                    raptim::i18n::t("Raptim 导出", "Raptim Export"),
-                    &["json"],
+                DialogKind::RestoreBackup => platform::pick_file(Some((
+                    raptim::i18n::t("Raptim 备份", "Raptim backup"),
+                    &["db", "json"],
                 ))),
                 DialogKind::AddFiles => unreachable!(),
             };
@@ -2138,17 +2146,17 @@ impl App {
             DialogKind::ProtectedApp => {
                 self.add_protected_app(value);
             }
-            DialogKind::ExportJson => {
-                let export = self.store.backup_snapshot()?;
+            DialogKind::BackupDatabase => {
+                let database = self.data_dir.join("raptim.db");
                 let sink = self.events.clone();
                 std::thread::spawn(move || {
-                    let result = platform::dialogs::write_export_atomic(&path, &export)
+                    let result = platform::dialogs::write_backup_atomic(&path, &database)
                         .map_err(|error| error.to_string());
-                    sink.send(AppEvent::ExportFinished(result));
+                    sink.send(AppEvent::BackupFinished(result));
                 });
             }
             DialogKind::RelocateTarget => self.apply_relocate(value)?,
-            DialogKind::RestoreJson => {
+            DialogKind::RestoreBackup => {
                 if self.editor.is_some() {
                     return Err(Error::Invalid(
                         raptim::i18n::t(
@@ -2158,38 +2166,18 @@ impl App {
                         .into(),
                     ));
                 }
-                use std::io::Read;
-                let mut bytes = Vec::new();
-                std::fs::File::open(path)?
-                    .take(raptim::storage::MAX_EXPORT_BYTES as u64 + 1)
-                    .read_to_end(&mut bytes)?;
-                if bytes.len() > raptim::storage::MAX_EXPORT_BYTES {
-                    return Err(Error::Invalid(
-                        raptim::i18n::t("导出文件超过 32 MiB", "Export file exceeds 32 MiB").into(),
-                    ));
+                let generation = self.restore_generation;
+                let base = self.data_dir.clone();
+                let sink = self.events.clone();
+                if let Some(ui) = &self.settings_ui {
+                    ui.set_status(raptim::i18n::t("正在校验备份…", "Checking backup…").into());
                 }
-                let data: Export = serde_json::from_slice(&bytes)?;
-                self.store.validate_restore(&data)?;
-                if let Some(ui) = self.settings_ui.as_ref() {
-                    ui.set_status(
-                        if raptim::i18n::is_en() {
-                            format!(
-                                "Will restore {} collection(s) and {} item(s)",
-                                data.collections.len(),
-                                data.entries.len()
-                            )
-                        } else {
-                            format!(
-                                "将恢复 {} 个分组/分类、{} 个项目",
-                                data.collections.len(),
-                                data.entries.len()
-                            )
-                        }
-                        .into(),
-                    );
-                    ui.set_restore_confirm(true);
-                    self.pending_import = Some(data);
-                }
+                std::thread::spawn(move || {
+                    let result = PreparedRestore::open(&path, &base)
+                        .map(Box::new)
+                        .map_err(|e| e.to_string());
+                    sink.send(AppEvent::RestorePrepared { generation, result });
+                });
             }
         }
         Ok(())
@@ -2265,11 +2253,11 @@ impl App {
         let old_hotkey_enabled = self.settings.hotkey_enabled;
         self.hotkey
             .configure(
-                &data.settings.hotkey,
-                data.settings.hotkey_enabled && self.policy.hotkey_enabled(),
+                &data.settings().hotkey,
+                data.settings().hotkey_enabled && self.policy.hotkey_enabled(),
             )
             .map_err(Error::Invalid)?;
-        if let Err(error) = self.store.restore(data) {
+        if let Err(error) = data.apply(&mut self.store) {
             let _ = self.hotkey.configure(
                 &old_hotkey,
                 old_hotkey_enabled && self.policy.hotkey_enabled(),
@@ -2679,6 +2667,7 @@ fn run_at_with_mode(
         relocate_pending: 0,
         search_was_open: false,
         pending_import: None,
+        restore_generation: 0,
         quitting: false,
         file_dialog_kind: None,
         dialog_collection: 0,

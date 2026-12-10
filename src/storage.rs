@@ -24,13 +24,9 @@ pub struct Store {
     dirty_icons: HashSet<i64>,
     all_icons_dirty: bool,
 }
-pub const MAX_EXPORT_BYTES: usize = 32 * 1024 * 1024;
-pub fn export_limit_message() -> &'static str {
-    crate::i18n::t(
-        "备份超过可恢复的 32 MiB 上限",
-        "Backup exceeds the 32 MiB restore limit",
-    )
-}
+mod backup;
+pub use backup::PreparedRestore;
+
 pub const MAX_COLLECTIONS: usize = 10_000;
 const MAX_ENTRIES: usize = 100_000;
 const SCHEMA_VERSION: u32 = 2;
@@ -362,7 +358,7 @@ impl Store {
     /// The dedup identity this store commits: the target as the Shell would see it, resolved
     /// against the directory the database lives in. Every duplicate check and the `dup_key` column
     /// go through here, so a probe cannot answer about a different string than the one it indexes.
-    fn write_path_key_into(&self, path: &str, out: &mut String) {
+    fn write_path_key_into(base: &Path, path: &str, out: &mut String) {
         if path.is_empty() {
             return;
         }
@@ -392,12 +388,12 @@ impl Store {
         if crate::paths::is_clean_drive_absolute(path) {
             append(path, out);
         } else {
-            let resolved = crate::paths::absolute_normalized_base(path, &self.base);
+            let resolved = crate::paths::absolute_normalized_base(path, base);
             append(&resolved.to_string_lossy(), out);
         }
     }
 
-    fn write_storage_key_into(&self, target: &Target, out: &mut String) {
+    fn write_storage_key_into(base: &Path, target: &Target, out: &mut String) {
         use std::fmt::Write as _;
         out.clear();
         match target {
@@ -409,25 +405,25 @@ impl Store {
                 elevated,
                 show,
             } => {
-                self.write_path_key_into(path, out);
+                Self::write_path_key_into(base, path, out);
                 let _ = write!(out, "|{arguments}|");
-                self.write_path_key_into(working_dir, out);
+                Self::write_path_key_into(base, working_dir, out);
                 let _ = write!(out, "|{elevated}|{}", show.index());
             }
             Target::Shortcut { path, show } => {
                 let _ = write!(out, "{}|", target.kind_index());
-                self.write_path_key_into(path, out);
+                Self::write_path_key_into(base, path, out);
                 let _ = write!(out, "|{}", show.index());
             }
             Target::File { path } | Target::Folder { path } => {
                 let _ = write!(out, "{}|", target.kind_index());
-                self.write_path_key_into(path, out);
+                Self::write_path_key_into(base, path, out);
             }
         }
     }
-    fn storage_key(&self, target: &Target) -> String {
+    fn storage_key(base: &Path, target: &Target) -> String {
         let mut key = String::with_capacity(target.value().len() + 32);
-        self.write_storage_key_into(target, &mut key);
+        Self::write_storage_key_into(base, target, &mut key);
         key
     }
     /// The `payload` column: the entry without its icon, which lives in the `icon` BLOB column so
@@ -449,7 +445,7 @@ impl Store {
     /// directory and lower-cases URLs, neither of which SQLite can express. It exists so the
     /// duplicate-target check is an index probe instead of a full-table re-read.
     fn dup_key(&self, entry: &Entry) -> String {
-        self.storage_key(&entry.target)
+        Self::storage_key(&self.base, &entry.target)
     }
     /// The slots the committed table already holds, as `(collection_id, dup_key)`, minus the rows in
     /// `except`: a rewrite must not be refused by the slot it is itself vacating. Only the dedup
@@ -505,21 +501,6 @@ impl Store {
         }
         None
     }
-    /// A whole-library replacement, checked against the identity that will actually be indexed.
-    /// Two rows that only *spell* the same target differently pass `validate_export`, which compares
-    /// the raw value on purpose so an export stays legal whatever directory the database sits in,
-    /// and then land on one `dup_key` — after which every edit of either is refused. Both preview and replacement check it.
-    pub fn export_clash(&self, entries: &[Entry]) -> Option<String> {
-        let keys: Vec<String> = entries.iter().map(|e| self.dup_key(e)).collect();
-        let mut taken = HashSet::new();
-        Self::first_clash(
-            &mut taken,
-            entries
-                .iter()
-                .zip(&keys)
-                .map(|(e, key)| (e.collection_id, e, key.as_str())),
-        )
-    }
     pub fn collections(&self) -> Result<Vec<Collection>> {
         Self::collections_in(&self.conn)
     }
@@ -539,9 +520,9 @@ impl Store {
             .collect::<std::result::Result<_, _>>()?)
     }
     pub fn entries(&self) -> Result<Vec<Entry>> {
-        self.collect_entries(&self.conn, false)
+        Self::collect_entries(&self.conn)
     }
-    fn collect_entries(&self, conn: &Connection, for_backup: bool) -> Result<Vec<Entry>> {
+    fn collect_entries(conn: &Connection) -> Result<Vec<Entry>> {
         let mut statement = conn.prepare_cached(
             "SELECT id,collection_id,payload,position,icon FROM entries ORDER BY position,id",
         )?;
@@ -553,20 +534,7 @@ impl Store {
             entry.icon = r.get::<_, Option<Vec<u8>>>(4)?.unwrap_or_default();
             Ok(entry)
         })?;
-        let mut entries = Vec::with_capacity(self.last_entry_count);
-        let mut minimum_bytes = 0usize;
-        for row in rows {
-            let entry = row?;
-            if for_backup {
-                // Compact metadata with zero IDs and an empty icon is a lower bound on pretty JSON.
-                minimum_bytes += Self::payload_of(&entry)?.len() + entry.icon.len().div_ceil(3) * 4;
-                if minimum_bytes > MAX_EXPORT_BYTES {
-                    return Err(Error::Invalid(export_limit_message().into()));
-                }
-            }
-            entries.push(entry);
-        }
-        Ok(entries)
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
     fn entries_without_icons(&self) -> Result<Vec<Entry>> {
         let mut statement = self.conn.prepare_cached(
@@ -593,14 +561,44 @@ impl Store {
         // Read data_version inside the same DEFERRED read transaction as both scans so
         // external commits between scans cannot split the snapshot or advance data_version
         // past unvalidated rows.
+        let (entries, has_icon) = Self::entry_metadata(conn, self.last_entry_count)?;
+        let entry_index_by_id: HashMap<_, _> =
+            entries.iter().enumerate().map(|(i, e)| (e.id, i)).collect();
+        // The dup_key column follows the potentially-large icon BLOB in the table row. Read it
+        // separately through the covering index so this validation never traverses BLOB overflow
+        // pages merely to check a short key.
+        let mut index_statement =
+            conn.prepare_cached("SELECT id,dup_key FROM entries INDEXED BY entries_collection")?;
+        let mut index_rows = index_statement.query([])?;
+        let mut stale_dup_keys = Vec::new();
+        let mut expected = String::with_capacity(128);
+        while let Some(row) = index_rows.next()? {
+            use rusqlite::types::Type;
+            let id: i64 = row.get(0)?;
+            let Some(&index) = entry_index_by_id.get(&id) else {
+                continue;
+            };
+            Self::write_storage_key_into(&self.base, &entries[index].target, &mut expected);
+            let stored = row.get_ref(1)?.as_str().map_err(|error| {
+                rusqlite::Error::FromSqlConversionFailure(1, Type::Text, Box::new(error))
+            })?;
+            if stored != expected {
+                stale_dup_keys.push((id, expected.clone()));
+            }
+        }
+        drop(index_rows);
+        drop(index_statement);
+        let snapshot_version = Self::data_version_in(conn)?;
+        Ok((entries, has_icon, stale_dup_keys, snapshot_version))
+    }
+    fn entry_metadata(conn: &Connection, capacity: usize) -> Result<(Vec<Entry>, HashSet<i64>)> {
         let mut statement = conn.prepare_cached(
             "SELECT id,collection_id,payload,position,coalesce(length(icon),0),typeof(icon) \
              FROM entries ORDER BY position,id",
         )?;
         let mut rows = statement.query([])?;
-        let mut entries = Vec::with_capacity(self.last_entry_count);
-        let mut has_icon = HashSet::with_capacity(self.last_entry_count);
-        let mut entry_index_by_id = HashMap::with_capacity(self.last_entry_count);
+        let mut entries = Vec::with_capacity(capacity);
+        let mut has_icon = HashSet::with_capacity(capacity);
         while let Some(row) = rows.next()? {
             use rusqlite::types::{Type, ValueRef};
             let icon_type = match row.get_ref(5)? {
@@ -626,38 +624,9 @@ impl Store {
             if icon_len > 0 {
                 has_icon.insert(entry.id);
             }
-            entry_index_by_id.insert(entry.id, entries.len());
             entries.push(entry);
         }
-        drop(rows);
-        drop(statement);
-
-        // The dup_key column follows the potentially-large icon BLOB in the table row. Read it
-        // separately through the covering index so this validation never traverses BLOB overflow
-        // pages merely to check a short key.
-        let mut index_statement =
-            conn.prepare_cached("SELECT id,dup_key FROM entries INDEXED BY entries_collection")?;
-        let mut index_rows = index_statement.query([])?;
-        let mut stale_dup_keys = Vec::new();
-        let mut expected = String::with_capacity(128);
-        while let Some(row) = index_rows.next()? {
-            use rusqlite::types::Type;
-            let id: i64 = row.get(0)?;
-            let Some(&index) = entry_index_by_id.get(&id) else {
-                continue;
-            };
-            self.write_storage_key_into(&entries[index].target, &mut expected);
-            let stored = row.get_ref(1)?.as_str().map_err(|error| {
-                rusqlite::Error::FromSqlConversionFailure(1, Type::Text, Box::new(error))
-            })?;
-            if stored != expected {
-                stale_dup_keys.push((id, expected.clone()));
-            }
-        }
-        drop(index_rows);
-        drop(index_statement);
-        let snapshot_version = Self::data_version_in(conn)?;
-        Ok((entries, has_icon, stale_dup_keys, snapshot_version))
+        Ok((entries, has_icon))
     }
     pub fn icon_bytes(&self, id: i64) -> Result<Vec<u8>> {
         Self::read_icon(&self.conn, id)
@@ -1286,38 +1255,43 @@ impl Store {
         Ok(())
     }
     pub fn export(&self) -> Result<Export> {
-        self.export_snapshot(false)
-    }
-    pub fn backup_snapshot(&self) -> Result<Export> {
-        let data = self.export_snapshot(true)?;
-        self.validate_restore(&data)?;
-        Ok(data)
-    }
-    fn export_snapshot(&self, for_backup: bool) -> Result<Export> {
         let tx = self.conn.unchecked_transaction()?;
         let data = Export {
             format_version: SCHEMA_VERSION,
             collections: Self::collections_in(&tx)?,
-            entries: self.collect_entries(&tx, for_backup)?,
+            entries: Self::collect_entries(&tx)?,
             settings: Self::settings_in(&tx)?,
         };
         tx.commit()?;
         Ok(data)
     }
-    pub fn validate_restore(&self, data: &Export) -> Result<()> {
+    /// Resolve relative targets against the destination, including when the snapshot lives elsewhere.
+    fn restore_keys(base: &Path, data: &Export) -> Result<Vec<String>> {
         validate_export(data)?;
-        if let Some(name) = self.export_clash(&data.entries) {
+        let keys: Vec<_> = data
+            .entries
+            .iter()
+            .map(|e| Self::storage_key(base, &e.target))
+            .collect();
+        if let Some(name) = Self::first_clash(
+            &mut HashSet::with_capacity(keys.len()),
+            data.entries
+                .iter()
+                .zip(&keys)
+                .map(|(entry, key)| (entry.collection_id, entry, key.as_str())),
+        ) {
             return Err(Error::Invalid(format!(
                 "{}: {name}",
                 crate::i18n::t("分类内有重复目标", "Duplicate target in category")
             )));
         }
-        Ok(())
+        Ok(keys)
     }
     pub fn restore(&mut self, data: &Export) -> Result<()> {
-        self.validate_restore(data)?;
-        // Resolved while `&self` is still free: the transaction holds it mutably afterwards.
-        let keys: Vec<String> = data.entries.iter().map(|e| self.dup_key(e)).collect();
+        self.replace_library(data, None)
+    }
+    fn replace_library(&mut self, data: &Export, icon_source: Option<&Connection>) -> Result<()> {
+        let keys = Self::restore_keys(&self.base, data)?;
         let tx = self.conn.transaction()?;
         tx.execute("DELETE FROM entries", [])?;
         tx.execute("DELETE FROM collections WHERE parent_id IS NOT NULL", [])?;
@@ -1338,19 +1312,25 @@ impl Store {
                 ],
             )?;
         }
+        let mut insert = tx.prepare_cached("INSERT INTO entries(id,collection_id,payload,position,icon,dup_key) VALUES(?1,?2,?3,?4,?5,?6)")?;
         for (entry, dup_key) in data.entries.iter().zip(keys) {
-            tx.execute(
-                "INSERT INTO entries(id,collection_id,payload,position,icon,dup_key) VALUES(?1,?2,?3,?4,?5,?6)",
-                params![
-                    entry.id,
-                    entry.collection_id,
-                    Self::payload_of(entry)?,
-                    entry.position,
-                    entry.icon.as_slice(),
-                    dup_key
-                ],
-            )?;
+            let from_database;
+            let icon = if let Some(source) = icon_source {
+                from_database = Self::read_icon(source, entry.id)?;
+                &from_database
+            } else {
+                &entry.icon
+            };
+            insert.execute(params![
+                entry.id,
+                entry.collection_id,
+                Self::payload_of(entry)?,
+                entry.position,
+                icon.as_slice(),
+                dup_key
+            ])?;
         }
+        drop(insert);
         tx.execute(
             "UPDATE settings SET payload=?1 WHERE id=1",
             [serde_json::to_string(&data.settings)?],
@@ -1949,6 +1929,137 @@ mod tests {
     }
 
     #[test]
+    fn sqlite_backup_roundtrips_large_live_wal_and_preserves_host_state() {
+        use crate::platform::dialogs::write_backup_atomic;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("raptim.db");
+        let backup = dir.path().join("snapshot.db");
+        let mut store = Store::open(&path).unwrap();
+        store
+            .conn
+            .pragma_update(None, "wal_autocheckpoint", 0)
+            .unwrap();
+        write_backup_atomic(&backup, &path).unwrap();
+        for i in 1..=129 {
+            store
+                .save_entry(&Entry {
+                    icon: vec![i; 256 * 1024],
+                    target: Target::Url {
+                        url: format!("https://example.com/{i}"),
+                    },
+                    ..entry()
+                })
+                .unwrap();
+        }
+        assert!(dir.path().join("raptim.db-wal").metadata().unwrap().len() > 32 << 20);
+        assert!(write_backup_atomic(&path, &path).is_err());
+        write_backup_atomic(&backup, &path).unwrap();
+        assert!(backup.metadata().unwrap().len() > 32 << 20);
+        assert!(!dir.path().join("snapshot.db-wal").exists());
+        let restore = PreparedRestore::open(&backup, dir.path()).unwrap();
+        assert_eq!(restore.counts(), (2, 129));
+        let mut destination = Store::open(&dir.path().join("destination.db")).unwrap();
+        destination
+            .save_window_state(&crate::session::WindowState {
+                always_on_top: true,
+                width: 500.0,
+                height: 500.0,
+                ..Default::default()
+            })
+            .unwrap();
+        restore.apply(&mut destination).unwrap();
+        assert!(destination.window_state().unwrap().always_on_top);
+        for i in 1..=129 {
+            assert_eq!(
+                destination.icon_bytes(i.into()).unwrap(),
+                vec![i; 256 * 1024]
+            );
+        }
+    }
+
+    #[test]
+    fn sqlite_restore_pins_preview_and_rolls_back_failed_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source.db");
+        let mut writer = Store::open(&source).unwrap();
+        let id = writer
+            .save_entry(&Entry {
+                icon: vec![1, 2],
+                ..entry()
+            })
+            .unwrap();
+        let prepared = PreparedRestore::open(&source, dir.path()).unwrap();
+        writer.save_icon(id, &[3]).unwrap();
+        let mut dest = Store::open(&dir.path().join("destination.db")).unwrap();
+        dest.save_entry(&Entry {
+            name: "Original".into(),
+            ..entry()
+        })
+        .unwrap();
+        dest.conn.execute_batch("CREATE TEMP TRIGGER stop_restore BEFORE UPDATE ON settings BEGIN SELECT RAISE(ABORT,'interrupted'); END").unwrap();
+        assert!(prepared.apply(&mut dest).is_err());
+        assert_eq!(dest.entries().unwrap()[0].name, "Original");
+        dest.conn
+            .execute_batch("DROP TRIGGER stop_restore")
+            .unwrap();
+        prepared.apply(&mut dest).unwrap();
+        assert_eq!(dest.icon_bytes(id).unwrap(), [1, 2]);
+    }
+
+    #[test]
+    fn backup_rejects_destination_path_clashes_and_preserves_existing_file_on_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source.db");
+        let backup = dir.path().join("snapshot.db");
+        let mut store = Store::open(&source).unwrap();
+        for path in [
+            r".\app.exe".into(),
+            crate::paths::normal_path(other.path())
+                .join("app.exe")
+                .to_string_lossy()
+                .into_owned(),
+        ] {
+            store
+                .save_entry(&Entry {
+                    target: Target::File { path },
+                    ..entry()
+                })
+                .unwrap();
+        }
+        crate::platform::dialogs::write_backup_atomic(&backup, &source).unwrap();
+        assert!(PreparedRestore::open(&backup, other.path()).is_err());
+        let original = std::fs::read(&backup).unwrap();
+        store.conn.pragma_update(None, "user_version", 99).unwrap();
+        assert!(crate::platform::dialogs::write_backup_atomic(&backup, &source).is_err());
+        assert_eq!(std::fs::read(&backup).unwrap(), original);
+        assert!(PreparedRestore::open(&source, dir.path()).is_err());
+    }
+
+    #[test]
+    fn legacy_json_restore_accepts_v2_and_keeps_its_size_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("legacy.json");
+        let mut store = Store::open(&dir.path().join("raptim.db")).unwrap();
+        let id = store
+            .save_entry(&Entry {
+                icon: vec![7, 8],
+                ..entry()
+            })
+            .unwrap();
+        std::fs::write(&path, serde_json::to_vec(&store.export().unwrap()).unwrap()).unwrap();
+        let prepared = PreparedRestore::open(&path, dir.path()).unwrap();
+        store.save_icon(id, &[4]).unwrap();
+        prepared.apply(&mut store).unwrap();
+        assert_eq!(store.icon_bytes(id).unwrap(), [7, 8]);
+        std::fs::File::create(&path)
+            .unwrap()
+            .set_len((32 << 20) + 1)
+            .unwrap();
+        assert!(PreparedRestore::open(&path, dir.path()).is_err());
+    }
+
+    #[test]
     fn legacy_duplicates_open_but_cannot_be_added_or_restored() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("db");
@@ -1959,7 +2070,7 @@ mod tests {
         let mut store = Store::open(&path).unwrap();
         assert_eq!(store.take_initial_state().unwrap().entries.len(), 2);
         assert!(store.save_entry(&entry()).is_err());
-        assert!(store.backup_snapshot().is_err());
+        assert!(PreparedRestore::open(&path, dir.path()).is_err());
         assert!(store.restore(&store.export().unwrap()).is_err());
     }
 
@@ -2161,7 +2272,7 @@ mod tests {
                 row.get(0)
             })
             .unwrap();
-        assert_eq!(repaired, store.storage_key(&with_icon.target));
+        assert_eq!(repaired, Store::storage_key(&store.base, &with_icon.target));
 
         let version_before_invalid_type = store.data_version().unwrap();
         external
@@ -2320,7 +2431,7 @@ mod tests {
         ];
         for target in cases {
             assert_eq!(
-                store.storage_key(&target),
+                Store::storage_key(&store.base, &target),
                 crate::paths::resolve_for_shell(&target, &store.base).duplicate_key(),
                 "{target:?}"
             );

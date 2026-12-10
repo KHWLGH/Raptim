@@ -639,9 +639,9 @@ pub(super) fn bind_ui_commands(app: &Rc<RefCell<App>>) {
                     ui.set_page(4);
                 }
                 s.dialog(if action == 2 {
-                    DialogKind::ExportJson
+                    DialogKind::BackupDatabase
                 } else {
-                    DialogKind::RestoreJson
+                    DialogKind::RestoreBackup
                 });
             }
             5 => {
