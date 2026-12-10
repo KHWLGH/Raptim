@@ -69,6 +69,10 @@ fn apply_common_winit_event(
                     min_logical,
                     work,
                 );
+                let (min_w, min_h) =
+                    windowing::scaled_min_physical_size(min_logical.0, min_logical.1, eff, work);
+                let pre_min = windowing::pre_resize_min_physical_size(current_phys, (min_w, min_h));
+                platform::set_min_physical_size(window, pre_min.0, pre_min.1);
                 let mut inner_size_writer = inner_size_writer.clone();
                 let _ = inner_size_writer.request_inner_size(
                     slint::winit_030::winit::dpi::PhysicalSize::new(target_w, target_h),
@@ -77,10 +81,28 @@ fn apply_common_winit_event(
                 window.dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged {
                     scale_factor: eff,
                 });
-                windowing::sync_logical_size(window, target_w, target_h, eff);
-                let (min_w, min_h) =
-                    windowing::scaled_min_physical_size(min_logical.0, min_logical.1, eff, work);
-                platform::set_min_physical_size(window, min_w, min_h);
+                let cur_adapter = window.size();
+                if cur_adapter.width > 0 && cur_adapter.height > 0 {
+                    windowing::sync_logical_size(
+                        window,
+                        cur_adapter.width,
+                        cur_adapter.height,
+                        eff,
+                    );
+                } else {
+                    windowing::sync_logical_size(window, target_w, target_h, eff);
+                }
+                if pre_min != (min_w, min_h) {
+                    let weak = Rc::downgrade(
+                        &i_slint_core::window::WindowInner::from_pub(window).window_adapter(),
+                    );
+                    slint::Timer::single_shot(Duration::ZERO, move || {
+                        if let Some(adapter) = weak.upgrade() {
+                            platform::set_min_physical_size(adapter.window(), min_w, min_h);
+                        }
+                    });
+                }
+                windowing::invalidate(window);
                 events.send(AppEvent::ScaleChanged);
                 return Some(EventResult::PreventDefault);
             }

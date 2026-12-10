@@ -18,6 +18,7 @@
 
 - **1:1 物理像素图标重采样与整数像素字号对齐**：运行期图标显示改用 `target_physical_edge` 对齐 1:1 物理显示边长，并以预乘 Alpha `Rgba<u16>` 空间重采样（降采样超过 `2×` 使用 `Lanczos3`，其余包括轻度放大使用 `CatmullRom`，`36×36` 拖拽缩略图同步复用）消除非预乘缩放的暗边与边缘裁切；同时将 `ui/app.slint` 与 `ui/chrome.slint` 中所有分数字号（`11.5px` / `12.5px` / `14.5px`）及弹出/提示字号（`round(...) * 1px`）对齐至整数像素，防止软件渲染器截断文字。
 - **停靠/脱离停靠与跨 DPI 切换窗口防回缩**：将 `MainWindow` 最小尺寸固定为静态 `320px × 360px`（移除随停靠过伸变化的动态 `layout_constraints()` 抖动）；在 winit `ScaleFactorChanged` 中通过 `dpi_changed_physical_size`、`inner_size_writer.request_inner_size` 与 `sync_logical_size` 保持逻辑尺寸不缩水；在 `reconcile_base_logical` 与 `save_window` 中屏蔽极小/瞬态几何（`work < 160` 或 `rect < 100`）；并更新 `clamp_to_work_area` 与 `sync_dock_geometry_with` 读取实时 HWND 几何坐标，修复 `stay_hidden` 状态下依据旧尺寸错算的问题。
+- **添加/编辑项目窗口底部操作栏偶发缺失修复**：固定 `EditorWindow` 底部操作栏高度、为表单区加上可压缩裁剪约束（`vertical-stretch: 1; min-height: 0px; clip: true`）并限制错误文本最多 3 行；在 `platform::decorate` 回退圆角裁剪中使用实时 HWND 尺寸并在 `SWP_FRAMECHANGED` / `invalidate` 时同步记录 OS 脏区与并集全帧重绘；将 `open_editor` 与 `create_settings` 统一接入按目标屏幕工作区预缩放的 `initial_child_logical_size_for_work`，重排 `finish_child_show` / `apply_window_scale_with_mode` / `ScaleFactorChanged` 的先迁屏再缩放与最小尺寸分步下发顺序，并修复 `center_child` 预创建尺寸按父屏 OS DPI 换算。
 
 ## 性能与维护
 

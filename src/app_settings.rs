@@ -9,12 +9,16 @@ impl App {
         self.user_summon_edge();
         let created = self.settings_ui.is_none();
         if created {
+            let parent_os_scale = platform::os_scale_factor(self.main.window());
+            let parent_work = platform::geometry(self.main.window()).map(|(_, w)| w);
             match create_settings(
                 &self.weak_self.upgrade().expect("live application"),
                 self.events.clone(),
                 &self.data_dir,
                 self.settings_page,
                 self.settings_base_logical,
+                parent_os_scale,
+                parent_work,
             ) {
                 Ok(ui) => {
                     self.settings_ui = Some(ui);
@@ -677,6 +681,8 @@ fn create_settings(
     data: &std::path::Path,
     initial_page: i32,
     base_logical: (f32, f32),
+    parent_os_scale: f32,
+    parent_work: Option<windowing::Rect>,
 ) -> std::result::Result<SettingsWindow, slint::PlatformError> {
     let settings_ui = SettingsWindow::new()?;
     settings_ui.set_page(initial_page);
@@ -694,9 +700,11 @@ fn create_settings(
             .as_ref()
             .into(),
     );
-    let (init_w, init_h) = windowing::initial_child_logical_size(
+    let (init_w, init_h) = windowing::initial_child_logical_size_for_work(
         base_logical,
+        parent_os_scale,
         windowing::ui_scale_percent(),
+        parent_work,
         windowing::ScaleMode::Damped,
     );
     settings_ui

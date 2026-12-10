@@ -85,6 +85,29 @@ pub fn initial_child_logical_size(
     (base_logical.0 * ratio, base_logical.1 * ratio)
 }
 
+/// Computes a child window's pre-creation logical size for winit (`os_scale`-relative) so its
+/// initial native physical client area matches `base_logical` at `ui_scale_percent` under `mode`,
+/// clamped to `work`.
+pub fn initial_child_logical_size_for_work(
+    base_logical: (f32, f32),
+    os_scale: f32,
+    ui_scale_percent: u16,
+    work: Option<Rect>,
+    mode: ScaleMode,
+) -> (f32, f32) {
+    let Some(work) = work.filter(|w| w.width >= 160 && w.height >= 160) else {
+        return initial_child_logical_size(base_logical, ui_scale_percent, mode);
+    };
+    let os = if os_scale.is_finite() && os_scale > 0. {
+        os_scale
+    } else {
+        1.0
+    };
+    let eff = effective_scale_factor_for_mode(os, ui_scale_percent, Some(work), mode);
+    let (phys_w, phys_h) = scaled_physical_size(base_logical.0, base_logical.1, eff, work);
+    (phys_w as f32 / os, phys_h as f32 / os)
+}
+
 /// Computes the effective window scale factor while preventing large UI presets from
 /// pushing minimum window layouts past the active monitor's work area.
 pub fn effective_scale_factor_for_work(
@@ -256,7 +279,17 @@ pub fn scaled_min_physical_size(
     (w, h)
 }
 
-/// Computes the target physical window size when DPI changes from `old_sf` to `new_sf`.
+/// Caps a pre-resize native min-size hint to the window's current physical size so calling
+/// `set_min_inner_size` before a resize unblocks shrinking without triggering a premature grow.
+pub fn pre_resize_min_physical_size(
+    current_phys: (u32, u32),
+    target_min: (u32, u32),
+) -> (u32, u32) {
+    (
+        target_min.0.min(current_phys.0.max(1)).max(1),
+        target_min.1.min(current_phys.1.max(1)).max(1),
+    )
+}
 pub fn dpi_changed_physical_size(
     current_phys: (u32, u32),
     old_sf: f32,
@@ -344,33 +377,48 @@ pub fn apply_window_scale_with_mode(
     let target_sf = effective_scale_factor_for_mode(os_sf, ui_scale_percent(), Some(work), mode);
     let (min_w, min_h) =
         scaled_min_physical_size(min_logical.0, min_logical.1, target_sf, Some(work));
-    crate::platform::set_min_physical_size(window, min_w, min_h);
     let (logical_w, logical_h) = base_logical.unwrap_or((
         (rect.width as f32 / old_sf).max(min_logical.0),
         (rect.height as f32 / old_sf).max(min_logical.1),
     ));
-    let (new_w, new_h) = scaled_physical_size(logical_w, logical_h, target_sf, work);
-    if (old_sf - target_sf).abs() <= 0.001
-        && (base_logical.is_none() || (rect.width == new_w as i32 && rect.height == new_h as i32))
-    {
+    let (raw_w, raw_h) = scaled_physical_size(logical_w, logical_h, target_sf, work);
+    let new_w = raw_w.max(min_w).min(work.width.max(1) as u32);
+    let new_h = raw_h.max(min_h).min(work.height.max(1) as u32);
+    let scale_changed = (old_sf - target_sf).abs() > 0.001;
+    let size_changed = rect.width != new_w as i32 || rect.height != new_h as i32;
+    if !scale_changed && (base_logical.is_none() || !size_changed) {
+        crate::platform::set_min_physical_size(window, min_w, min_h);
         return false;
     }
     close_popups(window);
+    let current_phys = (rect.width.max(1) as u32, rect.height.max(1) as u32);
+    let pre_min = pre_resize_min_physical_size(current_phys, (min_w, min_h));
+    crate::platform::set_min_physical_size(window, pre_min.0, pre_min.1);
     window.dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged {
         scale_factor: target_sf,
     });
-    window.set_size(slint::PhysicalSize::new(new_w, new_h));
-    sync_logical_size(window, new_w, new_h, target_sf);
+    let cur_adapter = window.size();
+    if cur_adapter.width > 0 && cur_adapter.height > 0 {
+        sync_logical_size(window, cur_adapter.width, cur_adapter.height, target_sf);
+    } else if !size_changed {
+        sync_logical_size(window, new_w, new_h, target_sf);
+    }
+    if size_changed {
+        window.set_size(slint::PhysicalSize::new(new_w, new_h));
+    }
+    if pre_min != (min_w, min_h) {
+        crate::platform::set_min_physical_size(window, min_w, min_h);
+    }
     if preserve_center {
         let new_rect = recentered_rect(rect, new_w as i32, new_h as i32, work);
         window.set_position(slint::PhysicalPosition::new(new_rect.x, new_rect.y));
     }
-    mark_full_frame(window);
     invalidate(window);
     true
 }
 
 pub fn invalidate(window: &slint::Window) {
+    crate::platform::mark_os_dirty_full(window);
     mark_full_frame(window);
     if !crate::platform::request_redraw_now(window) {
         window.request_redraw();
@@ -381,8 +429,38 @@ pub fn invalidate(window: &slint::Window) {
 /// surface (resize, scale-factor and theme changes); a partial dirty region can otherwise
 /// retain old tiles. This deliberately does not request another frame.
 pub fn mark_full_frame(window: &slint::Window) {
+    use i_slint_core::{
+        lengths::{LogicalPoint, LogicalRect, LogicalSize},
+        window::WindowInner,
+    };
     let size = crate::platform::surface_size(window);
-    mark_physical_rect(window, 0, 0, size.width as i32, size.height as i32);
+    let (phys_w, phys_h) = physical_rect_to_logical(
+        0,
+        0,
+        size.width as i32,
+        size.height as i32,
+        window.scale_factor(),
+    )
+    .map(|(_, _, w, h)| (w, h))
+    .unwrap_or((0., 0.));
+    let window_inner = WindowInner::from_pub(window);
+    let (item_w, item_h) = window_inner
+        .window_item()
+        .map(|item| {
+            let item = item.as_pin_ref();
+            (item.width().get().max(0.), item.height().get().max(0.))
+        })
+        .unwrap_or((0., 0.));
+    let width = phys_w.max(item_w);
+    let height = phys_h.max(item_h);
+    if width <= 0. || height <= 0. {
+        return;
+    }
+    let region = LogicalRect::new(LogicalPoint::new(0., 0.), LogicalSize::new(width, height));
+    window_inner
+        .window_adapter()
+        .renderer()
+        .mark_dirty_region(region.into());
 }
 
 pub fn mark_physical_rect(window: &slint::Window, left: i32, top: i32, right: i32, bottom: i32) {
@@ -505,7 +583,6 @@ fn clamp_to_work_area(window: &slint::Window) {
         let w = rect.width.min(work.width).max(1) as u32;
         let h = rect.height.min(work.height).max(1) as u32;
         window.set_size(slint::PhysicalSize::new(w, h));
-        sync_logical_size(window, w, h, window.scale_factor());
     }
 }
 
@@ -594,10 +671,12 @@ pub fn hit_test_drag_area(window: &slint::Window, x: f32, y: f32) -> bool {
 fn finish_child_show(child: &slint::Window, parent: &slint::Window, scale: ChildScale) {
     crate::platform::skip_taskbar(child);
     crate::platform::decorate(child);
-    apply_window_scale_with_mode(child, scale.initial, scale.min, false, scale.mode);
-    clamp_to_work_area(child);
     crate::platform::set_owner(child, parent);
     crate::platform::center_child(child, parent);
+    apply_window_scale_with_mode(child, scale.initial, scale.min, false, scale.mode);
+    clamp_to_work_area(child);
+    crate::platform::center_child(child, parent);
+    crate::platform::decorate(child);
     crate::platform::focus(child);
     invalidate(child);
 }
@@ -647,10 +726,7 @@ pub fn show_child_with(
     crate::platform::set_owner(child, parent);
     show(child)?;
     if crate::platform::native_ready(child) {
-        apply_window_scale_with_mode(child, scale.initial, scale.min, false, scale.mode);
-        crate::platform::set_owner(child, parent);
-        crate::platform::center_child(child, parent);
-        crate::platform::focus(child);
+        finish_child_show(child, parent, scale);
         return Ok(());
     }
     // Slint's winit backend defers HWND creation until the event loop's next
@@ -1213,5 +1289,123 @@ mod tests {
         );
         assert!((floored.0 - 320.0).abs() < 1e-4);
         assert!((floored.1 - 360.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn initial_child_logical_size_for_work_fits_target_display_and_mode() {
+        let fhd = Rect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1040,
+        };
+        assert_eq!(
+            initial_child_logical_size_for_work(
+                (430.0, 510.0),
+                1.0,
+                100,
+                Some(fhd),
+                ScaleMode::Full
+            ),
+            (430.0, 510.0)
+        );
+        assert_eq!(
+            initial_child_logical_size_for_work(
+                (430.0, 510.0),
+                1.0,
+                125,
+                Some(fhd),
+                ScaleMode::Full
+            ),
+            (538.0, 638.0)
+        );
+        assert_eq!(
+            initial_child_logical_size_for_work(
+                (520.0, 400.0),
+                1.0,
+                125,
+                Some(fhd),
+                ScaleMode::Damped
+            ),
+            (624.0, 480.0)
+        );
+
+        // 1080p@150% OS DPI with 150% UI scale clamps EditorWindow height inside work area.
+        let fhd_150 = Rect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1032,
+        };
+        let (cw, ch) = initial_child_logical_size_for_work(
+            (430.0, 510.0),
+            1.5,
+            150,
+            Some(fhd_150),
+            ScaleMode::Full,
+        );
+        assert!((cw * 1.5 - 968.0).abs() < 1e-2);
+        assert!((ch * 1.5 - 1032.0).abs() < 1e-2);
+
+        // Compact 1366x728@125% display at 150% UI scale keeps both axes within work area.
+        let hd = Rect {
+            x: 0,
+            y: 0,
+            width: 1366,
+            height: 728,
+        };
+        let (hw, hh) = initial_child_logical_size_for_work(
+            (430.0, 510.0),
+            1.25,
+            150,
+            Some(hd),
+            ScaleMode::Full,
+        );
+        assert!((hw * 1.25).round() <= 1366.0);
+        assert!((hh * 1.25).round() <= 728.0);
+
+        // Missing or transient tiny work area falls back to mode scaling without clamping to 0.
+        let tiny = Rect {
+            x: 0,
+            y: 0,
+            width: 100,
+            height: 100,
+        };
+        assert_eq!(
+            initial_child_logical_size_for_work((520.0, 400.0), 1.5, 120, None, ScaleMode::Damped),
+            initial_child_logical_size((520.0, 400.0), 120, ScaleMode::Damped)
+        );
+        assert_eq!(
+            initial_child_logical_size_for_work(
+                (430.0, 510.0),
+                1.5,
+                120,
+                Some(tiny),
+                ScaleMode::Full
+            ),
+            initial_child_logical_size((430.0, 510.0), 120, ScaleMode::Full)
+        );
+    }
+
+    #[test]
+    fn pre_resize_min_physical_size_never_exceeds_current_and_floors_at_one() {
+        // Growing window keeps pre-resize min bounded by current size so set_min_inner_size
+        // never triggers a premature intermediate resize.
+        assert_eq!(
+            pre_resize_min_physical_size((430, 510), (475, 525)),
+            (430, 510)
+        );
+        // Shrinking window lowers min ahead of resize so OS does not block shrinking.
+        assert_eq!(
+            pre_resize_min_physical_size((645, 765), (380, 420)),
+            (380, 420)
+        );
+        // Mixed axes clamp independently.
+        assert_eq!(
+            pre_resize_min_physical_size((400, 600), (480, 420)),
+            (400, 420)
+        );
+        // Degenerate inputs still satisfy the >= 1 physical pixel invariant.
+        assert_eq!(pre_resize_min_physical_size((0, 0), (0, 100)), (1, 1));
     }
 }

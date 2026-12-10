@@ -961,9 +961,9 @@ export component EditorWindow inherits AppWindow {
     VerticalLayout {
         spacing: 0px;
         TitleBar { title: root.editing ? (I18n.en ? "Edit item" : "编辑项目") : (I18n.en ? "Add item" : "添加项目"); close => { root.cancel(); } }
-        Rectangle { background: Theme.surface;
+        Rectangle { background: Theme.surface; vertical-stretch: 1; min-height: 0px; clip: true;
             VerticalLayout { padding: 14px; spacing: 8px;
-                ScrollView { content-width: self.visible-width;
+                ScrollView { vertical-stretch: 1; min-height: 0px; content-width: self.visible-width;
                     VerticalLayout { padding-right: 6px; spacing: 7px; alignment: start;
                         HorizontalLayout { spacing: 10px;
                             Text { width: I18n.en ? 76px : 58px; text: I18n.en ? "Name" : "名称"; color: Palette.foreground; vertical-alignment: center; }
@@ -1029,13 +1029,18 @@ export component EditorWindow inherits AppWindow {
                         }
                     }
                 }
-                if root.error != "": Text { text: root.error; color: Theme.danger; wrap: word-wrap; }
+                if root.error != "": Text { text: root.error; vertical-stretch: 0; max-lines: 3; overflow: elide; color: Theme.danger; wrap: word-wrap; }
             }
         }
-        Rectangle { height: Theme.hairline; background: Theme.stroke; }
-        HorizontalLayout { padding-left: 14px; padding-right: 14px; padding-top: 10px; padding-bottom: 10px; spacing: 6px; alignment: end;
-            Button { text: I18n.en ? "Cancel" : "取消"; clicked => { root.cancel(); } }
-            Button { text: root.saving ? (I18n.en ? "Saving…" : "正在保存…") : root.editing ? (I18n.en ? "Save" : "保存") : (I18n.en ? "Add" : "添加"); enabled: !root.saving; primary: true; clicked => { root.save(); } }
+        Rectangle { height: Theme.hairline; vertical-stretch: 0; background: Theme.stroke; }
+        Rectangle {
+            height: 52px;
+            vertical-stretch: 0;
+            background: Palette.background;
+            HorizontalLayout { padding-left: 14px; padding-right: 14px; padding-top: 10px; padding-bottom: 10px; spacing: 6px; alignment: end;
+                Button { text: I18n.en ? "Cancel" : "取消"; clicked => { root.cancel(); } }
+                Button { text: root.saving ? (I18n.en ? "Saving…" : "正在保存…") : root.editing ? (I18n.en ? "Save" : "保存") : (I18n.en ? "Add" : "添加"); enabled: !root.saving; primary: true; clicked => { root.save(); } }
+            }
         }
     }
     if root.discard-confirm: Rectangle { background: Theme.scrim; TouchArea { }

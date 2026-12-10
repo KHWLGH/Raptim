@@ -596,6 +596,12 @@ pub fn surface_paintable(window: &slint::Window) -> bool {
     visible && size.width > 0 && size.height > 0
 }
 
+pub fn mark_os_dirty_full(window: &slint::Window) {
+    if let Some(hwnd) = native_handle(window) {
+        record_os_dirty_full(hwnd);
+    }
+}
+
 pub fn clear_os_dirty(window: &slint::Window) {
     if let Some(hwnd) = native_handle(window) {
         remove_os_dirty(hwnd);
@@ -659,7 +665,7 @@ pub fn center_child(child: &slint::Window, parent: &slint::Window) {
                 child
                     .size()
                     .to_logical(child.scale_factor())
-                    .to_physical(parent.scale_factor())
+                    .to_physical(os_scale_factor(parent))
             });
         let (x, y) = centered_position(parent_rect, (size.width as i32, size.height as i32), work);
         child.set_position(slint::PhysicalPosition::new(x, y));
@@ -1075,7 +1081,8 @@ unsafe extern "system" fn frame_proc(
             WM_WINDOWPOSCHANGED => {
                 if lparam.0 != 0 {
                     let pos = &*(lparam.0 as *const WINDOWPOS);
-                    if (pos.flags & SWP_SHOWWINDOW) != SET_WINDOW_POS_FLAGS(0) {
+                    if (pos.flags & (SWP_SHOWWINDOW | SWP_FRAMECHANGED)) != SET_WINDOW_POS_FLAGS(0)
+                    {
                         record_os_dirty_full(hwnd);
                     }
                 }
@@ -1234,13 +1241,16 @@ pub fn decorate(window: &slint::Window) {
                 clear_region(hwnd);
                 set_prop_value(hwnd, w!("Raptim.Frame"), 1);
             } else {
-                let size = window.size();
+                let (width, height) = rect_size(hwnd).unwrap_or_else(|| {
+                    let size = surface_size(window);
+                    (size.width, size.height)
+                });
                 let diameter = (16. * os_scale_factor(window)).round() as i32;
                 let region = CreateRoundRectRgn(
                     0,
                     0,
-                    size.width as i32 + 1,
-                    size.height as i32 + 1,
+                    width as i32 + 1,
+                    height as i32 + 1,
                     diameter,
                     diameter,
                 );

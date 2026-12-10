@@ -505,8 +505,17 @@ pub(super) fn open_editor(app: &Rc<RefCell<App>>, id: i64) -> bool {
     );
     ui.set_topmost_window(state.child_topmost());
     let editor_initial = state.editor_base_logical;
+    let parent_work = platform::geometry(state.main.window()).map(|(_, w)| w);
+    let parent_os_scale = platform::os_scale_factor(state.main.window());
+    let (init_w, init_h) = windowing::initial_child_logical_size_for_work(
+        editor_initial,
+        parent_os_scale,
+        windowing::ui_scale_percent(),
+        parent_work,
+        windowing::ScaleMode::Full,
+    );
     ui.window()
-        .set_size(slint::LogicalSize::new(editor_initial.0, editor_initial.1));
+        .set_size(slint::LogicalSize::new(init_w, init_h));
     state.editor = Some(EditorSession {
         _drop: None,
         drop_failed: false,
