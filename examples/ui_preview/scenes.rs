@@ -238,8 +238,8 @@ pub const SCENES: &[SceneSpec] = &[
         description: "支持配置程序路径、启动参数、工作目录、管理员提权、打开方式、别名与备注。",
         description_en: "Configure executable path, arguments, working directory, elevation, run mode, aliases, and notes.",
         in_showcase: true,
-        width: 430.0,
-        height: 510.0,
+        width: 400.0,
+        height: 448.0,
     },
     SceneSpec {
         id: "editor-url",
@@ -250,8 +250,8 @@ pub const SCENES: &[SceneSpec] = &[
         description: "针对网址类型自动精简表单字段，支持抓取网站图标与省略协议自动补全。",
         description_en: "Streamlined URL form with automatic HTTPS completion and on-demand favicon fetching.",
         in_showcase: false,
-        width: 430.0,
-        height: 510.0,
+        width: 400.0,
+        height: 448.0,
     },
     SceneSpec {
         id: "editor-app-picker",
@@ -262,8 +262,8 @@ pub const SCENES: &[SceneSpec] = &[
         description: "在编辑窗口内直接搜索并回填本机 Store / UWP 应用 AUMID，无需手动记忆标识。",
         description_en: "Search and select Store/UWP applications inside the editor to populate their AUMID.",
         in_showcase: false,
-        width: 430.0,
-        height: 510.0,
+        width: 400.0,
+        height: 448.0,
     },
     SceneSpec {
         id: "editor-collection-tree",
@@ -274,8 +274,8 @@ pub const SCENES: &[SceneSpec] = &[
         description: "通过可折叠分组树为项目选择归属分类，键盘方向键与回车即可快速确认。",
         description_en: "Collapsible hierarchy picker with arrow-key and Enter navigation for assigning item category.",
         in_showcase: false,
-        width: 430.0,
-        height: 510.0,
+        width: 400.0,
+        height: 448.0,
     },
     SceneSpec {
         id: "settings-general",
@@ -638,8 +638,6 @@ pub fn render_scene(
             );
             ui.set_target(r"C:\Program Files\Microsoft VS Code\Code.exe".into());
             ui.set_arguments("--reuse-window".into());
-            ui.set_advanced_open(true);
-            ui.set_notes_open(true);
             ui.set_working_dir(r"D:\Workspace\Projects".into());
             ui.set_elevated(false);
             ui.set_show_mode(0);
@@ -668,7 +666,6 @@ pub fn render_scene(
             ui.set_kind(3);
             ui.set_entry_name("GitHub".into());
             ui.set_entry_icon(data.editor_url_icon.clone());
-            ui.set_notes_open(true);
             ui.set_collection_id(data.active_category);
             ui.set_collection_name(
                 if en {

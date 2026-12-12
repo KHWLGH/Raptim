@@ -72,7 +72,8 @@ Click **+** or press `Ctrl+N` to open the editor window:
 | `Keystroke` | Record or type single keys or key combos (e.g. `Win+D`, `Ctrl+Shift+S`, `PrintScreen`); clicking hides Raptim to release focus back to the previous window before sending keys via `SendInput` (use System Action for `Win+L`; shows a UIPI hint over elevated windows) |
 
 - **Category picker**: Keyboard-friendly group/category tree (`Enter` to select, `Esc` closes the tree overlay without losing form edits).
-- New items recognize URLs starting with `http://` or `https://`. Expand **Advanced options** for arguments, working directory and run mode. Aliases and notes have a separate section. Editing an existing item expands sections with custom values.
+- **Adding and editing items**: Choose the type and category under **Basics**. The target fields change with the type. For programs, **Target & launch** shows arguments, working directory, run mode, and the administrator switch. When adding an item, entering a URL starting with `http://` or `https://` automatically switches the type to URL.
+- **Search & notes**: Scroll down to enter aliases and notes without expanding a section. **Cancel** and **Add** or **Save** stay at the bottom of the window while you scroll.
 - **Icons & image drop**: Extracts up to 256 px Shell icons and downscales to 128 px PNG. Web URL favicons are fetched on save, external drop (only for newly added URLs), or manual **Refresh icon** (startup icon backfill never connects to the internet). Drag any PNG, JPEG, or ICO image (up to 16 MB, 4096×4096) onto the editor to use a custom icon.
 - **Unsaved changes guard**: Prompts before discarding modified fields; `Ctrl+Enter` saves immediately.
 

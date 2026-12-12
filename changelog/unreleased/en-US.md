@@ -22,7 +22,8 @@
 ### Changed
 
 - **Redesigned compact card-based Settings window**: Rebuilt Settings from a `620 × 500` six-tab split dialog into a `472 × 492` unified single-header, rounded grouped-card layout with a four-tab segmented switcher (**General / Window / DND / Data & About**, eliminating stacked header bars). Arranged all options directly across grouped cards without hidden foldouts, aligned segmented pills, sliders, dropdowns, shortcut rows, and the data folder row to a strict `210px` right-column grid (`28px` uniform control height) with equal-width full-row action buttons, kept the header **Saved** indicator, and removed the settings search box, static shortcut table, delay preview strip, redundant build-info card, and duplicate Close button in the legal modal while preserving `AboutSlint` attribution and removing the separate hot-corner mode and global corner listener.
-- The editor expands advanced and search fields on demand and recognizes explicit HTTP and HTTPS URLs in new items.
+- The item editor now opens at `400 × 448` and uses the same grouped layout as Settings. It shows launch options by item type, offers a segmented run mode selector, and keeps aliases and notes expanded. New items recognize explicit HTTP and HTTPS URLs.
+- Aligned headings, lists, and actions across the category and app pickers, import scan, broken item check, path conversion, batch operations, and confirmation dialogs.
 - Empty results offer a wider search, adding an item or scanning apps. Recent items require an explicit selection before Enter opens them.
 - **Removed the hardcoded 3/4/5 column cap**: Grid columns now adapt freely to the window width based solely on the chosen Small / Medium / Large icon size, and raised the visible-band icon tracking cap to 512.
 - **Streamlined the More dropdown and context menus**:

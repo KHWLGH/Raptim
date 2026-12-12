@@ -1,7 +1,7 @@
 export { Palette } from "std-widgets.slint";
 export { Theme, I18n } from "chrome.slint";
 import { Button, LineEdit, TextEdit, CheckBox, Slider, ListView, ScrollView, Palette, AboutSlint } from "std-widgets.slint";
-import { AppWindow, TitleBar, IconButton, Theme, I18n, SettingRow, SettingsCard, CardDivider, SwitchRow, SelectRow, SegmentedRow, SettingsSelect, ScrollSelect, StepperButton, HintSurface, SimpleHint, BatchActionButton, ToastBar, ElevationShadow } from "chrome.slint";
+import { AppWindow, TitleBar, IconButton, Theme, I18n, SettingRow, SettingsCard, CardDivider, SwitchRow, SelectRow, SegmentedControl, SegmentedRow, SettingsSelect, ScrollSelect, StepperButton, HintSurface, SimpleHint, BatchActionButton, ToastBar, ElevationShadow } from "chrome.slint";
 
 export struct NavItem { id: int, name: string }
 export struct SearchHighlight { before: string, hit: string, after: string }
@@ -949,17 +949,16 @@ export component MainWindow inherits AppWindow {
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2 + (root.inline-kind != 0 ? 0px : 8px);
             animate y { duration: 150ms; easing: ease-out; }
-            width: min(300px, parent.width - 24px); height: inline-form.preferred-height;
-            background: Theme.elevated; border-width: Theme.hairline; border-color: Theme.stroke; border-radius: Theme.radius-lg;
-            inline-form := VerticalLayout { padding: 14px; spacing: 8px;
-                Text { text: root.inline-kind == 3 ? (I18n.en ? "New group" : "新建分组") : root.inline-kind == 4 ? (I18n.en ? "New category" : "新建子分类") : (I18n.en ? "Rename" : "修改名称"); font-weight: 600; color: Palette.foreground; }
-                Text { text: I18n.en ? "Name" : "名称"; color: Palette.alternate-foreground; }
-                inline-name := LineEdit { text <=> root.inline-text; accessible-label: I18n.en ? "Name" : "名称";
+            width: min(312px, parent.width - 28px); height: inline-form.preferred-height;
+            background: Theme.elevated; border-width: Theme.hairline; border-color: Theme.elevated-stroke; border-radius: Theme.radius-lg;
+            inline-form := VerticalLayout { padding: 16px; spacing: 10px;
+                Text { text: root.inline-kind == 3 ? (I18n.en ? "New group" : "新建分组") : root.inline-kind == 4 ? (I18n.en ? "New category" : "新建子分类") : (I18n.en ? "Rename" : "修改名称"); font-size: 14.5px; font-weight: 600; color: Palette.foreground; }
+                inline-name := LineEdit { height: 28px; text <=> root.inline-text; placeholder-text: I18n.en ? "Enter name" : "输入名称"; accessible-label: I18n.en ? "Name" : "名称";
                     accepted => { if !root.composing { root.commit-name(); } } }
-                if root.inline-error != "": Text { text: root.inline-error; color: Theme.danger; wrap: word-wrap; }
+                if root.inline-error != "": Text { text: root.inline-error; font-size: 12px; color: Theme.danger; wrap: word-wrap; }
                 HorizontalLayout { alignment: end; spacing: 8px;
-                    Button { text: I18n.en ? "Cancel" : "取消"; clicked => { root.cancel-name(); } }
-                    Button { text: I18n.en ? "OK" : "确定"; primary: true; enabled: root.inline-text != ""; clicked => { root.commit-name(); } }
+                    Button { min-width: 68px; height: 28px; text: I18n.en ? "Cancel" : "取消"; clicked => { root.cancel-name(); } }
+                    Button { min-width: 68px; height: 28px; text: I18n.en ? "OK" : "确定"; primary: true; enabled: root.inline-text != ""; clicked => { root.commit-name(); } }
                 }
             }
         }
@@ -1075,22 +1074,36 @@ export component MainWindow inherits AppWindow {
         background: Theme.scrim;
         TouchArea { enabled: root.batch-target-open; }
         Rectangle {
-            x: 10px; y: root.batch-target-open ? 38px : 46px; width: parent.width - 20px; height: parent.height - 46px;
+            x: 12px; y: root.batch-target-open ? 38px : 46px; width: parent.width - 24px; height: parent.height - 50px;
             animate y { duration: 150ms; easing: ease-out; }
-            background: Theme.elevated; border-width: Theme.hairline; border-color: Theme.stroke; border-radius: Theme.radius-lg;
-            VerticalLayout { padding: 10px; spacing: 8px;
-                Text { text: root.batch-action == 0 ? (I18n.en ? "Move to" : "移动到") : (I18n.en ? "Copy to" : "复制到"); font-size: 14px; font-weight: 600; color: Palette.foreground; }
-                if root.batch-hidden > 0: Text { text: root.hidden-warning; color: Theme.danger; wrap: word-wrap; }
-                batch-tree := NavTree {
-                    nodes: root.batch-nodes; selected: root.batch-destination; cursor: root.batch-tree-index;
-                    pick(id) => { root.batch-node(id); }
-                    key(delta) => { root.batch-tree-key(delta); }
+            background: Theme.elevated; border-width: Theme.hairline; border-color: Theme.elevated-stroke; border-radius: Theme.radius-lg;
+            VerticalLayout { padding: 12px; spacing: 8px;
+                HorizontalLayout { spacing: 8px; height: 28px;
+                    Text { text: root.batch-action == 0 ? (I18n.en ? "Move to" : "移动到") : (I18n.en ? "Copy to" : "复制到"); font-size: 14px; font-weight: 600; color: Palette.foreground; vertical-alignment: center; horizontal-stretch: 1; }
+                    IconButton { icon: @image-url("icons/close.svg"); label: I18n.en ? "Close" : "关闭"; danger: true; clicked => { root.batch-target-open = false; root.focus-browser(); } }
                 }
-                Text { text: root.batch-target-name; color: Palette.foreground; wrap: word-wrap; }
-                if root.batch-error != "": Text { text: root.batch-error; color: Theme.danger; wrap: word-wrap; }
+                if root.batch-hidden > 0: Text { text: root.hidden-warning; font-size: 12px; color: Theme.danger; wrap: word-wrap; }
+                Rectangle {
+                    vertical-stretch: 1; clip: true;
+                    border-radius: Theme.radius-md; background: Theme.navigation; border-width: Theme.hairline; border-color: Theme.subtle-stroke;
+                    VerticalLayout { padding: 4px;
+                        batch-tree := NavTree {
+                            nodes: root.batch-nodes; selected: root.batch-destination; cursor: root.batch-tree-index;
+                            pick(id) => { root.batch-node(id); }
+                            key(delta) => { root.batch-tree-key(delta); }
+                        }
+                    }
+                }
+                Rectangle {
+                    border-radius: Theme.radius-sm; background: Theme.navigation; border-width: Theme.hairline; border-color: Theme.subtle-stroke;
+                    HorizontalLayout { padding-left: 10px; padding-right: 10px; padding-top: 6px; padding-bottom: 6px;
+                        Text { text: root.batch-target-name; font-size: 12px; color: Palette.foreground; wrap: word-wrap; }
+                    }
+                }
+                if root.batch-error != "": Text { text: root.batch-error; font-size: 12px; color: Theme.danger; wrap: word-wrap; }
                 HorizontalLayout { alignment: end; spacing: 8px;
-                    Button { text: I18n.en ? "Cancel" : "取消"; clicked => { root.batch-target-open = false; root.focus-browser(); } }
-                    Button { text: root.batch-action == 0 ? (I18n.en ? "Move" : "移动") : (I18n.en ? "Copy" : "复制"); primary: true; enabled: root.batch-destination != 0; clicked => { root.batch-execute(root.batch-action,root.batch-destination); } }
+                    Button { min-width: 68px; height: 28px; text: I18n.en ? "Cancel" : "取消"; clicked => { root.batch-target-open = false; root.focus-browser(); } }
+                    Button { min-width: 68px; height: 28px; text: root.batch-action == 0 ? (I18n.en ? "Move" : "移动") : (I18n.en ? "Copy" : "复制"); primary: true; enabled: root.batch-destination != 0; clicked => { root.batch-execute(root.batch-action,root.batch-destination); } }
                 }
             }
         }
@@ -1099,15 +1112,15 @@ export component MainWindow inherits AppWindow {
         init => { batch-cancel-button.focus(); }
         first-focused: batch-cancel-button.has-focus; last-focused: batch-delete-button.has-focus;
         focus-first => { batch-cancel-button.focus(); } focus-last => { batch-delete-button.focus(); }
-        Rectangle { x: 14px; y: (parent.height - self.height) / 2; width: parent.width - 28px; height: self.preferred-height; background: Theme.elevated; border-width: Theme.hairline; border-color: Theme.stroke; border-radius: Theme.radius-lg;
-            VerticalLayout { padding: 14px; spacing: 10px;
-                Text { text: I18n.en ? "Delete " + root.batch-count + (root.batch-count == 1 ? " selected item?" : " selected items?") : "删除选中的 " + root.batch-count + " 个项目？"; color: Palette.foreground; font-size: 15px; font-weight: 600; }
-                Text { text: I18n.en ? "Only launcher entries are removed; original files remain." : "只删除启动器记录，原文件保留。"; color: Palette.alternate-foreground; wrap: word-wrap; }
-                if root.batch-hidden > 0: Text { text: root.hidden-warning; color: Theme.danger; wrap: word-wrap; }
-                if root.batch-error != "": Text { text: root.batch-error; color: Theme.danger; wrap: word-wrap; }
+        Rectangle { x: 16px; y: (parent.height - self.height) / 2; width: parent.width - 32px; height: self.preferred-height; background: Theme.elevated; border-width: Theme.hairline; border-color: Theme.elevated-stroke; border-radius: Theme.radius-lg;
+            VerticalLayout { padding: 16px; spacing: 10px;
+                Text { text: I18n.en ? "Delete " + root.batch-count + (root.batch-count == 1 ? " selected item?" : " selected items?") : "删除选中的 " + root.batch-count + " 个项目？"; color: Palette.foreground; font-size: 14.5px; font-weight: 600; }
+                Text { text: I18n.en ? "Only launcher entries are removed; original files remain." : "只删除启动器记录，原文件保留。"; font-size: 12.5px; color: Theme.muted; wrap: word-wrap; }
+                if root.batch-hidden > 0: Text { text: root.hidden-warning; font-size: 12px; color: Theme.danger; wrap: word-wrap; }
+                if root.batch-error != "": Text { text: root.batch-error; font-size: 12px; color: Theme.danger; wrap: word-wrap; }
                 HorizontalLayout { alignment: end; spacing: 8px;
-                    batch-cancel-button := Button { text: I18n.en ? "Cancel" : "取消"; clicked => { root.batch-confirm = false; root.focus-browser(); } }
-                    batch-delete-button := Button { text: I18n.en ? "Delete" : "删除"; primary: true; clicked => { root.batch-execute(2,0); } }
+                    batch-cancel-button := Button { min-width: 68px; height: 28px; text: I18n.en ? "Cancel" : "取消"; clicked => { root.batch-confirm = false; root.focus-browser(); } }
+                    batch-delete-button := Button { min-width: 68px; height: 28px; text: I18n.en ? "Delete" : "删除"; primary: true; clicked => { root.batch-execute(2,0); } }
                 }
             }
         }
@@ -1116,63 +1129,92 @@ export component MainWindow inherits AppWindow {
         init => { action-cancel-button.focus(); }
         first-focused: action-cancel-button.has-focus; last-focused: action-confirm-button.has-focus;
         focus-first => { action-cancel-button.focus(); } focus-last => { action-confirm-button.focus(); }
-        Rectangle { x: 14px; y: (parent.height - self.height) / 2; width: parent.width - 28px; height: self.preferred-height; background: Theme.elevated; border-width: Theme.hairline; border-color: Theme.stroke; border-radius: Theme.radius-lg;
-            VerticalLayout { padding: 14px; spacing: 10px;
-                Text { text: I18n.en ? "Run system action?" : "执行系统操作？"; color: Palette.foreground; font-size: 15px; font-weight: 600; }
-                Text { text: root.confirm-action-name; color: Palette.foreground; font-weight: 600; overflow: elide; }
-                Text { text: I18n.en ? "This action will immediately sign out, restart, or shut down your computer." : "此操作会立即注销、重启或关闭计算机，请确认未保存的工作已妥善保存。"; color: Palette.alternate-foreground; wrap: word-wrap; }
+        Rectangle { x: 16px; y: (parent.height - self.height) / 2; width: parent.width - 32px; height: self.preferred-height; background: Theme.elevated; border-width: Theme.hairline; border-color: Theme.elevated-stroke; border-radius: Theme.radius-lg;
+            VerticalLayout { padding: 16px; spacing: 10px;
+                Text { text: I18n.en ? "Run system action?" : "执行系统操作？"; color: Palette.foreground; font-size: 14.5px; font-weight: 600; }
+                Rectangle {
+                    border-radius: Theme.radius-sm; background: Theme.navigation; border-width: Theme.hairline; border-color: Theme.subtle-stroke;
+                    HorizontalLayout { padding-left: 10px; padding-right: 10px; padding-top: 7px; padding-bottom: 7px;
+                        Text { text: root.confirm-action-name; color: Palette.foreground; font-weight: 600; overflow: elide; }
+                    }
+                }
+                Text { text: I18n.en ? "This action will immediately sign out, restart, or shut down your computer." : "此操作会立即注销、重启或关闭计算机，请确认未保存的工作已妥善保存。"; font-size: 12.5px; color: Theme.muted; wrap: word-wrap; }
                 HorizontalLayout { alignment: end; spacing: 8px;
-                    action-cancel-button := Button { text: I18n.en ? "Cancel" : "取消"; clicked => { root.confirm-action-open = false; root.focus-browser(); } }
-                    action-confirm-button := Button { text: I18n.en ? "Confirm" : "确认执行"; primary: true; clicked => { root.confirm-action-open = false; root.confirm-action-execute(); } }
+                    action-cancel-button := Button { min-width: 68px; height: 28px; text: I18n.en ? "Cancel" : "取消"; clicked => { root.confirm-action-open = false; root.focus-browser(); } }
+                    action-confirm-button := Button { min-width: 76px; height: 28px; text: I18n.en ? "Confirm" : "确认执行"; primary: true; clicked => { root.confirm-action-open = false; root.confirm-action-execute(); } }
                 }
             }
         }
     }
     if root.relocate-open: Rectangle { background: Theme.scrim; TouchArea { }
-        Rectangle { x: 14px; y: (parent.height - self.height) / 2; width: parent.width - 28px; height: self.preferred-height; background: Theme.elevated; border-radius: Theme.radius-lg; border-width: Theme.hairline; border-color: Theme.stroke;
-            VerticalLayout { padding: 14px; spacing: 10px;
-                Text { text: I18n.en ? "Relocate \"" + root.relocate-name + "\"" : "重新定位「" + root.relocate-name + "」"; color: Palette.foreground; font-size: 15px; wrap: word-wrap; }
-                Text { text: root.relocate-target; color: Palette.alternate-foreground; wrap: word-wrap; font-size: 12px; }
-                Text { text: root.relocate-message; color: Palette.alternate-foreground; wrap: word-wrap; }
+        Rectangle { x: 16px; y: (parent.height - self.height) / 2; width: parent.width - 32px; height: self.preferred-height; background: Theme.elevated; border-radius: Theme.radius-lg; border-width: Theme.hairline; border-color: Theme.elevated-stroke;
+            VerticalLayout { padding: 16px; spacing: 10px;
+                Text { text: I18n.en ? "Relocate \"" + root.relocate-name + "\"" : "重新定位「" + root.relocate-name + "」"; color: Palette.foreground; font-size: 14.5px; font-weight: 600; wrap: word-wrap; }
+                Rectangle {
+                    border-radius: Theme.radius-sm; background: Theme.navigation; border-width: Theme.hairline; border-color: Theme.subtle-stroke;
+                    HorizontalLayout { padding-left: 10px; padding-right: 10px; padding-top: 7px; padding-bottom: 7px;
+                        Text { text: root.relocate-target; color: Theme.muted; wrap: char-wrap; font-size: 12px; }
+                    }
+                }
+                Text { text: root.relocate-message; font-size: 12.5px; color: Theme.muted; wrap: word-wrap; }
                 HorizontalLayout { alignment: end; spacing: 8px;
-                    Button { text: I18n.en ? "Cancel" : "取消"; clicked => { root.relocate-open = false; root.focus-browser(); } }
-                    Button { text: I18n.en ? "Choose new target" : "选择新目标"; clicked => { root.relocate(); } }
+                    Button { min-width: 68px; height: 28px; text: I18n.en ? "Cancel" : "取消"; clicked => { root.relocate-open = false; root.focus-browser(); } }
+                    Button { min-width: 84px; height: 28px; primary: true; text: I18n.en ? "Choose target" : "选择新目标"; clicked => { root.relocate(); } }
                 }
             }
         }
     }
     if root.conversion-open: Rectangle { background: Theme.scrim; TouchArea { clicked => { root.conversion-open = false; root.focus-browser(); } }
-        Rectangle { x: 10px; y: 38px; width: parent.width - 20px; height: parent.height - 46px; background: Theme.elevated; border-radius: Theme.radius-lg; border-width: Theme.hairline; border-color: Theme.stroke;
+        Rectangle { x: 12px; y: 38px; width: parent.width - 24px; height: parent.height - 50px; background: Theme.elevated; border-radius: Theme.radius-lg; border-width: Theme.hairline; border-color: Theme.elevated-stroke;
             TouchArea { }
-            VerticalLayout { padding: 10px; spacing: 8px;
-                Text { text: root.conversion-relative ? (I18n.en ? "Convert to relative paths" : "转换为相对路径") : (I18n.en ? "Convert to absolute paths" : "转换为绝对路径"); font-size: 14px; font-weight: 600; color: Palette.foreground; }
-                HorizontalLayout { alignment: start; spacing: 8px; Button { text: I18n.en ? "Select all" : "全选"; clicked => { root.scope-all(true); } } Button { text: I18n.en ? "Clear" : "清空"; clicked => { root.scope-all(false); } } }
-                ScrollView { content-width: self.visible-width;
-                    VerticalLayout { spacing: 4px; alignment: start;
-                        for node in root.scopes: HorizontalLayout { height: 28px; padding-left: node.depth * 20px;
-                            Rectangle { horizontal-stretch: 1; height: 28px;
-                                accessible-role: checkbox; accessible-label: node.label; accessible-checked: node.state == 2;
-                                accessible-action-default => { root.scope-toggle(node.id,node.state != 2); }
-                                Rectangle { x:0px; y:5px; width:18px; height:18px; border-radius:Theme.radius-sm; border-width:1px; border-color: node.state == 0 ? Theme.stroke : Palette.accent-background; background: node.state == 0 ? Theme.surface : Palette.accent-background;
-                                    animate background, border-color { duration: 120ms; easing: ease-out; }
-                                    if node.state == 1: Rectangle { x: 5px; y: 8px; width: 8px; height: 2px; border-radius: 1px; background: Palette.accent-foreground; }
-                                    if node.state == 2: Image { x: 3px; y: 3px; width: 12px; height: 12px; source: @image-url("icons/check.svg"); colorize: Palette.accent-foreground; accessible-role: none; }
+            VerticalLayout { padding: 12px; spacing: 8px;
+                HorizontalLayout { spacing: 6px; height: 28px;
+                    Text { text: root.conversion-relative ? (I18n.en ? "To relative paths" : "转换为相对路径") : (I18n.en ? "To absolute paths" : "转换为绝对路径"); font-size: 14px; font-weight: 600; color: Palette.foreground; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                    Button { height: 26px; text: I18n.en ? "All" : "全选"; clicked => { root.scope-all(true); } }
+                    Button { height: 26px; text: I18n.en ? "Clear" : "清空"; clicked => { root.scope-all(false); } }
+                }
+                Rectangle {
+                    vertical-stretch: 1; clip: true;
+                    border-radius: Theme.radius-md; background: Theme.navigation; border-width: Theme.hairline; border-color: Theme.subtle-stroke;
+                    VerticalLayout { padding: 6px;
+                        ScrollView { content-width: self.visible-width;
+                            VerticalLayout { spacing: 2px; alignment: start;
+                                for node in root.scopes: HorizontalLayout { height: 28px; padding-left: node.depth * 20px;
+                                    Rectangle { horizontal-stretch: 1; height: 28px; border-radius: Theme.radius-sm;
+                                        background: scope-touch.has-hover ? Theme.hover : transparent;
+                                        accessible-role: checkbox; accessible-label: node.label; accessible-checked: node.state == 2;
+                                        accessible-action-default => { root.scope-toggle(node.id,node.state != 2); }
+                                        Rectangle { x:4px; y:5px; width:18px; height:18px; border-radius:Theme.radius-sm; border-width:1px; border-color: node.state == 0 ? Theme.stroke : Palette.accent-background; background: node.state == 0 ? Theme.elevated : Palette.accent-background;
+                                            animate background, border-color { duration: 120ms; easing: ease-out; }
+                                            if node.state == 1: Rectangle { x: 5px; y: 8px; width: 8px; height: 2px; border-radius: 1px; background: Palette.accent-foreground; }
+                                            if node.state == 2: Image { x: 3px; y: 3px; width: 12px; height: 12px; source: @image-url("icons/check.svg"); colorize: Palette.accent-foreground; accessible-role: none; }
+                                        }
+                                        Text { x:30px; width:parent.width - 34px; height: parent.height; text:node.label; color:Palette.foreground; vertical-alignment:center; overflow:elide; }
+                                        FocusScope { key-pressed(event) => { if event.text == " " { root.scope-toggle(node.id,node.state != 2); return accept; } return reject; } }
+                                        scope-touch := TouchArea { clicked => { root.scope-toggle(node.id,node.state != 2); } }
+                                    }
                                 }
-                                Text { x:28px; width:parent.width - 28px; text:node.label; color:Palette.foreground; vertical-alignment:center; overflow:elide; }
-                                FocusScope { key-pressed(event) => { if event.text == " " { root.scope-toggle(node.id,node.state != 2); return accept; } return reject; } }
-                                TouchArea { clicked => { root.scope-toggle(node.id,node.state != 2); } }
                             }
                         }
                     }
                 }
-                Text { text: root.conversion-summary; wrap: word-wrap; color: Palette.foreground; }
-                if root.conversion-details != "": ScrollView { height: 70px; content-width: self.visible-width; VerticalLayout { Text { text: root.conversion-details; wrap: word-wrap; color: Palette.alternate-foreground; font-size: 12px; } } }
-                HorizontalLayout { alignment: end; Button { text: I18n.en ? "Close" : "关闭"; clicked => { root.conversion-open = false; root.focus-browser(); } } Button { text: I18n.en ? "Convert" : "转换"; primary: true; enabled: root.scope-selected && !root.busy; clicked => { root.apply-conversion(); } } }
+                Rectangle {
+                    vertical-stretch: 0;
+                    border-radius: Theme.radius-md; background: Theme.navigation; border-width: Theme.hairline; border-color: Theme.subtle-stroke;
+                    VerticalLayout { padding: 8px; spacing: 4px; alignment: start;
+                        Text { text: root.conversion-summary; font-size: 12px; wrap: word-wrap; color: Palette.foreground; }
+                        if root.conversion-details != "": ScrollView { height: 42px; vertical-stretch: 0; content-width: self.visible-width; VerticalLayout { alignment: start; Text { text: root.conversion-details; wrap: word-wrap; color: Theme.muted; font-size: 11.5px; } } }
+                    }
+                }
+                HorizontalLayout { alignment: end; spacing: 8px;
+                    Button { min-width: 68px; height: 28px; text: I18n.en ? "Cancel" : "取消"; clicked => { root.conversion-open = false; root.focus-browser(); } }
+                    Button { min-width: 68px; height: 28px; text: I18n.en ? "Convert" : "转换"; primary: true; enabled: root.scope-selected && !root.busy; clicked => { root.apply-conversion(); } }
+                }
             }
         }
     }
     if root.collection-delete || root.confirm-delete: Rectangle { background: Theme.scrim; TouchArea { }
-        Rectangle { width: parent.width - 28px; height: delete-form.preferred-height; x: 14px; y: (parent.height - self.height) / 2; border-radius: Theme.radius-lg; border-width: Theme.hairline; border-color: Theme.stroke; background: Theme.elevated;
+        Rectangle { width: parent.width - 32px; height: delete-form.preferred-height; x: 16px; y: (parent.height - self.height) / 2; border-radius: Theme.radius-lg; border-width: Theme.hairline; border-color: Theme.elevated-stroke; background: Theme.elevated;
             FocusScope {
                 init => { self.focus(); }
                 key-pressed(event) => {
@@ -1185,16 +1227,21 @@ export component MainWindow inherits AppWindow {
                     return reject;
                 }
             }
-            delete-form := VerticalLayout { padding: 14px; spacing: 10px;
-                Text { text: root.collection-delete ? (root.delete-is-group ? (I18n.en ? "Delete group?" : "删除分组？") : (I18n.en ? "Delete category?" : "删除分类？")) : (I18n.en ? "Delete item?" : "删除项目？"); font-size: 15px; font-weight: 600; color: Palette.foreground; }
-                Text { text: root.delete-name; color: Palette.foreground; overflow: elide; font-weight: 600; }
-                Text { text: root.collection-delete ? (root.delete-has-content ? (root.delete-discard ? (I18n.en ? "Items and subcategories will be removed from Raptim. Original files will not be deleted." : "项目和子分类将一并从 Raptim 移除，原文件不会被删除。") : (I18n.en ? "Move contents to the destination below, then delete." : "将内容迁移到下列位置，然后删除。")) : (I18n.en ? "This container is empty and can be deleted directly." : "此位置没有内容，可以直接删除。")) : (I18n.en ? "Only removed from Raptim; original files will not be deleted." : "仅从 Raptim 移除，原文件不会被删除。"); wrap: word-wrap; color: Palette.alternate-foreground; }
-                if root.collection-delete && root.delete-has-content && !root.delete-discard: ScrollSelect { viewport-height: root.height; popup-min-width: 180px; model: root.delete-names; current-index <=> root.delete-target; accessible-name: I18n.en ? "Move contents to" : "内容迁移到"; }
+            delete-form := VerticalLayout { padding: 16px; spacing: 10px;
+                Text { text: root.collection-delete ? (root.delete-is-group ? (I18n.en ? "Delete group?" : "删除分组？") : (I18n.en ? "Delete category?" : "删除分类？")) : (I18n.en ? "Delete item?" : "删除项目？"); font-size: 14.5px; font-weight: 600; color: Palette.foreground; }
+                Rectangle {
+                    border-radius: Theme.radius-sm; background: Theme.navigation; border-width: Theme.hairline; border-color: Theme.subtle-stroke;
+                    HorizontalLayout { padding-left: 10px; padding-right: 10px; padding-top: 7px; padding-bottom: 7px;
+                        Text { text: root.delete-name; color: Palette.foreground; overflow: elide; font-weight: 600; }
+                    }
+                }
+                Text { text: root.collection-delete ? (root.delete-has-content ? (root.delete-discard ? (I18n.en ? "Items and subcategories will be removed from Raptim. Original files will not be deleted." : "项目和子分类将一并从 Raptim 移除，原文件不会被删除。") : (I18n.en ? "Move contents to the destination below, then delete." : "将内容迁移到下列位置，然后删除。")) : (I18n.en ? "This container is empty and can be deleted directly." : "此位置没有内容，可以直接删除。")) : (I18n.en ? "Only removed from Raptim; original files will not be deleted." : "仅从 Raptim 移除，原文件不会被删除。"); font-size: 12.5px; wrap: word-wrap; color: Theme.muted; }
+                if root.collection-delete && root.delete-has-content && !root.delete-discard: ScrollSelect { height: 28px; viewport-height: root.height; popup-min-width: 180px; model: root.delete-names; current-index <=> root.delete-target; accessible-name: I18n.en ? "Move contents to" : "内容迁移到"; }
                 if root.collection-delete && root.delete-has-content: CheckBox { text: I18n.en ? "Delete items and subcategories without moving" : "不迁移，直接删除其中的项目和子分类"; checked <=> root.delete-discard; }
-                if root.inline-error != "": Text { text: root.inline-error; wrap: word-wrap; color: Theme.danger; }
+                if root.inline-error != "": Text { text: root.inline-error; font-size: 12px; wrap: word-wrap; color: Theme.danger; }
                 HorizontalLayout { alignment: end; spacing: 8px;
-                    Button { text: I18n.en ? "Cancel" : "取消"; clicked => { root.confirm-delete = false; root.collection-delete = false; root.focus-browser(); } }
-                    Button { text: root.collection-delete && root.delete-has-content && !root.delete-discard ? (I18n.en ? "Move & delete" : "迁移并删除") : (I18n.en ? "Delete" : "删除"); primary: true; clicked => { if root.collection-delete { root.finish-delete(root.delete-target); } else { root.remove(root.delete-item-id); root.confirm-delete = false; root.focus-browser(); } } }
+                    Button { min-width: 68px; height: 28px; text: I18n.en ? "Cancel" : "取消"; clicked => { root.confirm-delete = false; root.collection-delete = false; root.focus-browser(); } }
+                    Button { min-width: 76px; height: 28px; text: root.collection-delete && root.delete-has-content && !root.delete-discard ? (I18n.en ? "Move & delete" : "迁移并删除") : (I18n.en ? "Delete" : "删除"); primary: true; clicked => { if root.collection-delete { root.finish-delete(root.delete-target); } else { root.remove(root.delete-item-id); root.confirm-delete = false; root.focus-browser(); } } }
                 }
             }
         }
@@ -1207,91 +1254,105 @@ export component MainWindow inherits AppWindow {
         background: Theme.scrim;
         TouchArea { enabled: root.discover-open; clicked => { root.discover-open = false; root.focus-browser(); } }
         Rectangle {
-            x: 10px; y: root.discover-open ? 38px : 46px; width: parent.width - 20px; height: parent.height - 46px;
+            x: 12px; y: root.discover-open ? 38px : 46px; width: parent.width - 24px; height: parent.height - 50px;
             animate y { duration: 150ms; easing: ease-out; }
-            background: Theme.elevated; border-width: Theme.hairline; border-color: Theme.stroke; border-radius: Theme.radius-lg;
+            background: Theme.elevated; border-width: Theme.hairline; border-color: Theme.elevated-stroke; border-radius: Theme.radius-lg;
             TouchArea { }
-            VerticalLayout { padding: 10px; spacing: 8px;
-                Text { text: I18n.en ? "Scan & import installed apps" : "扫描导入已安装软件"; font-size: 14px; font-weight: 600; color: Palette.foreground; }
-                Text { text: (I18n.en ? "Destination: " : "导入目标：") + root.discover-target-name; color: Palette.alternate-foreground; font-size: 12px; overflow: elide; }
-                discover-filter-input := LineEdit { text <=> root.discover-filter; placeholder-text: I18n.en ? "Filter by name or path" : "按名称或路径筛选"; accessible-label: I18n.en ? "Filter apps" : "筛选软件"; edited => { root.discover-refilter(); } }
-                HorizontalLayout { spacing: 8px; alignment: start;
-                    Button { text: I18n.en ? "Select all" : "全选"; enabled: !root.discover-loading && root.discover-items.length > 0; clicked => { root.discover-all(true); } }
-                    Button { text: I18n.en ? "Select none" : "全不选"; enabled: !root.discover-loading && root.discover-items.length > 0; clicked => { root.discover-all(false); } }
-                    Text { text: root.discover-loading ? (I18n.en ? "Scanning Start Menu and installed apps…" : "正在扫描开始菜单与应用列表…") : (I18n.en ? "Selected " : "已选 ") + root.discover-selected-count + (I18n.en ? " · Shown " : " · 当前显示 ") + root.discover-items.length; color: Palette.alternate-foreground; vertical-alignment: center; font-size: 12px; }
+            VerticalLayout { padding: 12px; spacing: 8px;
+                HorizontalLayout { spacing: 8px; height: 28px;
+                    Text { text: I18n.en ? "Scan & import installed apps" : "扫描导入已安装软件"; font-size: 14px; font-weight: 600; color: Palette.foreground; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                    IconButton { icon: @image-url("icons/close.svg"); label: I18n.en ? "Close" : "关闭"; danger: true; clicked => { root.discover-open = false; root.focus-browser(); } }
                 }
-                ListView { vertical-stretch: 1;
-                    for option in root.discover-items: Rectangle {
-                        height: 40px;
-                        Rectangle {
-                            y: 1px; width: parent.width; height: 38px; border-radius: Theme.radius-md;
-                            background: option.checked ? Theme.selection : disc-hit.has-hover ? Theme.hover : transparent;
-                            animate background { duration: 100ms; easing: ease-out; }
-                            accessible-role: checkbox;
-                            accessible-label: option.name;
-                            accessible-checked: option.checked;
-                            accessible-action-default => { root.discover-toggle(option.index); }
-                            forward-focus: disc-focus;
-                            HorizontalLayout { padding-left: 8px; padding-right: 8px; spacing: 8px;
+                discover-filter-input := LineEdit { height: 28px; text <=> root.discover-filter; placeholder-text: I18n.en ? "Filter by name or path" : "按名称或路径筛选"; accessible-label: I18n.en ? "Filter apps" : "筛选软件"; edited => { root.discover-refilter(); } }
+                HorizontalLayout { spacing: 6px; height: 26px;
+                    Button { height: 26px; text: I18n.en ? "All" : "全选"; enabled: !root.discover-loading && root.discover-items.length > 0; clicked => { root.discover-all(true); } }
+                    Button { height: 26px; text: I18n.en ? "None" : "全不选"; enabled: !root.discover-loading && root.discover-items.length > 0; clicked => { root.discover-all(false); } }
+                    Text { horizontal-stretch: 1; horizontal-alignment: right; text: root.discover-loading ? (I18n.en ? "Scanning…" : "正在扫描…") : (I18n.en ? root.discover-selected-count + " / " + root.discover-items.length + " selected" : "已选 " + root.discover-selected-count + " / " + root.discover-items.length); color: Theme.muted; vertical-alignment: center; font-size: 12px; overflow: elide; }
+                }
+                Rectangle {
+                    vertical-stretch: 1; clip: true;
+                    border-radius: Theme.radius-md; background: Theme.navigation; border-width: Theme.hairline; border-color: Theme.subtle-stroke;
+                    VerticalLayout { padding: 4px;
+                        ListView { vertical-stretch: 1;
+                            for option in root.discover-items: Rectangle {
+                                height: 42px;
                                 Rectangle {
-                                    width: 16px; height: 16px; y: 11px; border-radius: Theme.radius-sm; border-width: 1px;
-                                    border-color: option.checked || disc-hit.has-hover ? Palette.accent-background : Theme.stroke;
-                                    background: option.checked ? Palette.accent-background : Theme.surface;
-                                    animate background, border-color { duration: 120ms; easing: ease-out; }
-                                    if option.checked: Image { x: 2px; y: 2px; width: 12px; height: 12px; source: @image-url("icons/check.svg"); colorize: Palette.accent-foreground; accessible-role: none; }
-                                }
-                                VerticalLayout { spacing: 1px; alignment: center;
-                                    Text { text: option.name; color: Palette.foreground; overflow: elide; }
-                                    Text { text: option.detail; color: Palette.alternate-foreground; font-size: 11px; overflow: elide; }
+                                    y: 1px; width: parent.width; height: 40px; border-radius: Theme.radius-md;
+                                    background: option.checked ? Theme.selection : disc-hit.has-hover ? Theme.hover : transparent;
+                                    animate background { duration: 100ms; easing: ease-out; }
+                                    accessible-role: checkbox;
+                                    accessible-label: option.name;
+                                    accessible-checked: option.checked;
+                                    accessible-action-default => { root.discover-toggle(option.index); }
+                                    forward-focus: disc-focus;
+                                    HorizontalLayout { padding-left: 8px; padding-right: 8px; spacing: 8px;
+                                        Rectangle {
+                                            width: 16px; height: 16px; y: 12px; border-radius: Theme.radius-sm; border-width: 1px;
+                                            border-color: option.checked || disc-hit.has-hover ? Palette.accent-background : Theme.stroke;
+                                            background: option.checked ? Palette.accent-background : Theme.elevated;
+                                            animate background, border-color { duration: 120ms; easing: ease-out; }
+                                            if option.checked: Image { x: 2px; y: 2px; width: 12px; height: 12px; source: @image-url("icons/check.svg"); colorize: Palette.accent-foreground; accessible-role: none; }
+                                        }
+                                        VerticalLayout { spacing: 1px; alignment: center;
+                                            Text { text: option.name; font-size: 12.5px; color: Palette.foreground; overflow: elide; }
+                                            Text { text: option.detail; color: Theme.muted; font-size: 11px; overflow: elide; }
+                                        }
+                                    }
+                                    disc-focus := FocusScope { key-pressed(event) => { if event.text == Key.Return || event.text == " " { root.discover-toggle(option.index); return accept; } return reject; } }
+                                    disc-hit := TouchArea { clicked => { disc-focus.focus(); root.discover-toggle(option.index); } }
+                                    Tooltip { HintSurface { title: option.name; detail: option.detail; } }
                                 }
                             }
-                            disc-focus := FocusScope { key-pressed(event) => { if event.text == Key.Return || event.text == " " { root.discover-toggle(option.index); return accept; } return reject; } }
-                            disc-hit := TouchArea { clicked => { disc-focus.focus(); root.discover-toggle(option.index); } }
-                            Tooltip { HintSurface { title: option.name; detail: option.detail; } }
                         }
                     }
                 }
-                HorizontalLayout { alignment: end; spacing: 8px;
-                    Button { text: I18n.en ? "Cancel" : "取消"; clicked => { root.discover-open = false; root.focus-browser(); } }
-                    Button { text: I18n.en ? "Import selected" : "导入所选"; primary: true; enabled: !root.discover-loading && root.discover-selected-count > 0; clicked => { root.discover-import(); } }
+                HorizontalLayout { spacing: 8px; height: 28px;
+                    Text { horizontal-stretch: 1; text: (I18n.en ? "To: " : "导入至：") + root.discover-target-name; color: Theme.muted; font-size: 11.5px; vertical-alignment: center; overflow: elide;
+                        Tooltip { SimpleHint { title: root.discover-target-name; } }
+                    }
+                    Button { min-width: 64px; height: 28px; text: I18n.en ? "Cancel" : "取消"; clicked => { root.discover-open = false; root.focus-browser(); } }
+                    Button { min-width: 76px; height: 28px; text: I18n.en ? "Import" : "导入所选"; primary: true; enabled: !root.discover-loading && root.discover-selected-count > 0; clicked => { root.discover-import(); } }
                 }
             }
         }
     }
     if root.broken-open: Rectangle { background: Theme.scrim; TouchArea { clicked => { root.broken-open = false; root.focus-browser(); } }
         Rectangle {
-            x: 10px; y: 38px; width: parent.width - 20px; height: parent.height - 46px;
-            background: Theme.elevated; border-width: Theme.hairline; border-color: Theme.stroke; border-radius: Theme.radius-lg;
+            x: 12px; y: 38px; width: parent.width - 24px; height: parent.height - 50px;
+            background: Theme.elevated; border-width: Theme.hairline; border-color: Theme.elevated-stroke; border-radius: Theme.radius-lg;
             TouchArea { }
-            VerticalLayout { padding: 10px; spacing: 8px;
-                Text { text: I18n.en ? "Broken item check" : "失效项目检查"; font-size: 14px; font-weight: 600; color: Palette.foreground; }
-                Text { text: root.broken-loading ? (I18n.en ? "Checking local paths and installed apps…" : "正在检查本地路径与已安装应用…") : root.broken-items.length == 0 ? (I18n.en ? "All local paths and app targets are valid." : "所有本地路径与应用目标均有效。") : (I18n.en ? "Found " + root.broken-items.length + (root.broken-items.length == 1 ? " broken target (URLs skipped):" : " broken targets (URLs skipped):") : "发现 " + root.broken-items.length + " 个失效目标（未检查网页地址）："); color: Palette.alternate-foreground; font-size: 12px; wrap: word-wrap; }
-                ListView { vertical-stretch: 1;
-                    for item in root.broken-items: Rectangle {
-                        height: 66px;
-                        Rectangle {
-                            y: 2px; width: parent.width; height: 62px; border-radius: Theme.radius-md; background: Theme.navigation;
-                            HorizontalLayout { padding-left: 8px; padding-right: 8px; padding-top: 6px; padding-bottom: 6px; spacing: 8px;
-                                VerticalLayout { horizontal-stretch: 1; spacing: 2px; alignment: center;
-                                    Text { text: item.name; color: Palette.foreground; font-weight: 600; overflow: elide; }
-                                    Text { text: item.target; color: Palette.alternate-foreground; font-size: 11px; overflow: elide; }
-                                    Text { text: item.reason; color: Theme.danger; font-size: 11px; overflow: elide; }
-                                }
-                                VerticalLayout { alignment: center; horizontal-stretch: 0;
-                                    HorizontalLayout { spacing: 4px;
-                                        if item.relocatable: Button { height: 28px; text: I18n.en ? "Relocate" : "重定位"; clicked => { root.broken-relocate(item.id); } }
-                                        Button { height: 28px; text: I18n.en ? "Edit" : "编辑"; clicked => { root.broken-edit(item.id); } }
-                                        Button { height: 28px; text: I18n.en ? "Remove" : "移除"; clicked => { root.broken-remove(item.id); } }
+            VerticalLayout { padding: 12px; spacing: 8px;
+                HorizontalLayout { spacing: 6px; height: 28px;
+                    Text { text: I18n.en ? "Broken item check" : "失效项目检查"; font-size: 14px; font-weight: 600; color: Palette.foreground; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                    Button { height: 26px; text: I18n.en ? "Re-check" : "重新检查"; enabled: !root.broken-loading; clicked => { root.broken-check(); } }
+                    IconButton { icon: @image-url("icons/close.svg"); label: I18n.en ? "Close" : "关闭"; danger: true; clicked => { root.broken-open = false; root.focus-browser(); } }
+                }
+                Text { text: root.broken-loading ? (I18n.en ? "Checking local paths and installed apps…" : "正在检查本地路径与已安装应用…") : root.broken-items.length == 0 ? (I18n.en ? "All local paths and app targets are valid." : "所有本地路径与应用目标均有效。") : (I18n.en ? "Found " + root.broken-items.length + (root.broken-items.length == 1 ? " broken target (URLs skipped):" : " broken targets (URLs skipped):") : "发现 " + root.broken-items.length + " 个失效目标（未检查网页地址）："); color: Theme.muted; font-size: 12px; wrap: word-wrap; }
+                Rectangle {
+                    vertical-stretch: 1; clip: true;
+                    border-radius: Theme.radius-md; background: Theme.navigation; border-width: Theme.hairline; border-color: Theme.subtle-stroke;
+                    VerticalLayout { padding: 6px;
+                        ListView { vertical-stretch: 1;
+                            for item in root.broken-items: Rectangle {
+                                height: 78px;
+                                Rectangle {
+                                    y: 2px; width: parent.width; height: 72px; border-radius: Theme.radius-md;
+                                    background: Theme.elevated; border-width: Theme.hairline; border-color: Theme.subtle-stroke;
+                                    VerticalLayout { padding-left: 10px; padding-right: 8px; padding-top: 7px; padding-bottom: 7px; spacing: 4px; alignment: center;
+                                        HorizontalLayout { spacing: 6px; height: 24px;
+                                            Text { horizontal-stretch: 1; text: item.name; font-size: 13px; color: Palette.foreground; font-weight: 600; vertical-alignment: center; overflow: elide; }
+                                            if item.relocatable: Button { height: 24px; text: I18n.en ? "Relocate" : "重定位"; clicked => { root.broken-relocate(item.id); } }
+                                            Button { height: 24px; text: I18n.en ? "Edit" : "编辑"; clicked => { root.broken-edit(item.id); } }
+                                            Button { height: 24px; text: I18n.en ? "Remove" : "移除"; clicked => { root.broken-remove(item.id); } }
+                                        }
+                                        Text { text: item.target; color: Theme.muted; font-size: 11px; overflow: elide; }
+                                        Text { text: item.reason; color: Theme.danger; font-size: 11px; overflow: elide; }
                                     }
+                                    Tooltip { HintSurface { title: item.name; detail: item.target; notes: item.reason; } }
                                 }
                             }
-                            Tooltip { HintSurface { title: item.name; detail: item.target; notes: item.reason; } }
                         }
                     }
-                }
-                HorizontalLayout { alignment: end; spacing: 8px;
-                    Button { text: I18n.en ? "Re-check" : "重新检查"; enabled: !root.broken-loading; clicked => { root.broken-check(); } }
-                    Button { text: I18n.en ? "Close" : "关闭"; clicked => { root.broken-open = false; root.focus-browser(); } }
                 }
             }
         }
@@ -1344,16 +1405,24 @@ export component MainWindow inherits AppWindow {
 
 }
 
+component EditorFields inherits VerticalLayout {
+    padding-left: 14px;
+    padding-right: 14px;
+    padding-top: 6px;
+    padding-bottom: 6px;
+    spacing: 6px;
+    @children
+}
+
 export component EditorWindow inherits AppWindow {
-    in-out property <bool> advanced-open;
-    in-out property <bool> notes-open;
     callback target-edited;
     in-out property <bool> topmost-window;
     in property <bool> editing;
     always-on-top: root.topmost-window;
     title: root.editing ? (I18n.en ? "Edit item" : "编辑项目") : (I18n.en ? "Add item" : "添加项目");
-    preferred-width: 430px; preferred-height: 510px;
-    min-width: 380px; min-height: 420px;
+    preferred-width: 400px; preferred-height: 448px;
+    min-width: 400px; min-height: 420px;
+    private property <length> label-width: I18n.en ? 78px : 56px;
     in-out property <string> entry-name;
     in-out property <string> target;
     in-out property <string> aliases;
@@ -1399,110 +1468,176 @@ export component EditorWindow inherits AppWindow {
     public function focus-name() { name-input.focus(); name-input.select-all(); }
     public function focus-picker-filter() { picker-filter-input.focus(); picker-filter-input.select-all(); }
     public function focus-collection-tree() { collection-tree.focus-tree(); }
+    background: Theme.navigation;
     VerticalLayout {
         spacing: 0px;
-        TitleBar { title: root.editing ? (I18n.en ? "Edit item" : "编辑项目") : (I18n.en ? "Add item" : "添加项目"); close => { root.cancel(); } }
-        Rectangle { background: Theme.surface; vertical-stretch: 1; min-height: 0px; clip: true;
-            VerticalLayout { padding: 14px; spacing: 8px;
+        Rectangle {
+            height: 36px; background: Theme.navigation;
+            WindowMoveArea { x: 0px; y: 0px; width: parent.width; height: parent.height; }
+            HorizontalLayout {
+                padding-left: 14px; padding-right: 14px; padding-top: 4px; padding-bottom: 4px; spacing: 8px;
+                WindowMoveArea {
+                    horizontal-stretch: 1; height: 28px;
+                    Text { x: 0px; width: parent.width; height: parent.height; text: root.title; font-size: 14px; font-weight: 600; color: Palette.foreground; vertical-alignment: center; overflow: elide; }
+                }
+                VerticalLayout { alignment: center; horizontal-stretch: 0;
+                    IconButton { icon: @image-url("icons/close.svg"); label: I18n.en ? "Close" : "关闭"; danger: true; clicked => { root.cancel(); } }
+                }
+            }
+        }
+        Rectangle { background: Theme.navigation; vertical-stretch: 1; min-height: 0px; clip: true;
+            VerticalLayout { padding: 0px; padding-right: 4px; spacing: 0px;
                 ScrollView { vertical-stretch: 1; min-height: 0px; content-width: self.visible-width;
-                    VerticalLayout { padding-right: 6px; spacing: 7px; alignment: start;
-                        HorizontalLayout { spacing: 10px;
-                            Text { width: I18n.en ? 76px : 58px; text: I18n.en ? "Name" : "名称"; color: Palette.foreground; vertical-alignment: center; }
-                            name-input := LineEdit { enabled: !root.saving; text <=> root.entry-name; placeholder-text: I18n.en ? "Item name" : "项目名称"; accessible-label: I18n.en ? "Name" : "名称"; accepted => { if !root.composing { root.save(); } } }
-                        }
-                        HorizontalLayout { spacing: 10px; alignment: start;
-                            Text { width: I18n.en ? 76px : 58px; text: I18n.en ? "Icon" : "图标"; color: Palette.foreground; vertical-alignment: center; }
-                            Image {
-                                width: 32px; height: 32px;
-                                source: root.entry-icon.width > 0 ? root.entry-icon : root.kind == 2 ? @image-url("icons/folder.svg") : root.kind == 3 ? @image-url("icons/web.svg") : root.kind == 1 ? @image-url("icons/file.svg") : root.kind == 5 ? @image-url("icons/app.svg") : root.kind == 4 ? @image-url("icons/shortcut.svg") : root.kind == 6 ? @image-url("icons/system.svg") : root.kind == 7 ? @image-url("icons/keystroke.svg") : @image-url("icons/program.svg");
-                                colorize: root.entry-icon.width > 0 ? #0000 : (root.kind == 2 ? #b68422 : root.kind == 3 ? #278879 : root.kind == 5 ? #8065b9 : root.kind == 6 ? #3d7ea6 : root.kind == 7 ? #c2633c : Palette.accent-background);
-                            }
-                            Button { enabled: !root.saving; text: I18n.en ? "Choose icon" : "选择图标"; clicked => { root.browse-icon(); } }
-                            if root.kind < 6 || root.entry-icon.width > 0: Button { enabled: !root.saving; text: root.kind >= 6 ? (I18n.en ? "Reset icon" : "恢复默认图标") : root.kind == 3 ? (I18n.en ? "Fetch web icon" : "提取网页图标") : root.kind == 5 ? (I18n.en ? "Extract app icon" : "提取应用图标") : (I18n.en ? "Extract from target" : "从目标提取"); clicked => { root.reset-icon(); } }
-                        }
-                        HorizontalLayout { spacing: 10px;
-                            VerticalLayout { width: 128px; spacing: 6px;
-                                Text { text: I18n.en ? "Type" : "类型"; color: Palette.alternate-foreground; font-size: 12px; }
-                                ScrollSelect { min-width: 0px; height: 32px; viewport-height: root.height; popup-min-width: 144px; model: I18n.en ? ["Program", "File", "Folder", "URL", "Shortcut", "App AUMID", "System Action", "Keystroke"] : ["程序", "文件", "文件夹", "网址", "快捷方式", "应用 AUMID", "系统功能", "快捷键"]; current-index <=> root.kind; accessible-name: I18n.en ? "Target type" : "目标类型"; selected(_) => { if root.recording-keystroke { root.captured-keystroke(""); } if root.kind == 6 { root.system-action-changed(root.system-action-index); } } }
-                            }
-                            VerticalLayout { spacing: 6px;
-                                Text { text: I18n.en ? "Category" : "所属分类"; color: Palette.alternate-foreground; font-size: 12px; }
-                                Button { height: 32px; text: root.collection-name; enabled: !root.collection-open; clicked => { root.pick-collection(); } }
-                            }
-                        }
-                        Rectangle { height: Theme.hairline; background: Theme.stroke; }
-                        if root.kind == 6: HorizontalLayout { spacing: 10px;
-                            Text { width: I18n.en ? 76px : 58px; text: I18n.en ? "Action" : "系统功能"; color: Palette.foreground; vertical-alignment: center; }
-                            ScrollSelect {
-                                horizontal-stretch: 1; height: 32px; viewport-height: root.height; popup-min-width: 220px;
-                                model: root.system-action-names;
-                                current-index <=> root.system-action-index;
-                                accessible-name: I18n.en ? "Windows system action" : "Windows 系统功能";
-                                selected(_) => { root.system-action-changed(root.system-action-index); }
-                            }
-                        }
-                        if root.kind == 7: VerticalLayout { spacing: 6px;
-                            HorizontalLayout { spacing: 10px;
-                                Text { width: I18n.en ? 76px : 58px; text: I18n.en ? "Shortcut" : "快捷键"; color: Palette.foreground; vertical-alignment: center; }
-                                LineEdit { horizontal-stretch: 1; text <=> root.target; enabled: !root.recording-keystroke; accessible-label: I18n.en ? "Keystroke" : "快捷键"; placeholder-text: I18n.en ? "e.g. Win+D, Ctrl+Shift+S, PrintScreen" : "例如 Win+D、Ctrl+Shift+S、PrintScreen"; accepted => { if !root.composing { root.save(); } } }
-                                Button { height: 32px; text: root.recording-keystroke ? (I18n.en ? "Press keys…" : "请按组合键…") : (I18n.en ? "Record" : "录制"); clicked => { root.record-keystroke(); } }
-                            }
-                            HorizontalLayout { padding-left: I18n.en ? 86px : 68px;
-                                Text { text: I18n.en ? "Hides Raptim to release focus before sending keys to the previous window (use System Action for Lock Screen)" : "点击后自动隐藏并交还焦点给上一个窗口再发送快捷键（锁屏等受限操作请选「系统功能」）"; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
-                            }
-                        }
-                        if root.kind < 6: HorizontalLayout { spacing: 10px;
-                            Text { width: I18n.en ? 76px : 58px; text: root.kind == 5 ? (I18n.en ? "App ID" : "应用标识") : root.kind == 3 ? (I18n.en ? "URL" : "网址") : (I18n.en ? "Target path" : "目标路径"); color: Palette.foreground; vertical-alignment: center; }
-                            LineEdit { text <=> root.target; enabled: root.kind != 5; accessible-label: I18n.en ? "Target" : "目标"; placeholder-text: root.kind == 3 ? (I18n.en ? "https://example.com or example.com" : "https://example.com 或 example.com") : root.kind == 5 ? (I18n.en ? "Choose from app list" : "从下方应用列表选择") : (I18n.en ? "Choose or enter target" : "选择或输入目标"); edited => { if !root.composing { root.target-edited(); } } accepted => { if !root.composing { root.save(); } } Tooltip { SimpleHint { title: root.target; } } }
-                            if root.kind == 5: VerticalLayout { alignment: center; horizontal-stretch: 0; IconButton { icon: @image-url("icons/app.svg"); label: I18n.en ? "Choose from installed apps" : "从应用列表选择"; clicked => { root.pick-app(); } } }
-                            if root.kind != 3 && root.kind != 5: VerticalLayout { alignment: center; horizontal-stretch: 0; IconButton { icon: @image-url("icons/folder.svg"); label: I18n.en ? "Browse target" : "选择目标"; clicked => { root.browse(); } } }
-                        }
-                        if root.kind < 5 && root.kind != 3: Button { height: 30px; icon: root.advanced-open ? @image-url("icons/chevron-down.svg") : @image-url("icons/chevron-right.svg"); text: I18n.en ? "Advanced options" : "高级选项"; clicked => { root.advanced-open = !root.advanced-open; } }
-                        if root.advanced-open && root.kind < 5 && root.kind != 3: HorizontalLayout { padding-left: I18n.en ? 86px : 68px; alignment: start; spacing: 8px;
-                            Button { text: I18n.en ? "To relative path" : "转为相对路径"; clicked => { root.convert-path(true); } }
-                            Button { text: I18n.en ? "To absolute path" : "转为绝对路径"; clicked => { root.convert-path(false); } }
-                        }
-                        if root.advanced-open && root.kind == 0: VerticalLayout { spacing: 7px;
-                            HorizontalLayout { spacing: 10px;
-                                Text { width: I18n.en ? 76px : 58px; text: I18n.en ? "Arguments" : "参数"; color: Palette.foreground; vertical-alignment: center; }
-                                LineEdit { text <=> root.arguments; accessible-label: I18n.en ? "Arguments" : "参数"; accepted => { if !root.composing { root.save(); } } }
-                            }
-                            HorizontalLayout { spacing: 10px;
-                                Text { width: I18n.en ? 76px : 58px; text: I18n.en ? "Working dir" : "工作目录"; color: Palette.foreground; vertical-alignment: center; }
-                                LineEdit { text <=> root.working-dir; accessible-label: I18n.en ? "Working directory" : "工作目录"; accepted => { if !root.composing { root.save(); } } }
-                                VerticalLayout { alignment: center; horizontal-stretch: 0; IconButton { icon: @image-url("icons/folder.svg"); label: I18n.en ? "Browse working directory" : "选择工作目录"; clicked => { root.browse-working-dir(); } } }
-                            }
-                            HorizontalLayout { padding-left: I18n.en ? 86px : 68px; alignment: start;
-                                CheckBox { text: I18n.en ? "Run as administrator" : "以管理员身份运行"; checked <=> root.elevated; }
+                    VerticalLayout { padding-left: 14px; padding-right: 10px; padding-top: 2px; padding-bottom: 6px; spacing: 8px; alignment: start;
+                        SettingsCard { title: I18n.en ? "Basics" : "基本信息";
+                            EditorFields {
+                                HorizontalLayout { spacing: 10px; height: 28px;
+                                    Text { width: root.label-width; text: I18n.en ? "Name" : "名称"; color: Palette.foreground; vertical-alignment: center; }
+                                    name-input := LineEdit { horizontal-stretch: 1; height: 28px; enabled: !root.saving; text <=> root.entry-name; placeholder-text: I18n.en ? "Item name" : "项目名称"; accessible-label: I18n.en ? "Name" : "名称"; accepted => { if !root.composing { root.save(); } } }
+                                }
+                                HorizontalLayout { spacing: 10px; height: 28px;
+                                    Text { width: root.label-width; text: I18n.en ? "Icon" : "图标"; color: Palette.foreground; vertical-alignment: center; }
+                                    Rectangle {
+                                        width: 28px; height: 28px; horizontal-stretch: 0;
+                                        border-radius: Theme.radius-sm; background: Theme.navigation; border-width: Theme.hairline; border-color: Theme.subtle-stroke;
+                                        Image {
+                                            x: 3px; y: 3px; width: 22px; height: 22px;
+                                            source: root.entry-icon.width > 0 ? root.entry-icon : root.kind == 2 ? @image-url("icons/folder.svg") : root.kind == 3 ? @image-url("icons/web.svg") : root.kind == 1 ? @image-url("icons/file.svg") : root.kind == 5 ? @image-url("icons/app.svg") : root.kind == 4 ? @image-url("icons/shortcut.svg") : root.kind == 6 ? @image-url("icons/system.svg") : root.kind == 7 ? @image-url("icons/keystroke.svg") : @image-url("icons/program.svg");
+                                            colorize: root.entry-icon.width > 0 ? #0000 : (root.kind == 2 ? #b68422 : root.kind == 3 ? #278879 : root.kind == 5 ? #8065b9 : root.kind == 6 ? #3d7ea6 : root.kind == 7 ? #c2633c : Palette.accent-background);
+                                        }
+                                    }
+                                    Button { horizontal-stretch: 1; height: 28px; enabled: !root.saving; text: I18n.en ? "Choose icon" : "选择图标"; clicked => { root.browse-icon(); } }
+                                    if root.kind < 6 || root.entry-icon.width > 0: Button { horizontal-stretch: 1; height: 28px; enabled: !root.saving; text: root.kind >= 6 ? (I18n.en ? "Reset icon" : "恢复默认图标") : root.kind == 3 ? (I18n.en ? "Fetch web icon" : "提取网页图标") : root.kind == 5 ? (I18n.en ? "Extract icon" : "提取应用图标") : (I18n.en ? "From target" : "从目标提取"); clicked => { root.reset-icon(); } }
+                                }
+                                HorizontalLayout { spacing: 10px; height: 28px;
+                                    Text { width: root.label-width; text: I18n.en ? "Type" : "类型"; color: Palette.foreground; vertical-alignment: center; }
+                                    ScrollSelect { horizontal-stretch: 1; height: 28px; viewport-height: root.height; popup-min-width: 180px; model: I18n.en ? ["Program", "File", "Folder", "URL", "Shortcut", "App AUMID", "System Action", "Keystroke"] : ["程序", "文件", "文件夹", "网址", "快捷方式", "应用 AUMID", "系统功能", "快捷键"]; current-index <=> root.kind; accessible-name: I18n.en ? "Target type" : "目标类型"; selected(_) => { if root.recording-keystroke { root.captured-keystroke(""); } if root.kind == 6 { root.system-action-changed(root.system-action-index); } } }
+                                }
+                                HorizontalLayout { spacing: 10px; height: 28px;
+                                    Text { width: root.label-width; text: I18n.en ? "Category" : "所属分类"; color: Palette.foreground; vertical-alignment: center; }
+                                    Rectangle {
+                                        horizontal-stretch: 1; height: 28px;
+                                        border-radius: Theme.radius-sm;
+                                        background: !root.collection-open && cat-touch.pressed ? Theme.active : !root.collection-open && cat-touch.has-hover ? Theme.hover : Palette.control-background;
+                                        border-width: 1px;
+                                        border-color: cat-focus.has-focus ? Palette.accent-background : Theme.stroke;
+                                        animate background, border-color { duration: 100ms; easing: ease-out; }
+                                        accessible-role: button;
+                                        accessible-label: (I18n.en ? "Category: " : "所属分类：") + root.collection-name;
+                                        accessible-enabled: !root.collection-open;
+                                        accessible-action-default => { if !root.collection-open { root.pick-collection(); } }
+                                        HorizontalLayout { padding-left: 11px; padding-right: 10px; spacing: 8px;
+                                            Text { horizontal-stretch: 1; text: root.collection-name; color: Palette.control-foreground; vertical-alignment: center; overflow: elide; }
+                                            VerticalLayout { alignment: center; horizontal-stretch: 0;
+                                                Image { width: 12px; height: 12px; source: @image-url("icons/chevron-right.svg"); colorize: Theme.muted; }
+                                            }
+                                        }
+                                        cat-focus := FocusScope {
+                                            x: 0px; width: 0px; enabled: !root.collection-open;
+                                            key-pressed(event) => { if event.text == Key.Return || event.text == " " { root.pick-collection(); return accept; } return reject; }
+                                        }
+                                        cat-touch := TouchArea { enabled: !root.collection-open; mouse-cursor: pointer; clicked => { root.pick-collection(); } }
+                                    }
+                                }
                             }
                         }
-                        if root.advanced-open && (root.kind == 0 || root.kind == 4): HorizontalLayout { spacing: 10px;
-                            Text { width: I18n.en ? 76px : 58px; text: I18n.en ? "Run mode" : "打开方式"; color: Palette.foreground; vertical-alignment: center; }
-                            SettingsSelect { horizontal-stretch: 1; height: 32px; viewport-height: root.height; popup-min-width: 136px; model: I18n.en ? ["Normal", "Maximized", "Minimized"] : ["普通", "最大化", "最小化"]; current-index <=> root.show-mode; accessible-name: I18n.en ? "Run mode" : "打开方式"; }
+
+                        SettingsCard { title: root.kind == 0 || root.kind == 4 ? (I18n.en ? "Target & launch" : "目标与启动") : (I18n.en ? "Target" : "目标");
+                            EditorFields {
+                                if root.kind == 6: HorizontalLayout { spacing: 10px; height: 28px;
+                                    Text { width: root.label-width; text: I18n.en ? "Action" : "系统功能"; color: Palette.foreground; vertical-alignment: center; }
+                                    ScrollSelect {
+                                        horizontal-stretch: 1; height: 28px; viewport-height: root.height; popup-min-width: 240px;
+                                        model: root.system-action-names;
+                                        current-index <=> root.system-action-index;
+                                        accessible-name: I18n.en ? "Windows system action" : "Windows 系统功能";
+                                        selected(_) => { root.system-action-changed(root.system-action-index); }
+                                    }
+                                }
+                                if root.kind == 7: VerticalLayout { spacing: 6px;
+                                    HorizontalLayout { spacing: 10px; height: 28px;
+                                        Text { width: root.label-width; text: I18n.en ? "Shortcut" : "快捷键"; color: Palette.foreground; vertical-alignment: center; }
+                                        HorizontalLayout { horizontal-stretch: 1; spacing: 6px;
+                                            LineEdit { horizontal-stretch: 1; height: 28px; text <=> root.target; enabled: !root.recording-keystroke; accessible-label: I18n.en ? "Keystroke" : "快捷键"; placeholder-text: I18n.en ? "e.g. Win+D, Ctrl+Shift+S" : "例如 Win+D、Ctrl+Shift+S"; accepted => { if !root.composing { root.save(); } } }
+                                            Button { width: 76px; height: 28px; text: root.recording-keystroke ? (I18n.en ? "Press…" : "按组合键…") : (I18n.en ? "Record" : "录制"); clicked => { root.record-keystroke(); } }
+                                        }
+                                    }
+                                    HorizontalLayout { padding-left: root.label-width + 10px;
+                                        Text { text: I18n.en ? "Hides Raptim to return focus before sending keys (use System Action for Lock Screen)" : "点击后自动隐藏并交还焦点给上一个窗口再发送（锁屏等受限操作请选「系统功能」）"; color: Theme.muted; font-size: 11.5px; wrap: word-wrap; }
+                                    }
+                                }
+                                if root.kind < 6: HorizontalLayout { spacing: 10px; height: 28px;
+                                    Text { width: root.label-width; text: root.kind == 5 ? (I18n.en ? "App ID" : "应用标识") : root.kind == 3 ? (I18n.en ? "URL" : "网址") : (I18n.en ? "Target path" : "目标路径"); color: Palette.foreground; vertical-alignment: center; }
+                                    HorizontalLayout { horizontal-stretch: 1; spacing: 6px;
+                                        LineEdit { horizontal-stretch: 1; height: 28px; text <=> root.target; enabled: root.kind != 5; accessible-label: I18n.en ? "Target" : "目标"; placeholder-text: root.kind == 3 ? (I18n.en ? "https://example.com or example.com" : "https://example.com 或 example.com") : root.kind == 5 ? (I18n.en ? "Choose from installed apps" : "点击右侧从已安装应用选择") : (I18n.en ? "Choose or enter target" : "选择或输入目标"); edited => { if !root.composing { root.target-edited(); } } accepted => { if !root.composing { root.save(); } } Tooltip { SimpleHint { title: root.target; } } }
+                                        if root.kind == 5: IconButton { icon: @image-url("icons/app.svg"); label: I18n.en ? "Choose from installed apps" : "从应用列表选择"; clicked => { root.pick-app(); } }
+                                        if root.kind != 3 && root.kind != 5: IconButton { icon: @image-url("icons/folder.svg"); label: I18n.en ? "Browse target" : "选择目标"; clicked => { root.browse(); } }
+                                    }
+                                }
+                                if root.kind < 5 && root.kind != 3: HorizontalLayout { spacing: 10px; height: 28px;
+                                    Text { width: root.label-width; text: I18n.en ? "Path format" : "路径转换"; color: Palette.foreground; vertical-alignment: center; }
+                                    HorizontalLayout { horizontal-stretch: 1; spacing: 6px;
+                                        Button { horizontal-stretch: 1; height: 28px; text: I18n.en ? "To relative" : "转为相对路径"; clicked => { root.convert-path(true); } }
+                                        Button { horizontal-stretch: 1; height: 28px; text: I18n.en ? "To absolute" : "转为绝对路径"; clicked => { root.convert-path(false); } }
+                                    }
+                                }
+                                if root.kind == 0: HorizontalLayout { spacing: 10px; height: 28px;
+                                    Text { width: root.label-width; text: I18n.en ? "Arguments" : "启动参数"; color: Palette.foreground; vertical-alignment: center; }
+                                    LineEdit { horizontal-stretch: 1; height: 28px; text <=> root.arguments; placeholder-text: I18n.en ? "Optional launch flags" : "可选命令行参数"; accessible-label: I18n.en ? "Arguments" : "参数"; accepted => { if !root.composing { root.save(); } } }
+                                }
+                                if root.kind == 0: HorizontalLayout { spacing: 10px; height: 28px;
+                                    Text { width: root.label-width; text: I18n.en ? "Working dir" : "工作目录"; color: Palette.foreground; vertical-alignment: center; }
+                                    HorizontalLayout { horizontal-stretch: 1; spacing: 6px;
+                                        LineEdit { horizontal-stretch: 1; height: 28px; text <=> root.working-dir; placeholder-text: I18n.en ? "Default: target folder" : "留空默认目标所在目录"; accessible-label: I18n.en ? "Working directory" : "工作目录"; accepted => { if !root.composing { root.save(); } } }
+                                        IconButton { icon: @image-url("icons/folder.svg"); label: I18n.en ? "Browse working directory" : "选择工作目录"; clicked => { root.browse-working-dir(); } }
+                                    }
+                                }
+                                if root.kind == 0 || root.kind == 4: HorizontalLayout { spacing: 10px; height: 28px;
+                                    Text { width: root.label-width; text: I18n.en ? "Run mode" : "打开方式"; color: Palette.foreground; vertical-alignment: center; }
+                                    SegmentedControl {
+                                        horizontal-stretch: 1;
+                                        accessible-name: I18n.en ? "Run mode" : "打开方式";
+                                        model: I18n.en ? ["Normal", "Maximized", "Minimized"] : ["普通", "最大化", "最小化"];
+                                        current-index <=> root.show-mode;
+                                    }
+                                }
+                            }
+                            if root.kind == 0: CardDivider { }
+                            if root.kind == 0: SwitchRow { label: I18n.en ? "Run as administrator" : "以管理员身份运行"; divider: false; checked <=> root.elevated; }
                         }
-                        Rectangle { height: Theme.hairline; background: Theme.stroke; }
-                        Button { height: 30px; icon: root.notes-open ? @image-url("icons/chevron-down.svg") : @image-url("icons/chevron-right.svg"); text: I18n.en ? "Search & notes" : "搜索与备注"; clicked => { root.notes-open = !root.notes-open; } }
-                        if root.notes-open: HorizontalLayout { spacing: 10px;
-                            Text { width: I18n.en ? 76px : 58px; text: I18n.en ? "Aliases" : "别名"; color: Palette.foreground; vertical-alignment: center; }
-                            LineEdit { text <=> root.aliases; accessible-label: I18n.en ? "Aliases" : "别名"; placeholder-text: I18n.en ? "Keywords for search" : "用于搜索"; accepted => { if !root.composing { root.save(); } } }
-                        }
-                        if root.notes-open: HorizontalLayout { spacing: 10px;
-                            Text { width: I18n.en ? 76px : 58px; height: 24px; text: I18n.en ? "Notes" : "备注"; color: Palette.foreground; vertical-alignment: center; }
-                            TextEdit { height: 56px; text <=> root.notes; wrap: word-wrap; }
+
+                        SettingsCard { title: I18n.en ? "Search & notes" : "搜索与备注";
+                            EditorFields {
+                                HorizontalLayout { spacing: 10px; height: 28px;
+                                    Text { width: root.label-width; text: I18n.en ? "Aliases" : "别名"; color: Palette.foreground; vertical-alignment: center; }
+                                    LineEdit { horizontal-stretch: 1; height: 28px; text <=> root.aliases; accessible-label: I18n.en ? "Aliases" : "别名"; placeholder-text: I18n.en ? "Keywords for search" : "搜索关键词，用逗号或空格分隔"; accepted => { if !root.composing { root.save(); } } }
+                                }
+                                HorizontalLayout { spacing: 10px;
+                                    Text { width: root.label-width; height: 28px; text: I18n.en ? "Notes" : "备注"; color: Palette.foreground; vertical-alignment: center; }
+                                    TextEdit { horizontal-stretch: 1; height: 60px; text <=> root.notes; accessible-label: I18n.en ? "Notes" : "备注"; wrap: word-wrap; }
+                                }
+                            }
                         }
                     }
                 }
-                if root.error != "": Text { text: root.error; vertical-stretch: 0; max-lines: 3; overflow: elide; color: Theme.danger; wrap: word-wrap; }
+                if root.error != "": VerticalLayout { padding-left: 14px; padding-right: 10px; padding-bottom: 8px;
+                    Rectangle {
+                        border-radius: Theme.radius-sm; background: Theme.elevated; border-width: Theme.hairline; border-color: Theme.danger;
+                        HorizontalLayout { padding-left: 10px; padding-right: 10px; padding-top: 6px; padding-bottom: 6px;
+                            Text { text: root.error; font-size: 12px; max-lines: 3; overflow: elide; color: Theme.danger; wrap: word-wrap; }
+                        }
+                    }
+                }
             }
         }
-        Rectangle { height: Theme.hairline; vertical-stretch: 0; background: Theme.stroke; }
+        Rectangle { height: Theme.hairline; vertical-stretch: 0; background: Theme.subtle-stroke; }
         Rectangle {
-            height: 52px;
+            height: 40px;
             vertical-stretch: 0;
-            background: Palette.background;
-            HorizontalLayout { padding-left: 14px; padding-right: 14px; padding-top: 10px; padding-bottom: 10px; spacing: 6px; alignment: end;
-                Button { text: I18n.en ? "Cancel" : "取消"; clicked => { root.cancel(); } }
-                Button { text: root.saving ? (I18n.en ? "Saving…" : "正在保存…") : root.editing ? (I18n.en ? "Save" : "保存") : (I18n.en ? "Add" : "添加"); enabled: !root.saving; primary: true; clicked => { root.save(); } }
+            background: Theme.navigation;
+            HorizontalLayout { padding-left: 14px; padding-right: 14px; padding-top: 6px; padding-bottom: 6px; spacing: 8px; alignment: end;
+                Button { min-width: 72px; height: 28px; text: I18n.en ? "Cancel" : "取消"; clicked => { root.cancel(); } }
+                Button { min-width: 72px; height: 28px; text: root.saving ? (I18n.en ? "Saving…" : "正在保存…") : root.editing ? (I18n.en ? "Save" : "保存") : (I18n.en ? "Add" : "添加"); enabled: !root.saving; primary: true; clicked => { root.save(); } }
             }
         }
     }
@@ -1510,13 +1645,13 @@ export component EditorWindow inherits AppWindow {
         init => { keep-button.focus(); }
         first-focused: keep-button.has-focus; last-focused: discard-button.has-focus;
         focus-first => { keep-button.focus(); } focus-last => { discard-button.focus(); }
-        Rectangle { x: 16px; width: parent.width - 32px; height: discard-form.preferred-height; y: (parent.height - self.height) / 2; background: Theme.elevated; border-radius: Theme.radius-lg; border-width: Theme.hairline; border-color: Theme.stroke;
-            discard-form := VerticalLayout { padding: 14px; spacing: 10px;
-                Text { text: I18n.en ? "Discard unsaved changes?" : "放弃未保存的更改？"; font-size: 15px; font-weight: 600; color: Palette.foreground; }
-                Text { text: I18n.en ? "Closing now will discard your edits." : "关闭后将丢失本次编辑的内容。"; color: Palette.alternate-foreground; wrap: word-wrap; }
+        Rectangle { x: 18px; width: parent.width - 36px; height: discard-form.preferred-height; y: (parent.height - self.height) / 2; background: Theme.elevated; border-radius: Theme.radius-lg; border-width: Theme.hairline; border-color: Theme.elevated-stroke;
+            discard-form := VerticalLayout { padding: 16px; spacing: 10px;
+                Text { text: I18n.en ? "Discard unsaved changes?" : "放弃未保存的更改？"; font-size: 14.5px; font-weight: 600; color: Palette.foreground; }
+                Text { text: I18n.en ? "Closing now will discard your edits." : "关闭后将丢失本次编辑的内容。"; font-size: 12.5px; color: Theme.muted; wrap: word-wrap; }
                 HorizontalLayout { spacing: 8px; alignment: end;
-                    keep-button := Button { text: I18n.en ? "Keep editing" : "继续编辑"; clicked => { root.discard-confirm = false; root.keep-editing(); } }
-                    discard-button := Button { text: I18n.en ? "Discard" : "放弃更改"; clicked => { root.discard(); } }
+                    keep-button := Button { min-width: 76px; height: 28px; text: I18n.en ? "Keep editing" : "继续编辑"; clicked => { root.discard-confirm = false; root.keep-editing(); } }
+                    discard-button := Button { min-width: 76px; height: 28px; primary: true; text: I18n.en ? "Discard" : "放弃更改"; clicked => { root.discard(); } }
                 }
             }
         }
@@ -1527,20 +1662,27 @@ export component EditorWindow inherits AppWindow {
         opacity: root.collection-open ? 1 : 0;
         animate opacity { duration: 150ms; easing: ease-out; }
         background: Theme.scrim;
-        TouchArea { enabled: root.collection-open; }
+        TouchArea { enabled: root.collection-open; clicked => { root.collection-open = false; root.focus-name(); } }
         Rectangle {
-            x: 16px; y: root.collection-open ? 40px : 48px; width: parent.width - 32px; height: parent.height - 64px;
+            x: 12px; y: root.collection-open ? 12px : 20px; width: parent.width - 24px; height: parent.height - 24px;
             animate y { duration: 150ms; easing: ease-out; }
-            background: Theme.elevated; border-radius: Theme.radius-lg; border-width: Theme.hairline; border-color: Theme.stroke;
+            background: Theme.elevated; border-radius: Theme.radius-lg; border-width: Theme.hairline; border-color: Theme.elevated-stroke;
+            TouchArea { enabled: root.collection-open; }
             VerticalLayout { padding: 12px; spacing: 8px;
-                Text { text: I18n.en ? "Choose category" : "选择所属分类"; font-size: 16px; font-weight: 600; color: Palette.foreground; }
-                collection-tree := NavTree {
-                    nodes: root.collection-nodes; selected: root.collection-id; cursor: root.collection-cursor;
-                    pick(id) => { root.collection-node(id); }
-                    key(delta) => { root.collection-key(delta); }
+                HorizontalLayout { spacing: 8px; height: 28px;
+                    Text { text: I18n.en ? "Choose category" : "选择所属分类"; font-size: 14px; font-weight: 600; color: Palette.foreground; vertical-alignment: center; horizontal-stretch: 1; }
+                    IconButton { icon: @image-url("icons/close.svg"); label: I18n.en ? "Close" : "关闭"; danger: true; clicked => { root.collection-open = false; root.focus-name(); } }
                 }
-                HorizontalLayout { alignment: end; spacing: 8px;
-                    Button { text: I18n.en ? "Cancel" : "取消"; clicked => { root.collection-open = false; root.focus-name(); } }
+                Rectangle {
+                    vertical-stretch: 1; clip: true;
+                    border-radius: Theme.radius-md; background: Theme.navigation; border-width: Theme.hairline; border-color: Theme.subtle-stroke;
+                    VerticalLayout { padding: 4px;
+                        collection-tree := NavTree {
+                            nodes: root.collection-nodes; selected: root.collection-id; cursor: root.collection-cursor;
+                            pick(id) => { root.collection-node(id); }
+                            key(delta) => { root.collection-key(delta); }
+                        }
+                    }
                 }
             }
         }
@@ -1551,38 +1693,48 @@ export component EditorWindow inherits AppWindow {
         opacity: root.picker-open ? 1 : 0;
         animate opacity { duration: 150ms; easing: ease-out; }
         background: Theme.scrim;
-        TouchArea { enabled: root.picker-open; }
+        TouchArea { enabled: root.picker-open; clicked => { root.picker-open = false; root.focus-name(); } }
         Rectangle {
-            x: 16px; y: root.picker-open ? 40px : 48px; width: parent.width - 32px; height: parent.height - 64px;
+            x: 12px; y: root.picker-open ? 12px : 20px; width: parent.width - 24px; height: parent.height - 24px;
             animate y { duration: 150ms; easing: ease-out; }
-            background: Theme.elevated; border-radius: Theme.radius-lg; border-width: Theme.hairline; border-color: Theme.stroke;
+            background: Theme.elevated; border-radius: Theme.radius-lg; border-width: Theme.hairline; border-color: Theme.elevated-stroke;
+            TouchArea { enabled: root.picker-open; }
             VerticalLayout { padding: 12px; spacing: 8px;
-                Text { text: I18n.en ? "Choose installed app" : "选择已安装应用"; font-size: 16px; font-weight: 600; color: Palette.foreground; }
-                picker-filter-input := LineEdit { text <=> root.picker-filter; placeholder-text: I18n.en ? "Filter by name" : "按名称筛选"; accessible-label: I18n.en ? "Filter by name" : "按名称筛选"; edited => { root.picker-refilter(); } }
-                ListView { vertical-stretch: 1;
-                    for option in root.picker-shown: Rectangle {
-                        height: 40px;
-                        Rectangle {
-                            y: 1px; width: parent.width; height: 38px; border-radius: Theme.radius-md;
-                            background: option.aumid == root.picker-aumid ? Theme.selection : app-hit.has-hover ? Theme.hover : transparent;
-                            animate background { duration: 100ms; easing: ease-out; }
-                            accessible-role: button; accessible-label: option.name;
-                            accessible-action-default => { root.picker-aumid = option.aumid; root.picker-name = option.name; }
-                            VerticalLayout { padding-left: 8px; spacing: 0px; alignment: center;
-                                Text { text: option.name; color: Palette.foreground; overflow: elide; }
-                                Text { text: option.aumid; color: Palette.alternate-foreground; font-size: 11px; overflow: elide; }
+                HorizontalLayout { spacing: 8px; height: 28px;
+                    Text { text: I18n.en ? "Choose installed app" : "选择已安装应用"; font-size: 14px; font-weight: 600; color: Palette.foreground; vertical-alignment: center; horizontal-stretch: 1; }
+                    IconButton { icon: @image-url("icons/close.svg"); label: I18n.en ? "Close" : "关闭"; danger: true; clicked => { root.picker-open = false; root.focus-name(); } }
+                }
+                picker-filter-input := LineEdit { height: 28px; text <=> root.picker-filter; placeholder-text: I18n.en ? "Filter by name" : "按名称筛选"; accessible-label: I18n.en ? "Filter by name" : "按名称筛选"; edited => { root.picker-refilter(); } }
+                Rectangle {
+                    vertical-stretch: 1; clip: true;
+                    border-radius: Theme.radius-md; background: Theme.navigation; border-width: Theme.hairline; border-color: Theme.subtle-stroke;
+                    VerticalLayout { padding: 4px;
+                        ListView { vertical-stretch: 1;
+                            for option in root.picker-shown: Rectangle {
+                                height: 42px;
+                                Rectangle {
+                                    y: 1px; width: parent.width; height: 40px; border-radius: Theme.radius-md;
+                                    background: option.aumid == root.picker-aumid ? Theme.selection : app-hit.has-hover ? Theme.hover : transparent;
+                                    animate background { duration: 100ms; easing: ease-out; }
+                                    accessible-role: button; accessible-label: option.name;
+                                    accessible-action-default => { root.picker-aumid = option.aumid; root.picker-name = option.name; }
+                                    VerticalLayout { padding-left: 8px; padding-right: 8px; spacing: 1px; alignment: center;
+                                        Text { text: option.name; font-size: 12.5px; color: Palette.foreground; overflow: elide; }
+                                        Text { text: option.aumid; color: Theme.muted; font-size: 11px; overflow: elide; }
+                                    }
+                                    app-hit := TouchArea {
+                                        clicked => { root.picker-aumid = option.aumid; root.picker-name = option.name; }
+                                        double-clicked => { root.picker-confirm(option.aumid, option.name); }
+                                    }
+                                    Tooltip { SimpleHint { title: option.aumid; } }
+                                }
                             }
-                            app-hit := TouchArea {
-                                clicked => { root.picker-aumid = option.aumid; root.picker-name = option.name; }
-                                double-clicked => { root.picker-confirm(option.aumid, option.name); }
-                            }
-                            Tooltip { SimpleHint { title: option.aumid; } }
                         }
                     }
                 }
                 HorizontalLayout { alignment: end; spacing: 8px;
-                    Button { text: I18n.en ? "Cancel" : "取消"; clicked => { root.picker-open = false; root.focus-name(); } }
-                    Button { text: I18n.en ? "Add" : "添加"; enabled: root.picker-aumid != ""; clicked => { root.picker-confirm(root.picker-aumid, root.picker-name); } }
+                    Button { min-width: 68px; height: 28px; text: I18n.en ? "Cancel" : "取消"; clicked => { root.picker-open = false; root.focus-name(); } }
+                    Button { min-width: 68px; height: 28px; primary: true; text: I18n.en ? "Select" : "选择"; enabled: root.picker-aumid != ""; clicked => { root.picker-confirm(root.picker-aumid, root.picker-name); } }
                 }
             }
         }

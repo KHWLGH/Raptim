@@ -189,7 +189,7 @@ pub(super) fn install_keys(
     let min_logical = if guard_drag {
         (320.0, 360.0)
     } else {
-        (380.0, 420.0)
+        app_editor::EDITOR_MIN_LOGICAL
     };
     let mut gesture = raptim::gestures::DragGuard::default();
     let mut pointer = (0., 0.);

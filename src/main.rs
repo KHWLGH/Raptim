@@ -614,13 +614,13 @@ impl App {
                     rect,
                     work,
                     old_sf,
-                    (380.0, 420.0),
+                    app_editor::EDITOR_MIN_LOGICAL,
                 );
             }
             windowing::apply_window_scale(
                 editor.window.window(),
                 Some(self.editor_base_logical),
-                (380.0, 420.0),
+                app_editor::EDITOR_MIN_LOGICAL,
                 true,
             );
         }
@@ -2104,7 +2104,7 @@ impl App {
                 editor.window.window(),
                 windowing::ChildScale {
                     initial: None,
-                    min: (380.0, 420.0),
+                    min: app_editor::EDITOR_MIN_LOGICAL,
                     mode: windowing::ScaleMode::Full,
                 },
             );
@@ -2248,7 +2248,7 @@ impl App {
                     editor.window.window(),
                     windowing::ChildScale {
                         initial: None,
-                        min: (380.0, 420.0),
+                        min: app_editor::EDITOR_MIN_LOGICAL,
                         mode: windowing::ScaleMode::Full,
                     },
                 );
@@ -2913,7 +2913,7 @@ fn run_at_with_mode(
             .valid_geometry()
             .then_some((saved_window.width, saved_window.height)),
         settings_base_logical: app_settings::SETTINGS_DEFAULT_LOGICAL,
-        editor_base_logical: (430.0, 510.0),
+        editor_base_logical: app_editor::EDITOR_DEFAULT_LOGICAL,
         browsing: raptim::session::Browsing {
             collapsed: saved_window.collapsed.clone(),
             ..Default::default()

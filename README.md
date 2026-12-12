@@ -124,8 +124,8 @@ Raptim 可以把常用的程序、文件、文件夹、网址和系统应用集�
       </picture>
     </td>
     <td width="50%" align="center">
-      <strong>项目编辑表单</strong><br />
-      <sub>支持程序、文件、文件夹、网址、快捷方式与 UWP 应用</sub><br /><br />
+      <strong>添加与编辑项目</strong><br />
+      <sub>按类型显示目标与启动选项，别名和备注无需展开</sub><br /><br />
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/previews/dark/editor-program.png" />
         <source media="(prefers-color-scheme: light)" srcset="docs/previews/light/editor-program.png" />

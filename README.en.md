@@ -124,8 +124,8 @@ Built natively with **Rust**, **Slint**, and embedded **SQLite**, Raptim require
       </picture>
     </td>
     <td width="50%" align="center">
-      <strong>Item Editor</strong><br />
-      <sub>Programs, files, folders, URLs, shortcuts, and App AUMIDs</sub><br /><br />
+      <strong>Add &amp; Edit Items</strong><br />
+      <sub>Target and launch fields adapt to the item type. Aliases and notes stay expanded.</sub><br /><br />
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/previews/en/dark/editor-program.png" />
         <source media="(prefers-color-scheme: light)" srcset="docs/previews/en/light/editor-program.png" />

@@ -1,6 +1,9 @@
 // Project editor window session, icon extraction and form lifecycle.
 use super::*;
 
+pub(super) const EDITOR_MIN_LOGICAL: (f32, f32) = (400.0, 420.0);
+pub(super) const EDITOR_DEFAULT_LOGICAL: (f32, f32) = (400.0, 448.0);
+
 pub(super) struct EditorSession {
     pub(super) _drop: Option<platform::drop_target::Registration>,
     pub(super) drop_failed: bool,
@@ -166,10 +169,6 @@ impl App {
             if let Some(session) = &self.editor {
                 if validate_name(&entry.name).is_err() {
                     session.window.invoke_focus_name();
-                } else if entry.aliases.len() > 8192 || entry.notes.len() > 32760 {
-                    session.window.set_notes_open(true);
-                } else if matches!(entry.target, Target::Program { .. }) {
-                    session.window.set_advanced_open(true);
                 }
                 session.window.set_error(e.to_string().into());
             }
@@ -324,7 +323,7 @@ impl App {
                     rect,
                     work,
                     sf,
-                    (380.0, 420.0),
+                    EDITOR_MIN_LOGICAL,
                 );
             }
             session._drop.take();
@@ -373,7 +372,7 @@ pub(super) fn open_editor_in(app: &Rc<RefCell<App>>, id: i64, destination: Optio
             session.window.window(),
             windowing::ChildScale {
                 initial: None,
-                min: (380.0, 420.0),
+                min: EDITOR_MIN_LOGICAL,
                 mode: windowing::ScaleMode::Full,
             },
         );
@@ -454,13 +453,6 @@ pub(super) fn open_editor_in(app: &Rc<RefCell<App>>, id: i64, destination: Optio
         ui.set_working_dir(working_dir.clone().into());
         ui.set_elevated(*elevated);
     }
-    ui.set_advanced_open(
-        ui.get_elevated()
-            || ui.get_show_mode() != 0
-            || !ui.get_arguments().is_empty()
-            || !ui.get_working_dir().is_empty(),
-    );
-    ui.set_notes_open(!entry.aliases.is_empty() || !entry.notes.is_empty());
     let editor = ui.as_weak();
     ui.on_target_edited(move || {
         if let Some(window) = editor.upgrade()
@@ -733,7 +725,7 @@ pub(super) fn open_editor_in(app: &Rc<RefCell<App>>, id: i64, destination: Optio
         ui.window(),
         windowing::ChildScale {
             initial: Some(editor_initial),
-            min: (380.0, 420.0),
+            min: EDITOR_MIN_LOGICAL,
             mode: windowing::ScaleMode::Full,
         },
     ) {
