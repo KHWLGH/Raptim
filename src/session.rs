@@ -14,6 +14,8 @@ pub struct WindowState {
     pub edge: Option<u8>,
     pub group: i64,
     pub category: i64,
+    #[serde(skip_serializing_if = "HashSet::is_empty")]
+    pub collapsed: HashSet<i64>,
 }
 
 #[derive(Default)]
@@ -47,19 +49,25 @@ pub enum SearchScope {
     Category,
 }
 impl SearchScope {
-    pub fn includes(
+    pub fn category_filter(
         self,
-        entry_category: i64,
         collections: &[crate::model::Collection],
         group: i64,
         category: i64,
-    ) -> bool {
-        match self {
+    ) -> impl Fn(i64) -> bool + use<> {
+        let group_categories: HashSet<_> = if self == Self::Group {
+            collections
+                .iter()
+                .filter(|node| node.parent_id == Some(group))
+                .map(|node| node.id)
+                .collect()
+        } else {
+            HashSet::new()
+        };
+        move |entry_category| match self {
             Self::All => true,
             Self::Category => entry_category == category,
-            Self::Group => collections
-                .iter()
-                .any(|c| c.id == entry_category && c.parent_id == Some(group)),
+            Self::Group => group_categories.contains(&entry_category),
         }
     }
 }
@@ -74,12 +82,35 @@ impl From<i32> for SearchScope {
 }
 #[derive(Default)]
 pub struct Browsing {
-    pub views: HashMap<i64, (f32, i32, usize)>,
+    pub collapsed: HashSet<i64>,
+    pub views: HashMap<i64, (f32, i32)>,
     pub group_categories: HashMap<i64, i64>,
     pub selected: HashSet<i64>,
     pub anchor: Option<i64>,
 }
 impl Browsing {
+    pub fn toggle_visible(&mut self, visible: &[i64]) {
+        let selected = !visible.is_empty() && visible.iter().all(|id| self.selected.contains(id));
+        if selected {
+            for id in visible {
+                self.selected.remove(id);
+            }
+        } else {
+            self.selected.extend(visible);
+        }
+        self.anchor = None;
+    }
+
+    pub fn ordered_selection(&self, visible: &[i64], all: impl Iterator<Item = i64>) -> Vec<i64> {
+        let mut remaining = self.selected.clone();
+        visible
+            .iter()
+            .copied()
+            .chain(all)
+            .filter(|id| remaining.remove(id))
+            .collect()
+    }
+
     pub fn clear_selection(&mut self) {
         self.selected.clear();
         self.anchor = None;
@@ -107,6 +138,17 @@ impl Browsing {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn selection_spans_filters_without_changing_hidden_checks() {
+        let mut browsing = Browsing::default();
+        browsing.toggle_visible(&[2, 4]);
+        browsing.toggle_visible(&[1, 3]);
+        assert_eq!(browsing.ordered_selection(&[3, 1], 1..=5), [3, 1, 2, 4]);
+        browsing.toggle_visible(&[1, 3]);
+        assert_eq!(browsing.ordered_selection(&[], 1..=5), [2, 4]);
+        browsing.toggle(5, true, &[1, 5]);
+        assert_eq!(browsing.ordered_selection(&[5], 1..=5), [5, 2, 4]);
+    }
     #[test]
     fn protection_resume_requires_visible_unpinned_docked_window_and_is_consumed() {
         let state = WindowState {
@@ -146,6 +188,7 @@ mod tests {
         assert!(resume.take(true, true).is_none());
         let old: WindowState = serde_json::from_str(r#"{"width":440,"height":640}"#).unwrap();
         assert!(!old.always_on_top);
+        assert!(old.collapsed.is_empty());
     }
     #[test]
     fn search_scope_excludes_sibling_groups_and_stale_categories() {
@@ -165,16 +208,17 @@ mod tests {
         })
         .collect::<Vec<_>>();
         let eligible = |scope: SearchScope| {
+            let includes = scope.category_filter(&collections, 1, 2);
             [2, 3, 5]
                 .into_iter()
-                .filter(|id| scope.includes(*id, &collections, 1, 2))
+                .filter(|id| includes(*id))
                 .collect::<Vec<_>>()
         };
         assert_eq!(eligible(SearchScope::All), [2, 3, 5]);
         assert_eq!(eligible(SearchScope::Group), [2, 3]);
         assert_eq!(eligible(SearchScope::Category), [2]);
-        assert!(!SearchScope::Group.includes(99, &collections, 1, 2));
-        assert!(!SearchScope::Group.includes(2, &collections, 99, 2));
+        assert!(!SearchScope::Group.category_filter(&collections, 1, 2)(99));
+        assert!(!SearchScope::Group.category_filter(&collections, 99, 2)(2));
     }
     #[test]
     fn ranges_follow_display_order_and_ignore_stale_ids() {
@@ -288,6 +332,10 @@ pub enum GridNav {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GridRowSpec {
     pub is_header: bool,
+    pub header_index: Option<usize>,
+    pub collapsed: bool,
+    pub section_count: usize,
+    pub empty_slot: bool,
     pub spacer: bool,
     pub category_id: i64,
     pub title: String,
@@ -298,11 +346,14 @@ pub struct GridRowSpec {
     pub y_end: i32,
 }
 
+pub const EMPTY_SLOT_HEIGHT_PX: i32 = 44;
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GridLayout {
     pub rows: Vec<GridRowSpec>,
     pub total_items: usize,
     pub has_headers: bool,
+    pub tail_category_id: i64,
     item_row_col: Vec<(usize, usize)>,
 }
 
@@ -315,6 +366,26 @@ impl GridLayout {
         show_headers: bool,
         batch_spacer: bool,
     ) -> Self {
+        Self::build_folded(
+            sections,
+            columns,
+            row_height,
+            header_height,
+            show_headers,
+            batch_spacer,
+            &HashSet::new(),
+        )
+    }
+
+    pub fn build_folded(
+        sections: &[(i64, &str, usize)],
+        columns: usize,
+        row_height: i32,
+        header_height: i32,
+        show_headers: bool,
+        batch_spacer: bool,
+        collapsed: &HashSet<i64>,
+    ) -> Self {
         let cols = columns.max(1);
         let row_h = row_height.max(1);
         let header_h = header_height.max(1);
@@ -322,11 +393,17 @@ impl GridLayout {
         let mut item_row_col = Vec::new();
         let mut cursor = 0usize;
         let mut y = 0i32;
+        let tail_category_id = sections.last().map_or(0, |&(id, _, _)| id);
 
         for &(category_id, title, count) in sections {
+            let header_index = show_headers.then_some(rows.len());
             if show_headers {
                 rows.push(GridRowSpec {
                     is_header: true,
+                    header_index,
+                    collapsed: collapsed.contains(&category_id),
+                    section_count: count,
+                    empty_slot: false,
                     spacer: false,
                     category_id,
                     title: title.to_string(),
@@ -337,6 +414,27 @@ impl GridLayout {
                     y_end: y + header_h,
                 });
                 y += header_h;
+                if collapsed.contains(&category_id) {
+                    continue;
+                }
+                if count == 0 {
+                    rows.push(GridRowSpec {
+                        is_header: false,
+                        header_index,
+                        collapsed: false,
+                        section_count: 0,
+                        empty_slot: true,
+                        spacer: false,
+                        category_id,
+                        title: String::new(),
+                        empty: true,
+                        item_start: cursor,
+                        item_count: 0,
+                        y_start: y,
+                        y_end: y + EMPTY_SLOT_HEIGHT_PX,
+                    });
+                    y += EMPTY_SLOT_HEIGHT_PX;
+                }
             }
             let mut remaining = count;
             while remaining > 0 {
@@ -344,6 +442,10 @@ impl GridLayout {
                 let row_idx = rows.len();
                 rows.push(GridRowSpec {
                     is_header: false,
+                    header_index,
+                    collapsed: false,
+                    section_count: 0,
+                    empty_slot: false,
                     spacer: false,
                     category_id,
                     title: String::new(),
@@ -364,6 +466,10 @@ impl GridLayout {
         if batch_spacer && cursor > 0 {
             rows.push(GridRowSpec {
                 is_header: false,
+                header_index: None,
+                collapsed: false,
+                section_count: 0,
+                empty_slot: false,
                 spacer: true,
                 category_id: 0,
                 title: String::new(),
@@ -378,6 +484,7 @@ impl GridLayout {
             rows,
             total_items: cursor,
             has_headers: show_headers && !sections.is_empty(),
+            tail_category_id,
             item_row_col,
         }
     }
@@ -456,16 +563,14 @@ impl GridLayout {
     }
 
     pub fn category_at_y(&self, content_y_pos: f32) -> Option<i64> {
-        let mut last_cat = None;
-        for row in &self.rows {
-            if row.category_id != 0 {
-                last_cat = Some(row.category_id);
-            }
-            if content_y_pos < row.y_end as f32 && row.category_id != 0 {
-                return Some(row.category_id);
-            }
-        }
-        last_cat
+        let index = self
+            .rows
+            .partition_point(|row| row.y_end as f32 <= content_y_pos);
+        self.rows
+            .get(index)
+            .map(|row| row.category_id)
+            .filter(|id| *id > 0)
+            .or_else(|| (self.tail_category_id > 0).then_some(self.tail_category_id))
     }
 }
 
@@ -499,6 +604,50 @@ mod scheduling_tests {
     }
 
     #[test]
+    fn folded_sections_leave_only_navigable_items_in_the_index() {
+        use super::{GridLayout, GridNav};
+        let layout = GridLayout::build_folded(
+            &[(1, "A", 3), (2, "B", 5), (3, "C", 1)],
+            2,
+            90,
+            30,
+            true,
+            false,
+            &[2].into(),
+        );
+        assert_eq!(layout.total_items, 4);
+        let folded = layout.rows.iter().find(|row| row.collapsed).unwrap();
+        assert_eq!((folded.section_count, folded.item_count), (5, 0));
+        assert_eq!(layout.navigate(Some(2), GridNav::Down), Some(3));
+        assert_eq!(layout.category_at_y(216.), Some(2));
+        assert_eq!(layout.rows[2].header_index, Some(0));
+        assert_eq!(folded.header_index, Some(3));
+        assert_eq!(layout.rows[5].header_index, Some(4));
+        assert_eq!(layout.category_at_y(1000.), Some(3));
+    }
+
+    #[test]
+    fn waterfall_rows_reference_their_own_heading_except_spacers_and_plain_grids() {
+        use super::GridLayout;
+        let sections = [(10, "First", 9), (20, "Empty", 0), (30, "Last", 8)];
+        for (columns, row_height) in [(1, 30), (1, 48), (4, 92)] {
+            let layout = GridLayout::build(&sections, columns, row_height, 30, true, true);
+            for (index, row) in layout.rows.iter().enumerate() {
+                if row.spacer {
+                    assert_eq!(row.header_index, None);
+                    continue;
+                }
+                let header_index = row.header_index.unwrap();
+                let header = &layout.rows[header_index];
+                assert!(header.is_header && header_index <= index);
+                assert_eq!(header.category_id, row.category_id);
+                assert_eq!(header_index == index, row.is_header);
+            }
+            let plain = GridLayout::build(&sections[..1], columns, row_height, 30, false, false);
+            assert!(plain.rows.iter().all(|row| row.header_index.is_none()));
+        }
+    }
+    #[test]
     fn waterfall_grid_layout_slices_navigates_and_resolves_visibility() {
         use super::{GridLayout, GridNav};
         let layout = GridLayout::build(
@@ -511,8 +660,9 @@ mod scheduling_tests {
         );
         assert_eq!(layout.total_items, 8);
         assert!(layout.has_headers);
-        // Header(10) + 2 rows(3+2) + Header(20, empty) + Header(30) + 1 row(3) = 6 rows.
-        assert_eq!(layout.rows.len(), 6);
+        assert_eq!(layout.tail_category_id, 30);
+        // Header(10) + 2 rows(3+2) + Header(20, empty) + EmptySlot(20) + Header(30) + 1 row(3) = 7 rows.
+        assert_eq!(layout.rows.len(), 7);
         assert!(layout.rows[0].is_header && layout.rows[0].category_id == 10);
         assert_eq!(
             (layout.rows[1].item_start, layout.rows[1].item_count),
@@ -525,30 +675,32 @@ mod scheduling_tests {
         assert!(
             layout.rows[3].is_header && layout.rows[3].empty && layout.rows[3].category_id == 20
         );
+        assert!(layout.rows[4].empty_slot && layout.rows[4].category_id == 20);
         assert!(
-            layout.rows[4].is_header && !layout.rows[4].empty && layout.rows[4].category_id == 30
+            layout.rows[5].is_header && !layout.rows[5].empty && layout.rows[5].category_id == 30
         );
         assert_eq!(
-            (layout.rows[5].item_start, layout.rows[5].item_count),
+            (layout.rows[6].item_start, layout.rows[6].item_count),
             (5, 3)
         );
 
         // Down from col 2 on row 1 (item 2) clamps to col 1 on ragged row 2 (item 4).
         assert_eq!(layout.navigate(Some(2), GridNav::Down), Some(4));
-        // Down from item 4 skips empty section header(20) and header(30) to col 1 on Games (item 6).
+        // Down from item 4 skips empty section header(20), empty slot(20) and header(30) to col 1 on Games (item 6).
         assert_eq!(layout.navigate(Some(4), GridNav::Down), Some(6));
-        // Up from item 7 (Games col 2) skips headers back to ragged Tools col 1 (item 4).
+        // Up from item 7 (Games col 2) skips headers & empty slot back to ragged Tools col 1 (item 4).
         assert_eq!(layout.navigate(Some(7), GridNav::Up), Some(4));
         assert_eq!(layout.navigate(None, GridNav::Home), Some(0));
         assert_eq!(layout.navigate(None, GridNav::End), Some(7));
 
         // Visible item range at scroll 0, viewport 150px (covers header 0..30 + row1 30..120 + row2 120..210).
         assert_eq!(layout.visible_item_range(0.0, 150.0, 0.0), (0, 5));
-        // Scrolled down past Tools into Games.
-        assert_eq!(layout.visible_item_range(-240.0, 200.0, 0.0), (5, 8));
+        // Scrolled down past Tools & empty slot into Games (header 284..314, row 314..404).
+        assert_eq!(layout.visible_item_range(-284.0, 200.0, 0.0), (5, 8));
         // Category hit-testing by content Y.
         assert_eq!(layout.category_at_y(15.0), Some(10));
         assert_eq!(layout.category_at_y(225.0), Some(20));
-        assert_eq!(layout.category_at_y(290.0), Some(30));
+        assert_eq!(layout.category_at_y(260.0), Some(20));
+        assert_eq!(layout.category_at_y(320.0), Some(30));
     }
 }

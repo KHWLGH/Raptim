@@ -124,6 +124,9 @@ struct App {
     /// Row ids parallel to the `items` and `results` models, so the viewport sweep can read an id
     /// without cloning a whole row. Rebuilt exactly when the matching model is.
     grid_ids: Vec<i64>,
+    section_counts: HashMap<i64, usize>,
+    recent: Vec<i64>,
+    drop_preview: Option<(i64, i64, bool)>,
     grid_layout: raptim::session::GridLayout,
     result_ids: Vec<i64>,
     icon_bands: Vec<(usize, usize)>,
@@ -142,7 +145,6 @@ struct App {
     /// so the panel's display properties stay strings and no id crosses the Slint int boundary.
     relocate_pending: i64,
     pending_action_entry: i64,
-    search_was_open: bool,
     pending_import: Option<PreparedRestore>,
     restore_generation: u64,
     quitting: bool,
@@ -780,6 +782,7 @@ impl App {
             return;
         }
         if hidden {
+            self.clear_grid_focus();
             self.edge_hold.clear();
         } else {
             self.focus_hide.reset();
@@ -878,16 +881,6 @@ impl App {
                 self.edge_since = now;
             }
             return;
-        }
-        if self.main.get_search_open() != self.search_was_open {
-            if self.main.get_search_open() {
-                self.main.set_selected_id(0);
-            } else {
-                self.main.invoke_restore_grid_focus();
-            }
-            self.search_was_open = self.main.get_search_open();
-            self.render_search();
-            self.update_visible_icons();
         }
         let cursor = platform::cursor();
         if self.edge_progress == 0.
@@ -1322,6 +1315,7 @@ impl App {
             }
         }
         self.search_dirty = true;
+        self.drop_preview = None;
         let ids: HashSet<_> = self.entries.iter().map(|e| e.id).collect();
         self.icon_cache.retain(&ids);
         self.icon_index = self
@@ -1352,10 +1346,15 @@ impl App {
             })
             .collect();
         self.browsing.selected.retain(|id| ids.contains(id));
+        self.recent.retain(|id| ids.contains(id));
+        let categories: HashSet<_> = self
+            .collections
+            .iter()
+            .filter(|category| category.parent_id.is_some())
+            .map(|category| category.id)
+            .collect();
+        self.browsing.collapsed.retain(|id| categories.contains(id));
         self.rebuild_navigation()?;
-        if self.main.get_batch_mode() {
-            self.update_selection();
-        }
         Ok(())
     }
 
@@ -1408,7 +1407,9 @@ impl App {
             .set_categories(Rc::new(VecModel::from(categories)).into());
         self.main.set_category_id(self.collection as i32);
         self.render_items();
-        self.restore_view();
+        if !self.main.get_search_open() {
+            self.restore_view();
+        }
         Ok(())
     }
 
@@ -1440,11 +1441,7 @@ impl App {
                 .iter()
                 .filter(|c| c.parent_id == Some(self.group))
                 .map(|c| {
-                    let count = self
-                        .entries
-                        .iter()
-                        .filter(|e| e.collection_id == c.id)
-                        .count();
+                    let count = self.section_counts.get(&c.id).copied().unwrap_or_default();
                     (c.id, c.name.clone(), count)
                 })
                 .collect()
@@ -1463,31 +1460,48 @@ impl App {
             .iter()
             .map(|(id, name, count)| (*id, name.as_str(), *count))
             .collect();
-        let next = raptim::session::GridLayout::build(
+        let next = raptim::session::GridLayout::build_folded(
             &section_refs,
             cols,
             row_h,
             30,
             show_headers,
             self.main.get_batch_mode(),
+            &self.browsing.collapsed,
         );
         if next == self.grid_layout {
             return false;
         }
+        let counts = self.selected_counts();
         let ui_rows: Vec<GridRow> = next
             .rows
             .iter()
-            .map(|r| GridRow {
-                is_header: r.is_header,
-                spacer: r.spacer,
-                category_id: r.category_id as i32,
-                title: r.title.clone().into(),
-                empty: r.empty,
-                item_start: r.item_start as i32,
-                item_count: r.item_count as i32,
+            .map(|r| {
+                let total_count = r.section_count as i32;
+                let (select_state, selected_count) = if r.is_header {
+                    Self::category_selection_stats(r.category_id, total_count, &counts)
+                } else {
+                    (0, 0)
+                };
+                GridRow {
+                    is_header: r.is_header,
+                    header_index: r.header_index.map_or(-1, |index| index as i32),
+                    collapsed: r.collapsed,
+                    empty_slot: r.empty_slot,
+                    spacer: r.spacer,
+                    category_id: r.category_id as i32,
+                    title: r.title.clone().into(),
+                    empty: r.empty,
+                    item_start: r.item_start as i32,
+                    item_count: r.item_count as i32,
+                    select_state,
+                    selected_count,
+                    total_count,
+                }
             })
             .collect();
         self.main.set_has_waterfall_headers(next.has_headers);
+        self.main.set_tail_category_id(next.tail_category_id as i32);
         self.main
             .set_grid_rows(Rc::new(VecModel::from(ui_rows)).into());
         self.grid_layout = next;
@@ -1515,6 +1529,7 @@ impl App {
     }
 
     fn render_items(&mut self) {
+        self.section_counts.clear();
         let items: Vec<_> = if self.settings.hide_category_rail {
             let group_cats: Vec<i64> = self
                 .collections
@@ -1522,10 +1537,25 @@ impl App {
                 .filter(|c| c.parent_id == Some(self.group))
                 .map(|c| c.id)
                 .collect();
+            let mut by_category: HashMap<i64, Vec<&Entry>> = HashMap::new();
+            for entry in &self.entries {
+                by_category
+                    .entry(entry.collection_id)
+                    .or_default()
+                    .push(entry);
+            }
+            let headers = group_cats.len() > 1;
             let mut out = Vec::new();
             for cat_id in group_cats {
-                for e in self.entries.iter().filter(|e| e.collection_id == cat_id) {
-                    out.push(self.display_item(e, false));
+                if let Some(entries) = by_category.remove(&cat_id) {
+                    self.section_counts.insert(cat_id, entries.len());
+                    if !headers || !self.browsing.collapsed.contains(&cat_id) {
+                        out.extend(
+                            entries
+                                .into_iter()
+                                .map(|entry| self.display_item(entry, false)),
+                        );
+                    }
                 }
             }
             out
@@ -1547,15 +1577,44 @@ impl App {
             self.icon_bands.clear();
         }
         let layout_changed = self.rebuild_grid_rows();
+        if !self
+            .collection_ids
+            .contains(&i64::from(self.main.get_saved_selection()))
+        {
+            self.main.set_saved_selection(0);
+        }
+        if !self.main.get_search_open()
+            && !self
+                .collection_ids
+                .contains(&i64::from(self.main.get_selected_id()))
+        {
+            self.main.set_selected_id(0);
+            self.main.set_keyboard_focus(false);
+        }
         let search_rows_changed = if self.main.get_search_open() {
             self.render_search()
         } else {
             false
         };
+        if self.main.get_batch_mode() {
+            self.update_selection();
+        }
         let icon_rows_changed = self.update_visible_icons();
         if rows_changed || layout_changed || search_rows_changed || icon_rows_changed {
             self.main.window().request_redraw();
         }
+    }
+
+    fn change_rail(&mut self) {
+        if self.settings.hide_category_rail && self.main.get_search_scope() == 2 {
+            self.main.set_search_scope(1);
+        }
+        self.main.set_grid_scroll(0.);
+        self.main.set_selected_id(0);
+        self.main.set_saved_selection(0);
+        self.main.set_keyboard_focus(false);
+        self.browsing.anchor = None;
+        self.render_items();
     }
 
     fn grid_icon_logical_px(&self) -> u32 {
@@ -1601,9 +1660,25 @@ impl App {
         }
     }
 
+    fn clear_recent(&mut self) {
+        self.recent.clear();
+        if self.main.get_search_open() {
+            self.render_search();
+            self.update_visible_icons();
+            if self.main.get_batch_mode() {
+                self.update_selection_count();
+            }
+        }
+    }
+
     fn render_search(&mut self) -> bool {
         let query = self.main.get_query();
-        if query.trim().is_empty() {
+        let recent = query.trim().is_empty();
+        let review = self.main.get_review_selected() && self.main.get_batch_mode();
+        if !self.main.get_search_open() || (!review && recent && self.recent.is_empty()) {
+            if self.main.get_search_open() {
+                self.main.set_selected_id(0);
+            }
             if self.main.get_results().row_count() == 0 {
                 return false;
             }
@@ -1612,7 +1687,7 @@ impl App {
             self.main.set_results(ModelRc::default());
             return true;
         }
-        if self.search_dirty {
+        if !recent && self.search_dirty {
             self.search_index.sync(&self.entries);
             self.search_dirty = false;
         }
@@ -1628,39 +1703,60 @@ impl App {
             .as_ref()
             .is_none_or(|(key, _)| *key != scope_key)
         {
+            let includes = raptim::session::SearchScope::from(scope).category_filter(
+                &self.collections,
+                self.group,
+                self.collection,
+            );
             let ids: std::collections::HashSet<_> = self
                 .entries
                 .iter()
-                .filter(|e| {
-                    raptim::session::SearchScope::from(scope).includes(
-                        e.collection_id,
-                        &self.collections,
-                        self.group,
-                        self.collection,
-                    )
-                })
+                .filter(|entry| includes(entry.collection_id))
                 .map(|e| e.id)
                 .collect();
             self.eligible = Some((scope_key, ids));
         }
         let (_, eligible) = self.eligible.as_ref().expect("scope just resolved");
-        let matches = self
-            .search_index
-            .query_filtered(&query, &self.entries, |entry| eligible.contains(&entry.id));
+        let matches = if review {
+            self.entries
+                .iter()
+                .filter(|entry| self.browsing.selected.contains(&entry.id))
+                .map(|entry| entry.id)
+                .collect()
+        } else if recent {
+            self.recent
+                .iter()
+                .copied()
+                .filter(|id| eligible.contains(id))
+                .collect()
+        } else {
+            self.search_index
+                .query_filtered(&query, &self.entries, |entry| eligible.contains(&entry.id))
+        };
         let results: Vec<_> = matches
             .iter()
             .filter_map(|id| {
                 self.icon_index
                     .get(id)
                     .and_then(|key| self.entries.get(key.index))
-                    .map(|e| self.display_item(e, true))
+                    .map(|entry| {
+                        let mut item = self.display_item(entry, true);
+                        if let Some(hint) = raptim::search::match_hint(entry, &query) {
+                            item.detail = format!("{hint} · {}", item.detail).into();
+                        }
+                        item
+                    })
             })
             .collect();
-        if self.main.get_search_open()
-            && !results.iter().any(|i| i.id == self.main.get_selected_id())
+        if !results
+            .iter()
+            .any(|item| item.id == self.main.get_selected_id())
         {
-            self.main
-                .set_selected_id(results.first().map_or(0, |i| i.id));
+            self.main.set_selected_id(if recent {
+                0
+            } else {
+                results.first().map_or(0, |item| item.id)
+            });
         }
         let signature = item_signatures(&results);
         let rows_changed = signature != self.results_signature;
@@ -1778,22 +1874,33 @@ impl App {
             return;
         }
         self.main.set_search_open(false);
+        self.main.set_review_selected(false);
         self.main.set_query("".into());
-        self.search_was_open = false;
         self.render_search();
         self.update_visible_icons();
         self.main.invoke_restore_grid_focus();
+        if self.main.get_batch_mode() {
+            self.update_selection_count();
+        }
     }
 
     fn hide_all(&mut self) {
         self.protected_edge_waiting = false;
         self.protection_resume.cancel();
-        self.main.set_keyboard_focus(false);
         self.dismiss_search_state();
         self.hide_windows();
     }
 
+    fn clear_grid_focus(&self) {
+        self.main.set_keyboard_focus(false);
+        self.main.set_saved_selection(0);
+        if !self.main.get_search_open() {
+            self.main.set_selected_id(0);
+        }
+    }
+
     fn hide_windows(&mut self) {
+        self.clear_grid_focus();
         if let Some(ui) = &self.settings_ui {
             ui.set_recording_hotkey(false);
             ui.set_recording_pin_shortcut(false);
@@ -2145,7 +2252,6 @@ impl App {
             if self.dock.is_some() && self.settings.effective_edge_hide() && !self.main.get_pinned()
             {
                 self.dismiss_search_state();
-                self.main.set_keyboard_focus(false);
                 self.edge_hold.clear();
                 self.animate_edge(true);
             } else {
@@ -2183,7 +2289,7 @@ impl App {
                     relocatable: false,
                 })
             };
-            sink.send(AppEvent::LaunchFinished(failure));
+            sink.send(AppEvent::LaunchFinished(id, failure));
         });
     }
 
@@ -2243,6 +2349,10 @@ impl App {
     }
 
     fn dialog(&mut self, kind: DialogKind) {
+        self.dialog_in(kind, self.collection);
+    }
+
+    fn dialog_in(&mut self, kind: DialogKind, destination: i64) {
         if self.file_dialog_open() || !self.allowed(ShowSource::Settings) {
             return;
         }
@@ -2265,7 +2375,7 @@ impl App {
         }
         self.file_dialog_kind = Some(kind);
         self.user_summon_edge();
-        self.dialog_collection = self.collection;
+        self.dialog_collection = destination;
         let sink = self.events.clone();
         std::thread::spawn(move || {
             if kind == DialogKind::AddFiles {
@@ -2486,6 +2596,9 @@ impl App {
             return Err(error);
         }
         self.data_epoch += 1;
+        self.discard_undo();
+        self.recent.clear();
+        self.browsing.collapsed.clear();
         self.broken_generation = self.broken_generation.wrapping_add(1);
         self.discover_generation = self.discover_generation.wrapping_add(1);
         self.main.set_confirm_delete(false);
@@ -2597,7 +2710,6 @@ impl App {
             if self.dock.is_some() && self.settings.effective_edge_hide() && !self.main.get_pinned()
             {
                 self.dismiss_search_state();
-                self.main.set_keyboard_focus(false);
                 self.animate_edge(true);
                 self.edge_since = Instant::now();
                 self.schedule_interaction();
@@ -2630,7 +2742,7 @@ impl App {
         };
         let group = groups[next];
         self.remember_view();
-        self.reset_batch_selection();
+        self.browsing.anchor = None;
         self.group = group;
         self.collection = self
             .browsing
@@ -2672,7 +2784,7 @@ impl App {
         };
         let (group, category) = ordered[next];
         self.remember_view();
-        self.reset_batch_selection();
+        self.browsing.anchor = None;
         self.group = group;
         self.collection = category;
         self.browsing.group_categories.insert(group, category);
@@ -2877,9 +2989,15 @@ fn run_at_with_mode(
             .then_some((saved_window.width, saved_window.height)),
         settings_base_logical: (520.0, 400.0),
         editor_base_logical: (430.0, 510.0),
+        browsing: raptim::session::Browsing {
+            collapsed: saved_window.collapsed.clone(),
+            ..Default::default()
+        },
         saved_window,
         window_candidate: None,
-        browsing: Default::default(),
+        section_counts: HashMap::new(),
+        recent: Vec::new(),
+        drop_preview: None,
         editor: None,
         installed_apps: Vec::new(),
         settings_ui: None,
@@ -2930,7 +3048,6 @@ fn run_at_with_mode(
         delete_collection_id: 0,
         relocate_pending: 0,
         pending_action_entry: 0,
-        search_was_open: false,
         pending_import: None,
         restore_generation: 0,
         quitting: false,
@@ -3009,25 +3126,28 @@ fn run_at_with_mode(
         }};
     }
     bind!(main, on_search, |s| {
-        s.reset_batch_selection();
+        s.browsing.anchor = None;
         s.main.set_selected_id(0);
         s.render_search();
+        if s.main.get_batch_mode() {
+            s.update_selection_count();
+        }
+        s.main.invoke_reveal_result(0);
         s.update_visible_icons();
     });
+    bind!(main, on_clear_recent, |s| {
+        s.clear_recent();
+    });
+    main.on_highlight(|name, query| raptim::search::highlight(&name, &query));
     main.on_make_drag(|id| {
         let mut data = slint::DataTransfer::default();
         data.set_user_data(Rc::new(DraggedEntry(i64::from(id))));
         data
     });
     let weak = Rc::downgrade(&app);
-    main.on_can_drop(move |data| {
-        weak.upgrade().is_some_and(|app| {
-            let s = app.borrow();
-            !s.main.get_busy()
-                && !s.main.get_batch_mode()
-                && s.main.get_query().is_empty()
-                && dragged_id(&data).is_some_and(|id| s.collection_ids.contains(&id))
-        })
+    main.on_can_drop(move |data, category| {
+        weak.upgrade()
+            .is_some_and(|app| app.borrow_mut().preview_drop(&data, i64::from(category)))
     });
     let weak = Rc::downgrade(&app);
     main.on_drop_before(move |data, before, after| {
@@ -3038,9 +3158,16 @@ fn run_at_with_mode(
         if !s.main.get_query().is_empty() || s.main.get_busy() || s.main.get_batch_mode() {
             return false;
         }
-        match s.store.move_at_or_across(id, i64::from(before), after) {
-            Ok(()) => {
-                s.main.set_selected_id(id as i32);
+        let Some(category) = s
+            .icon_index
+            .get(&i64::from(before))
+            .map(|key| s.entries[key.index].collection_id)
+        else {
+            return false;
+        };
+        match s.drop_item(id, category, Some((i64::from(before), after))) {
+            Ok(placed) => {
+                s.main.set_selected_id(placed as i32);
                 s.report_refresh();
                 true
             }
@@ -3078,11 +3205,55 @@ fn run_at_with_mode(
         let weak = Rc::downgrade(&app);
         main.on_add_in_category(move |cat_id| {
             if let Some(app) = weak.upgrade() {
-                {
-                    let mut s = app.borrow_mut();
-                    s.collection = s.category_for(i64::from(cat_id));
+                app_editor::open_editor_in(&app, 0, Some(i64::from(cat_id)));
+            }
+        });
+    }
+    bind!(main, on_batch_toggle_category, |s, cat_id| {
+        s.toggle_batch_category(i64::from(cat_id));
+    });
+    bind!(main, on_fold_category, |s, cat_id| {
+        let id = i64::from(cat_id);
+        if !s.grid_layout.has_headers || s.main.get_batch_mode() {
+            return;
+        }
+        if !s.browsing.collapsed.remove(&id) {
+            s.browsing.collapsed.insert(id);
+        }
+        s.render_items();
+    });
+    {
+        let weak = Rc::downgrade(&app);
+        main.on_can_drop_in_category(move |data, cat_id| {
+            weak.upgrade()
+                .is_some_and(|app| app.borrow_mut().preview_drop(&data, i64::from(cat_id)))
+        });
+    }
+    {
+        let weak = Rc::downgrade(&app);
+        main.on_drop_in_category(move |data, cat_id| {
+            let (Some(app), Some(id)) = (weak.upgrade(), dragged_id(&data)) else {
+                return false;
+            };
+            let mut s = app.borrow_mut();
+            if !s.main.get_query().is_empty()
+                || s.main.get_busy()
+                || s.main.get_batch_mode()
+                || cat_id <= 0
+            {
+                return false;
+            }
+            let dest = s.category_for(i64::from(cat_id));
+            match s.drop_item(id, dest, None) {
+                Ok(placed) => {
+                    s.main.set_selected_id(placed as i32);
+                    s.report_refresh();
+                    true
                 }
-                open_editor(&app, 0);
+                Err(e) => {
+                    s.status(e);
+                    false
+                }
             }
         });
     }
@@ -3094,7 +3265,7 @@ fn run_at_with_mode(
             return;
         }
         s.remember_view();
-        s.reset_batch_selection();
+        s.browsing.anchor = None;
         s.group = i64::from(id);
         s.collection = s
             .browsing
@@ -3111,14 +3282,47 @@ fn run_at_with_mode(
             return;
         }
         s.remember_view();
-        s.reset_batch_selection();
+        s.browsing.anchor = None;
         s.collection = s.category_for(i64::from(id));
         if let Err(e) = s.rebuild_navigation() {
             s.status(e);
         }
     });
+    {
+        let weak = Rc::downgrade(&app);
+        main.on_pointer_click(move |id, twice| {
+            let Some(app) = weak.upgrade() else {
+                return;
+            };
+            let ui = app.borrow().main.clone_strong();
+            if ui.get_busy() || ui.get_browser_blocked() {
+                return;
+            }
+            let modifiers = platform::key_modifiers();
+            let multi = modifiers & 6 != 0;
+            if multi && !ui.get_batch_mode() {
+                ui.invoke_batch_start();
+                if !ui.get_batch_mode() {
+                    return;
+                }
+                if modifiers & 4 != 0 && ui.get_selected_id() != 0 {
+                    app.borrow_mut().browsing.anchor = Some(i64::from(ui.get_selected_id()));
+                }
+            }
+            ui.set_selected_id(id);
+            if !ui.get_search_open() {
+                ui.set_keyboard_focus(ui.get_batch_mode() || (ui.get_double_click() && !twice));
+            }
+            if ui.get_batch_mode() || !ui.get_double_click() || twice {
+                ui.invoke_launch(id);
+            }
+        });
+    }
     bind!(main, on_launch, |s, id| {
-        if !s.finish_inline() {
+        if s.main.get_browser_blocked()
+            || !s.displayed_ids().contains(&i64::from(id))
+            || !s.finish_inline()
+        {
             return;
         }
         if s.main.get_batch_mode() {
@@ -3135,8 +3339,12 @@ fn run_at_with_mode(
                 grid_ids.as_slice()
             };
             browsing.toggle(i64::from(id), platform::key_modifiers() & 4 != 0, ids);
+            s.refresh_review();
             s.update_selection();
         } else {
+            if !s.main.get_keyboard_focus() && !s.main.get_search_open() {
+                s.main.set_selected_id(0);
+            }
             s.launch(i64::from(id));
         }
     });
@@ -3150,6 +3358,9 @@ fn run_at_with_mode(
         s.report_refresh();
     });
     bind!(main, on_remove, |s, id| {
+        if !s.displayed_ids().contains(&i64::from(id)) {
+            return;
+        }
         if s.editor
             .as_ref()
             .is_some_and(|e| e.original.id == i64::from(id))
@@ -3159,14 +3370,33 @@ fn run_at_with_mode(
                 "Close the editor window for this item first",
             ));
         } else {
-            if let Err(e) = s.store.delete_entry(i64::from(id)) {
+            if let Err(e) = s.remove_items(&[i64::from(id)]) {
                 s.status(e);
+                return;
             }
             s.main.set_selected_id(0);
             s.report_refresh();
         }
     });
     bind!(main, on_view_change, |s, mode| {
+        if matches!(mode, 6 | 7) && s.grid_layout.has_headers {
+            let categories: Vec<_> = s
+                .collections
+                .iter()
+                .filter(|category| category.parent_id == Some(s.group))
+                .map(|category| category.id)
+                .collect();
+            for id in categories {
+                if mode == 6 {
+                    s.browsing.collapsed.remove(&id);
+                } else {
+                    s.browsing.collapsed.insert(id);
+                }
+            }
+            s.main.set_grid_scroll(0.);
+            s.render_items();
+            return;
+        }
         let mut settings = s.settings.clone();
         let mut rail_toggled = false;
         match mode {
@@ -3189,7 +3419,7 @@ fn run_at_with_mode(
                 s.settings = settings;
                 s.sync_settings_ui();
                 if rail_toggled {
-                    s.render_items();
+                    s.change_rail();
                 } else {
                     let layout_changed = s.rebuild_grid_rows();
                     let icons_changed = s.update_visible_icons();
@@ -3269,8 +3499,15 @@ fn run_at_with_mode(
         });
     });
     bind!(main, on_search_scope_changed, |s| {
-        s.reset_batch_selection();
+        s.main.set_review_selected(false);
+        s.browsing.anchor = None;
+        s.main.set_selected_id(0);
         s.render_search();
+        if s.main.get_batch_mode() {
+            s.update_selection_count();
+        }
+        s.main.invoke_reveal_result(0);
+        s.main.invoke_focus_browser();
         s.update_visible_icons();
     });
     bind!(main, on_batch_start, |s| {
@@ -3285,12 +3522,32 @@ fn run_at_with_mode(
         if !s.main.get_batch_mode() {
             return;
         }
-        if s.main.get_batch_all_selected() {
-            s.browsing.clear_selection();
+        let state = &mut *s;
+        let ids = if state.main.get_search_open() {
+            &state.result_ids
         } else {
-            s.browsing.selected = s.displayed_ids().iter().copied().collect();
-        }
+            &state.grid_ids
+        };
+        state.browsing.toggle_visible(ids);
+        s.refresh_review();
         s.update_selection();
+    });
+    bind!(main, on_expire_undo, |s| {
+        s.discard_undo();
+    });
+    bind!(main, on_undo_remove, |s| {
+        if s.main.get_undo_count() == 0 {
+            return;
+        }
+        if let Err(error) = s.store.undo_removal() {
+            s.main.set_undo_error(error.to_string().into());
+            return;
+        }
+        s.main.set_undo_count(0);
+        s.report_refresh();
+        if s.main.get_broken_open() {
+            s.begin_broken_check();
+        }
     });
     bind!(main, on_batch_target, |s, action| {
         s.batch_target(action);
@@ -3374,11 +3631,11 @@ fn run_at_with_mode(
         } else if s.main.get_confirm_delete() {
             s.main.set_confirm_delete(false);
             s.main.invoke_focus_browser();
+        } else if s.main.get_search_open() {
+            s.dismiss_search_state();
         } else if s.main.get_batch_mode() {
             s.clear_batch();
             s.update_selection();
-        } else if s.main.get_search_open() {
-            s.dismiss_search_state();
         } else if s.main.get_selected_id() != 0 {
             s.main.set_selected_id(0);
             s.main.set_keyboard_focus(false);

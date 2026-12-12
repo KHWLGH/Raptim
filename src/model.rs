@@ -246,6 +246,63 @@ impl SystemAction {
         self.label_for(crate::i18n::locale())
     }
 
+    pub fn group_label_for(self, locale: crate::i18n::Locale) -> &'static str {
+        let (zh, en) = match self {
+            Self::ShowDesktop
+            | Self::TaskView
+            | Self::Screenshot
+            | Self::ClipboardHistory
+            | Self::EmojiPanel => ("桌面", "Desktop"),
+            Self::LockScreen
+            | Self::ScreenOff
+            | Self::Sleep
+            | Self::Hibernate
+            | Self::SignOut
+            | Self::Restart
+            | Self::Shutdown => ("电源", "Power"),
+            Self::VolumeMute
+            | Self::VolumeUp
+            | Self::VolumeDown
+            | Self::MediaPlayPause
+            | Self::MediaNext
+            | Self::MediaPrev => ("媒体", "Media"),
+            Self::FileExplorer
+            | Self::RecycleBin
+            | Self::EmptyRecycleBin
+            | Self::TaskManager
+            | Self::Calculator
+            | Self::Notepad
+            | Self::CommandPrompt
+            | Self::PowerShell
+            | Self::RemoteDesktop
+            | Self::OnScreenKeyboard
+            | Self::Magnifier => ("工具", "Tools"),
+            Self::WindowsSettings
+            | Self::ControlPanel
+            | Self::NetworkSettings
+            | Self::BluetoothSettings
+            | Self::SoundSettings
+            | Self::DisplaySettings
+            | Self::PowerSettings
+            | Self::AppsSettings
+            | Self::StartupApps
+            | Self::DeviceManager
+            | Self::Services
+            | Self::DiskCleanup
+            | Self::RegistryEditor => ("设置", "Settings"),
+        };
+        crate::i18n::t_for(locale, zh, en)
+    }
+
+    pub fn dropdown_label(self) -> String {
+        let locale = crate::i18n::locale();
+        format!(
+            "{} · {}",
+            self.group_label_for(locale),
+            self.label_for(locale)
+        )
+    }
+
     pub const fn is_destructive(self) -> bool {
         matches!(self, Self::SignOut | Self::Restart | Self::Shutdown)
     }
@@ -782,6 +839,9 @@ pub struct Settings {
     pub ui_scale_percent: u16,
     pub double_click: bool,
     pub type_to_search: bool,
+    pub recent_items: bool,
+    pub middle_reveal: bool,
+    pub double_click_add: bool,
     pub icon_size: u8,
     pub list_view: bool,
     pub compact_list: bool,
@@ -845,6 +905,9 @@ impl Default for Settings {
             ui_scale_percent: DEFAULT_UI_SCALE_PERCENT,
             double_click: false,
             type_to_search: false,
+            recent_items: true,
+            middle_reveal: false,
+            double_click_add: false,
             icon_size: 1,
             list_view: false,
             compact_list: false,

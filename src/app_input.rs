@@ -226,6 +226,12 @@ pub(super) fn install_keys(
                 WindowEvent::CursorMoved { position, .. } => {
                     let p = position.to_logical::<f64>(window.scale_factor() as f64);
                     pointer = (p.x, p.y);
+                    if let Some(ui) = drag_guard.as_ref().and_then(|weak| weak.upgrade())
+                        && ui.get_dragged_item() > 0
+                    {
+                        ui.set_drag_x(p.x as f32);
+                        ui.set_drag_y(p.y as f32);
+                    }
                     if gesture.suppress_move(pointer, Instant::now()) {
                         return EventResult::PreventDefault;
                     }
@@ -235,6 +241,12 @@ pub(super) fn install_keys(
                     button: MouseButton::Left,
                     ..
                 } => {
+                    if *state == ElementState::Released
+                        && let Some(ui) = drag_guard.as_ref().and_then(|weak| weak.upgrade())
+                    {
+                        ui.set_dragged_item(0);
+                        ui.set_drag_y(-1.);
+                    }
                     let top = drag_guard
                         .as_ref()
                         .and_then(|w| w.upgrade())
@@ -255,12 +267,15 @@ pub(super) fn install_keys(
                     }
                 }
                 WindowEvent::Focused(false) | WindowEvent::CursorLeft { .. } => {
+                    if let Some(ui) = drag_guard.as_ref().and_then(|weak| weak.upgrade()) {
+                        ui.set_drag_y(-1.);
+                    }
                     gesture.reset();
                     wheel_accum = 0.0;
                 }
                 WindowEvent::MouseWheel { delta, .. } => {
                     if let Some(ui) = drag_guard.as_ref().and_then(|w| w.upgrade())
-                        && ui.get_wheel_switch_tabs()
+                        && (ui.get_wheel_switch_tabs() || modifiers.control_key())
                         && !ui.get_interacting()
                         && ui.get_inline_kind() == 0
                         && !windowing::has_popup(window)
@@ -301,6 +316,20 @@ pub(super) fn install_keys(
                             } else {
                                 0.0
                             };
+                            if modifiers.control_key() {
+                                if !ui.get_list_view()
+                                    && pointer.1 >= inset_top + 69.0
+                                    && (ui.get_hide_category_rail()
+                                        || pointer.0 >= inset_left + 76.0)
+                                {
+                                    let size = (ui.get_icon_size() - step).clamp(0, 2);
+                                    if size != ui.get_icon_size() {
+                                        ui.invoke_view_change(size);
+                                    }
+                                    return EventResult::PreventDefault;
+                                }
+                                return EventResult::Propagate;
+                            }
                             if pointer.1 >= inset_top + 34.0 && pointer.1 < inset_top + 69.0 {
                                 events.send(AppEvent::StepGroup(step));
                                 return EventResult::PreventDefault;
@@ -455,6 +484,10 @@ pub(super) fn install_settings_keys(ui: &SettingsWindow, events: EventSink) {
                         && !ui.get_restore_confirm()
                         && let Key::Character(c) = &event.logical_key
                     {
+                        if c.eq_ignore_ascii_case("f") {
+                            ui.invoke_focus_filter();
+                            return EventResult::PreventDefault;
+                        }
                         if matches!(c.as_str(), "=" | "+") {
                             events.send(AppEvent::StepUiScale(1));
                             return EventResult::PreventDefault;
@@ -476,6 +509,8 @@ pub(super) fn install_settings_keys(ui: &SettingsWindow, events: EventSink) {
                             ui.set_legal_open(false);
                         } else if ui.get_restore_confirm() {
                             ui.invoke_cancel_restore();
+                        } else if !ui.get_filter_text().is_empty() {
+                            ui.set_filter_text("".into());
                         } else {
                             ui.invoke_cancel();
                         }
@@ -717,7 +752,7 @@ pub(super) fn bind_main_input(main: &MainWindow, events: EventSink) {
             }
 
             if ui.get_batch_mode() {
-                if key.logical == &Key::Named(NamedKey::Space)
+                if matches!(key.logical, Key::Named(NamedKey::Space | NamedKey::Enter))
                     && !control
                     && !alt
                     && ui.get_selected_id() != 0
@@ -757,6 +792,10 @@ pub(super) fn bind_main_input(main: &MainWindow, events: EventSink) {
                                 .map(|item| item.name)
                         })
                         .unwrap_or_default();
+                    if name.is_empty() {
+                        return true;
+                    }
+                    ui.set_delete_item_id(ui.get_selected_id());
                     ui.set_delete_name(name);
                     ui.set_inline_error("".into());
                     ui.set_confirm_delete(true);

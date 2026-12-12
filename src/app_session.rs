@@ -2,6 +2,53 @@
 use super::*;
 
 impl App {
+    pub(super) fn preview_drop(&mut self, data: &slint::DataTransfer, category: i64) -> bool {
+        let Some(id) = dragged_id(data) else {
+            return false;
+        };
+        if category <= 0
+            || self.main.get_busy()
+            || self.main.get_interacting()
+            || !self.icon_index.contains_key(&id)
+        {
+            return false;
+        }
+        let copy = platform::key_modifiers() & 2 != 0;
+        let key = (id, category, copy);
+        if self.drop_preview != Some(key) {
+            self.drop_preview = Some(key);
+            let clash = self.store.drop_clashes(id, category, copy).unwrap_or(true);
+            self.main.set_drop_clash(clash);
+            let label = if clash {
+                raptim::i18n::t("目标已存在", "Already exists")
+            } else if copy {
+                raptim::i18n::t("复制到", "Copy to")
+            } else {
+                raptim::i18n::t("移动到", "Move to")
+            };
+            self.main
+                .set_drop_hint(format!("{label} · {}", self.collection_name(category)).into());
+        }
+        !self.main.get_drop_clash()
+    }
+    pub(super) fn drop_item(
+        &mut self,
+        id: i64,
+        category: i64,
+        anchor: Option<(i64, bool)>,
+    ) -> Result<i64> {
+        let copy = platform::key_modifiers() & 2 != 0;
+        let result = if let Some((before, after)) = anchor {
+            self.store.place_entry(id, before, after, copy)?
+        } else if copy {
+            self.store.copy_to_collection(id, category)?
+        } else {
+            self.store.move_to_category_end(id, category)?;
+            id
+        };
+        self.browsing.collapsed.remove(&category);
+        Ok(result)
+    }
     pub(super) fn restore_protected_edge(&mut self) {
         // Re-checked here: this collapses the window onto the edge strip and raises it, which is
         // still a covering topmost. Returning before `take` keeps the resume snapshot for a later,
@@ -493,6 +540,7 @@ impl App {
             }),
             group: self.group,
             category: self.collection,
+            collapsed: self.browsing.collapsed.clone(),
         };
         if candidate == self.saved_window {
             self.window_candidate = None;
@@ -523,12 +571,11 @@ impl App {
         }
     }
     pub(super) fn remember_view(&mut self) {
-        let focus = self.main.get_selected_id();
-        let index = self
-            .grid_ids
-            .iter()
-            .position(|&id| id == i64::from(focus))
-            .unwrap_or(0);
+        let focus = if self.main.get_search_open() {
+            self.main.get_saved_selection()
+        } else {
+            self.main.get_selected_id()
+        };
         let view_key = if self.settings.hide_category_rail {
             -self.group
         } else {
@@ -536,7 +583,7 @@ impl App {
         };
         self.browsing
             .views
-            .insert(view_key, (self.main.get_grid_scroll(), focus, index));
+            .insert(view_key, (self.main.get_grid_scroll(), focus));
         self.browsing
             .group_categories
             .insert(self.group, self.collection);
@@ -547,23 +594,19 @@ impl App {
         } else {
             self.collection
         };
-        let (scroll, focus, index) = self
+        let (scroll, focus) = self
             .browsing
             .views
             .get(&view_key)
             .copied()
             .unwrap_or_default();
         self.main.set_grid_scroll(scroll);
-        let id = if focus == 0 {
-            0
-        } else if self.grid_ids.contains(&i64::from(focus)) {
-            focus
-        } else {
-            self.grid_ids
-                .get(index.min(self.grid_ids.len().saturating_sub(1)))
-                .copied()
-                .unwrap_or_default() as i32
-        };
+        let id =
+            if self.collection_ids.contains(&i64::from(focus)) && self.main.get_keyboard_focus() {
+                focus
+            } else {
+                0
+            };
         self.main.set_selected_id(id);
     }
     pub(super) fn displayed_ids(&self) -> &[i64] {
@@ -576,12 +619,23 @@ impl App {
     pub(super) fn clear_batch(&mut self) {
         self.reset_batch_selection();
         self.main.set_batch_mode(false);
+        self.clear_grid_focus();
         self.rebuild_grid_rows();
     }
+    pub(super) fn refresh_review(&mut self) {
+        if self.main.get_review_selected() {
+            if self.browsing.selected.is_empty() {
+                self.dismiss_search_state();
+            } else {
+                self.render_search();
+                self.update_visible_icons();
+            }
+        }
+    }
     pub(super) fn reset_batch_selection(&mut self) {
-        // Every search keystroke arrives here. With nothing selected there is no row left to
-        // un-check, and walking both models cloned every row of both just to re-derive the two
-        // counters that are set a few lines below anyway.
+        if self.main.get_review_selected() {
+            self.dismiss_search_state();
+        }
         let row_flags = !self.browsing.selected.is_empty() || self.main.get_batch_count() != 0;
         self.browsing.clear_selection();
         self.main.set_batch_count(0);
@@ -592,6 +646,50 @@ impl App {
         if row_flags {
             self.update_selection();
         }
+    }
+    pub(super) fn selected_counts(&self) -> HashMap<i64, i32> {
+        let mut counts = HashMap::new();
+        if self.settings.hide_category_rail && self.main.get_batch_mode() {
+            for id in &self.browsing.selected {
+                if let Some(key) = self.icon_index.get(id) {
+                    *counts
+                        .entry(self.entries[key.index].collection_id)
+                        .or_default() += 1;
+                }
+            }
+        }
+        counts
+    }
+    pub(super) fn category_selection_stats(
+        category_id: i64,
+        total: i32,
+        counts: &HashMap<i64, i32>,
+    ) -> (i32, i32) {
+        let selected = counts.get(&category_id).copied().unwrap_or_default();
+        let state = if total == 0 || selected == 0 {
+            0
+        } else if selected == total {
+            2
+        } else {
+            1
+        };
+        (state, selected)
+    }
+    pub(super) fn toggle_batch_category(&mut self, category_id: i64) {
+        if !self.main.get_batch_mode() {
+            return;
+        }
+        let cat_ids: Vec<i64> = self
+            .entries
+            .iter()
+            .filter(|e| e.collection_id == category_id)
+            .map(|e| e.id)
+            .collect();
+        if cat_ids.is_empty() {
+            return;
+        }
+        self.browsing.toggle_visible(&cat_ids);
+        self.update_selection();
     }
     pub(super) fn update_selection(&self) {
         for model in [self.main.get_items(), self.main.get_results()] {
@@ -605,16 +703,38 @@ impl App {
                 }
             }
         }
+        let grid_rows = self.main.get_grid_rows();
+        let counts = self.selected_counts();
+        for i in 0..grid_rows.row_count() {
+            if let Some(mut row) = grid_rows.row_data(i)
+                && row.is_header
+            {
+                let (state, selected) = Self::category_selection_stats(
+                    i64::from(row.category_id),
+                    row.total_count,
+                    &counts,
+                );
+                if row.select_state != state || row.selected_count != selected {
+                    row.select_state = state;
+                    row.selected_count = selected;
+                    grid_rows.set_row_data(i, row);
+                }
+            }
+        }
+        self.update_selection_count();
+    }
+    pub(super) fn update_selection_count(&self) {
+        let ids = self.displayed_ids();
+        let visible = ids
+            .iter()
+            .filter(|id| self.browsing.selected.contains(id))
+            .count();
         self.main
             .set_batch_count(self.browsing.selected.len() as i32);
-        let ids = if self.main.get_search_open() {
-            &self.result_ids
-        } else {
-            &self.grid_ids
-        };
-        self.main.set_batch_all_selected(
-            !ids.is_empty() && ids.iter().all(|id| self.browsing.selected.contains(id)),
-        );
+        self.main
+            .set_batch_hidden(self.browsing.selected.len().saturating_sub(visible) as i32);
+        self.main
+            .set_batch_all_selected(!ids.is_empty() && visible == ids.len());
     }
     fn build_destination_nodes(
         &self,
@@ -890,12 +1010,10 @@ impl App {
             );
             return;
         }
-        let ids: Vec<_> = self
-            .displayed_ids()
-            .iter()
-            .copied()
-            .filter(|id| self.browsing.selected.contains(id))
-            .collect();
+        let ids = self.browsing.ordered_selection(
+            self.displayed_ids(),
+            self.entries.iter().map(|entry| entry.id),
+        );
         if ids.len() != self.browsing.selected.len() {
             self.main.set_batch_error(
                 raptim::i18n::t(
@@ -907,13 +1025,21 @@ impl App {
             return;
         }
         let dest = (action != 2).then_some(i64::from(destination));
-        match self.store.batch_entries(&ids, dest, action == 1) {
+        let result = if action == 2 {
+            self.remove_items(&ids)
+        } else {
+            self.store.batch_entries(&ids, dest, action == 1)
+        };
+        match result {
             Ok(()) => {
                 self.remember_view();
                 self.reset_batch_selection();
                 self.report_refresh();
                 self.update_selection();
                 self.main.invoke_focus_browser();
+                if action == 2 {
+                    return;
+                }
                 self.status(if raptim::i18n::is_en() {
                     format!("Processed {} item(s)", ids.len())
                 } else {

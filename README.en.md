@@ -56,19 +56,19 @@ Built natively with **Rust**, **Slint**, and embedded **SQLite**, Raptim require
     <td width="50%" valign="top">
       <strong>🗂️ Groups &amp; Flexible Views</strong><br />
       <sub><code>GRID · LIST · COMPACT</code></sub><br /><br />
-      Two-level groups and categories with drag-and-drop reordering and cross-group moves, supporting Small/Medium/Large icon grids, a two-line standard list, and a single-line compact list.
+      Organize items in groups and categories with drag-and-drop reordering and cross-group moves. Choose from three grid sizes, a standard list or a compact list. In waterfall view, the current category heading and item count stay at the top of the item area as you scroll.
     </td>
     <td width="50%" valign="top">
       <strong>🔍 Instant Search &amp; Full Keyboard Flow</strong><br />
       <sub><code>PINYIN · KEYBOARD</code></sub><br /><br />
-      Filters names, aliases, and notes with multi-keyword matching and Chinese Pinyin / initials; supports optional type-to-search, IME composition protection, and end-to-end keyboard navigation.
+      Search names, aliases and notes using multiple keywords, Chinese Pinyin or initials. Results highlight matches or explain their source. Open an empty search to see recent items from this session.
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
       <strong>📥 Easy Import &amp; Batch Maintenance</strong><br />
       <sub><code>DRAG-DROP · BATCH</code></sub><br /><br />
-      Drag and drop local files or browser URLs, scan Start Menu and Store apps, bulk move/copy/delete items, audit broken targets with in-place relocation, and batch-convert paths between relative and absolute.
+      Drop files and URLs or scan installed apps. Ctrl-click or Shift-click to select across categories, review hidden selections and undo removals within 8 seconds. Audit broken targets, relocate items and convert paths in bulk.
     </td>
     <td width="50%" valign="top">
       <strong>📌 Edge Auto-Hide &amp; Flexible Summon</strong><br />
@@ -244,7 +244,7 @@ Built natively with **Rust**, **Slint**, and embedded **SQLite**, Raptim require
 </details>
 
 > [!TIP]
-> To render all 23 UI scenes locally, including the compact list, run `powershell -File scripts/preview.ps1 -Preset all -Lang en`. See [Headless UI Preview Generator](docs/en/DEVELOPMENT.md#headless-ui-preview-generator).
+> To render all 25 UI scenes locally, including waterfall sections, batch selection and hot corners, run `powershell -File scripts/preview.ps1 -Preset all -Lang en`. See [Headless UI Preview Generator](docs/en/DEVELOPMENT.md#headless-ui-preview-generator).
 
 ## Performance & Lightweight Benchmarks
 

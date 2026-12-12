@@ -129,7 +129,7 @@ pub enum Region {
 pub fn region(kind: i32, command: u32) -> Option<Region> {
     match kind {
         0 | 4 => {
-            if command == BATCH_BASE || (VIEW_BASE..VIEW_BASE + 11).contains(&command) {
+            if command == BATCH_BASE || (VIEW_BASE..VIEW_BASE + 13).contains(&command) {
                 Some(Region::Manage)
             } else if kind == 0 && (1..=9).contains(&command) {
                 Some(Region::App)
@@ -150,123 +150,111 @@ pub fn tree(kind: i32, ctx: &MenuContext) -> Vec<MenuItem> {
     tree_for_locale(kind, ctx, crate::i18n::locale())
 }
 
-fn tree_for_locale(kind: i32, ctx: &MenuContext, locale: crate::i18n::Locale) -> Vec<MenuItem> {
+fn view_submenu(ctx: &MenuContext, locale: crate::i18n::Locale) -> MenuItem {
     let s = |zh, en| crate::i18n::t_for(locale, zh, en);
-    match kind {
-        // At 440 logical pixels wide the grid leaves very little blank edge to hit, so everything
-        // the empty-space menu offers is repeated here.
-        0 => {
-            let mut items = manage_menu(ctx, locale);
-            items.extend([
-                MenuItem::separator(),
-                MenuItem::submenu(
-                    s("数据", "Data"),
-                    vec![
-                        MenuItem::action(s("备份数据库…", "Back up database…"), 1).icon('\u{e74e}'),
-                        MenuItem::action(s("恢复备份…", "Restore backup…"), 2).icon('\u{e8e5}'),
-                        MenuItem::separator(),
-                        MenuItem::action(s("检查失效项目…", "Check Broken Items…"), 3)
-                            .icon('\u{e9ce}'),
-                        MenuItem::action(s("打开数据目录", "Open Data Folder"), 4).icon('\u{e8b7}'),
-                    ],
-                )
-                .icon('\u{e81e}'),
-                MenuItem::submenu(
-                    s("路径转换", "Convert Paths"),
-                    vec![
-                        MenuItem::action(s("转换为相对路径…", "Convert to Relative Paths…"), 6)
-                            .icon('\u{e8ab}'),
-                        MenuItem::action(s("转换为绝对路径…", "Convert to Absolute Paths…"), 7)
-                            .icon('\u{e8ab}'),
-                    ],
-                )
-                .icon('\u{e8ab}'),
-                MenuItem::separator(),
-                MenuItem::action(s("恢复窗口位置", "Restore Window Position"), 5).icon('\u{e8a7}'),
-                MenuItem::action(s("设置…", "Settings…"), 8).icon('\u{e713}'),
-                MenuItem::separator(),
-                MenuItem::action(s("退出", "Quit"), 9).icon('\u{f3b1}'),
-            ]);
-            items
-        }
-        1 => item_menu(ctx, locale),
-        2 | 3 => collection_menu(ctx, kind, locale),
-        4 => manage_menu(ctx, locale),
-        _ => vec![],
+    let check = |active: bool, fallback: char| if active { '\u{e73e}' } else { fallback };
+    let grid = !ctx.list_view;
+    let mut options = vec![
+        MenuItem::action(s("小图标", "Small Icons"), VIEW_BASE + 2)
+            .icon(check(grid && ctx.icon_size == 0, '\u{e80a}')),
+        MenuItem::action(s("中图标", "Medium Icons"), VIEW_BASE + 3)
+            .icon(check(grid && ctx.icon_size == 1, '\u{e80a}')),
+        MenuItem::action(s("大图标", "Large Icons"), VIEW_BASE + 4)
+            .icon(check(grid && ctx.icon_size == 2, '\u{e80a}')),
+        MenuItem::separator(),
+        MenuItem::action(
+            s("常规列表 · 双行", "Standard List · 2 Lines"),
+            VIEW_BASE + 5,
+        )
+        .icon(check(ctx.list_view && !ctx.compact_list, '\u{e8fd}')),
+        MenuItem::action(s("紧凑列表 · 单行", "Compact List · 1 Line"), VIEW_BASE + 8)
+            .icon(check(ctx.list_view && ctx.compact_list, '\u{e8fd}')),
+        MenuItem::separator(),
+        MenuItem::action(
+            s("隐藏左侧分类栏（瀑布流）", "Hide Sidebar (Waterfall)"),
+            VIEW_BASE + 9,
+        )
+        .icon(check(ctx.hide_category_rail, '\u{e8a9}')),
+    ];
+    if ctx.hide_category_rail {
+        options.push(
+            MenuItem::action(s("展开全部分类", "Expand All Categories"), VIEW_BASE + 11)
+                .icon('\u{e70d}'),
+        );
+        options.push(
+            MenuItem::action(s("折叠全部分类", "Collapse All Categories"), VIEW_BASE + 12)
+                .icon('\u{e70e}'),
+        );
     }
+    MenuItem::submenu(s("视图", "View"), options).icon('\u{e80a}')
 }
 
-/// Commands 30 and 40..=48: the list-management block. Both the empty-space menu and the title-bar
-/// 更多 menu open with these items — at 440 logical pixels the grid rarely leaves a blank edge to
-/// right-click — so one builder and one router keep the two menus from drifting apart.
-fn manage_menu(ctx: &MenuContext, locale: crate::i18n::Locale) -> Vec<MenuItem> {
+fn add_items(ctx: &MenuContext, locale: crate::i18n::Locale) -> Vec<MenuItem> {
     let s = |zh, en| crate::i18n::t_for(locale, zh, en);
-    let check = |active: bool| if active { '\u{e73e}' } else { '\u{e80a}' };
-    let grid = !ctx.list_view;
     let mut items = vec![
-        MenuItem::action(s("多选整理", "Select Multiple"), BATCH_BASE)
-            .icon('\u{e73a}')
-            .disabled(ctx.batch_blocked),
-        MenuItem::separator(),
         MenuItem::action(s("添加项目…", "Add Item…"), VIEW_BASE).icon('\u{e710}'),
         MenuItem::action(s("添加文件…", "Add Files…"), VIEW_BASE + 1).icon('\u{e8b7}'),
         MenuItem::action(s("扫描导入软件…", "Scan Installed Apps…"), VIEW_BASE + 7)
             .icon('\u{e773}'),
     ];
     if ctx.hide_category_rail {
+        items.push(MenuItem::separator());
         items.push(
             MenuItem::action(s("新建子分类", "New Category"), VIEW_BASE + 10).icon('\u{e8f4}'),
         );
     }
-    items.extend([
-        MenuItem::separator(),
-        MenuItem::submenu(
-            s("图标大小", "Icon Size"),
-            vec![
-                MenuItem::action(s("小图标", "Small"), VIEW_BASE + 2)
-                    .icon(check(grid && ctx.icon_size == 0)),
-                MenuItem::action(s("中图标", "Medium"), VIEW_BASE + 3)
-                    .icon(check(grid && ctx.icon_size == 1)),
-                MenuItem::action(s("大图标", "Large"), VIEW_BASE + 4)
-                    .icon(check(grid && ctx.icon_size == 2)),
-            ],
-        )
-        .icon('\u{e80a}'),
-        MenuItem::submenu(
-            s("列表查看", "List View"),
-            vec![
-                MenuItem::action(s("常规列表 · 双行", "Standard · 2 Lines"), VIEW_BASE + 5).icon(
-                    if ctx.list_view && !ctx.compact_list {
-                        '\u{e73e}'
-                    } else {
-                        '\u{e8fd}'
-                    },
-                ),
-                MenuItem::action(s("紧凑列表 · 单行", "Compact · 1 Line"), VIEW_BASE + 8).icon(
-                    if ctx.list_view && ctx.compact_list {
-                        '\u{e73e}'
-                    } else {
-                        '\u{e8fd}'
-                    },
-                ),
-            ],
-        )
-        .icon('\u{e8fd}'),
-        MenuItem::action(
-            s(
-                "隐藏左侧分类栏（瀑布流）",
-                "Hide Category Sidebar (Waterfall)",
-            ),
-            VIEW_BASE + 9,
-        )
-        .icon(if ctx.hide_category_rail {
-            '\u{e73e}'
-        } else {
-            '\u{e8a9}'
-        }),
-        MenuItem::action(s("按名称排序", "Sort by Name"), VIEW_BASE + 6).icon('\u{e8cb}'),
-    ]);
     items
+}
+
+fn tree_for_locale(kind: i32, ctx: &MenuContext, locale: crate::i18n::Locale) -> Vec<MenuItem> {
+    let s = |zh, en| crate::i18n::t_for(locale, zh, en);
+    match kind {
+        0 => vec![
+            MenuItem::submenu(s("添加", "Add"), add_items(ctx, locale)).icon('\u{e710}'),
+            MenuItem::action(s("多选整理", "Select Multiple"), BATCH_BASE)
+                .icon('\u{e73a}')
+                .disabled(ctx.batch_blocked),
+            MenuItem::action(s("按名称排序", "Sort by Name"), VIEW_BASE + 6).icon('\u{e8cb}'),
+            view_submenu(ctx, locale),
+            MenuItem::separator(),
+            MenuItem::submenu(
+                s("数据与维护", "Data & Tools"),
+                vec![
+                    MenuItem::action(s("备份数据库…", "Back up Database…"), 1).icon('\u{e74e}'),
+                    MenuItem::action(s("恢复备份…", "Restore Backup…"), 2).icon('\u{e8e5}'),
+                    MenuItem::separator(),
+                    MenuItem::action(s("检查失效项目…", "Check Broken Items…"), 3).icon('\u{e9ce}'),
+                    MenuItem::action(s("转换为相对路径…", "Convert to Relative Paths…"), 6)
+                        .icon('\u{e8ab}'),
+                    MenuItem::action(s("转换为绝对路径…", "Convert to Absolute Paths…"), 7)
+                        .icon('\u{e8ab}'),
+                    MenuItem::separator(),
+                    MenuItem::action(s("打开数据目录", "Open Data Folder"), 4).icon('\u{e8b7}'),
+                ],
+            )
+            .icon('\u{e81e}'),
+            MenuItem::action(s("恢复窗口位置", "Restore Window Position"), 5).icon('\u{e8a7}'),
+            MenuItem::action(s("设置…", "Settings…"), 8).icon('\u{e713}'),
+            MenuItem::separator(),
+            MenuItem::action(s("退出", "Quit"), 9).icon('\u{f3b1}'),
+        ],
+        1 => item_menu(ctx, locale),
+        2 | 3 => collection_menu(ctx, kind, locale),
+        4 => {
+            let mut items = add_items(ctx, locale);
+            items.extend([
+                MenuItem::separator(),
+                MenuItem::action(s("多选整理", "Select Multiple"), BATCH_BASE)
+                    .icon('\u{e73a}')
+                    .disabled(ctx.batch_blocked),
+                MenuItem::action(s("按名称排序", "Sort by Name"), VIEW_BASE + 6).icon('\u{e8cb}'),
+                MenuItem::separator(),
+                view_submenu(ctx, locale),
+            ]);
+            items
+        }
+        _ => vec![],
+    }
 }
 
 /// Destinations under `parent`, numbered by their index in `ctx.destinations` so the binary can
@@ -305,52 +293,38 @@ fn cascade(
 
 fn item_menu(ctx: &MenuContext, locale: crate::i18n::Locale) -> Vec<MenuItem> {
     let s = |zh, en| crate::i18n::t_for(locale, zh, en);
-    let file = ctx
-        .target
-        .as_ref()
-        .is_some_and(|entry| !matches!(entry.kind, 3 | 5 | 6 | 7));
-    let virtual_action = ctx
-        .target
-        .as_ref()
-        .is_some_and(|entry| matches!(entry.kind, 6 | 7));
-    let run_as_admin = ctx
-        .target
-        .as_ref()
-        .is_some_and(|entry| entry.kind == 0 || entry.kind == 4);
-    vec![
-        MenuItem::action(s("打开", "Open"), 1).icon('\u{e768}'),
-        MenuItem::action(s("打开所在位置", "Open File Location"), 2)
-            .icon('\u{e8b7}')
-            .disabled(!file),
-        MenuItem::action(s("复制路径 / 网址", "Copy Path / URL"), 3)
-            .icon('\u{e8c8}')
-            .disabled(virtual_action),
+    let kind = ctx.target.as_ref().map(|entry| entry.kind).unwrap_or(0);
+    let file = !matches!(kind, 3 | 5 | 6 | 7);
+    let virtual_action = matches!(kind, 6 | 7);
+    let run_as_admin = matches!(kind, 0 | 4);
+    let copy_label = match kind {
+        3 => s("复制网址", "Copy URL"),
+        5 => s("复制应用标识", "Copy App ID"),
+        _ => s("复制路径", "Copy Path"),
+    };
+
+    let mut items = vec![MenuItem::action(s("打开", "Open"), 1).icon('\u{e768}')];
+    if run_as_admin {
+        items.push(
+            MenuItem::action(s("使用管理员打开", "Run as Administrator"), 12).icon('\u{e7ef}'),
+        );
+    }
+    if file {
+        items.push(MenuItem::action(s("打开所在位置", "Open File Location"), 2).icon('\u{e8b7}'));
+    }
+    if !virtual_action {
+        items.push(MenuItem::action(copy_label, 3).icon('\u{e8c8}'));
+    }
+
+    items.extend([
         MenuItem::separator(),
         MenuItem::action(s("编辑…", "Edit…"), 4).icon('\u{e70f}'),
-        MenuItem::action(s("重新定位…", "Relocate…"), 11)
-            .icon('\u{e8b7}')
-            .disabled(!file),
-        MenuItem::separator(),
-        MenuItem::action(s("使用管理员打开", "Run as Administrator"), 12)
-            .icon('\u{e7ef}')
-            .disabled(!run_as_admin),
-        MenuItem::action(s("Windows 原生菜单", "Windows Context Menu"), 13)
-            .icon('\u{e700}')
-            .disabled(!file),
-        MenuItem::action(s("创建桌面快捷方式", "Create Desktop Shortcut"), 14)
-            .icon('\u{e8a7}')
-            .disabled(virtual_action),
-        MenuItem::action(s("刷新图标缓存", "Refresh Icon"), 15)
-            .icon('\u{e72c}')
-            .disabled(virtual_action),
-        MenuItem::separator(),
         cascade(ctx, s("移动到", "Move to"), '\u{e8de}', MOVE_BASE, |d| {
             d.holds_entry
         }),
         cascade(ctx, s("复制到", "Copy to"), '\u{e8c8}', COPY_BASE, |d| {
             d.holds_entry
         }),
-        MenuItem::separator(),
         MenuItem::submenu(
             s("排序", "Reorder"),
             vec![
@@ -361,21 +335,37 @@ fn item_menu(ctx: &MenuContext, locale: crate::i18n::Locale) -> Vec<MenuItem> {
                     .icon('\u{e70d}')
                     .disabled(!ctx.can_move_down),
             ],
-        ),
-        MenuItem::submenu(
-            s("路径转换", "Convert Path"),
-            vec![
-                MenuItem::action(s("转为相对路径", "Make Relative"), 6)
-                    .icon('\u{e8ab}')
-                    .disabled(!file),
-                MenuItem::action(s("转为绝对路径", "Make Absolute"), 7)
-                    .icon('\u{e8ab}')
-                    .disabled(!file),
-            ],
-        ),
+        )
+        .icon('\u{e8cb}'),
+    ]);
+
+    if !virtual_action {
+        let mut tools = Vec::new();
+        if file {
+            tools.push(
+                MenuItem::action(s("Windows 原生菜单", "Windows Context Menu"), 13)
+                    .icon('\u{e700}'),
+            );
+            tools.push(MenuItem::action(s("重新定位…", "Relocate…"), 11).icon('\u{e8b7}'));
+        }
+        tools.push(
+            MenuItem::action(s("创建桌面快捷方式", "Create Desktop Shortcut"), 14).icon('\u{e8a7}'),
+        );
+        tools.push(MenuItem::action(s("刷新图标缓存", "Refresh Icon"), 15).icon('\u{e72c}'));
+        if file {
+            tools.push(MenuItem::separator());
+            tools.push(MenuItem::action(s("转为相对路径", "Make Relative"), 6).icon('\u{e8ab}'));
+            tools.push(MenuItem::action(s("转为绝对路径", "Make Absolute"), 7).icon('\u{e8ab}'));
+        }
+        items.push(MenuItem::separator());
+        items.push(MenuItem::submenu(s("更多操作", "More Actions"), tools).icon('\u{e712}'));
+    }
+
+    items.extend([
         MenuItem::separator(),
         MenuItem::action(s("删除…", "Delete…"), 10).icon('\u{e74d}'),
-    ]
+    ]);
+    items
 }
 
 fn collection_menu(ctx: &MenuContext, kind: i32, locale: crate::i18n::Locale) -> Vec<MenuItem> {
@@ -395,8 +385,8 @@ fn collection_menu(ctx: &MenuContext, kind: i32, locale: crate::i18n::Locale) ->
         items.push(MenuItem::action(s("新建子分类", "New Category"), 2).icon('\u{e8f4}'));
     }
     items.extend([
-        MenuItem::action(s("编辑…", "Rename…"), 3).icon('\u{e70f}'),
         MenuItem::separator(),
+        MenuItem::action(s("重命名…", "Rename…"), 3).icon('\u{e70f}'),
         MenuItem::submenu(
             s("排序", "Reorder"),
             vec![
@@ -407,7 +397,8 @@ fn collection_menu(ctx: &MenuContext, kind: i32, locale: crate::i18n::Locale) ->
                     .icon('\u{e70d}')
                     .disabled(!ctx.can_move_down),
             ],
-        ),
+        )
+        .icon('\u{e8cb}'),
     ]);
     if kind == 3 {
         let groups = ctx
@@ -547,7 +538,8 @@ mod tests {
             assert_eq!(region(kind, VIEW_BASE + 8), Some(Region::Manage));
             assert_eq!(region(kind, VIEW_BASE + 9), Some(Region::Manage));
             assert_eq!(region(kind, VIEW_BASE + 10), Some(Region::Manage));
-            assert_eq!(region(kind, VIEW_BASE + 11), None);
+            assert_eq!(region(kind, VIEW_BASE + 12), Some(Region::Manage));
+            assert_eq!(region(kind, VIEW_BASE + 13), None);
             for (list_view, compact_list, checked) in [
                 (false, false, None),
                 (false, true, None),
@@ -560,7 +552,7 @@ mod tests {
                     ..Default::default()
                 };
                 let items = tree_for_locale(kind, &ctx, crate::i18n::Locale::EnUs);
-                let list_modes = &items
+                let view_children = &items
                     .iter()
                     .find(|item| {
                         item.children
@@ -569,6 +561,10 @@ mod tests {
                     })
                     .unwrap()
                     .children;
+                let list_modes: Vec<_> = view_children
+                    .iter()
+                    .filter(|child| matches!(child.command, c if c == VIEW_BASE + 5 || c == VIEW_BASE + 8))
+                    .collect();
                 assert_eq!(list_modes.len(), 2);
                 assert_eq!(list_modes[0].command, VIEW_BASE + 5);
                 assert_eq!(list_modes[1].command, VIEW_BASE + 8);
@@ -581,6 +577,45 @@ mod tests {
                     assert_eq!(mode.icon, expected);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn item_menus_omit_inapplicable_actions_for_virtual_and_url_entries() {
+        for entry_kind in 0..=7 {
+            let ctx = MenuContext {
+                target: Some(MenuEntry { kind: entry_kind }),
+                groups: vec![MenuNode {
+                    id: 1,
+                    name: "Common".into(),
+                }],
+                destinations: vec![MenuDestination {
+                    id: 2,
+                    name: "Default".into(),
+                    parent: 1,
+                    holds_entry: false,
+                }],
+                ..Default::default()
+            };
+            let items = tree_for_locale(1, &ctx, crate::i18n::Locale::EnUs);
+            let mut commands = Vec::new();
+            walk(&items, &mut |item| {
+                if !item.separator && item.children.is_empty() {
+                    assert!(region(1, item.command).is_some());
+                    commands.push(item.command);
+                }
+            });
+            // Virtual actions (SystemAction=6, Keystroke=7) never show file/copy/shortcut clutter.
+            if matches!(entry_kind, 6 | 7) {
+                assert!(!commands.contains(&2));
+                assert!(!commands.contains(&3));
+                assert!(!commands.contains(&12));
+                assert!(!commands.contains(&13));
+                assert!(!commands.contains(&14));
+                assert!(!commands.contains(&15));
+            }
+            // Program/Shortcut (0, 4) show Run as Administrator (12); others do not.
+            assert_eq!(commands.contains(&12), matches!(entry_kind, 0 | 4));
         }
     }
 }

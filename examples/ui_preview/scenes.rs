@@ -13,20 +13,30 @@ fn set_main_grid_rows(ui: &MainWindow, count: usize, cols: usize, row_height: i3
         false,
         batch,
     );
+    set_layout(ui, layout);
+}
+
+fn set_layout(ui: &MainWindow, layout: raptim::session::GridLayout) {
+    ui.set_has_waterfall_headers(layout.has_headers);
     let rows: Vec<GridRow> = layout
         .rows
         .into_iter()
         .map(|r| GridRow {
             is_header: r.is_header,
+            header_index: r.header_index.map_or(-1, |index| index as i32),
+            collapsed: r.collapsed,
+            empty_slot: r.empty_slot,
             spacer: r.spacer,
             category_id: r.category_id as i32,
             title: r.title.into(),
             empty: r.empty,
             item_start: r.item_start as i32,
             item_count: r.item_count as i32,
+            select_state: 0,
+            selected_count: 0,
+            total_count: r.section_count as i32,
         })
         .collect();
-    ui.set_has_waterfall_headers(false);
     ui.set_grid_rows(Rc::new(VecModel::from(rows)).into());
 }
 
@@ -63,6 +73,30 @@ impl SceneSpec {
 }
 
 pub const SCENES: &[SceneSpec] = &[
+    SceneSpec {
+        id: "main-waterfall",
+        group: "主窗口",
+        group_en: "Main Window",
+        title: "可折叠分类",
+        title_en: "Collapsible categories",
+        description: "瀑布流中的展开、折叠与空分类。",
+        description_en: "Expanded, folded and empty sections in waterfall view.",
+        in_showcase: false,
+        width: 396.,
+        height: 540.,
+    },
+    SceneSpec {
+        id: "settings-corners",
+        group: "设置窗口",
+        group_en: "Settings",
+        title: "屏幕热角",
+        title_en: "Hot corners",
+        description: "按显示器方位选择触发角。",
+        description_en: "Select active corners on a screen diagram.",
+        in_showcase: false,
+        width: 520.,
+        height: 440.,
+    },
     SceneSpec {
         id: "main-grid",
         group: "主窗口",
@@ -400,6 +434,36 @@ pub fn render_scene(
     platform: &PlatformHandle,
 ) -> Result<image::RgbImage, String> {
     match scene.id {
+        "main-waterfall" => {
+            let ui = MainWindow::new().map_err(|error| error.to_string())?;
+            configure_main(&ui, data, false, en);
+            ui.set_hide_category_rail(true);
+            let titles = if en {
+                ["Daily apps", "More tools", "Documents", "Empty"]
+            } else {
+                ["日常应用", "其他工具", "常用文档", "待整理"]
+            };
+            let count = data.grid_items.len().min(10);
+            let sections = [
+                (1, titles[0], count.min(5)),
+                (2, titles[1], 3),
+                (3, titles[2], count.saturating_sub(5)),
+                (4, titles[3], 0),
+            ];
+            set_layout(
+                &ui,
+                raptim::session::GridLayout::build_folded(
+                    &sections,
+                    5,
+                    92,
+                    30,
+                    true,
+                    false,
+                    &[2].into(),
+                ),
+            );
+            platform.render_component(&ui, dark, scale, scene.width, scene.height)
+        }
         "main-grid" => {
             let ui = MainWindow::new().map_err(|e| e.to_string())?;
             configure_main(&ui, data, false, en);
@@ -441,6 +505,7 @@ pub fn render_scene(
         "main-search" => {
             let ui = MainWindow::new().map_err(|e| e.to_string())?;
             configure_main(&ui, data, false, en);
+            ui.on_highlight(|name, query| raptim::search::highlight(&name, &query));
             ui.set_search_open(true);
             ui.set_search_scope(0);
             ui.set_query(data.search_query.clone().into());
@@ -455,7 +520,8 @@ pub fn render_scene(
             configure_main(&ui, data, true, en);
             let checked_count = data.grid_items.iter().filter(|i| i.checked).count() as i32;
             ui.set_batch_mode(true);
-            ui.set_batch_count(checked_count);
+            ui.set_batch_count(checked_count + 2);
+            ui.set_batch_hidden(2);
             ui.set_batch_all_selected(
                 checked_count > 0 && checked_count == data.grid_items.len() as i32,
             );
@@ -596,6 +662,8 @@ pub fn render_scene(
             );
             ui.set_target(r"C:\Program Files\Microsoft VS Code\Code.exe".into());
             ui.set_arguments("--reuse-window".into());
+            ui.set_advanced_open(true);
+            ui.set_notes_open(true);
             ui.set_working_dir(r"D:\Workspace\Projects".into());
             ui.set_elevated(false);
             ui.set_show_mode(0);
@@ -624,6 +692,7 @@ pub fn render_scene(
             ui.set_kind(3);
             ui.set_entry_name("GitHub".into());
             ui.set_entry_icon(data.editor_url_icon.clone());
+            ui.set_notes_open(true);
             ui.set_collection_id(data.active_category);
             ui.set_collection_name(
                 if en {
@@ -718,11 +787,12 @@ pub fn render_scene(
             ui.set_summon_position(1);
             platform.render_component(&ui, dark, scale, scene.width, scene.height)
         }
-        "settings-edge" => {
+        "settings-edge" | "settings-corners" => {
             let ui = SettingsWindow::new().map_err(|e| e.to_string())?;
             configure_settings(&ui, data, dark, en);
             ui.set_page(2);
-            ui.set_edge_hide(true);
+            ui.set_edge_hide(scene.id == "settings-edge");
+            ui.set_hot_corner_enabled(scene.id == "settings-corners");
             ui.set_edge_strip_visible(true);
             ui.set_edge_strip_width(3);
             ui.set_edge_reveal_delay(120);

@@ -1114,6 +1114,100 @@ impl Store {
         self.conn.execute("DELETE FROM entries WHERE id=?1", [id])?;
         Ok(())
     }
+    pub fn drop_clashes(&self, id: i64, category: i64, copy: bool) -> Result<bool> {
+        Ok(self.conn.query_row("SELECT EXISTS(SELECT 1 FROM entries source JOIN entries dest ON dest.collection_id=?2 AND dest.dup_key=source.dup_key WHERE source.id=?1 AND (?3 OR source.collection_id<>?2))", params![id,category,copy], |row| row.get(0))?)
+    }
+    pub fn remove_with_undo(&mut self, ids: &[i64]) -> Result<()> {
+        if ids.is_empty() {
+            return Err(Error::Invalid(
+                crate::i18n::t("请先选择项目", "Select an item first.").into(),
+            ));
+        }
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute_batch("DROP TABLE IF EXISTS temp.removed_entries;
+            CREATE TEMP TABLE removed_entries(id INTEGER PRIMARY KEY,collection_id INTEGER,payload TEXT,position INTEGER,icon BLOB);")?;
+        {
+            let mut save = tx.prepare("INSERT INTO temp.removed_entries SELECT id,collection_id,payload,position,icon FROM entries WHERE id=?1")?;
+            let mut delete = tx.prepare("DELETE FROM entries WHERE id=?1")?;
+            for id in ids {
+                if save.execute([id])? != 1 || delete.execute([id])? != 1 {
+                    return Err(Error::Invalid(
+                        crate::i18n::t("项目已变化，请重新选择", "Items changed. Select again.")
+                            .into(),
+                    ));
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+    pub fn discard_undo(&self) -> Result<()> {
+        self.conn
+            .execute_batch("DROP TABLE IF EXISTS temp.removed_entries")?;
+        Ok(())
+    }
+    pub fn undo_removal(&mut self) -> Result<()> {
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        let mut taken = Self::slots_of(&tx, &[])?;
+        let mut rows = Vec::new();
+        {
+            let mut statement = tx.prepare("SELECT r.id,r.collection_id,r.payload,c.parent_id FROM temp.removed_entries r LEFT JOIN collections c ON c.id=r.collection_id ORDER BY r.position,r.id")?;
+            let mut results = statement.query([])?;
+            while let Some(row) = results.next()? {
+                if row.get::<_, Option<i64>>(3)?.is_none() {
+                    return Err(Error::Invalid(
+                        crate::i18n::t(
+                            "原分类已不存在，无法撤销",
+                            "Original category no longer exists.",
+                        )
+                        .into(),
+                    ));
+                }
+                let mut entry: Entry = json_from_row(row, 2)?;
+                entry.id = row.get(0)?;
+                entry.collection_id = row.get(1)?;
+                let key = self.dup_key(&entry);
+                rows.push((entry, key));
+            }
+        }
+        if let Some(name) = Self::first_clash(
+            &mut taken,
+            rows.iter()
+                .map(|(entry, key)| (entry.collection_id, entry, key.as_str())),
+        ) {
+            return Err(Error::Invalid(format!(
+                "{} {name}",
+                crate::i18n::t(
+                    "存在重复目标，无法撤销",
+                    "Cannot undo due to a duplicate target"
+                )
+            )));
+        }
+        let allocated = allocate_ids(&tx, "entries", rows.len())?;
+        let reused: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM temp.removed_entries JOIN entries USING(id))",
+            [],
+            |row| row.get(0),
+        )?;
+        let mut restored = Vec::with_capacity(rows.len());
+        {
+            let mut insert = tx.prepare("INSERT INTO entries(id,collection_id,payload,position,icon,dup_key) SELECT ?1,collection_id,payload,position,icon,?2 FROM temp.removed_entries WHERE id=?3")?;
+            for ((entry, key), next) in rows.iter().zip(allocated) {
+                let id = if reused { next } else { entry.id };
+                insert.execute(params![id, key, entry.id])?;
+                restored.push(id);
+            }
+        }
+        tx.execute_batch("DROP TABLE temp.removed_entries")?;
+        tx.commit()?;
+        self.dirty_icons.extend(restored);
+        Ok(())
+    }
     pub fn copy_to_collection(&mut self, id: i64, destination: i64) -> Result<i64> {
         if !self
             .collections()?
@@ -1232,8 +1326,11 @@ impl Store {
     /// Reorders within the same category, or atomically moves `id` into `before`'s category
     /// (checking duplicate targets first) and places it before/after `before`.
     pub fn move_at_or_across(&mut self, id: i64, before: i64, after: bool) -> Result<()> {
-        if id == before {
-            return Ok(());
+        self.place_entry(id, before, after, false).map(|_| ())
+    }
+    pub fn place_entry(&mut self, id: i64, before: i64, after: bool, copy: bool) -> Result<i64> {
+        if id == before && !copy {
+            return Ok(id);
         }
         let all = self.entry_positions()?;
         let Some(&(_, source_collection)) = all.iter().find(|(eid, _)| *eid == id) else {
@@ -1246,31 +1343,31 @@ impl Store {
                 crate::i18n::t("目标位置已不存在", "Destination item no longer exists.").into(),
             ));
         };
-        if source_collection == dest_collection {
-            return self.move_at(id, before, after);
+        if source_collection == dest_collection && !copy {
+            return self.move_at(id, before, after).map(|_| id);
         }
         let tx = rusqlite::Transaction::new_unchecked(
             &self.conn,
             rusqlite::TransactionBehavior::Immediate,
         )?;
-        let Some((mut entry, dup_key)) = tx
-            .query_row(
-                "SELECT payload,dup_key FROM entries WHERE id=?1",
-                [id],
-                |r| Ok((json_from_row::<Entry>(r, 0)?, r.get::<_, String>(1)?)),
-            )
+        let Some(mut entry) = tx
+            .query_row("SELECT payload FROM entries WHERE id=?1", [id], |row| {
+                json_from_row::<Entry>(row, 0)
+            })
             .optional()?
         else {
             return Err(Error::Invalid(
                 crate::i18n::t("项目已不存在", "Item no longer exists.").into(),
             ));
         };
-        let clash: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM entries WHERE collection_id=?1 AND dup_key=?2 AND id<>?3)",
-            params![dest_collection, dup_key, id],
-            |r| r.get(0),
-        )?;
-        if clash {
+        let dup_key = self.dup_key(&entry);
+        let mut slots = Self::slots_of(&tx, &[])?;
+        if Self::first_clash(
+            &mut slots,
+            std::iter::once((dest_collection, &entry, dup_key.as_str())),
+        )
+        .is_some()
+        {
             return Err(Error::Invalid(match crate::i18n::locale() {
                 crate::i18n::Locale::ZhCn => format!("目标分类已有重复项目：{}", entry.name),
                 crate::i18n::Locale::EnUs => {
@@ -1278,6 +1375,12 @@ impl Store {
                 }
             }));
         }
+        let source = id;
+        let id = if copy {
+            allocate_ids(&tx, "entries", 1)?[0]
+        } else {
+            source
+        };
         let mut order: Vec<i64> = all
             .into_iter()
             .filter(|(eid, cid)| *cid == dest_collection && *eid != id)
@@ -1293,10 +1396,42 @@ impl Store {
         entry.collection_id = dest_collection;
         entry.position = new_pos;
         let next_payload = Self::payload_of(&entry)?;
-        tx.execute(
-            "UPDATE entries SET collection_id=?1,payload=?2,position=?3 WHERE id=?4",
-            params![dest_collection, next_payload, new_pos, id],
-        )?;
+        if copy {
+            tx.execute("INSERT INTO entries(id,collection_id,payload,position,icon,dup_key) SELECT ?1,?2,?3,?4,icon,?5 FROM entries WHERE id=?6", params![id,dest_collection,next_payload,new_pos,dup_key,source])?;
+        } else {
+            tx.execute(
+                "UPDATE entries SET collection_id=?1,payload=?2,position=?3,dup_key=?4 WHERE id=?5",
+                params![dest_collection, next_payload, new_pos, dup_key, id],
+            )?;
+        }
+        for (position, eid) in order.iter().enumerate() {
+            tx.execute(
+                "UPDATE entries SET position=?1 WHERE id=?2",
+                params![position as i64, eid],
+            )?;
+        }
+        tx.commit()?;
+        Ok(id)
+    }
+    /// Appends `id` to the end of `destination`, reordering within the same category or moving
+    /// across categories atomically after duplicate validation.
+    pub fn move_to_category_end(&mut self, id: i64, destination: i64) -> Result<()> {
+        let all = self.entry_positions()?;
+        let Some(&(_, source_collection)) = all.iter().find(|(eid, _)| *eid == id) else {
+            return Err(Error::Invalid(
+                crate::i18n::t("项目已不存在", "Item no longer exists.").into(),
+            ));
+        };
+        if source_collection != destination {
+            return self.move_to_collection(id, destination);
+        }
+        let mut order: Vec<i64> = all
+            .into_iter()
+            .filter(|(eid, cid)| *cid == destination && *eid != id)
+            .map(|(eid, _)| eid)
+            .collect();
+        order.push(id);
+        let tx = self.conn.transaction()?;
         for (position, eid) in order.iter().enumerate() {
             tx.execute(
                 "UPDATE entries SET position=?1 WHERE id=?2",
@@ -2023,6 +2158,65 @@ mod tests {
         }
     }
 
+    #[test]
+    fn undo_retains_only_last_committed_removal_for_this_connection() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("raptim.db");
+        let mut store = Store::open(&path).unwrap();
+        let second = Entry {
+            target: Target::Url {
+                url: "https://other.example.com".into(),
+            },
+            ..entry()
+        };
+        let (ids, _) = store.add_entries_with_ids(&[entry(), second]).unwrap();
+        store.remove_with_undo(&[ids[0]]).unwrap();
+        store.remove_with_undo(&[ids[1]]).unwrap();
+        assert!(store.remove_with_undo(&[ids[0]]).is_err());
+        store.undo_removal().unwrap();
+        let restored = store.entries().unwrap();
+        assert_eq!(restored.len(), 1);
+        assert_eq!(restored[0].id, ids[1]);
+        store.remove_with_undo(&[ids[1]]).unwrap();
+        drop(store);
+        let mut reopened = Store::open(&path).unwrap();
+        assert!(reopened.undo_removal().is_err());
+        assert!(reopened.entries().unwrap().is_empty());
+    }
+
+    #[test]
+    fn undo_removal_is_atomic_and_never_overwrites_reused_ids_or_targets() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("raptim.db")).unwrap();
+        let mut first = entry();
+        first.icon = vec![3, 4];
+        let second = Entry {
+            target: Target::Url {
+                url: "https://second.example.com".into(),
+            },
+            ..entry()
+        };
+        let (ids, _) = store
+            .add_entries_with_ids(&[first.clone(), second.clone()])
+            .unwrap();
+        let original = store.entries().unwrap();
+        assert!(store.remove_with_undo(&[ids[0], ids[0]]).is_err());
+        assert_eq!(store.entries().unwrap(), original);
+        store.remove_with_undo(&ids).unwrap();
+        store.undo_removal().unwrap();
+        assert_eq!(store.entries().unwrap(), original);
+        store.remove_with_undo(&ids).unwrap();
+        let replacement = store.save_entry(&second).unwrap();
+        assert!(store.undo_removal().is_err());
+        assert_eq!(store.entries().unwrap().len(), 1);
+        store.delete_entry(replacement).unwrap();
+        first.target = Target::Url {
+            url: "https://other.example.com".into(),
+        };
+        store.save_entry(&first).unwrap();
+        store.undo_removal().unwrap();
+        assert_eq!(store.entries().unwrap().len(), 3);
+    }
     #[test]
     fn sqlite_backup_roundtrips_large_live_wal_and_preserves_host_state() {
         use crate::platform::dialogs::write_backup_atomic;
@@ -2900,5 +3094,43 @@ mod tests {
 
         // Moving a2 into cat_b is rejected because b2 has the normalized same keystroke dup_key.
         assert!(store.move_at_or_across(a2, b1, false).is_err());
+
+        // Moving b1 to the end of its own category cat_b reorders it to the tail.
+        store.move_to_category_end(b1, cat_b).unwrap();
+        let b_ids_after: Vec<i64> = store
+            .entries()
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.collection_id == cat_b)
+            .map(|e| e.id)
+            .collect();
+        assert_eq!(b_ids_after, vec![a1, b2, b1]);
+
+        // Moving b1 to the end of another category cat_a appends cleanly.
+        store.move_to_category_end(b1, cat_a).unwrap();
+        let a_ids_after: Vec<i64> = store
+            .entries()
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.collection_id == cat_a)
+            .map(|e| e.id)
+            .collect();
+        assert_eq!(a_ids_after, vec![a2, b1]);
+
+        assert!(!store.drop_clashes(a1, cat_a, true).unwrap());
+        let copied = store.place_entry(a1, b1, false, true).unwrap();
+        assert_ne!(copied, a1);
+        assert!(store.drop_clashes(a1, cat_a, true).unwrap());
+        assert!(store.place_entry(a1, b1, true, true).is_err());
+        let entries = store.entries().unwrap();
+        let ids_in = |category| {
+            entries
+                .iter()
+                .filter(|entry| entry.collection_id == category)
+                .map(|entry| entry.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids_in(cat_a), vec![a2, copied, b1]);
+        assert_eq!(ids_in(cat_b), vec![a1, b2]);
     }
 }

@@ -1,6 +1,35 @@
 // Settings window creation, synchronization and validation.
 use super::*;
 
+const SETTINGS_SECTIONS: [&str; 13] = [
+    "常规 外观主题 浅色 深色 界面语言 大小 缩放 隐藏左侧分类栏 瀑布流 图标 general appearance theme light dark language size zoom scale hide category sidebar waterfall icons",
+    "常规 启动方式 单击 双击 打开项目后隐藏 光标所在屏幕 搜索 最近使用 滚轮切页 悬停延迟 中键 定位 所在位置 空白 添加 general launch browsing click hide cursor screen search recent wheel tabs hover delay double middle reveal location blank add",
+    "常规 系统 开机启动 自启动 general system startup autostart",
+    "呼出方式 键盘 全局热键 快捷键 主窗口常用快捷键 管理员 编辑 搜索 添加 summon keyboard global hotkey shortcut ctrl+f ctrl+n f2 shift+enter edit search administrator add",
+    "呼出方式 鼠标中键 长按 单击 生效范围 桌面 任务栏 summon mouse middle click long press scope desktop taskbar",
+    "呼出方式 呼出位置 光标 屏幕 居中 summon position cursor screen center",
+    "贴边与窗口 屏幕热角 边缘交互模式 自动收纳 露边宽度 呼出收起延迟 预览 edge window hide hot corner trigger strip width reveal collapse delay preview",
+    "贴边与窗口 窗口行为 始终置顶 失去焦点时隐藏 失焦 临时固定快捷键 热键 恢复位置 window always on top hide focus pin shortcut hotkey position",
+    "游戏勿扰 保护策略 全屏 暂停 判定日志 game dnd fullscreen protection pause log",
+    "游戏勿扰 严格保护程序 路径 game dnd strict protection apps path",
+    "数据 存储与路径 数据目录 相对路径 data storage folder directory relative paths",
+    "数据 备份 恢复 数据库 日志 data backup back up restore database logs",
+    "关于 更新 版本 许可 第三方 about updates version license notices rust slint",
+];
+
+fn settings_match(query: &str, section: i32) -> bool {
+    let matches = |keywords: &&str| {
+        query
+            .split_whitespace()
+            .all(|word| keywords.contains(&word.to_lowercase()))
+    };
+    if section < 0 {
+        SETTINGS_SECTIONS.iter().any(matches)
+    } else {
+        SETTINGS_SECTIONS.get(section as usize).is_some_and(matches)
+    }
+}
+
 impl App {
     pub(super) fn show_settings(&mut self) {
         if !self.allowed(ShowSource::Settings) {
@@ -170,7 +199,13 @@ impl App {
             return;
         };
         ui.set_checking_update(false);
-        if !self.settings_open || !ui.window().is_visible() || ui.get_page() != 5 {
+        let filter = ui.get_filter_text();
+        let about_visible = if filter.is_empty() {
+            ui.get_page() == 5
+        } else {
+            settings_match(&filter, 12)
+        };
+        if !self.settings_open || !ui.window().is_visible() || !about_visible {
             return;
         }
         match status {
@@ -241,6 +276,10 @@ impl App {
 
     pub(super) fn sync_main_settings(&self) {
         self.main.set_double_click(self.settings.double_click);
+        self.main
+            .set_middle_reveal(self.settings.middle_reveal && !self.settings.middle_click_summon);
+        self.main
+            .set_double_click_add(self.settings.double_click_add);
         self.main.set_type_to_search(self.settings.type_to_search);
         self.main.set_icon_size(i32::from(self.settings.icon_size));
         self.main.set_list_view(self.settings.list_view);
@@ -298,6 +337,9 @@ impl App {
         );
         ui.set_double_click(self.settings.double_click);
         ui.set_type_to_search(self.settings.type_to_search);
+        ui.set_recent_items(self.settings.recent_items);
+        ui.set_middle_reveal(self.settings.middle_reveal);
+        ui.set_double_click_add(self.settings.double_click_add);
         ui.set_edge_hide(self.settings.effective_edge_hide());
         ui.set_hot_corner_enabled(self.settings.hot_corner_enabled);
         ui.set_hot_corner_tl(self.settings.hot_corners & raptim::docking::HOT_CORNER_TOP_LEFT != 0);
@@ -355,6 +397,9 @@ impl App {
         draft.autostart = ui.get_autostart();
         draft.double_click = ui.get_double_click();
         draft.type_to_search = ui.get_type_to_search();
+        draft.recent_items = ui.get_recent_items();
+        draft.middle_reveal = ui.get_middle_reveal();
+        draft.double_click_add = ui.get_double_click_add();
         draft.hot_corner_enabled = ui.get_hot_corner_enabled();
         draft.edge_hide = ui.get_edge_hide() && !draft.hot_corner_enabled;
         let mut corners = 0u8;
@@ -418,6 +463,7 @@ impl App {
                     );
                     if let Some(ui) = self.settings_ui.as_ref() {
                         ui.set_status("".into());
+                        ui.invoke_saved();
                     }
                 }
                 Err(e) => {
@@ -432,6 +478,36 @@ impl App {
         let Some(mut draft) = self.settings_value() else {
             return;
         };
+        if draft.pin_shortcut_enabled
+            && (draft.pin_shortcut != self.settings.pin_shortcut
+                || !self.settings.pin_shortcut_enabled
+                || draft.hotkey != self.settings.hotkey
+                || draft.hotkey_enabled != self.settings.hotkey_enabled)
+            && let Ok(pin) = raptim::hotkey::parse_pin_shortcut(&draft.pin_shortcut)
+            && let Some(error) = raptim::hotkey::pin_conflict(
+                &pin,
+                raptim::hotkey::parse(&draft.hotkey)
+                    .ok()
+                    .filter(|_| draft.hotkey_enabled)
+                    .as_ref(),
+            )
+            && let Some(ui) = self.settings_ui.as_ref()
+        {
+            let global_changed = draft.hotkey != self.settings.hotkey
+                || draft.hotkey_enabled != self.settings.hotkey_enabled;
+            self.sync_settings_ui();
+            if global_changed {
+                ui.set_hotkey_error(
+                    raptim::i18n::t(
+                        "请先解决临时固定快捷键冲突",
+                        "Resolve the pin shortcut conflict first.",
+                    )
+                    .into(),
+                );
+            }
+            ui.set_pin_shortcut_error(error.into());
+            return;
+        }
         if let Err(e) = raptim::storage::validate_settings(&draft) {
             if field == 1 {
                 // Roll the list back so an invalid entry cannot leak into the
@@ -511,6 +587,9 @@ impl App {
                 let scale_changed = draft.ui_scale_percent != self.settings.ui_scale_percent;
                 let rail_changed = draft.hide_category_rail != self.settings.hide_category_rail;
                 self.settings = draft;
+                if !self.settings.recent_items && !self.recent.is_empty() {
+                    self.clear_recent();
+                }
                 if lang_changed {
                     self.apply_language();
                 }
@@ -531,10 +610,11 @@ impl App {
                             .into(),
                     );
                     ui.set_status("".into());
+                    ui.invoke_saved();
                 }
                 self.sync_main_settings();
                 if rail_changed {
-                    self.render_items();
+                    self.change_rail();
                 }
                 self.apply_theme();
                 self.evaluate();
@@ -750,6 +830,7 @@ fn create_settings(
     parent_work: Option<windowing::Rect>,
 ) -> std::result::Result<SettingsWindow, slint::PlatformError> {
     let settings_ui = SettingsWindow::new()?;
+    settings_ui.on_matches_section(|query, section| settings_match(&query, section));
     settings_ui.set_page(initial_page);
     settings_ui.global::<I18n>().set_en(raptim::i18n::is_en());
     App::sync_theme_scale_for(
@@ -1079,4 +1160,18 @@ fn create_settings(
         slint::CloseRequestResponse::KeepWindowShown
     });
     Ok(settings_ui)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::settings_match;
+
+    #[test]
+    fn filters_match_all_words_in_one_section_across_languages() {
+        assert!(settings_match("  MiDdLe  定位  ", 1));
+        assert!(settings_match("CTRL+F 快捷键", 3));
+        assert!(settings_match("热角  delay", -1));
+        assert!(!settings_match("热角 backup", -1));
+        assert!(!settings_match("theme", 13));
+    }
 }

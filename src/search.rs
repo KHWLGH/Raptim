@@ -206,6 +206,63 @@ fn romanize_token(token: &str, token_lower_len: usize, scratch: &mut BuildScratc
     }
 }
 
+pub fn highlight(text: &str, query: &str) -> crate::SearchHighlight {
+    if let Some((before, hit, after)) = literal_match(text, query) {
+        crate::SearchHighlight {
+            before: before.into(),
+            hit: hit.into(),
+            after: after.into(),
+        }
+    } else {
+        Default::default()
+    }
+}
+
+fn literal_match<'a>(text: &'a str, query: &str) -> Option<(&'a str, &'a str, &'a str)> {
+    let folded = text.to_lowercase();
+    let (start, length) = query
+        .split_whitespace()
+        .filter_map(|word| {
+            let word = word.to_lowercase();
+            folded.find(&word).map(|offset| (offset, word.len()))
+        })
+        .min_by_key(|(offset, _)| *offset)?;
+    let mut bytes = 0;
+    let mut from = 0;
+    for (index, character) in text.char_indices() {
+        if bytes <= start {
+            from = index;
+        }
+        bytes += character.to_lowercase().map(char::len_utf8).sum::<usize>();
+        if bytes >= start + length {
+            let end = index + character.len_utf8();
+            return Some((&text[..from], &text[from..end], &text[end..]));
+        }
+    }
+    None
+}
+
+pub fn match_hint(entry: &Entry, query: &str) -> Option<String> {
+    if query.trim().is_empty() || literal_match(&entry.name, query).is_some() {
+        return None;
+    }
+    if let Some(alias) =
+        split_aliases(&entry.aliases).find(|alias| literal_match(alias, query).is_some())
+    {
+        return Some(format!("{} {alias}", crate::i18n::t("别名", "Alias")));
+    }
+    if let Some((_, hit, tail)) = literal_match(&entry.notes, query) {
+        let snippet: String = hit
+            .chars()
+            .chain(tail.chars())
+            .take(24)
+            .take_while(|ch| !ch.is_control())
+            .collect();
+        return Some(format!("{} {snippet}", crate::i18n::t("备注", "Notes")));
+    }
+    Some(crate::i18n::t("拼音或首字母", "Pinyin or initials").into())
+}
+
 fn split_aliases(aliases: &str) -> impl Iterator<Item = &str> {
     aliases
         .split(|c: char| c.is_whitespace() || matches!(c, ',' | '，' | ';' | '；' | '、' | '|'))
@@ -399,6 +456,18 @@ impl SearchIndex {
 mod tests {
     use super::*;
     use crate::model::Target;
+    #[test]
+    fn literal_matches_use_original_unicode_boundaries() {
+        assert_eq!(
+            literal_match("工具 Code", "code"),
+            Some(("工具 ", "Code", ""))
+        );
+        assert_eq!(
+            literal_match("İstanbul", "stan"),
+            Some(("İ", "stan", "bul"))
+        );
+        assert_eq!(literal_match("搜索", "  "), None);
+    }
     #[test]
     fn source_hash_distinguishes_field_boundaries_on_sync() {
         assert_ne!(source_hash("ab", "c", ""), source_hash("a", "bc", ""));

@@ -83,11 +83,10 @@ impl App {
     /// iterators that publish the Slint models in `rebuild_navigation`, because a menu command
     /// number is an index into those lists.
     pub(super) fn menu_context(&self, kind: i32, id: i32) -> MenuContext {
-        let holds = |collection: i64| {
-            self.entries
-                .iter()
-                .any(|e| e.id == i64::from(id) && e.collection_id == collection)
-        };
+        let selected = self
+            .icon_index
+            .get(&i64::from(id))
+            .and_then(|key| self.entries.get(key.index));
         let destinations = self
             .collections
             .iter()
@@ -96,12 +95,12 @@ impl App {
                 id: c.id as i32,
                 name: c.name.clone(),
                 parent: parent as i32,
-                holds_entry: holds(c.id),
+                holds_entry: selected.is_some_and(|entry| entry.collection_id == c.id),
             })
             .collect();
         let siblings = |ids: Vec<i64>| movement(&ids, i64::from(id));
         let (target, can_move_up, can_move_down) = match kind {
-            1 => match self.entries.iter().find(|e| e.id == i64::from(id)) {
+            1 => match selected {
                 Some(entry) => {
                     let (up, down) = siblings(
                         self.entries
@@ -367,6 +366,7 @@ fn dispatch_manage(ui: &MainWindow, command: u32) {
         48 => ui.invoke_view_change(4),
         49 => ui.invoke_view_change(5),
         50 => ui.invoke_collection_action(0, 1, 0),
+        51 | 52 => ui.invoke_view_change(command as i32 - 45),
         _ => {}
     }
 }
@@ -409,6 +409,7 @@ fn dispatch_item(
         8 | 9 => ui.invoke_move(id, if command == 8 { -1 } else { 1 }),
         10 => {
             ui.set_selected_id(id);
+            ui.set_delete_item_id(id);
             ui.set_delete_name(name);
             ui.set_inline_error("".into());
             ui.set_confirm_delete(true);
@@ -454,10 +455,12 @@ pub(super) fn bind_ui_commands(app: &Rc<RefCell<App>>) {
                 return;
             };
             // The pointer release and this hop are not atomic with respect to protection.
-            if !app
-                .try_borrow_mut()
-                .is_ok_and(|mut state| state.allowed(ShowSource::NativeMenu))
-            {
+            if !app.try_borrow_mut().is_ok_and(|mut state| {
+                if !state.allowed(ShowSource::NativeMenu) {
+                    return false;
+                }
+                true
+            }) {
                 return;
             }
             let ui = app.borrow().main.clone_strong();
@@ -489,6 +492,18 @@ pub(super) fn bind_ui_commands(app: &Rc<RefCell<App>>) {
             let Some(command) = selected else {
                 return;
             };
+            if kind == 4 && id > 0 && ui.get_hide_category_rail() {
+                match command {
+                    40 => return ui.invoke_add_in_category(id),
+                    41 => {
+                        return app
+                            .borrow_mut()
+                            .dialog_in(DialogKind::AddFiles, i64::from(id));
+                    }
+                    47 => return app.borrow_mut().discover_in(i64::from(id)),
+                    _ => {}
+                }
+            }
             match menus::region(kind, command) {
                 Some(Region::Manage) => dispatch_manage(&ui, command),
                 Some(Region::App) => dispatch_app(&ui, command),
@@ -536,6 +551,7 @@ pub(super) fn bind_ui_commands(app: &Rc<RefCell<App>>) {
         match result {
             Ok(()) => {
                 s.main.set_collection_delete(false);
+                s.discard_undo();
                 s.report_refresh();
             }
             Err(e) => s.main.set_inline_error(e.to_string().into()),
@@ -698,6 +714,9 @@ pub(super) fn bind_ui_commands(app: &Rc<RefCell<App>>) {
         }
     });
     bind!(on_item_action, |s, id, action| {
+        if !s.displayed_ids().contains(&i64::from(id)) {
+            return;
+        }
         if let Some(e) = s.entries.iter().find(|e| e.id == i64::from(id)).cloned() {
             match action {
                 0 => {
@@ -807,12 +826,13 @@ pub(super) fn bind_ui_commands(app: &Rc<RefCell<App>>) {
     let weak = Rc::downgrade(app);
     main.on_nav_can_drop(move |data, id| {
         weak.upgrade().is_some_and(|app| {
-            let s = app.borrow();
+            let mut s = app.borrow_mut();
             if s.editor.is_some() || s.main.get_busy() {
                 return false;
             }
             if dragged_id(&data).is_some() {
-                return true;
+                let category = s.category_for(i64::from(id));
+                return s.preview_drop(&data, category);
             }
             let Some(source) = data
                 .user_data()
@@ -846,7 +866,7 @@ pub(super) fn bind_ui_commands(app: &Rc<RefCell<App>>) {
         let destination = if id <= 0 { s.group } else { i64::from(id) };
         let result = if let Some(source) = dragged_id(&data) {
             let category = s.category_for(destination);
-            s.store.move_to_collection(source, category)
+            s.drop_item(source, category, None).map(|_| ())
         } else if let Some(source) = data
             .user_data()
             .and_then(|v| v.downcast_ref::<DraggedCollection>().map(|v| v.0))

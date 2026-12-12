@@ -4,7 +4,14 @@
 
 ### Added
 
-- **Hide category sidebar & sectioned waterfall view**: Toggle **Hide category sidebar (waterfall)** from **Settings → General → Appearance** or the **More** / blank-area context menu to keep only the top group bar. Single-category groups render as a clean flat grid, while multi-category groups display each subcategory as a titled waterfall section with header context menus, quick-add buttons, cross-category drag reordering, and section-aware external drops.
+- Undo the latest single, batch or broken-item removal within 8 seconds, with original category and duplicate checks.
+- Search now shows session recents, name highlights, alias and note hints. Settings supports cross-tab filtering, a corner diagram, an edge delay preview and shortcut help.
+- Ctrl-click or Shift-click to select, review hidden selections, use Ctrl+wheel to size icons, and hold Ctrl while dragging across categories to copy. Optional gestures reveal file locations and add items from blank space.
+- Waterfall categories can collapse and remember their state. Dragging supports automatic scrolling and duplicate previews.
+- **Hide category sidebar & sectioned waterfall view**: Toggle **Hide Sidebar (Waterfall)** from **Settings → General → Appearance** or **More / Blank-area context menu → View** to keep only the top group bar. Single-category groups render as a clean flat grid, while multi-category groups display each subcategory as a titled waterfall section with:
+  - **Tri-state subcategory checkboxes** in batch selection mode (unchecked / partial / all selected with `selected/total` counts);
+  - **Seamless cross-category drag-and-drop** onto items, category headers, dedicated **empty-category drop zones**, **trailing blank space on partial rows**, or the **bottom blank area** (atomically appending with duplicate checks);
+  - Header context menus, quick-add hover buttons, category drag-reordering, and section-aware external drops.
 - **Hot corner direct summon (mutually exclusive with edge auto-hide)**: Switch **Edge trigger mode** in **Settings → Edge & Window** to **Hot corner summon**, with per-corner toggles (default top-left only) and dwell delay presets (`40 / 160 / 280 / 450 ms`, default `160 ms`). Powered by the lazy mouse hook with zero idle polling, mouse-button suppression, leave-to-rearm hysteresis, and `DisplayPolicy` Game DND gating.
 - **New `System Action` and `Keystroke` item types**:
   - **System Action**: 42 built-in native Windows shortcuts (Show Desktop, Task View, Screenshot, Clipboard History, Emoji Panel, Lock Screen, Turn Off Display, Sleep/Hibernate, confirmed Sign Out/Restart/Shut Down, volume/media controls, File Explorer, Recycle Bin / Empty Recycle Bin, Task Manager, Calculator, Notepad, Command Prompt/PowerShell, Remote Desktop, On-Screen Keyboard, Magnifier, and common Windows Settings/admin tools).
@@ -14,4 +21,20 @@
 
 ### Changed
 
+- The editor expands advanced and search fields on demand and recognizes explicit HTTP and HTTPS URLs in new items.
+- Empty results offer a wider search, adding an item or scanning apps. Recent items require an explicit selection before Enter opens them.
 - **Removed the hardcoded 3/4/5 column cap**: Grid columns now adapt freely to the window width based solely on the chosen Small / Medium / Large icon size, and raised the visible-band icon tracking cap to 512.
+- **Streamlined the More dropdown and context menus**:
+  - Consolidated icon sizes, list layouts, and the waterfall sidebar toggle under a single **View** submenu; reorganized **More** into crisp **Add**, **Select Multiple / Sort / View**, **Data & Tools** (backups, broken audit, path conversion, data folder), **Restore Window Position / Settings**, and **Quit** sections;
+  - Grouped low-frequency maintenance actions on items under **More Actions**, omitted inapplicable disabled rows per target type (URL, App AUMID, System Action, Keystroke), and tailored the copy label (**Copy Path / Copy URL / Copy App ID**);
+  - Added **Desktop / Power / Media / Tools / Settings** group prefixes to the Editor's System Action dropdown for faster scanning.
+
+### Fixed
+
+- Fixed a waterfall heading that appeared in the middle of the item area. The original category heading and count now stay below the group tabs until the next heading pushes them up. Group tabs show only group names.
+- Cleared stale focus after changing views or hiding the window, guarded against removing changed items from stale audit results, and aligned search scope with sidebar visibility.
+- Preserved selections across filters and the current category when dismissing a blank-area menu. Conflicting pin shortcuts now show an error and revert.
+
+### Performance & Maintenance
+
+- Consolidated category counts and indexed menu, search scope and waterfall lookups. Added coverage for undo, copy conflicts, folded navigation, settings filtering and shortcut conflicts. Bilingual previews now cover 25 scenes.

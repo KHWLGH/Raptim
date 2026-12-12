@@ -164,7 +164,9 @@ Data and settings live in `<data_dir>/raptim.db` (`WAL` mode, `synchronous = FUL
 | `collections` | `id`, `parent_id` (self-referencing FK `ON DELETE RESTRICT`), `name`, `position` |
 | `entries` | `id`, `collection_id`, `payload` (entry JSON without icon bytes), `position`, `icon BLOB`, `dup_key TEXT` |
 | `settings` | Single-row config (`id=1`), JSON `Settings` (including `language`, `ui_scale_percent`, `hotkey_enabled`, `summon_position`, `middle_click_summon`, `middle_click_long_press`, `middle_click_scope`, `edge_reveal_delay_ms`); preserves `user_version = 2` / `format_version = 2`, defaults missing fields safely (`effective_summon_position()` preserves backward compatibility with `summon_at_cursor`), and rejects unknown fields |
-| `local_state` | Single-row host state (`id=1`): window geometry, display name, dock edge, `always_on_top`, last group/category; included in SQLite snapshots and preserved locally during restore |
+| `local_state` | Single-row host state (`id=1`) with geometry, display name, dock edge, `always_on_top`, last group/category and collapsed waterfall category IDs. Snapshots include this table. Restore clears folds tied to the old library IDs |
+
+Recent history keeps up to 10 IDs in process memory. Single, batch and broken-item removals save records, positions and icons in a connection-local SQLite `TEMP` table and delete the originals in the same `IMMEDIATE` transaction. Undo validates categories and duplicate targets and allocates fresh IDs if any have been reused. Only the latest removal is retained for 8 seconds. The temporary table is excluded from online backups. The persistent schema stays at v2.
 
 ### Unified `dup_key` & Indexing
 
@@ -181,7 +183,7 @@ Data and settings live in `<data_dir>/raptim.db` (`WAL` mode, `synchronous = FUL
 ## Context Menus & Command Routing
 
 - `raptim::menus` builds localized pure-data menu trees (`0` More menu, `1` Entry, `2` Group, `3` Category, `4` Blank area) with explicit Fluent glyphs (never falling back to default icon glyphs).
-- `raptim::menus::region(kind, command)` cross-checks command IDs against `src/ui_commands.rs`. Blank-area manage actions (`BATCH_BASE = 30`, `VIEW_BASE = 40..=48`) are reused identically in the title-bar More menu.
+- `raptim::menus::region(kind, command)` cross-checks command IDs against `src/ui_commands.rs`. Blank-area manage actions (`BATCH_BASE = 30`, `VIEW_BASE = 40..=52`) are reused in the title-bar More menu.
 - `platform::fluent_menu` renders Win32 owner-drawn popup menus at physical screen coordinates using `Segoe UI` (English) or `Microsoft YaHei UI` (Simplified Chinese) and Light/Dark theme colors, scaling content with OS-DPI-anchored damping (`windowing::menu_scale_factor`) while keeping borders and dividers proportional to native OS DPI; Windows Native Shell menu runs via `IContextMenu` / `IContextMenu2` / `IContextMenu3`.
 
 ## Display Policy & Protection State Machine

@@ -163,7 +163,9 @@ sequenceDiagram
 | `collections` | `id`, `parent_id`（外键自引用 `ON DELETE RESTRICT`）, `name`, `position` |
 | `entries` | `id`, `collection_id`, `payload`（不含图标的条目 JSON）, `position`, `icon BLOB`, `dup_key TEXT` |
 | `settings` | 单行配置表（`id=1`），存储 `Settings` JSON（含 `language`、`ui_scale_percent`、`hotkey_enabled`、`summon_position`、`middle_click_summon`、`middle_click_long_press`、`middle_click_scope`、`edge_reveal_delay_ms` 等）；保持 `user_version = 2` / `format_version = 2` 不变，缺失字段按默认值补齐（并通过 `effective_summon_position()` 向后兼容旧版 `summon_at_cursor`），拒绝未知字段 |
-| `local_state` | 单行本机状态表（`id=1`），存储窗口坐标、尺寸、显示器名、贴边方向、`always_on_top` 及最后分组/分类；快照包含本表，界面恢复保留目标库本机状态 |
+| `local_state` | 单行本机状态表（`id=1`），存储窗口坐标、尺寸、显示器名、贴边方向、`always_on_top`、最后分组/分类和瀑布流折叠分类 ID。快照包含本表，恢复时清空与原库 ID 绑定的折叠状态 |
+
+最近使用仅在进程内保存最多 10 个项目 ID。单项、批量及失效移除通过同一 `IMMEDIATE` 事务将原记录、位置和图标存入 SQLite 连接的 `TEMP` 表，再删除原记录。撤销时校验原分类与目标冲突，遇到 ID 已被占用则重新分配。仅保留最近一次移除，8 秒后清除。临时表不进入在线备份，持久化 schema 仍为 v2。
 
 ### `dup_key` 统一去重与索引设计
 
@@ -182,7 +184,7 @@ sequenceDiagram
 应用上下文菜单由纯数据模块 `raptim::menus` 与平台自绘层协作完成：
 
 - `raptim::menus::tree(kind, &MenuContext)` 根据菜单类型（`0` 标题栏「更多」、`1` 项目、`2` 分组、`3` 分类、`4` 空白区）构建菜单项树与图标字形（禁用 `DEFAULT_ICON = '\u{e8a5}'` 漏配）。
-- `raptim::menus::region(kind, command)` 与 `src/ui_commands.rs` 双向核验命令号归属（`Region::{Manage, App, Item, Collection}`）；`MANAGE` 段（批量入口 `BATCH_BASE = 30` 与新增/视图/排序 `VIEW_BASE = 40..=48`）在空白右键与「更多」间共享一份构建与分发逻辑。
+- `raptim::menus::region(kind, command)` 与 `src/ui_commands.rs` 双向核验命令号归属（`Region::{Manage, App, Item, Collection}`）。`MANAGE` 段（批量入口 `BATCH_BASE = 30` 与新增/视图/排序 `VIEW_BASE = 40..=52`）在空白右键与「更多」间共享一份构建与分发逻辑。
 - `platform::fluent_menu` 使用 Win32 Owner-Draw 弹出菜单按屏幕物理坐标呈现自绘图标、浅深色主题、`Segoe UI`/`Microsoft YaHei UI` 自适应字体与悬停圆角；内容字号与行高采用锚定 OS DPI 的阻尼缩放（`windowing::menu_scale_factor`），边框与分隔线厚度保持 OS DPI 比例，分隔线为 9 逻辑像素高禁用项以保证键盘和鼠标自动跳过；系统负责菜单模态跟踪与多级子菜单翻转；「Windows 原生菜单」单独经 Shell `IContextMenu` / `IContextMenu2` / `IContextMenu3` 弹出。
 
 ## 显示策略与保护状态机

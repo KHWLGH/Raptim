@@ -60,7 +60,7 @@ pub(super) enum AppEvent {
         result: std::result::Result<Box<PreparedRestore>, String>,
     },
     BackupFinished(std::result::Result<(), String>),
-    LaunchFinished(Option<Failure>),
+    LaunchFinished(i64, Option<Failure>),
     DiscoveredAppsReady {
         generation: u64,
         collection_id: i64,
@@ -447,11 +447,22 @@ impl App {
                     }
                 }
             }
-            AppEvent::LaunchFinished(failure) => {
+            AppEvent::LaunchFinished(id, failure) => {
                 self.main.set_busy(false);
                 self.evaluate();
                 match failure {
                     None => {
+                        if self.settings.recent_items && self.icon_index.contains_key(&id) {
+                            self.recent.retain(|item| *item != id);
+                            self.recent.insert(0, id);
+                            self.recent.truncate(10);
+                            if self.main.get_search_open()
+                                && self.main.get_query().trim().is_empty()
+                            {
+                                self.render_search();
+                                self.update_visible_icons();
+                            }
+                        }
                         if self.settings.hide_after_launch && !self.auto_hide_guard().paused() {
                             self.hide_all();
                         }

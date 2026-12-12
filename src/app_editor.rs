@@ -14,7 +14,7 @@ pub(super) struct EditorSession {
 }
 
 pub(super) fn system_action_labels() -> ModelRc<SharedString> {
-    strings(SystemAction::ALL.iter().map(|a| a.label().to_string()))
+    strings(SystemAction::ALL.iter().map(|a| a.dropdown_label()))
 }
 
 impl App {
@@ -164,6 +164,13 @@ impl App {
         }
         if let Err(e) = entry.validate() {
             if let Some(session) = &self.editor {
+                if validate_name(&entry.name).is_err() {
+                    session.window.invoke_focus_name();
+                } else if entry.aliases.len() > 8192 || entry.notes.len() > 32760 {
+                    session.window.set_notes_open(true);
+                } else if matches!(entry.target, Target::Program { .. }) {
+                    session.window.set_advanced_open(true);
+                }
                 session.window.set_error(e.to_string().into());
             }
             return;
@@ -330,6 +337,10 @@ impl App {
 }
 
 pub(super) fn open_editor(app: &Rc<RefCell<App>>, id: i64) -> bool {
+    open_editor_in(app, id, None)
+}
+
+pub(super) fn open_editor_in(app: &Rc<RefCell<App>>, id: i64, destination: Option<i64>) -> bool {
     let mut state = app.borrow_mut();
     if id != 0 && state.main.get_batch_mode() {
         return false;
@@ -375,7 +386,8 @@ pub(super) fn open_editor(app: &Rc<RefCell<App>>, id: i64) -> bool {
         Entry {
             icon: Vec::new(),
             id: 0,
-            collection_id: state.collection,
+            collection_id: destination
+                .map_or(state.collection, |category| state.category_for(category)),
             name: String::new(),
             aliases: String::new(),
             notes: String::new(),
@@ -442,6 +454,28 @@ pub(super) fn open_editor(app: &Rc<RefCell<App>>, id: i64) -> bool {
         ui.set_working_dir(working_dir.clone().into());
         ui.set_elevated(*elevated);
     }
+    ui.set_advanced_open(
+        ui.get_elevated()
+            || ui.get_show_mode() != 0
+            || !ui.get_arguments().is_empty()
+            || !ui.get_working_dir().is_empty(),
+    );
+    ui.set_notes_open(!entry.aliases.is_empty() || !entry.notes.is_empty());
+    let editor = ui.as_weak();
+    ui.on_target_edited(move || {
+        if let Some(window) = editor.upgrade()
+            && !window.get_editing()
+            && matches!(window.get_kind(), 0..=2)
+        {
+            let target = window.get_target();
+            let value = target.trim().to_ascii_lowercase();
+            if (value.starts_with("https://") || value.starts_with("http://"))
+                && normalize_url(&value).is_some()
+            {
+                window.set_kind(3);
+            }
+        }
+    });
     let collections: Vec<_> = state
         .collections
         .iter()

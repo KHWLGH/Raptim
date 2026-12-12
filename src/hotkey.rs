@@ -295,6 +295,45 @@ pub fn parse_pin_shortcut(value: &str) -> Result<Shortcut, String> {
     parse_with_mode(value, ParseMode::PinShortcut)
 }
 
+pub fn pin_conflict(shortcut: &Shortcut, global: Option<&Shortcut>) -> Option<&'static str> {
+    use crate::i18n::t;
+    if global
+        .is_some_and(|other| other.key == shortcut.key && other.modifiers == shortcut.modifiers)
+    {
+        return Some(t(
+            "已用于全局呼出，请换一个快捷键",
+            "Already used by the global hotkey. Choose another shortcut.",
+        ));
+    }
+    match (shortcut.modifiers, shortcut.key) {
+        (2 | 6, 0x46) => Some(t(
+            "已用于搜索，请换一个快捷键",
+            "Already used for search. Choose another shortcut.",
+        )),
+        (2 | 6, 0x4e) => Some(t(
+            "已用于添加项目，请换一个快捷键",
+            "Already used to add items. Choose another shortcut.",
+        )),
+        (2 | 6, 0xbc) => Some(t(
+            "已用于设置，请换一个快捷键",
+            "Already used for settings. Choose another shortcut.",
+        )),
+        (2 | 6, 0x30 | 0x60 | 0xbb | 0xbd) => Some(t(
+            "已用于界面缩放，请换一个快捷键",
+            "Already used for zoom. Choose another shortcut.",
+        )),
+        (2 | 6, 0x09) | (4, 0x23..=0x28) => Some(t(
+            "已用于导航，请换一个快捷键",
+            "Already used for navigation. Choose another shortcut.",
+        )),
+        (1 | 4, 0x0d) => Some(t(
+            "已用于项目操作，请换一个快捷键",
+            "Already used for item actions. Choose another shortcut.",
+        )),
+        _ => None,
+    }
+}
+
 pub fn parse_keystroke(value: &str) -> Result<Shortcut, String> {
     parse_with_mode(value, ParseMode::Keystroke)
 }
@@ -332,6 +371,20 @@ mod tests {
 
     #[test]
     fn pin_shortcut_and_keystroke_rules() {
+        for reserved in [
+            "Ctrl+F",
+            "Ctrl+N",
+            "Ctrl+Shift+Tab",
+            "Shift+Enter",
+            "Alt+Enter",
+            "Ctrl+0",
+            "Ctrl+,",
+        ] {
+            assert!(pin_conflict(&parse_pin_shortcut(reserved).unwrap(), None).is_some());
+        }
+        let global = parse(DEFAULT).unwrap();
+        assert!(pin_conflict(&global, Some(&global)).is_some());
+        assert!(pin_conflict(&parse_pin_shortcut("Ctrl+P").unwrap(), Some(&global)).is_none());
         let space = parse_pin_shortcut("space").unwrap();
         assert_eq!(space.label, DEFAULT_PIN);
         assert!(space.matches("Space", false, false, false, false));

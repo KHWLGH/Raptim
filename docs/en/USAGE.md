@@ -72,6 +72,7 @@ Click **+** or press `Ctrl+N` to open the editor window:
 | `Keystroke` | Record or type single keys or key combos (e.g. `Win+D`, `Ctrl+Shift+S`, `PrintScreen`); clicking hides Raptim to release focus back to the previous window before sending keys via `SendInput` (use System Action for `Win+L`; shows a UIPI hint over elevated windows) |
 
 - **Category picker**: Keyboard-friendly group/category tree (`Enter` to select, `Esc` closes the tree overlay without losing form edits).
+- New items recognize URLs starting with `http://` or `https://`. Expand **Advanced options** for arguments, working directory and run mode. Aliases and notes have a separate section. Editing an existing item expands sections with custom values.
 - **Icons & image drop**: Extracts up to 256 px Shell icons and downscales to 128 px PNG. Web URL favicons are fetched on save, external drop (only for newly added URLs), or manual **Refresh icon** (startup icon backfill never connects to the internet). Drag any PNG, JPEG, or ICO image (up to 16 MB, 4096×4096) onto the editor to use a custom icon.
 - **Unsaved changes guard**: Prompts before discarding modified fields; `Ctrl+Enter` saves immediately.
 
@@ -84,7 +85,10 @@ Click **+** or press `Ctrl+N` to open the editor window:
 
 - **Drag guard**: Holding left mouse button for **≥ 180 ms** and moving **≥ 12 DIP** starts drag-reordering with half-card/half-row insertion lines, preventing accidental triggers on quick flicks.
 - **Groups & categories**: Support drag-reordering among siblings, `F2` inline rename, **Move to group** for categories, and safe **Move & delete** or **Delete items without moving** (at least one top-level group is always retained).
-- **Batch selection**: Open **Select Multiple** from **More** or blank-space menu; click, `Shift+Click`, `Space`, and `Ctrl+A` to select items, then use **Move**, **Copy**, or **Delete** from the floating action bar (removes launcher records only; original files remain intact). Duplicate clashes cancel the batch atomically without partial changes.
+- Use `Ctrl+wheel` over the grid to change icon size. Hold `Ctrl` while dragging an item across categories to copy it. Approach the top or bottom edge to scroll. Drop hints show the destination and duplicate conflicts.
+- In waterfall view, the current category heading and item count stay just below the group tabs until the next heading pushes them up. Click a heading to collapse or expand that category. **View** can expand or collapse all categories. Fold state is saved locally. Adding via a blank-space menu targets that section. Dismissing the menu keeps the current browsing position.
+- Use `Ctrl+Click`, `Shift+Click` or **More → Select Multiple**. Click to toggle items or `Shift+Click` to select a range. Selections survive changes to the search or category. Click the count to review and deselect items. Move, Copy and Delete apply to the entire selection, including hidden items. Duplicate conflicts cancel the batch and keep your selection.
+- Single, batch and broken-item removals leave original files intact. Undo the latest removal within **8 seconds**. Another removal, deleting a group or category, restoring a backup or exiting clears undo. Group and category deletion cannot be undone.
 
 ### Path Conversion & Broken Item Audit
 
@@ -95,7 +99,8 @@ Click **+** or press `Ctrl+N` to open the editor window:
 
 Click the search icon or press `Ctrl+F` to open the live search overlay. When **Type to search when focused** is enabled in General settings, typing any printable character while the main window has focus opens search automatically.
 
-- **Scope**: Filter by **All**, **Group**, or **Category**.
+- Filter by **All**, **Group**, or **Category**. Hiding the sidebar switches **Category** to **Group** and leaves only the first two scopes available. The overlay highlights matching text in names or shows a match source such as an alias, note or Pinyin. Empty results offer a wider search, adding an item or scanning apps.
+- An empty search can show recently opened items in the current scope. Use an arrow key to select one before pressing `Enter`. **Clear** removes all recent history.
 - **Matching**: Matches item names, aliases (split by spaces, commas, semicolons, `、`, or `|`), and notes (**target paths excluded**) with multi-keyword, Pinyin, initials, and camelCase scoring. Pressing `Enter` during IME composition commits composition text instead of launching an item.
 
 | Shortcut | Scope | Action |
@@ -114,16 +119,18 @@ Click the search icon or press `Ctrl+F` to open the live search overlay. When **
 | `F2` | Nav / Item | Inline-rename focused group/category, or open Editor for focused item |
 | `Delete` | Item grid | Prompt to delete selected item |
 | `Space` | Batch mode | Toggle selection on focused item |
-| `Ctrl+A` | Batch mode | Select all items in current view |
-| `Esc` | Main window (layered) | Dismisses top-most overlay step-by-step down to hiding the window |
+| `Ctrl+A` | Batch mode | Select all items in the current view, keeping selections outside it. Text inputs take precedence |
+| `Esc` | Main window (layered) | Dismiss dialogs, panels, menus or inline editing first, then close search, exit batch mode, clear focus and hide the window |
+| `Ctrl+F` / `Esc` | Settings | Focus settings search / clear the filter |
 | `Ctrl+Enter` / `Esc` | Editor | Save item / close (prompts if dirty) |
 
 ## Menus & System Tray
 
 All context menus are owner-drawn in Light/Dark theme with icons and semantic separators:
 
-- Choose **Standard · 2 Lines** or **Compact · 1 Line** under **List View** in either the title-bar **More** menu or the blank-area context menu. Both menus also offer **Select Multiple**, **Add Item…** / **Add Files…**, **Scan Installed Apps…**, **Icon Size**, and **Sort by Name**. **More** adds **Data**, **Convert Paths**, **Restore Window Position**, **Settings…**, and **Quit**.
-- **Item context menu**: Open / Open file location / Copy target → Edit / Relocate → Run as administrator / Windows native menu / Create desktop shortcut / Refresh icon → Move to / Copy to → Reorder / Path conversion → Delete. Unsupported actions (like elevation or path conversion on URLs) and out-of-bounds moves are disabled automatically.
+- The title-bar **More** menu is grouped cleanly into **Add** (Add Item / Add Files / Scan Installed Apps / New Category in waterfall mode), **Select Multiple**, **Sort by Name**, and **View** (Small / Medium / Large icons · Standard / Compact list · Hide Sidebar) → **Data & Tools** (backups, broken-item check, path conversion, data folder), **Restore Window Position**, and **Settings…** → **Quit**. The blank-area context menu puts Add actions directly at the top (and in waterfall mode targets the subcategory whose blank space or empty drop zone you right-clicked).
+- **Item context menu**: Open / (programs & shortcuts) Run as Administrator / (file targets) Open File Location / Copy Path, URL, or App ID → Edit… / Move to / Copy to / Reorder → **More Actions** (Windows Context Menu, Relocate…, Create Desktop Shortcut, Refresh Icon, path conversion; omitted for System Actions and Keystrokes) → Delete…. Inapplicable items are omitted automatically per target type.
+- **Group & category context menu**: New Group / New Category → Rename… / Reorder / (categories) Move to Group → Delete… (disabled on the last remaining group).
 - **System tray menu**: Right-click exposes **Show Raptim** / **Restore Window Position**, session toggles (**Pause Auto-Hide**, **Pause Game DND** synced bi-directionally with pin & settings), **Settings**, and **Quit**. Left-clicking the tray icon shows the window. The tray tooltip shows the active global hotkey when enabled, falls back to **Middle-click** if enabled, or `Raptim`.
 
 ## Edge Auto-Hide & Window Controls
@@ -144,7 +151,7 @@ With **Auto-hide at screen edge** enabled, dragging the main window within ~14 D
 
 ## Settings Reference
 
-Settings are organized into six tabs with grouped Fluent cards (changes apply and save immediately):
+Use space-separated keywords to find cards across the six tabs. Changes save immediately. Invalid paths and conflicting shortcuts show an error and revert. Pin shortcuts cannot duplicate the enabled summon hotkey or reserved commands. **Edge & Window** includes a corner diagram and a hover preview for edge delays.
 
 | Tab | Card & Setting | Description & Default |
 | --- | --- | --- |
@@ -156,6 +163,9 @@ Settings are organized into six tabs with grouped Fluent cards (changes apply an
 | | **Launch & browsing** · Hide after launch | Automatically hides main window after launching an item (off) |
 | | **Launch & browsing** · Open launched apps on cursor's screen | Every external launch passes native `SEE_MASK_HMONITOR` for the cursor's display; enabling this option (off by default) also briefly watches for newly created, visible standard top-level windows (matched by PID, resolved `.lnk` target, UWP `ApplicationFrameWindow` child PID, or Explorer window, while skipping elevated/existing/minimized/fullscreen/strict-protected windows) and relocates them onto the cursor's display with DPI-aware scaling, work-area clamping, and maximized-state preservation |
 | | **Launch & browsing** · Type to search when focused | Printable keystrokes open live search immediately (off) |
+| | **Launch & browsing** · Show recent items in search | Keeps the last 10 distinct successful launches in memory for this session. Enabled by default. Turning it off clears history |
+| | **Launch & browsing** · Double-click blank space to add | Opens the editor from an empty grid or list area (off) |
+| | **Launch & browsing** · Middle-click to show file location | Works for programs, files, folders and shortcuts (off). Disable global middle-click summon first |
 | | **Launch & browsing** · Switch tabs with scroll wheel | Cycles groups or categories when scrolling the wheel over the navigation bars (off) |
 | | **Launch & browsing** · Switch categories on hover / Hover delay | Auto-select hovered tabs after `200 ms` / `350 ms` (default) / `600 ms` (off) |
 | | **System** · Launch at startup | Writes HKCU `CurrentVersion\Run` with `--data-dir` & `--silent` (off by default); warns if path moved or disabled in Task Manager |

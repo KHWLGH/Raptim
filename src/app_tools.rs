@@ -74,6 +74,9 @@ impl App {
     }
 
     pub(super) fn begin_discover_apps(&mut self) {
+        self.discover_in(self.collection);
+    }
+    pub(super) fn discover_in(&mut self, collection_id: i64) {
         if self.main.get_busy() {
             return;
         }
@@ -83,12 +86,11 @@ impl App {
         self.user_summon_edge();
         self.discover_generation = self.discover_generation.wrapping_add(1);
         let generation = self.discover_generation;
-        let collection_id = self.collection;
         self.discover_collection = collection_id;
         self.discovered_apps.clear();
         self.discovered_checked.clear();
         self.main
-            .set_discover_target_name(self.collection_name(self.collection));
+            .set_discover_target_name(self.collection_name(collection_id));
         self.main.set_discover_filter("".into());
         self.main.set_discover_items(ModelRc::default());
         self.main.set_discover_selected_count(0);
@@ -99,7 +101,7 @@ impl App {
         let existing: std::collections::HashSet<String> = self
             .entries
             .iter()
-            .filter(|e| e.collection_id == self.collection)
+            .filter(|e| e.collection_id == collection_id)
             .map(|e| raptim::paths::resolve_for_shell(&e.target, &self.data_dir).duplicate_key())
             .collect();
         let data_dir = self.data_dir.clone();
@@ -352,7 +354,35 @@ impl App {
             .set_broken_items(Rc::new(VecModel::from(items)).into());
     }
 
+    pub(super) fn remove_items(&mut self, ids: &[i64]) -> Result<()> {
+        self.store.remove_with_undo(ids)?;
+        self.main.set_undo_error("".into());
+        self.main.set_undo_count(ids.len() as i32);
+        self.main.invoke_restart_undo();
+        Ok(())
+    }
+    pub(super) fn discard_undo(&mut self) {
+        self.main.set_undo_count(0);
+        self.main.set_undo_error("".into());
+        if let Err(error) = self.store.discard_undo() {
+            self.status(error);
+        }
+    }
     pub(super) fn remove_broken_entry(&mut self, id: i64) {
+        let Some(item) = self.broken_items.iter().find(|item| item.id == id) else {
+            return;
+        };
+        if !self.entries.iter().any(|entry| {
+            entry.id == id && entry.name == item.name && entry.target.value() == item.target
+        }) {
+            self.broken_items.retain(|item| item.id != id);
+            self.sync_broken_ui();
+            self.status(raptim::i18n::t(
+                "项目已变化，请重新检查失效项目",
+                "The item changed. Check for broken items again.",
+            ));
+            return;
+        }
         if self.editor.as_ref().is_some_and(|e| e.original.id == id) {
             self.status(raptim::i18n::t(
                 "请先关闭此项目的编辑窗口",
@@ -360,7 +390,7 @@ impl App {
             ));
             return;
         }
-        if let Err(e) = self.store.delete_entry(id) {
+        if let Err(e) = self.remove_items(&[id]) {
             self.status(e);
             return;
         }

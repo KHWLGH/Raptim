@@ -56,19 +56,19 @@ Raptim 可以把常用的程序、文件、文件夹、网址和系统应用集�
     <td width="50%" valign="top">
       <strong>🗂️ 分组组织与多视图浏览</strong><br />
       <sub><code>GRID · LIST · COMPACT</code></sub><br /><br />
-      支持一级分组与二级分类、拖拽排序和跨组移动；提供小/中/大图标网格、双行常规列表与单行紧凑列表。
+      支持一级分组与二级分类、拖拽排序和跨组移动。提供三档图标网格、常规列表与紧凑列表。滚动瀑布流时，当前分类的标题和项目数保留在项目区顶部。
     </td>
     <td width="50%" valign="top">
       <strong>🔍 即时检索与全键盘流</strong><br />
       <sub><code>PINYIN · KEYBOARD</code></sub><br /><br />
-      按名称、别名和备注过滤，支持中文全拼、首字母与多关键词匹配，获焦即可直接打字搜索并全程键盘操作启动。
+      按名称、别名和备注搜索，支持中文全拼、首字母和多关键词匹配。命中内容高亮或标明来源，空搜索可查看本次运行最近打开的项目。
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
       <strong>📥 批量导入与维护整理</strong><br />
       <sub><code>DRAG-DROP · BATCH</code></sub><br /><br />
-      支持拖入本地文件与浏览器网址，可扫描开始菜单与系统应用批量导入；内置多选整理、失效巡检重定位与相对/绝对路径转换。
+      拖入文件和网址或扫描导入应用。用 Ctrl 或 Shift 配合单击跨分类多选，查看隐藏的已选项目，移除后 8 秒内可撤销。支持失效检查、重定位和路径转换。
     </td>
     <td width="50%" valign="top">
       <strong>📌 贴边自动收纳与随时呼出</strong><br />
@@ -244,7 +244,7 @@ Raptim 可以把常用的程序、文件、文件夹、网址和系统应用集�
 </details>
 
 > [!TIP]
-> 如需本地无头生成全部 23 个界面（含紧凑列表、批量整理、路径转换、失效检查及图库页），可运行 `powershell -File scripts/preview.ps1 -Preset all`。详见[界面预览生成工具](docs/DEVELOPMENT.md#界面预览生成工具)。
+> 运行 `powershell -File scripts/preview.ps1 -Preset all` 可在本地生成全部 25 个场景，包含分类瀑布流、批量整理和热角设置。详见[界面预览生成工具](docs/DEVELOPMENT.md#界面预览生成工具)。
 
 ## 性能与轻量化实测
 
