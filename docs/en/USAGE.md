@@ -2,7 +2,7 @@
 
 # Usage Guide
 
-This guide covers Raptim 0.1.6, including its CLI flags, daily interactions, keyboard shortcuts, settings, and database backup and restore. For internal design details see [Architecture](ARCHITECTURE.md); for build and verify instructions see [Development & Build](DEVELOPMENT.md).
+This guide covers Raptim 0.2.0, including its CLI flags, daily interactions, keyboard shortcuts, settings, and database backup and restore. For internal design details see [Architecture](ARCHITECTURE.md); for build and verify instructions see [Development & Build](DEVELOPMENT.md).
 
 - [Getting Started and CLI Flags](#getting-started-and-cli-flags)
 - [Window Layout & Browsing](#window-layout--browsing)
@@ -68,8 +68,13 @@ Click **+** or press `Ctrl+N` to open the editor window:
 | `URL` | Scheme-less domains (e.g. `example.com`) auto-complete to `https://example.com`; only `http://` and `https://` allowed |
 | `Shortcut` | `.lnk` shortcut path with Run mode (`Normal` / `Maximized` / `Minimized`) |
 | `App AUMID` | Opens the in-window `shell:AppsFolder` app picker to select installed Store/UWP apps and extract their icons |
-| `System Action` | 42 built-in native Windows quick actions (Show Desktop, Task View, Screenshot, Clipboard History, Emoji Panel, Lock Screen, Turn Off Display, Sleep/Hibernate, confirmed Sign Out/Restart/Shut Down, volume/media keys, File Explorer/Recycle Bin, Task Manager, and common Settings/admin tools) |
-| `Keystroke` | Record or type single keys or key combos (e.g. `Win+D`, `Ctrl+Shift+S`, `PrintScreen`); clicking hides Raptim to release focus back to the previous window before sending keys via `SendInput` (use System Action for `Win+L`; shows a UIPI hint over elevated windows) |
+| `System Action` | 42 Windows actions including Show Desktop, screenshots, locking the screen, volume and media controls, settings and administration tools. Each has a distinct built-in icon. Sign out, restart and shut down require confirmation. |
+| `Keystroke` | Select modifiers and enter a key, or type or paste a shortcut as text. Raptim hides before sending keys to the previous window. UIPI can prevent input to elevated windows. |
+
+- **System Action icons**: The picker and preview show each action's built-in icon. Use **Choose icon** to override it for one item. Your custom icon takes precedence even when switching actions. Choose **Reset icon** and save to follow the selected action again. Existing items pick up the defaults automatically.
+- **Setting up a Keystroke item**: Toggle `Win`, `Ctrl`, `Alt` and `Shift` individually. Select `Win` and type `D` in **Key** for `Win+D`. Leave the field empty to use a single modifier such as `Win`. Multiple modifiers require a primary key. For a regular single key, type its name, such as `Esc`, `Space`, `F12` or `PrintScreen`.
+- **Entering combinations**: Type or paste text such as `Ctrl+Shift+S` into the key field. Modifiers merge with the selected buttons. The editor does not record or intercept physical keys, so do not press the system shortcut itself. Recording for the global summon hotkey and pin shortcut remains available in Settings.
+- **Reserved combinations**: Keystroke items cannot simulate `Win+L` or `Ctrl+Alt+Delete`. To lock the screen, choose **System Action → Lock Screen**.
 
 - **Category picker**: Keyboard-friendly group/category tree (`Enter` to select, `Esc` closes the tree overlay without losing form edits).
 - **Adding and editing items**: Choose the type and category under **Basics**. The target fields change with the type. For programs, **Target & launch** shows arguments, working directory, run mode, and the administrator switch. When adding an item, entering a URL starting with `http://` or `https://` automatically switches the type to URL.
@@ -136,7 +141,7 @@ All context menus are owner-drawn in Light/Dark theme with icons and semantic se
 
 ## Edge Auto-Hide & Window Controls
 
-Enable **Settings → Summon & Window → Dock at edges and corners**. Drag the launcher within about 14 DIP of the left, right or top edge or any corner of the work area and release it. The middle of the bottom edge does not snap.
+Enable **Settings → Window → Dock at edges and corners**. Drag the launcher within about 14 DIP of the left, right or top edge or any corner of the work area and release it. The middle of the bottom edge does not snap.
 
 - **Corner docking**: Two adjacent edges take priority over a single edge. The launcher slides diagonally into its corner when you leave. Hover in the same `12 × 12` physical pixel area to slide it back, even with the strip hidden. With a bottom taskbar, the lower corners are just above it. Other corners do not summon the window. Drag it away to undock.
 
@@ -149,7 +154,7 @@ Enable **Settings → Summon & Window → Dock at edges and corners**. Drag the 
 ## Game Do Not Disturb (DND)
 
 - **Fullscreen protection** (enabled by default): Combines fullscreen window geometry with `SHQueryUserNotificationState` (`D3D` fullscreen, presentation mode, busy) to ignore accidental hotkeys, middle-clicks, tray clicks, or edge hovers. Releases after a short debounce (900 ms normal, 3000 ms when `QUNS_BUSY`).
-- **Strict protected apps**: Add up to 100 executable paths in **Settings → Game DND**. Matching foreground processes override temporary pin and auxiliary windows, block global hotkey response, and unhook the middle-click mouse hook.
+- **Strict protected apps**: Add up to 100 executable paths in **Settings → DND**. Matching foreground processes override temporary pin and auxiliary windows, block global hotkey response, and unhook the middle-click mouse hook.
 - **Session pause & diagnostics**: Check **Pause Game DND** in tray/settings for the current run only, or enable **Log protection decisions** to inspect redacted entries in `protection-log.csv`.
 
 ## Settings Reference
@@ -171,10 +176,11 @@ Settings uses a compact single-header, grouped-card layout (`472 × 492` default
 
 ## Backups, Export/Restore, and Troubleshooting
 
+- **Upgrades and rollback**: Before upgrading from 0.1.6, back up the database in the old version and exit Raptim before replacing `raptim.exe`. The database format marker remains v2, but older builds do not recognize the new item types and settings fields. To roll back, use the pre-upgrade backup in a separate data folder instead of opening a database written by 0.2.0 with an older build.
 - **Full folder backup**: Exit Raptim completely before copying your data folder (`raptim.db` + `raptim.db-wal` + `raptim.db-shm`) so WAL frames are preserved.
-- **Back up database** in **Settings → Data & About** saves a standalone `.db` snapshot while Raptim is running. It includes committed WAL changes, original icon bytes and host state. The completed temporary file replaces the selected destination. SQLite backups can exceed 32 MiB.
-- **Restore backup** checks the database and duplicate targets relative to the current data folder, then displays collection and item counts. Confirm to replace collections, entries, icons and settings in one transaction. Window position, dock edge and always-on-top settings stay local. A write failure rolls back. Create a backup first if you want to keep the previous library.
-- **Migrate a legacy backup** by selecting a JSON v2 file (up to 32 MiB) under **Restore backup**. After restoring it, choose **Back up database** to save a `.db` file. Older JSON-only restore dialogs cannot read the new backups.
+- **Back up** in **Settings → Data & About** saves a standalone `.db` snapshot while Raptim is running. It includes committed WAL changes, original icon bytes and host state. The completed temporary file replaces the selected destination. SQLite backups can exceed 32 MiB.
+- **Restore** checks the database and duplicate targets relative to the current data folder, then displays collection and item counts. Confirm to replace collections, entries, icons and settings in one transaction. Window position, dock edge and always-on-top settings stay local. A write failure rolls back. Create a backup first if you want to keep the previous library.
+- **Migrate a legacy backup** by selecting a JSON v2 file (up to 32 MiB) under **Restore**. After restoring it, choose **Back up** to save a `.db` file. Older JSON-only restore dialogs cannot read the new backups.
 - **Launch relocation**: Missing file/folder/shortcut targets, offline drives, or unreachable network paths open the in-window **Relocate** dialog, updating only the path while preserving arguments, working dir, and run mode.
 - **Error log**: `error-log.txt` records launch errors, unrouted commands, and panics with redacted user/data paths and auto-truncates above 512 KiB.
 
@@ -218,6 +224,7 @@ Settings uses a compact single-header, grouped-card layout (`472 × 492` default
 }
 ```
 
+- `target.kind` supports `program` (`path`, `arguments`, `working_dir`, `elevated`, `show`), `file` (`path`), `folder` (`path`), `url` (`url`), `shortcut` (`path`, `show`), `app` (`aumid`), `system_action` (`action`) and `keystroke` (`keys`). The `show` field accepts `normal`, `maximized` or `minimized`.
 - Optional `settings` fields (`hotkey_enabled`, `summon_position`, `middle_click_summon`, `middle_click_long_press`, `middle_click_scope`, `edge_reveal_delay_ms`, `launch_on_cursor_screen`) preserve `format_version = 2`, and legacy `summon_at_cursor` exports map seamlessly.
 
 ### Diagnostic Logs

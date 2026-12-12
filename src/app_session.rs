@@ -426,7 +426,7 @@ impl App {
                 }
                 if let Some(mut item) = model.row_data(i) {
                     let (icon, drag) = if now_in {
-                        self.icon_cache.get_for(id, *edge)
+                        self.item_icons(id, *edge)
                     } else {
                         Default::default()
                     };

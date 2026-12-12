@@ -442,6 +442,7 @@ export component StepperButton inherits Rectangle {
 
 component SelectOption inherits Rectangle {
     in property <string> text;
+    in property <image> icon;
     in property <bool> active;
     callback clicked;
     height: Theme.popup-option-height;
@@ -460,9 +461,16 @@ component SelectOption inherits Rectangle {
         border-radius: 1.5px;
         background: Palette.accent-background;
         }
+        if root.icon.width > 0: Image {
+            x: 11px;
+            y: (parent.height - self.height) / 2;
+            width: 18px;
+            height: 18px;
+            source: root.icon;
+        }
         Text {
-        x: 11px;
-        width: parent.width - 19px;
+        x: root.icon.width > 0 ? 36px : 11px;
+        width: parent.width - self.x - 8px;
         height: parent.height;
         text: root.text;
         font-size: Theme.popup-font;
@@ -662,6 +670,7 @@ export component SelectRow inherits Rectangle {
 
 export component ScrollSelect inherits Rectangle {
     in property <[string]> model;
+    in property <[image]> icons;
     in property <bool> enabled: true;
     in property <int> max-visible-items: 6;
     in property <length> viewport-height: 0px;
@@ -702,6 +711,12 @@ export component ScrollSelect inherits Rectangle {
         padding-left: 11px;
         padding-right: 10px;
         spacing: 8px;
+        if root.current-index >= 0 && root.current-index < root.icons.length: Image {
+            width: 18px;
+            height: 18px;
+            y: (parent.height - self.height) / 2;
+            source: root.icons[root.current-index];
+        }
         Text {
             text: root.current-value;
             color: root.enabled ? Palette.control-foreground : Theme.muted;
@@ -813,6 +828,7 @@ export component ScrollSelect inherits Rectangle {
                         alignment: start;
                         for value[index] in root.model: SelectOption {
                             text: value;
+                            icon: index < root.icons.length ? root.icons[index] : @image-url("");
                             active: index == root.current-index;
                             clicked => {
                                 root.current-index = index;

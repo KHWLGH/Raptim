@@ -49,6 +49,8 @@ impl App {
         };
         let kind = session.window.get_kind();
         if kind >= 6 {
+            self.icon_epoch += 1;
+            self.icon_pending = false;
             session.icon.clear();
             session.icon_attempted = true;
             session.window.set_entry_icon(Default::default());
@@ -107,9 +109,7 @@ impl App {
                 action: SystemAction::from_index(ui.get_system_action_index()),
             },
             _ => Target::Keystroke {
-                keys: raptim::hotkey::parse_keystroke(&value)
-                    .map(|s| s.label)
-                    .unwrap_or(value),
+                keys: keystroke_fields(ui).keys(),
             },
         };
         Some(Entry {
@@ -159,6 +159,13 @@ impl App {
         let Some(mut entry) = self.editor_draft() else {
             return;
         };
+        if let Target::Keystroke { keys } = &entry.target
+            && (entry.name.is_empty() || self.editor.as_ref().is_some_and(|session| {
+                matches!(&session.original.target, Target::Keystroke { keys } if *keys == entry.name)
+            }))
+        {
+            entry.name.clone_from(keys);
+        }
         if entry.id == 0
             && self.settings.relative_paths
             && let Ok(target) = raptim::paths::convert_target(&entry.target, &self.data_dir, true)
@@ -252,17 +259,6 @@ impl App {
         if self
             .editor
             .as_ref()
-            .is_some_and(|session| session.window.get_recording_keystroke())
-        {
-            if let Some(session) = &self.editor {
-                session.window.set_recording_keystroke(false);
-            }
-            self.sync_summon_inputs();
-            return;
-        }
-        if self
-            .editor
-            .as_ref()
             .is_some_and(|session| session.window.get_discard_confirm())
         {
             if let Some(session) = &self.editor {
@@ -331,8 +327,25 @@ impl App {
             let window = session.window;
             slint::Timer::single_shot(Duration::ZERO, move || drop(window));
         }
-        self.sync_summon_inputs();
     }
+}
+
+fn keystroke_fields(ui: &EditorWindow) -> raptim::hotkey::KeystrokeInput {
+    raptim::hotkey::KeystrokeInput {
+        ctrl: ui.get_key_ctrl(),
+        alt: ui.get_key_alt(),
+        shift: ui.get_key_shift(),
+        win: ui.get_key_win(),
+        primary: ui.get_key_input().trim().into(),
+    }
+}
+
+fn set_keystroke_fields(ui: &EditorWindow, input: raptim::hotkey::KeystrokeInput) {
+    ui.set_key_ctrl(input.ctrl);
+    ui.set_key_alt(input.alt);
+    ui.set_key_shift(input.shift);
+    ui.set_key_win(input.win);
+    ui.set_key_input(input.primary.into());
 }
 
 pub(super) fn open_editor(app: &Rc<RefCell<App>>, id: i64) -> bool {
@@ -427,17 +440,30 @@ pub(super) fn open_editor_in(app: &Rc<RefCell<App>>, id: i64, destination: Optio
     );
     ui.set_entry_icon(raptim::icons::display(&entry.icon));
     ui.set_entry_name(entry.name.clone().into());
-    ui.set_target(entry.target.value().into());
+    if let Target::Keystroke { keys } = &entry.target {
+        set_keystroke_fields(&ui, raptim::hotkey::KeystrokeInput::from_keys(keys));
+    } else {
+        ui.set_target(entry.target.value().into());
+    }
     ui.set_aliases(entry.aliases.clone().into());
     ui.set_notes(entry.notes.clone().into());
     ui.set_editing(id != 0);
     ui.set_kind(entry.target.kind_index());
     ui.set_system_action_names(system_action_labels());
+    ui.set_system_action_icons(
+        Rc::new(VecModel::from(
+            SystemAction::ALL
+                .iter()
+                .copied()
+                .map(raptim::icons::system_action_icon)
+                .collect::<Vec<_>>(),
+        ))
+        .into(),
+    );
     ui.set_system_action_index(match &entry.target {
         Target::SystemAction { action } => action.index() as i32,
         _ => 0,
     });
-    ui.set_recording_keystroke(false);
     ui.set_show_mode(match &entry.target {
         Target::Program { show, .. } | Target::Shortcut { show, .. } => show.index(),
         _ => 0,
@@ -511,42 +537,19 @@ pub(super) fn open_editor_in(app: &Rc<RefCell<App>>, id: i64, destination: Optio
             }
         });
     }
-    bind!(on_record_keystroke, |s: &mut App| {
-        if let Some(session) = &s.editor {
-            let rec = !session.window.get_recording_keystroke();
-            session.window.set_recording_keystroke(rec);
-            session.window.set_error("".into());
-            platform::focus(session.window.window());
-        }
-        s.sync_summon_inputs();
-    });
-    {
-        let weak = Rc::downgrade(app);
-        ui.on_captured_keystroke(move |value| {
-            if let Some(app) = weak.upgrade() {
-                let mut s = app.borrow_mut();
-                if let Some(session) = &s.editor {
-                    session.window.set_recording_keystroke(false);
-                    if !value.is_empty() {
-                        match raptim::hotkey::parse_keystroke(&value) {
-                            Ok(shortcut) => {
-                                session.window.set_target(shortcut.label.clone().into());
-                                if session.window.get_entry_name().trim().is_empty() {
-                                    session.window.set_entry_name(shortcut.label.into());
-                                }
-                                session.window.set_error("".into());
-                            }
-                            Err(err) => {
-                                session.window.set_error(err.into());
-                                session.window.set_recording_keystroke(true);
-                            }
-                        }
-                    }
-                }
-                s.sync_summon_inputs();
+    let editor = ui.as_weak();
+    ui.on_key_edited(move |text| {
+        if let Some(ui) = editor.upgrade()
+            && text.contains('+')
+            && !ui.get_composing()
+        {
+            let mut input = keystroke_fields(&ui);
+            input.merge_keys(&text);
+            if input.primary != text.as_str() {
+                set_keystroke_fields(&ui, input);
             }
-        });
-    }
+        }
+    });
     bind!(on_pick_collection, |s: &mut App| s.pick_collection());
     bind!(on_picker_refilter, |s: &mut App| s.refresh_app_list());
     {
@@ -626,42 +629,10 @@ pub(super) fn open_editor_in(app: &Rc<RefCell<App>>, id: i64, destination: Optio
         ui.window(),
         state.events.clone(),
         move |key| {
-            use slint::winit_030::winit::keyboard::{Key, NamedKey, PhysicalKey};
+            use slint::winit_030::winit::keyboard::{Key, NamedKey};
             let Some(ui) = weak.upgrade() else {
                 return false;
             };
-            if ui.get_recording_keystroke() {
-                if key.logical == &Key::Named(NamedKey::Escape) {
-                    ui.invoke_captured_keystroke("".into());
-                    return true;
-                }
-                let name = match key.physical {
-                    PhysicalKey::Code(code) => {
-                        raptim::hotkey::physical_key_name(&format!("{code:?}"), true)
-                    }
-                    _ => None,
-                };
-                let Some(name) = name else {
-                    return true;
-                };
-                let native_modifiers = platform::key_modifiers();
-                let mut parts = Vec::new();
-                if key.modifiers.control_key() || native_modifiers & 2 != 0 {
-                    parts.push("Ctrl".to_string());
-                }
-                if key.modifiers.alt_key() || native_modifiers & 1 != 0 {
-                    parts.push("Alt".to_string());
-                }
-                if key.modifiers.shift_key() || native_modifiers & 4 != 0 {
-                    parts.push("Shift".to_string());
-                }
-                if key.modifiers.super_key() || native_modifiers & 8 != 0 {
-                    parts.push("Win".to_string());
-                }
-                parts.push(name);
-                ui.invoke_captured_keystroke(parts.join("+").into());
-                return true;
-            }
             if key.logical == &Key::Named(NamedKey::Escape) {
                 ui.invoke_cancel();
                 true

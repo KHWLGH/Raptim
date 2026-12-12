@@ -222,17 +222,27 @@ fn parse_with_mode(value: &str, mode: ParseMode) -> Result<Shortcut, String> {
         key = Some(code);
     }
 
-    // Allow standalone Win key for simulated keystrokes (opens Start menu).
-    if mode == ParseMode::Keystroke && key.is_none() && modifiers == 8 {
+    if mode == ParseMode::Keystroke && key.is_none() && modifiers.is_power_of_two() {
+        let (key, label) = match modifiers {
+            1 => (0x12, "Alt"),
+            2 => (0x11, "Ctrl"),
+            4 => (0x10, "Shift"),
+            _ => (0x5b, "Win"),
+        };
         return Ok(Shortcut {
             modifiers: 0,
-            key: 0x5b,
-            label: "Win".into(),
+            key,
+            label: label.into(),
         });
     }
 
-    let key = key
-        .ok_or_else(|| crate::i18n::t("请按下完整的组合键", "Press a complete key combination."))?;
+    let key = key.ok_or_else(|| match mode {
+        ParseMode::Keystroke => crate::i18n::t(
+            "请输入主键，或只选一个修饰键",
+            "Enter a key or select a single modifier.",
+        ),
+        _ => crate::i18n::t("请按下完整的组合键", "Press a complete key combination."),
+    })?;
 
     match mode {
         ParseMode::GlobalHotkey => {
@@ -337,9 +347,109 @@ pub fn pin_conflict(shortcut: &Shortcut, global: Option<&Shortcut>) -> Option<&'
 pub fn parse_keystroke(value: &str) -> Result<Shortcut, String> {
     parse_with_mode(value, ParseMode::Keystroke)
 }
+
+#[derive(Default, Debug, PartialEq, Eq)]
+pub struct KeystrokeInput {
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+    pub win: bool,
+    pub primary: String,
+}
+
+impl KeystrokeInput {
+    pub fn from_keys(keys: &str) -> Self {
+        let mut input = Self::default();
+        input.merge_keys(keys);
+        input
+    }
+
+    pub fn merge_keys(&mut self, text: &str) {
+        let mut primary = Vec::new();
+        for token in text.split('+').map(str::trim) {
+            match token.to_ascii_uppercase().as_str() {
+                "CTRL" | "CONTROL" => self.ctrl = true,
+                "ALT" => self.alt = true,
+                "SHIFT" => self.shift = true,
+                "WIN" | "META" => self.win = true,
+                "" => (),
+                _ => primary.push(token),
+            }
+        }
+        self.primary = primary.join("+");
+    }
+
+    pub fn keys(&self) -> String {
+        let text = [
+            (self.ctrl, "Ctrl"),
+            (self.alt, "Alt"),
+            (self.shift, "Shift"),
+            (self.win, "Win"),
+            (!self.primary.is_empty(), self.primary.as_str()),
+        ]
+        .into_iter()
+        .filter_map(|(selected, key)| selected.then_some(key))
+        .collect::<Vec<_>>()
+        .join("+");
+        parse_keystroke(&text)
+            .map(|shortcut| shortcut.label)
+            .unwrap_or(text)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn editor_keystrokes_round_trip() {
+        for keys in [
+            "Win+D",
+            "Ctrl+Shift+S",
+            "Alt+Tab",
+            "Win+.",
+            "F12",
+            "Esc",
+            "MediaPlayPause",
+            "PrintScreen",
+        ] {
+            assert_eq!(KeystrokeInput::from_keys(keys).keys(), keys);
+        }
+        let input = KeystrokeInput::from_keys(" meta + d ");
+        assert!(input.win);
+        assert_eq!(input.primary, "d");
+        assert_eq!(input.keys(), "Win+D");
+    }
+
+    #[test]
+    fn standalone_modifiers_are_only_keystroke_items() {
+        for label in ["Win", "Ctrl", "Alt", "Shift"] {
+            let input = KeystrokeInput::from_keys(label);
+            assert!(input.primary.is_empty());
+            assert_eq!(parse_keystroke(&input.keys()).unwrap().label, label);
+            assert!(parse(label).is_err());
+            assert!(parse_pin_shortcut(label).is_err());
+        }
+    }
+
+    #[test]
+    fn typed_modifiers_and_buttons_combine_without_duplicates() {
+        let mut input = KeystrokeInput::from_keys("Control+");
+        input.merge_keys("Shift+");
+        input.primary = "s".into();
+        assert_eq!(input.keys(), "Ctrl+Shift+S");
+        input.shift = false;
+        input.merge_keys("ctrl+Alt+Space");
+        assert_eq!(input.keys(), "Ctrl+Alt+Space");
+    }
+
+    #[test]
+    fn editor_keeps_invalid_input_for_validation() {
+        for keys in ["", "Ctrl+Alt", "Win+L", "Ctrl+Alt+Delete", "A+B", "Unknown"] {
+            assert!(parse_keystroke(&KeystrokeInput::from_keys(keys).keys()).is_err());
+        }
+    }
+
     #[test]
     fn validates_and_canonicalizes() {
         assert_eq!(physical_name("KeyK").as_deref(), Some("K"));

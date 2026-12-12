@@ -66,7 +66,8 @@ flowchart TB
 | `src/policy.rs` | 全屏/严格应用保护决策、`DisplayPolicy` 延迟释放状态机、`hotkey_enabled()`（非 `Strict`）、`ShowSource`（含 `MiddleClick` / `HotCorner`）与单调 `ticket` |
 | `src/docking.rs` | 边缘与四角吸附、双轴过伸（`DOCK_OVERHANG_DIP`）、`should_reveal_edge` 悬停/按键抑制判定、临界阻尼动画与收起外观状态 |
 | `src/gestures.rs` | `DragGuard`（180 ms / 12 DIP）与 `CompositionGuard`（IME preedit 游标区判定） |
-| `src/hotkey.rs` | 全局热键、窗口内临时固定快捷键与模拟按键解析校验及扩展虚拟键判定 |
+| `src/icons/system.rs` | 以 `SystemAction` 映射内嵌的 Lucide SVG，在界面线程缓存。内置图标不写入 SQLite；项目的自定义图标优先，清空后恢复当前功能的默认图标。 |
+| `src/hotkey.rs` | 全局热键、窗口内临时固定快捷键与模拟按键解析校验及扩展虚拟键判定。快捷键项目由 `KeystrokeInput` 在修饰键按钮、主键文本与存储的组合键之间转换，沿用 `parse_keystroke` 校验，不安装键盘钩子。 |
 | `src/importing.rs` | 外部拖入文件路径展开与文本网址批量构造 |
 | `src/launch.rs` | 启动错误分类映射（`LaunchError`）与可重定位性判定 |
 | `src/session.rs` | 本机窗口状态（`WindowState`）、分段瀑布流/网格预切行模型与跨段键盘导航（`GridLayout` / `GridNav`）、搜索范围、交互轮询间隔与 `NoticeQueue` |

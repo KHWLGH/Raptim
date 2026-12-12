@@ -25,5 +25,26 @@
 ## 图形资产与本机提取图标
 
 - `ui/icons/rust.svg`：Rust 项目官方标志，来源 `https://github.com/rust-lang/rust-artwork/blob/main/logo/rust-logo.svg`，采用 **CC BY 4.0**（`https://creativecommons.org/licenses/by/4.0/`）。原文件未修改，界面仅随主题动态着色；Rust 名称与标志属于其权利人，此处仅用于「设置 → 关于」中的技术归属展示。
+- `ui/icons/system/`：系统功能图标改编自 [Lucide 0.468.0](https://www.npmjs.com/package/lucide-static/v/0.468.0)，调整了画布、描边和背景色。许可全文如下。 / System Action icons are adapted from Lucide 0.468.0 with adjusted canvas, strokes and backgrounds.
 - 其余 `ui/icons/` 通用 SVG 与应用图标 `raptim.ico` / `raptim.svg` 均为本项目自建资产，托盘使用可执行文件内嵌的 `raptim.ico`。界面在运行期使用本机系统字体。
 - Windows Shell 图标、已安装应用图标及网页站点图标均于运行期从用户本机或用户指定网址提取，仅保存在用户本地 `raptim.db` 中，不会随本项目源码或安装包分发。
+
+### Lucide 0.468.0
+
+```text
+ISC License
+
+Copyright (c) for portions of Lucide are held by Cole Bemis 2013-2022 as part of Feather (MIT). All other copyright (c) for Lucide are held by Lucide Contributors 2022.
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+```

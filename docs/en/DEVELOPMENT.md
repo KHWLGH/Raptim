@@ -51,7 +51,9 @@ $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = ''
 $env:CARGO_INCREMENTAL = '1'
 ```
 
-Use `cargo test --locked` or `cargo build --release --locked` when working on a single profile, run `powershell -File scripts/verify.ps1 -Prune` to reclaim intermediate `target/` caches while preserving `target/release/raptim.exe`, or run `cargo clean --profile dev` / `cargo clean --profile release`.
+Use `cargo test --locked` or `cargo build --release --locked` when working on a single profile. After verification succeeds, `scripts/verify.ps1 -Prune` removes the entire `debug/` and `tmp/` directories and selected release intermediates under the chosen target directory, keeping `release/raptim.exe`. Check for runtime data before pruning.
+
+> **A run directory may contain more than build artifacts.** Raptim stores `raptim.db` next to the executable by default. Avoid a bare `cargo clean` if `target/` contains databases, logs or earlier `dist/` packages. Even `cargo clean --profile release` can remove data stored under `release/`. Use an [isolated clean build](#isolated-clean-build) for release checks.
 
 ### Build Configuration Notes
 
@@ -69,7 +71,7 @@ powershell -File scripts/verify.ps1
 # Same pipeline with clippy and unit tests built under release profile
 powershell -File scripts/verify.ps1 -Release
 
-# Prune intermediate target/ build caches after all gates pass, keeping target/release/raptim.exe
+# Only after checking that debug/ and tmp/ contain no runtime data
 powershell -File scripts/verify.ps1 -Prune
 ```
 
@@ -81,6 +83,27 @@ The gate prints Cargo output as it arrives and stops at the first failure, keepi
 2. `cargo clippy --all-targets --locked -- -D warnings`
 3. `cargo test --all-targets --locked`
 4. `cargo build --release --locked` (prints `raptim.exe` size and timestamp)
+
+### Isolated Clean Build
+
+Run from the repository root. `-TargetDir` selects the Cargo build directory. `-OutDir` selects the preview output directory. Use separate outputs so one language does not overwrite the other.
+
+```powershell
+$build = 'target/verify-0.2.0'
+if (Test-Path -LiteralPath $build) { throw 'Choose a new build directory' }
+powershell -NoProfile -File scripts/verify.ps1 -Release -TargetDir $build
+if ($LASTEXITCODE) { throw 'Release verification failed' }
+foreach ($lang in 'zh', 'en') {
+    powershell -NoProfile -File scripts/preview.ps1 -TargetDir $build -Preset all -Theme both -Lang $lang -OutDir "$build/preview-$lang" -NoGallery
+    if ($LASTEXITCODE) { throw "Preview failed: $lang" }
+}
+```
+
+1. Compare screenshots against `docs/previews/` and `docs/previews/en/`. Each language produces 26 scenes in two themes plus two overviews, or 54 images. Keep only the subset used by the READMEs. Check documentation links, version numbers and `git diff --check`.
+2. Prepare packages outside the build directory in `target/dist/<version>/`. The Windows x64 ZIP contains only the freshly built `$build/release/raptim.exe`, `LICENSE` and `THIRD_PARTY_NOTICES.md` at the root. The source ZIP uses a `Raptim-<version>/` prefix and includes the matching source, assets, `Cargo.lock`, `.cargo/config.toml` and bilingual docs. Exclude build outputs, runtime data and logs.
+3. Reopen both ZIPs and compare their file lists and contents, especially the executable hash. Generate `SHA256SUMS.txt` for the two ZIPs and verify it. Keep the packages and any executable you need outside `$build`. Check its absolute path and contents before reclaiming that build with `cargo clean --locked --target-dir $build`. The verification script does not package, commit or publish anything.
+
+**0.2.0 clean build (2026-12-12)**: Rust 1.98.1, Windows x64 MSVC. Formatting, Clippy and the release build passed, as did all 168 tests (156 library, 3 binary, 9 preview tool). Of the 108 regenerated bilingual previews, all 68 referenced by the READMEs matched their repository files byte for byte. This was a headless run; the [manual regression checks](#testing--regression-boundaries) were not performed.
 
 ### Targeted Unit Tests
 
@@ -116,7 +139,7 @@ powershell -File scripts/verify.ps1 -TargetDir C:\Temp\raptim-target -Jobs 1
 # Render showcase scenes (zh default, Light + Dark, 2x DPI, Windows corners + shadows) + HTML gallery
 powershell -File scripts/preview.ps1
 
-# Render all 23 scenes in English across both themes
+# Render all 26 scenes in English across both themes, including adding and editing Keystroke items
 powershell -File scripts/preview.ps1 -Preset all -Lang en -Theme both
 
 # Use backdrop card framing or select specific scenes
@@ -148,6 +171,7 @@ Automated tests focus on **core pure logic and data invariants**, avoiding fragi
   - `docking` / `windowing` / `policy` / `session`: edge overhang geometry, critically damped motion, focus-loss fade, physical-to-logical dirty rect conversion & UI scale clamping/recentering math, protection rule precedence, polling intervals, and `NoticeQueue` coalescing.
   - `gestures` / `diagnostics` / `platform` / `main` / `examples/ui_preview`: 180 ms / 12 DIP drag guard, IME composition guard, log redaction and half-log line-boundary truncation, app discovery/icon extraction & protection checks, `.lnk`/`.url` roundtrip, `<link>` favicon tag parsing and HTTP status check, launch failure classification, printable character filtering, and headless preview CLI/frame composition.
 - **Requires manual testing on real hardware**:
+  - In a Keystroke item, select `Win` alone, select `Win` and type `D`, paste `Ctrl+Shift+S`, and toggle off a modifier. Check that editing triggers no system actions, reopening restores the buttons and key, and launching the item sends the keys. Test recording and cancellation separately for the summon hotkey and pin shortcut in Settings.
   - Browser OLE drag-and-drop (Edge / Chrome / Firefox) and URL clipboard flavors.
   - Multi-monitor hotplug, mixed-DPI dragging, and DWM compositor visual behavior during edge slides.
   - Windows Narrator and High Contrast themes.
@@ -169,13 +193,13 @@ Raptim uses a single root index (`CHANGELOG.md`) pointing to per-version and unr
 - **Preparing a release**:
   1. Finalize `changelog/unreleased/{zh-CN,en-US}.md` and archive them to `changelog/<version>/{zh-CN,en-US}.md` (top heading `# <version> - YYYY-MM-DD`).
   2. Insert the new version under `<!-- releases:start -->` in [CHANGELOG.md](../../CHANGELOG.md), keep `[Unreleased]`, and reset `changelog/unreleased/{zh-CN,en-US}.md`.
-  3. Update `version` in [Cargo.toml](../../Cargo.toml), [Cargo.lock](../../Cargo.lock), [raptim.manifest](../../raptim.manifest) (`assemblyIdentity version`), and [docs/USAGE.md](../USAGE.md) (`Settings → About` reads `CARGO_PKG_VERSION` automatically).
+  3. Update the package version in [Cargo.toml](../../Cargo.toml) and [Cargo.lock](../../Cargo.lock), the `assemblyIdentity version` in [raptim.manifest](../../raptim.manifest), the version in both usage guides ([Chinese](../USAGE.md) / [English](USAGE.md)), and the download filenames and changelog links in both READMEs. **Settings → Data & About** and the environment report read `CARGO_PKG_VERSION` automatically.
   4. Run `powershell -File scripts/verify.ps1 -Release` and verify all documentation links before committing or tagging.
 
 > Routine feature/docs work does not bump versions or archive releases.
 
 ## Third-Party Dependencies & License Compliance
 
-- Raptim's own code and combined binaries are licensed under **GNU General Public License v3.0 only (`GPL-3.0-only`)**. Slint 1.18.0 uses the `GPL-3.0-only` path (retaining `AboutSlint` in **Settings → About**), and the full license lives in [LICENSE](../../LICENSE).
+- Raptim's own code and combined binaries are licensed under **GNU General Public License v3.0 only (`GPL-3.0-only`)**. Slint 1.18.0 uses the `GPL-3.0-only` path (retaining `AboutSlint` in **Settings → Data & About**), and the full license lives in [LICENSE](../../LICENSE).
 - When adding or updating Cargo dependencies, verify transitive license compatibility offline via `cargo metadata --locked --offline --filter-platform x86_64-pc-windows-msvc` and update [THIRD_PARTY_NOTICES.md](../../THIRD_PARTY_NOTICES.md).
 - Binary distributions must comply with GPLv3 Section 6 by shipping [LICENSE](../../LICENSE), [THIRD_PARTY_NOTICES.md](../../THIRD_PARTY_NOTICES.md), and exact corresponding source code (including `Cargo.lock`).

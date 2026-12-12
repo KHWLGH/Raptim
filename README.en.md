@@ -42,9 +42,11 @@
 
 ## Overview
 
-Raptim gathers your frequently used programs, files, folders, URLs, and installed Windows Store apps into a single compact launcher. It docks cleanly to a screen edge and hides out of the way until summoned by a global hotkey or a hover at the edge, then lets you launch anything by name, alias, or Pinyin.
+Raptim brings programs, files, folders, URLs and Windows Store apps together with 42 Windows actions and custom keystrokes. Dock the launcher at an edge or corner, bring it back with a hotkey or a hover, and find items by name, alias or Pinyin.
 
-Built natively with **Rust**, **Slint**, and embedded **SQLite**, Raptim requires no WebView or external runtime and never performs background whole-disk indexing. All settings, groups, entries, and cached icons live offline in a local database directory; the only network requests happen when you add or refresh a web URL icon (or click external links in About).
+Each system action has its own built-in icon. Choose a custom icon per item or reset it to the default. To configure `Win+D`, select the `Win` button and type `D` without pressing the system shortcut. Select only `Win` and leave the key field empty for a Start menu shortcut.
+
+Built natively with **Rust**, **Slint**, and embedded **SQLite**, Raptim requires no WebView or external runtime and never performs background whole-disk indexing. Settings, groups, entries and cached icons stay local. Raptim uses the network to fetch or refresh website icons and when you manually check for updates.
 
 > [!NOTE]
 > Ships with built-in **English** and **Simplified Chinese (`简体中文`)** UI and docs (auto-matching Windows UI language with live switching in **Settings → General**), plus live **`80%–150%` fine-grained UI size scaling** (`5%` steps, also accessible via `Ctrl+=` / `Ctrl+-` / `Ctrl+0` in Main and Settings windows).
@@ -61,7 +63,7 @@ Built natively with **Rust**, **Slint**, and embedded **SQLite**, Raptim require
     <td width="50%" valign="top">
       <strong>🔍 Instant Search &amp; Full Keyboard Flow</strong><br />
       <sub><code>PINYIN · KEYBOARD</code></sub><br /><br />
-      Search names, aliases and notes using multiple keywords, Chinese Pinyin or initials. An empty search shows recent items from this session. The Settings header supports cross-tab search and confirms successful saves.
+      Search names, aliases and notes using multiple keywords, Chinese Pinyin or initials. Results highlight name matches and show matching aliases and notes. An empty search shows recent items from this session.
     </td>
   </tr>
   <tr>
@@ -135,7 +137,7 @@ Built natively with **Rust**, **Slint**, and embedded **SQLite**, Raptim require
   </tr>
   <tr>
     <td width="50%" align="center">
-      <strong>Settings · Summon</strong><br />
+      <strong>Settings · Window</strong><br />
       <sub>Global hotkey, middle-click gestures, and summon position</sub><br /><br />
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/previews/en/dark/settings-summon.png" />
@@ -144,7 +146,7 @@ Built natively with **Rust**, **Slint**, and embedded **SQLite**, Raptim require
       </picture>
     </td>
     <td width="50%" align="center">
-      <strong>Settings · Game DND Protection</strong><br />
+      <strong>Settings · DND</strong><br />
       <sub>Fullscreen protection, session bypass, and strict protected app list</sub><br /><br />
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/previews/en/dark/settings-protection.png" />
@@ -156,9 +158,27 @@ Built natively with **Rust**, **Slint**, and embedded **SQLite**, Raptim require
 </table>
 
 <details>
-<summary>View More UI Screenshots (List &amp; Compact List, Batch Actions, Broken Check &amp; Settings)</summary>
+<summary>View More UI Screenshots (System Actions, Keystrokes, Lists, Waterfall View, Batch Actions &amp; Settings)</summary>
 
 <table>
+  <tr>
+    <td width="50%" align="center">
+      <strong>System Action · Built-in Icons</strong><br />
+      <sub>Use the selected action's icon or choose a custom one</sub><br /><br />
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/previews/en/dark/editor-system-action.png" />
+        <img src="docs/previews/en/light/editor-system-action.png" alt="System Action editor" width="360" />
+      </picture>
+    </td>
+    <td width="50%" align="center">
+      <strong>Keystroke · Modifiers and Key</strong><br />
+      <sub>Select Win alone, or enter D for Win+D</sub><br /><br />
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/previews/en/dark/editor-keystroke.png" />
+        <img src="docs/previews/en/light/editor-keystroke.png" alt="Win selected with D as the primary key" width="360" />
+      </picture>
+    </td>
+  </tr>
   <tr>
     <td width="50%" align="center">
       <strong>Main Window · Standard List</strong><br />
@@ -210,32 +230,32 @@ Built natively with **Rust**, **Slint**, and embedded **SQLite**, Raptim require
       </picture>
     </td>
     <td width="50%" align="center">
-      <strong>Settings · About</strong><br />
-      <sub>Version info, manual update check, one-click diagnostics copy, GPLv3 license, and third-party attributions</sub><br /><br />
+      <strong>Settings · Data &amp; About</strong><br />
+      <sub>Data folder, SQLite backup and restore, version, update checks and licensing</sub><br /><br />
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/previews/en/dark/settings-about.png" />
         <source media="(prefers-color-scheme: light)" srcset="docs/previews/en/light/settings-about.png" />
-        <img src="docs/previews/en/light/settings-about.png" alt="Settings About" width="420" />
+        <img src="docs/previews/en/light/settings-about.png" alt="Data &amp; About settings" width="420" />
       </picture>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center">
-      <strong>Settings · Edge &amp; Window</strong><br />
+      <strong>Settings · Edge Auto-Hide</strong><br />
       <sub>Edge strip width, reveal and collapse delays, and window behavior</sub><br /><br />
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/previews/en/dark/settings-edge.png" />
         <source media="(prefers-color-scheme: light)" srcset="docs/previews/en/light/settings-edge.png" />
-        <img src="docs/previews/en/light/settings-edge.png" alt="Settings · Edge &amp; Window" width="420" />
+        <img src="docs/previews/en/light/settings-edge.png" alt="Edge auto-hide settings" width="420" />
       </picture>
     </td>
     <td width="50%" align="center">
-      <strong>Settings · Data</strong><br />
-      <sub>SQLite backup and restore, data directory, and relative paths</sub><br /><br />
+      <strong>Main Window · Waterfall View</strong><br />
+      <sub>Hide the sidebar to browse, collapse and organize categories on one page</sub><br /><br />
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/previews/en/dark/settings-data.png" />
-        <source media="(prefers-color-scheme: light)" srcset="docs/previews/en/light/settings-data.png" />
-        <img src="docs/previews/en/light/settings-data.png" alt="Settings · Data" width="420" />
+        <source media="(prefers-color-scheme: dark)" srcset="docs/previews/en/dark/main-waterfall.png" />
+        <source media="(prefers-color-scheme: light)" srcset="docs/previews/en/light/main-waterfall.png" />
+        <img src="docs/previews/en/light/main-waterfall.png" alt="Waterfall view" width="320" />
       </picture>
     </td>
   </tr>
@@ -244,16 +264,16 @@ Built natively with **Rust**, **Slint**, and embedded **SQLite**, Raptim require
 </details>
 
 > [!TIP]
-> To render all 23 UI scenes locally, including waterfall sections, batch selection and the compact settings pages, run `powershell -File scripts/preview.ps1 -Preset all -Lang en`. See [Headless UI Preview Generator](docs/en/DEVELOPMENT.md#headless-ui-preview-generator).
+> To render all 26 UI scenes locally, including waterfall sections, system actions, adding and editing keystrokes and the compact settings pages, run `powershell -File scripts/preview.ps1 -Preset all -Lang en`. See [Headless UI Preview Generator](docs/en/DEVELOPMENT.md#headless-ui-preview-generator).
 
 ## Performance & Lightweight Benchmarks
 
-With dedicated `icon BLOB` storage, covering-index validation, display-bucketed parallel icon decoding (12 MiB LRU cache), single-allocation NUL-arena search indexing, and LTO size-optimized builds, Raptim maintains low latency and minimal idle footprint on a **300-item** dataset:
+Binary size is measured from the `0.2.0` Windows x64 release build. Startup, memory and search figures are from earlier measurements on a **300-item** dataset and were not remeasured for this release.
 
 <table width="100%">
   <tr>
     <td width="25%" align="center">
-      <h3>11.70 MiB</h3>
+      <h3>12.46 MiB</h3>
       <sub>Single EXE · Zero WebView</sub>
     </td>
     <td width="25%" align="center">
@@ -273,7 +293,7 @@ With dedicated `icon BLOB` storage, covering-index validation, display-bucketed 
 
 | Metric | Measured Baseline | Key Mechanism |
 | --- | ---: | --- |
-| Release binary size | **11.70 MiB** | `opt-level = "z"` + `lto = "fat"` + `strip = true` + Slint component deduplication & SQLite trimming |
+| Release binary size | **12.46 MiB** | `opt-level = "z"` + `lto = "fat"` + `strip = true` + Slint component deduplication & SQLite trimming |
 | Cold start to first frame | **138.8 ms** | Metadata-only startup; decodes visible viewport icons only (300 items / 2.98 MB real icons) |
 | Idle Private memory | **17.2 MB** | CPU software renderer (zero resident GPU textures) + hidden cache shrink (~5.8 MiB on 300-item `--silent`) |
 | Refresh all 300 entries | **0.27 ms** | `PRAGMA data_version` covering-index fast path; skips icon BLOBs and diffs item signatures |
@@ -325,7 +345,9 @@ For module layout, threading model, and Win32/DWM boundaries, see [Architecture]
 
 ### Download Pre-built Binary
 
-Download the latest release from [GitHub Releases](https://github.com/KHWLGH/Raptim/releases) and run the portable `raptim.exe` directly — all configuration and icons are stored beside it in `raptim.db`.
+Download `Raptim-0.2.0-windows-x64.zip` and `SHA256SUMS.txt` from the same [GitHub release](https://github.com/KHWLGH/Raptim/releases). Run `Get-FileHash .\Raptim-0.2.0-windows-x64.zip -Algorithm SHA256` in the download folder. Compare the hash with the entry for that filename, ignoring case. If they match, extract the ZIP and run `raptim.exe`. By default, Raptim stores its data in `raptim.db` next to the executable.
+
+Before upgrading from 0.1.6, back up your database and exit Raptim before replacing `raptim.exe`. Older builds do not recognize the new item types and settings fields. Use the pre-upgrade backup to roll back.
 
 ### Build from Source
 
@@ -349,7 +371,7 @@ The compiled executable is placed at `target/release/raptim.exe`. Supported laun
 ```
 
 > [!IMPORTANT]
-> Use **Settings → Data → Back up database** to save a standalone `.db` snapshot while Raptim is running, including databases over 32 MiB. **Restore backup** also accepts legacy JSON v2 files. See [Usage Guide](docs/en/USAGE.md#backups-exportrestore-and-troubleshooting).
+> Use **Settings → Data & About → Back up** to save a standalone `.db` snapshot while Raptim is running, including databases over 32 MiB. **Restore** also accepts legacy JSON v2 files. See [Usage Guide](docs/en/USAGE.md#backups-exportrestore-and-troubleshooting).
 
 ## Documentation
 
@@ -359,7 +381,7 @@ The compiled executable is placed at `target/release/raptim.exe`. Supported laun
 | [Architecture](docs/en/ARCHITECTURE.md) | Module layout, threading & events, SQLite schema, `dup_key` deduplication, policy state machine, and Win32/DWM boundaries |
 | [Development & Build](docs/en/DEVELOPMENT.md) | Environment setup, Cargo/SQLite build config, headless verification gate, preview generator, tests, and changelog workflow |
 | [Performance & Boundaries](docs/en/PERFORMANCE.md) | Storage and startup benchmarks, icon cache budget, edge frame-write findings, and rejected optimizations |
-| [Changelog](CHANGELOG.md) | Release index (`zh-CN` & `en-US`; latest [0.1.6](changelog/0.1.6/en-US.md)) |
+| [Changelog](CHANGELOG.md) | Release index (`zh-CN` & `en-US`; latest [0.2.0](changelog/0.2.0/en-US.md)) |
 | [License (GPL-3.0-only)](LICENSE) · [Third-Party Notices](THIRD_PARTY_NOTICES.md) | Full GNU GPLv3 text, direct dependency license review, and asset attribution |
 
 <details>
@@ -382,7 +404,7 @@ Copyright (C) 2026 KHWLGH
 
 Released under the **GNU General Public License v3.0 (`GPL-3.0-only`)**. See [LICENSE](LICENSE) for full terms. This software is provided as-is without any warranty.
 
-Slint 1.18.0 uses the `GPL-3.0-only` license path (with the official `AboutSlint` component displayed in **Settings → About**), and all remaining dependencies use permissive licenses compatible with `GPL-3.0-only`. The bundled `ui/icons/rust.svg` logo is licensed under CC BY 4.0. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the complete inventory.
+Slint 1.18.0 uses the `GPL-3.0-only` license path (with the official `AboutSlint` component displayed in **Settings → Data & About**), and all remaining dependencies use permissive licenses compatible with `GPL-3.0-only`. The bundled `ui/icons/rust.svg` logo is licensed under CC BY 4.0. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the complete inventory.
 
 ### Star History
 

@@ -40,7 +40,9 @@ Measured on the same machine on a **300-entry / 7.34 MiB synthetic icon fixture*
 
 Binary & asset footprint (`x86_64-pc-windows-msvc` release, after Slint 1.18 out-of-line component deduplication, lossless asset compression, removing direct `rfd`/`tray-icon`/`arboard` and redundant `backend-winit`, `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, and MSVC `/OPT:REF` `/OPT:ICF` `/DEBUG:NONE`):
 
-| Artifact | Earlier baseline | Current | Change |
+For the `0.2.0` release build (Rust 1.98.1), `raptim.exe` measures **13,063,168 B (12.46 MiB)**, the generated Slint `app.rs` is 13,142,290 B (123,736 lines), and the 68 bilingual documentation screenshots total 6,879,689 B (6.56 MiB). The table preserves the earlier optimization measurements.
+
+| Artifact | Earlier baseline | Historical result | Change |
 | --- | ---: | ---: | --- |
 | `target/release/raptim.exe` | 19,043,328 B (18.16 MiB) | 12,267,008 B (11.70 MiB) | ↓ 35.6% (-6.46 MiB; -500 KiB vs. `v0.1.4` 12.19 MiB) |
 | Generated Slint `app.rs` | 12,533,017 B (116,914 lines) | 10,095,024 B (92,529 lines) | ↓ 19.5% (-2.44 MB / -24,385 lines) |
@@ -48,7 +50,7 @@ Binary & asset footprint (`x86_64-pc-windows-msvc` release, after Slint 1.18 out
 | `docs/` 52 doc PNGs (`0.1.5` re-rendered & lossless) | 7,474,388 B (7.13 MiB) | 5,526,326 B (5.27 MiB) | ↓ 26.1% (-1.86 MiB) |
 | `Cargo.lock` resolved package count | 625 | 562 | -63 packages |
 
-> In the current `11.70 MiB` binary, ~**3.65 MiB** of `.rdata` is the static `icu_segmenter` table bundled via locked `i-slint-core =1.18.0` → `parley`, and ~**2.6+ MiB** is core Slint/`parley`/`skrifa`/`harfrust`/`resvg` runtime code (including the SVG stack needed by `AboutSlint`). Moving root `animate`/`opacity`/`visible` bindings onto inner rectangles in `IconButton`, `SettingsSelect`, `ScrollSelect`, `BatchActionButton`, `SelectOption`, `Tile`, `NavNode`, and `ToastBar`, plus adding non-`@children` `SwitchRow`/`SelectRow` and single-line `SimpleHint`, prevented Slint 1.18 force-inlining bloat; applying `opt-level = 3` only to 8 small hot-path crates (`png`, `fdeflate`, `flate2`, `miniz_oxide`, `simd-adler32`, `base64`, `serde_json`, `pinyin`) adds only ~31 KiB.
+> In the `11.70 MiB` binary in the table, ~**3.65 MiB** of `.rdata` is the static `icu_segmenter` table bundled via locked `i-slint-core =1.18.0` → `parley`, and ~**2.6+ MiB** is core Slint/`parley`/`skrifa`/`harfrust`/`resvg` runtime code (including the SVG stack needed by `AboutSlint`). Moving root `animate`/`opacity`/`visible` bindings onto inner rectangles in `IconButton`, `SettingsSelect`, `ScrollSelect`, `BatchActionButton`, `SelectOption`, `Tile`, `NavNode`, and `ToastBar`, plus adding non-`@children` `SwitchRow`/`SelectRow` and single-line `SimpleHint`, prevented Slint 1.18 force-inlining bloat; applying `opt-level = 3` only to 8 small hot-path crates (`png`, `fdeflate`, `flate2`, `miniz_oxide`, `simd-adler32`, `base64`, `serde_json`, `pinyin`) adds only ~31 KiB.
 
 ### Reproducible Hot-Path Benchmark (`v0.1.4` vs. Current)
 

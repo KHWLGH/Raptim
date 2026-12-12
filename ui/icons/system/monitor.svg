@@ -1,0 +1,7 @@
+<!-- @license lucide-static v0.468.0 - ISC -->
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="-5 -5 34 34" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <rect x="-5" y="-5" width="34" height="34" rx="7" fill="#1674C4" stroke="none" />
+  <rect width="20" height="14" x="2" y="3" rx="2" />
+  <line x1="8" x2="16" y1="21" y2="21" />
+  <line x1="12" x2="12" y1="17" y2="21" />
+</svg>

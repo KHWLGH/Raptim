@@ -66,7 +66,8 @@ flowchart TB
 | `src/policy.rs` | Fullscreen/strict app protection decision logic, debounced `DisplayPolicy`, `hotkey_enabled()` (`!= Strict`), `ShowSource` (including `MiddleClick` and `HotCorner`), and monotonic `ticket` |
 | `src/docking.rs` | Edge and corner snapping, two-axis overhang (`DOCK_OVERHANG_DIP`), `should_reveal_edge` dwell and button-held gating, critically damped animation, and collapse appearance |
 | `src/gestures.rs` | `DragGuard` (180 ms / 12 DIP) and `CompositionGuard` (IME preedit + cursor area) |
-| `src/hotkey.rs` | Global hotkey, local pin shortcut, and simulated keystroke parsers plus extended-VK detection |
+| `src/icons/system.rs` | Maps `SystemAction` to embedded Lucide SVGs cached on the UI thread. Only custom icons go into SQLite. Clearing the override restores the current action's default. |
+| `src/hotkey.rs` | Global hotkey, pin shortcut and simulated keystroke parsers and extended-VK detection. `KeystrokeInput` converts between modifier buttons, key text and stored keystrokes. It reuses `parse_keystroke` without a keyboard hook. |
 | `src/importing.rs` | File path classification and browser URL/URI-list parsing |
 | `src/launch.rs` | OS launch error classification (`LaunchError`) and relocatability checks |
 | `src/session.rs` | Per-machine `WindowState`, pre-sliced waterfall/grid row layout & cross-section navigation (`GridLayout` / `GridNav`), search scope, polling intervals, and `NoticeQueue` |

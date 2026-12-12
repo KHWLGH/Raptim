@@ -42,9 +42,11 @@
 
 ## 项目简介
 
-Raptim 可以把常用的程序、文件、文件夹、网址和系统应用集中收在一起。平时停靠在屏幕边缘自动隐藏，需要时按快捷键或把鼠标移到屏边就能呼出，敲名字或拼音就能打开目标。
+Raptim 可以集中管理常用的程序、文件、文件夹、网址和系统应用，也能把 42 项 Windows 系统功能和自定义按键组合添加为项目。窗口可停靠在屏幕边缘或四角自动隐藏，按快捷键或悬停停靠处即可呼出，输入名称或拼音就能打开目标。
 
-程序使用 **Rust**、**Slint** 和内置 **SQLite** 原生构建，不依赖 WebView 或外部运行库，也不做后台全盘扫描。所有配置、分组和图标都离线保存在本地目录里，只在添加或刷新网址时联网获取网站图标。
+每项系统功能都有独立的内置图标，可以为单个项目自定义图标或恢复默认。设置快捷键项目时，点选 `Win` 再输入 `D` 即可设置 `Win+D`，无需实际按下系统组合键。只选 `Win` 并留空主键即可打开开始菜单。
+
+程序使用 **Rust**、**Slint** 和内置 **SQLite** 原生构建，不依赖 WebView 或外部运行库，也不做后台全盘扫描。配置、分组和图标都保存在本地。添加或刷新网址图标以及手动检查更新时会联网。
 
 > [!NOTE]
 > 支持 **简体中文** 与 **English** 双语界面及文档（首次启动自动匹配系统语言，可在「设置 → 常规」中实时切换），并提供 `80%–150%` 精细**界面大小缩放**（`5%` 步进，主窗口与设置窗口均支持 `Ctrl+=` / `Ctrl+-` / `Ctrl+0` 快捷调节）。
@@ -61,7 +63,7 @@ Raptim 可以把常用的程序、文件、文件夹、网址和系统应用集�
     <td width="50%" valign="top">
       <strong>🔍 即时检索与全键盘流</strong><br />
       <sub><code>PINYIN · KEYBOARD</code></sub><br /><br />
-      按名称、别名和备注搜索，支持中文全拼、首字母和多关键词匹配。空搜索可查看本次运行最近打开的项目。设置窗口顶部支持跨页搜索，修改成功后显示「已保存」。
+      按名称、别名和备注搜索，支持中文全拼、首字母和多关键词匹配。结果高亮匹配的名称，并提示命中的别名和备注。空搜索可查看本次运行最近打开的项目。
     </td>
   </tr>
   <tr>
@@ -135,7 +137,7 @@ Raptim 可以把常用的程序、文件、文件夹、网址和系统应用集�
   </tr>
   <tr>
     <td width="50%" align="center">
-      <strong>设置 · 呼出方式</strong><br />
+      <strong>设置 · 呼出与窗口</strong><br />
       <sub>全局热键、鼠标中键触发方式与呼出位置</sub><br /><br />
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/previews/dark/settings-summon.png" />
@@ -144,7 +146,7 @@ Raptim 可以把常用的程序、文件、文件夹、网址和系统应用集�
       </picture>
     </td>
     <td width="50%" align="center">
-      <strong>设置 · 游戏勿扰保护</strong><br />
+      <strong>设置 · 勿扰</strong><br />
       <sub>全屏自动免打扰、临时旁路开关与严格保护程序列表</sub><br /><br />
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/previews/dark/settings-protection.png" />
@@ -156,9 +158,27 @@ Raptim 可以把常用的程序、文件、文件夹、网址和系统应用集�
 </table>
 
 <details>
-<summary>查看更多界面截图（双行/单行列表、批量整理、失效检查与设置页）</summary>
+<summary>查看更多界面截图（系统功能、快捷键、列表、瀑布流、批量整理与设置页）</summary>
 
 <table>
+  <tr>
+    <td width="50%" align="center">
+      <strong>系统功能 · 内置图标</strong><br />
+      <sub>图标随所选功能变化，也可单独指定</sub><br /><br />
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/previews/dark/editor-system-action.png" />
+        <img src="docs/previews/light/editor-system-action.png" alt="系统功能编辑器" width="360" />
+      </picture>
+    </td>
+    <td width="50%" align="center">
+      <strong>快捷键 · 修饰键与主键</strong><br />
+      <sub>点选 Win，主键留空表示单键，输入 D 表示 Win+D</sub><br /><br />
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/previews/dark/editor-keystroke.png" />
+        <img src="docs/previews/light/editor-keystroke.png" alt="选中 Win 并输入主键 D" width="360" />
+      </picture>
+    </td>
+  </tr>
   <tr>
     <td width="50%" align="center">
       <strong>主窗口 · 常规列表</strong><br />
@@ -210,32 +230,32 @@ Raptim 可以把常用的程序、文件、文件夹、网址和系统应用集�
       </picture>
     </td>
     <td width="50%" align="center">
-      <strong>设置 · 关于</strong><br />
-      <sub>版本号、手动检查更新、环境信息一键复制、GPLv3 许可与第三方组件归属</sub><br /><br />
+      <strong>设置 · 数据与关于</strong><br />
+      <sub>数据目录、SQLite 备份与恢复、版本号、更新检查和许可声明</sub><br /><br />
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/previews/dark/settings-about.png" />
         <source media="(prefers-color-scheme: light)" srcset="docs/previews/light/settings-about.png" />
-        <img src="docs/previews/light/settings-about.png" alt="设置关于页" width="420" />
+        <img src="docs/previews/light/settings-about.png" alt="数据与关于设置页" width="420" />
       </picture>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center">
-      <strong>设置 · 贴边与窗口</strong><br />
+      <strong>设置 · 贴边收纳</strong><br />
       <sub>露边宽度、悬停呼出与收起延迟、窗口行为</sub><br /><br />
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/previews/dark/settings-edge.png" />
         <source media="(prefers-color-scheme: light)" srcset="docs/previews/light/settings-edge.png" />
-        <img src="docs/previews/light/settings-edge.png" alt="设置 · 贴边与窗口" width="420" />
+        <img src="docs/previews/light/settings-edge.png" alt="贴边收纳设置" width="420" />
       </picture>
     </td>
     <td width="50%" align="center">
-      <strong>设置 · 数据</strong><br />
-      <sub>SQLite 备份与恢复、数据目录及相对路径</sub><br /><br />
+      <strong>主窗口 · 分类瀑布流</strong><br />
+      <sub>隐藏侧栏，在同一页浏览、折叠和整理多个分类</sub><br /><br />
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/previews/dark/settings-data.png" />
-        <source media="(prefers-color-scheme: light)" srcset="docs/previews/light/settings-data.png" />
-        <img src="docs/previews/light/settings-data.png" alt="设置 · 数据" width="420" />
+        <source media="(prefers-color-scheme: dark)" srcset="docs/previews/dark/main-waterfall.png" />
+        <source media="(prefers-color-scheme: light)" srcset="docs/previews/light/main-waterfall.png" />
+        <img src="docs/previews/light/main-waterfall.png" alt="分类瀑布流" width="320" />
       </picture>
     </td>
   </tr>
@@ -244,16 +264,16 @@ Raptim 可以把常用的程序、文件、文件夹、网址和系统应用集�
 </details>
 
 > [!TIP]
-> 运行 `powershell -File scripts/preview.ps1 -Preset all` 可在本地生成全部 23 个场景，包含分类瀑布流、批量整理与精简设置页。详见[界面预览生成工具](docs/DEVELOPMENT.md#界面预览生成工具)。
+> 运行 `powershell -File scripts/preview.ps1 -Preset all` 可在本地生成全部 26 个场景，包含分类瀑布流、系统功能、快捷键添加与编辑及精简设置页。详见[界面预览生成工具](docs/DEVELOPMENT.md#界面预览生成工具)。
 
 ## 性能与轻量化实测
 
-基于独立 `icon BLOB`、覆盖索引校验、视口分档并行解码（12 MiB LRU 缓存）、单分配 NUL 字符区搜索索引与 LTO 裁剪构建，在 **300 条项目** 实测数据集下保持轻量级响应与低内存常驻：
+单文件体积来自 `0.2.0` Windows x64 发布构建。启动、内存与搜索数据沿用此前 **300 条项目** 的实测基准，本次发版未重新测量。
 
 <table width="100%">
   <tr>
     <td width="25%" align="center">
-      <h3>11.70 MiB</h3>
+      <h3>12.46 MiB</h3>
       <sub>单文件发布体积 · 无 WebView</sub>
     </td>
     <td width="25%" align="center">
@@ -273,7 +293,7 @@ Raptim 可以把常用的程序、文件、文件夹、网址和系统应用集�
 
 | 指标 | 实测基线 | 关键机制 |
 | --- | ---: | --- |
-| Release 单文件体积 | **11.70 MiB** | `opt-level = "z"` + `lto = "fat"` + `strip = true` + Slint 组件去重与 SQLite 模块裁剪 |
+| Release 单文件体积 | **12.46 MiB** | `opt-level = "z"` + `lto = "fat"` + `strip = true` + Slint 组件去重与 SQLite 模块裁剪 |
 | 冷启动到首帧呈现 | **138.8 ms** | 元数据懒加载，仅读取视口可见图标（300 条 / 2.98 MB 真实图标样本） |
 | 空闲状态 Private 内存 | **17.2 MB** | CPU 软件渲染器（无 GPU 显存常驻）+ 隐藏态缓存收缩（300 项 `--silent` 约 5.8 MiB） |
 | 刷新全部 300 条元数据 | **0.27 ms** | `PRAGMA data_version` 覆盖索引快路径，不加载图标 BLOB，比对差异后再更新 Slint 模型 |
@@ -325,7 +345,9 @@ flowchart LR
 
 ### 下载使用
 
-前往 [GitHub Releases](https://github.com/KHWLGH/Raptim/releases) 下载最新版本，解压或直接运行单文件 `raptim.exe` 即可使用，所有数据默认存储在同级目录的 `raptim.db` 中。
+前往 [GitHub Releases](https://github.com/KHWLGH/Raptim/releases) 下载 `Raptim-0.2.0-windows-x64.zip` 和同版本的 `SHA256SUMS.txt`。在下载目录运行 `Get-FileHash .\Raptim-0.2.0-windows-x64.zip -Algorithm SHA256`，将结果与清单中同名文件的哈希对照（忽略大小写）。一致后解压并运行 `raptim.exe`。数据默认保存在同级目录的 `raptim.db` 中。
+
+从 0.1.6 升级前，请先备份数据库，退出程序后再替换 `raptim.exe`。旧版不识别新增的项目类型和设置字段，回退时请使用升级前的备份。
 
 ### 从源码构建
 
@@ -349,7 +371,7 @@ cargo run --release --locked
 ```
 
 > [!IMPORTANT]
-> 在「设置 → 数据」点击「备份数据库」可在运行中保存独立的 `.db` 快照，支持超过 32 MiB 的数据库。「恢复备份」也接受旧 JSON v2 文件。详见[使用指南](docs/USAGE.md#数据备份导出恢复与故障排查)。
+> 在「设置 → 数据与关于」点击「备份数据库」可在运行中保存独立的 `.db` 快照，支持超过 32 MiB 的数据库。「恢复备份」也接受旧 JSON v2 文件。详见[使用指南](docs/USAGE.md#数据备份导出恢复与故障排查)。
 
 ## 文档导航
 
@@ -359,7 +381,7 @@ cargo run --release --locked
 | [技术架构](docs/ARCHITECTURE.md) | 模块划分、事件模型、SQLite 存储结构、防打扰状态机与窗口边界 |
 | [开发与构建](docs/DEVELOPMENT.md) | 环境要求、编译配置、无头验证脚本、测试边界与更新日志流程 |
 | [性能基准与边界](docs/PERFORMANCE.md) | 存储与启动实测数据、图标缓存策略及 DWM 合成器已知边界 |
-| [更新日志](CHANGELOG.md) | 版本发布索引与各版本变更记录（最新 [0.1.6](changelog/0.1.6/zh-CN.md) · [English](changelog/0.1.6/en-US.md)） |
+| [更新日志](CHANGELOG.md) | 版本发布索引与各版本变更记录（最新 [0.2.0](changelog/0.2.0/zh-CN.md) · [English](changelog/0.2.0/en-US.md)） |
 | [许可证 (GPL-3.0-only)](LICENSE) · [第三方组件](THIRD_PARTY_NOTICES.md) | GNU GPLv3 协议全文、直接依赖许可核查与内置资产归属 |
 
 <details>
@@ -382,7 +404,7 @@ Copyright (C) 2026 KHWLGH
 
 本软件基于 **GNU General Public License v3.0（`GPL-3.0-only`）** 开源发布，完整协议见 [LICENSE](LICENSE)，按现状提供且不附带任何担保。
 
-Slint 1.18.0 同步采用 `GPL-3.0-only` 许可路径（「设置 → 关于」界面保留官方 `AboutSlint` 组件作为归属展示），其余依赖均使用与 GPL-3.0-only 兼容的宽松开源许可。内置 `ui/icons/rust.svg` 遵循 CC BY 4.0 协议，完整依赖与资产清单见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+Slint 1.18.0 同步采用 `GPL-3.0-only` 许可路径（「设置 → 数据与关于」界面保留官方 `AboutSlint` 组件作为归属展示），其余依赖均使用与 GPL-3.0-only 兼容的宽松开源许可。内置 `ui/icons/rust.svg` 遵循 CC BY 4.0 协议，完整依赖与资产清单见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
 ### Star History
 

@@ -694,6 +694,12 @@ pub(super) fn notice_items() -> ModelRc<NoticeItem> {
             ),
         ),
         (
+            "Lucide",
+            "0.468.0",
+            "ISC",
+            raptim::i18n::t("系统功能图标", "System Action icons"),
+        ),
+        (
             "pinyin",
             "0.10.0",
             "MIT",

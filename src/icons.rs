@@ -1,4 +1,5 @@
 use crate::model::{Error, Result};
+mod system;
 use std::{
     collections::VecDeque,
     io::{Cursor, Read, Seek, SeekFrom},
@@ -6,6 +7,7 @@ use std::{
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
     sync::{Arc, Condvar, Mutex},
 };
+pub use system::{system_action_icon, target_icon};
 
 /// Tiles render at most 48 logical pixels, so 128 covers 200%+ DPI without carrying a
 /// full-size bitmap per entry in memory. Older databases still hold 256px blobs.

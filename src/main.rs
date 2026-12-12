@@ -1608,6 +1608,19 @@ impl App {
         }
     }
 
+    fn item_icons(&self, id: i64, edge: u32) -> (slint::Image, slint::Image) {
+        let (icon, drag) = self.icon_cache.get_for(id, edge);
+        if icon.size().width == 0
+            && let Some(slot) = self.icon_index.get(&id)
+            && let Some(entry) = self.entries.get(slot.index)
+            && let Target::SystemAction { action } = entry.target
+        {
+            let default = raptim::icons::system_action_icon(action);
+            return (default.clone(), default);
+        }
+        (icon, drag)
+    }
+
     fn display_item(&self, e: &Entry, search: bool) -> Item {
         let logical = if search {
             24
@@ -1616,7 +1629,7 @@ impl App {
         };
         let edge = raptim::icons::target_physical_edge(logical, self.main.window().scale_factor());
         let (icon, drag_icon) = if self.visible_icons.contains(&(e.id, edge)) {
-            self.icon_cache.get_for(e.id, edge)
+            self.item_icons(e.id, edge)
         } else {
             Default::default()
         };
@@ -1770,11 +1783,7 @@ impl App {
         let recording = self
             .settings_ui
             .as_ref()
-            .is_some_and(|ui| ui.get_recording_hotkey() || ui.get_recording_pin_shortcut())
-            || self
-                .editor
-                .as_ref()
-                .is_some_and(|e| e.window.get_recording_keystroke());
+            .is_some_and(|ui| ui.get_recording_hotkey() || ui.get_recording_pin_shortcut());
         self.hotkey.set_enabled(
             &self.settings.hotkey,
             self.settings.hotkey_enabled && self.policy.hotkey_enabled() && !recording,

@@ -2161,6 +2161,29 @@ mod tests {
     }
 
     #[test]
+    fn system_action_only_persists_user_selected_icon_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("raptim.db");
+        let mut store = Store::open(&path).unwrap();
+        let mut item = Entry {
+            target: Target::SystemAction {
+                action: SystemAction::ShowDesktop,
+            },
+            ..entry()
+        };
+        item.id = store.save_entry(&item).unwrap();
+        assert!(store.icon_bytes(item.id).unwrap().is_empty());
+        item.icon = crate::icons::encode(image::RgbaImage::new(2, 2)).unwrap();
+        store.save_entry(&item).unwrap();
+        drop(store);
+        let mut store = Store::open(&path).unwrap();
+        assert_eq!(store.icon_bytes(item.id).unwrap(), item.icon);
+        item.icon.clear();
+        store.save_entry(&item).unwrap();
+        assert!(store.icon_bytes(item.id).unwrap().is_empty());
+    }
+
+    #[test]
     fn undo_retains_only_last_committed_removal_for_this_connection() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("raptim.db");

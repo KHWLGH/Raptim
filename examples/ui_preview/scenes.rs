@@ -1,5 +1,6 @@
 use crate::PlatformHandle;
 use crate::demo::PreviewData;
+use raptim::model::SystemAction;
 use raptim::{EditorWindow, GridRow, I18n, Item, MainWindow, SettingsWindow};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::rc::Rc;
@@ -238,6 +239,42 @@ pub const SCENES: &[SceneSpec] = &[
         description: "支持配置程序路径、启动参数、工作目录、管理员提权、打开方式、别名与备注。",
         description_en: "Configure executable path, arguments, working directory, elevation, run mode, aliases, and notes.",
         in_showcase: true,
+        width: 400.0,
+        height: 448.0,
+    },
+    SceneSpec {
+        id: "editor-system-action",
+        group: "编辑窗口",
+        group_en: "Editor",
+        title: "编辑项目 · 系统功能",
+        title_en: "Editor · System Action",
+        description: "系统功能及其内置矢量图标。",
+        description_en: "A Windows action with its built-in vector icon.",
+        in_showcase: false,
+        width: 400.0,
+        height: 448.0,
+    },
+    SceneSpec {
+        id: "editor-keystroke-add",
+        group: "编辑窗口",
+        group_en: "Editor",
+        title: "添加项目 · 快捷键",
+        title_en: "Add item · Keystroke",
+        description: "可点选修饰键并输入主键的空表单。",
+        description_en: "An empty keystroke form with modifier buttons and a key field.",
+        in_showcase: false,
+        width: 400.0,
+        height: 448.0,
+    },
+    SceneSpec {
+        id: "editor-keystroke",
+        group: "编辑窗口",
+        group_en: "Editor",
+        title: "编辑项目 · 快捷键",
+        title_en: "Editor · Keystroke",
+        description: "通过 Win 按钮和主键 D 设置显示桌面。",
+        description_en: "Show Desktop configured with the Win button and the D key.",
+        in_showcase: false,
         width: 400.0,
         height: 448.0,
     },
@@ -657,6 +694,46 @@ pub fn render_scene(
                 }
                 .into(),
             );
+            platform.render_component(&ui, dark, scale, scene.width, scene.height)
+        }
+        "editor-system-action" | "editor-keystroke" | "editor-keystroke-add" => {
+            let ui = EditorWindow::new().map_err(|error| error.to_string())?;
+            ui.global::<I18n>().set_en(en);
+            ui.set_editing(scene.id != "editor-keystroke-add");
+            ui.set_collection_name(
+                if en {
+                    "Common / Tools"
+                } else {
+                    "常用 / 工具"
+                }
+                .into(),
+            );
+            if scene.id == "editor-system-action" {
+                let action = SystemAction::Calculator;
+                ui.set_kind(6);
+                ui.set_entry_name(action.label().into());
+                ui.set_system_action_names(model(
+                    SystemAction::ALL
+                        .iter()
+                        .map(|action| action.dropdown_label().into())
+                        .collect(),
+                ));
+                ui.set_system_action_icons(model(
+                    SystemAction::ALL
+                        .iter()
+                        .copied()
+                        .map(raptim::icons::system_action_icon)
+                        .collect(),
+                ));
+                ui.set_system_action_index(action.index() as i32);
+            } else {
+                ui.set_kind(7);
+                ui.set_entry_name(if en { "Show desktop" } else { "显示桌面" }.into());
+                if scene.id == "editor-keystroke" {
+                    ui.set_key_win(true);
+                    ui.set_key_input("D".into());
+                }
+            }
             platform.render_component(&ui, dark, scale, scene.width, scene.height)
         }
         "editor-url" => {

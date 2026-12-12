@@ -51,7 +51,9 @@ $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = ''
 $env:CARGO_INCREMENTAL = '1'
 ```
 
-日常仅验证单一 profile 时可运行 `cargo test --locked` 或 `cargo build --release --locked`，也可运行 `powershell -File scripts/verify.ps1 -Prune` 在通过门禁后仅保留 `target/release/raptim.exe` 并回收中间构建缓存，或按需执行 `cargo clean --profile dev` / `cargo clean --profile release`。
+日常只验证单一 profile 时可运行 `cargo test --locked` 或 `cargo build --release --locked`。`scripts/verify.ps1 -Prune` 在验证成功后删除所选构建目录下的整个 `debug/`、`tmp/` 和指定的 Release 中间产物，保留 `release/raptim.exe`。清理前检查构建目录是否还存有运行数据。
+
+> **不要把运行目录当成纯缓存。** Raptim 默认在 EXE 旁保存 `raptim.db`。如果 `target/` 中还有数据库、日志或 `dist/` 历史包，不要直接执行 `cargo clean`；`cargo clean --profile release` 也可能连同 `release/` 下的数据一起删除。发版时采用[独立目录冷构建](#独立目录冷构建)。
 
 ### 构建配置说明
 
@@ -69,7 +71,7 @@ powershell -File scripts/verify.ps1
 # 同一组门禁，clippy 与单元测试也走 release profile
 powershell -File scripts/verify.ps1 -Release
 
-# 门禁通过后清理 target/ 中间构建产物，仅保留 target/release/raptim.exe（大幅减小开发目录占用）
+# 仅在确认 debug/ 和 tmp/ 不含运行数据后使用
 powershell -File scripts/verify.ps1 -Prune
 ```
 
@@ -81,6 +83,27 @@ powershell -File scripts/verify.ps1 -Prune
 2. `cargo clippy --all-targets --locked -- -D warnings`
 3. `cargo test --all-targets --locked`
 4. `cargo build --release --locked`（完成后打印 `raptim.exe` 大小与构建时间）
+
+### 独立目录冷构建
+
+在仓库根目录执行。`-TargetDir` 指定 Cargo 构建目录，`-OutDir` 指定预览输出目录。两种语言分开生成，避免相互覆盖。
+
+```powershell
+$build = 'target/verify-0.2.0'
+if (Test-Path -LiteralPath $build) { throw '请选择尚不存在的构建目录' }
+powershell -NoProfile -File scripts/verify.ps1 -Release -TargetDir $build
+if ($LASTEXITCODE) { throw 'Release 验证失败' }
+foreach ($lang in 'zh', 'en') {
+    powershell -NoProfile -File scripts/preview.ps1 -TargetDir $build -Preset all -Theme both -Lang $lang -OutDir "$build/preview-$lang" -NoGallery
+    if ($LASTEXITCODE) { throw "预览失败：$lang" }
+}
+```
+
+1. 对照 `docs/previews/` 和 `docs/previews/en/` 检查截图。每种语言生成 26 个场景的浅色、深色图和两张总览，共 54 张；仓库只收录 README 引用的子集。检查文档链接、版本号和 `git diff --check`。
+2. 在构建目录之外的 `target/dist/<version>/` 准备发布包。Windows x64 ZIP 根目录只放本次生成的 `$build/release/raptim.exe`、`LICENSE` 和 `THIRD_PARTY_NOTICES.md`。源码 ZIP 使用 `Raptim-<version>/` 前缀，包含本次构建对应的源码、资源、`Cargo.lock`、`.cargo/config.toml` 和双语文档。排除构建目录、运行数据和日志。
+3. 重新打开两份 ZIP，比对文件清单和各项内容，尤其是程序哈希。将两份 ZIP 的 SHA-256 写入 `SHA256SUMS.txt` 并复核。确认发布包和需保留的程序已放在 `$build` 之外，检查 `$build` 的绝对路径及内容后，才可用 `cargo clean --locked --target-dir $build` 回收该次构建。验证脚本不会自动打包、提交或发布。
+
+**0.2.0 冷构建核对（2026-12-12）**：Rust 1.98.1、Windows x64 MSVC。格式检查、Clippy 和 Release 构建通过，168 项测试通过（库 156、主程序 3、预览工具 9）。重新生成的 108 张双语预览中，README 引用的 68 张均与仓库文件逐字节一致。本次仅做无头验证，未执行[真机回归项目](#测试与回归边界)。
 
 ### 定向单元测试与本地调试
 
@@ -119,7 +142,7 @@ powershell -File scripts/verify.ps1 -TargetDir C:\Temp\raptim-target -Jobs 1
 # 生成默认精选场景（浅色 + 深色，2x DPI，带 Windows 11 圆角与阴影）及本地图库
 powershell -File scripts/preview.ps1
 
-# 生成全部 23 个场景（含瀑布流、浮层、编辑器与精简设置页）。加 -Lang en 可渲染英文界面
+# 生成全部 26 个场景（含瀑布流、系统功能、快捷键添加与编辑及精简设置页）。加 -Lang en 可渲染英文界面
 powershell -File scripts/preview.ps1 -Preset all -Theme both
 powershell -File scripts/preview.ps1 -Preset all -Lang en -Theme both
 
@@ -152,6 +175,7 @@ cargo run --release --locked --example ui_preview -- --help
   - `menus` / `i18n`：五类双语菜单树命令号唯一性及与 `region()` 双向路由一致性；BCP-47 语言标签解析与无全局状态副作用的语言解析测试。
   - `gestures` / `diagnostics` / `platform` / `main` / `examples/ui_preview`：180 ms/12 DIP 拖拽防误触、IME 组合保护、日志脱敏与按行半段截断、软件发现/图标提取与保护判定、`.lnk`/`.url` 读写、网页图标标签解析与状态校验、`AppOption`/等待结果分类、字符搜索按键过滤及无头预览 CLI/画框合成。
 - **需人工真机验收的边界**：
+  - 快捷键项目：点选 `Win` 并留空主键，再分别试选 `Win` 输入 `D`、粘贴 `Ctrl+Shift+S`、取消已选修饰键。确认配置时不触发系统动作，保存重开后按钮和主键回填正确，启动项目才发送按键。另在设置页验证呼出热键与临时固定快捷键的录制和取消。
   - 真实浏览器（Edge / Chrome / Firefox 等）OLE 拖入交互与各种 URL 剪贴板格式。
   - 多显示器热插拔、混合 DPI 跨屏移动以及贴边滑出时的合成器视觉观感。
   - Windows Narrator（讲述人）与系统高对比度主题兼容性。
@@ -173,14 +197,14 @@ cargo run --release --locked --example ui_preview -- --help
 - **准备正式版本**：
   1. 整理校对 `changelog/unreleased/{zh-CN,en-US}.md`，将其分别归档至 `changelog/<version>/{zh-CN,en-US}.md`（首行标题使用 `# <version> - YYYY-MM-DD`）。
   2. 在根目录 [CHANGELOG.md](../CHANGELOG.md) 的 `<!-- releases:start -->` 下方插入新版本入口并链接到双语归档文件，同时保留 `[Unreleased]` 入口并将 `changelog/unreleased/{zh-CN,en-US}.md` 重置为 `# Unreleased`。
-  3. 同步更新版本号：同步修改 [Cargo.toml](../Cargo.toml) 的 `version`、[Cargo.lock](../Cargo.lock) 中的包版本、[raptim.manifest](../raptim.manifest) 的 `assemblyIdentity version` 以及 [docs/USAGE.md](USAGE.md) 顶部版本标注（「设置 → 关于」与环境信息复制已自动读取 `CARGO_PKG_VERSION`，无需再手工改动 `ui/app.slint`）。
+  3. 同步更新 [Cargo.toml](../Cargo.toml) 的 `version`、[Cargo.lock](../Cargo.lock) 中的包版本、[raptim.manifest](../raptim.manifest) 的 `assemblyIdentity version`、双语使用指南（[中文](USAGE.md) / [英文](en/USAGE.md)）顶部版本标注与双语 README 的下载文件名和更新日志链接。「设置 → 数据与关于」与环境信息复制自动读取 `CARGO_PKG_VERSION`。
   4. 运行 `powershell -File scripts/verify.ps1 -Release` 验证全套门禁通过并复核相关文档链接后，再提交发布或打 Tag。
 
 > 普通功能开发与文档整理不自动升版或归档日志，仅在明确准备发版时执行上述归档步骤。
 
 ## 第三方组件与许可维护
 
-- 本项目自有代码采用 **GNU General Public License v3.0 only（`GPL-3.0-only`）**，Slint 1.18.0 同步选择 `GPL-3.0-only` 许可路径（并在「设置 → 关于」保留 `AboutSlint` 组件作为技术归属展示），根目录 [LICENSE](../LICENSE) 保留完整 GPLv3 原文。
+- 本项目自有代码采用 **GNU General Public License v3.0 only（`GPL-3.0-only`）**，Slint 1.18.0 同步选择 `GPL-3.0-only` 许可路径（并在「设置 → 数据与关于」保留 `AboutSlint` 组件作为技术归属展示），根目录 [LICENSE](../LICENSE) 保留完整 GPLv3 原文。
 - 新增或升级 Cargo 依赖时，需使用 `cargo metadata --locked --offline --filter-platform x86_64-pc-windows-msvc` 核对传递依赖许可证与 `GPL-3.0-only` 的兼容性，并同步更新 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)。
 - 公开分发编译好的二进制产物时，应按 GPLv3 第 6 条随附 [LICENSE](../LICENSE)、[THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) 及对应版本完整源码（含锁定 `Cargo.lock`）。
 

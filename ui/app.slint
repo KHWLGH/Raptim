@@ -1433,11 +1433,16 @@ export component EditorWindow inherits AppWindow {
     in-out property <int> show-mode;
     in-out property <int> kind;
     in-out property <int> system-action-index;
+    in property <[image]> system-action-icons;
+    property <bool> has-action-icon: root.kind == 6 && root.system-action-index >= 0 && root.system-action-index < root.system-action-icons.length;
     in property <[string]> system-action-names;
-    in-out property <bool> recording-keystroke;
+    in-out property <bool> key-ctrl;
+    in-out property <bool> key-alt;
+    in-out property <bool> key-shift;
+    in-out property <bool> key-win;
+    in-out property <string> key-input;
     callback system-action-changed(int);
-    callback record-keystroke;
-    callback captured-keystroke(string);
+    callback key-edited(string);
     in-out property <int> collection-id;
     in property <string> collection-name;
     in property <[DestinationNode]> collection-nodes;
@@ -1502,8 +1507,8 @@ export component EditorWindow inherits AppWindow {
                                         border-radius: Theme.radius-sm; background: Theme.navigation; border-width: Theme.hairline; border-color: Theme.subtle-stroke;
                                         Image {
                                             x: 3px; y: 3px; width: 22px; height: 22px;
-                                            source: root.entry-icon.width > 0 ? root.entry-icon : root.kind == 2 ? @image-url("icons/folder.svg") : root.kind == 3 ? @image-url("icons/web.svg") : root.kind == 1 ? @image-url("icons/file.svg") : root.kind == 5 ? @image-url("icons/app.svg") : root.kind == 4 ? @image-url("icons/shortcut.svg") : root.kind == 6 ? @image-url("icons/system.svg") : root.kind == 7 ? @image-url("icons/keystroke.svg") : @image-url("icons/program.svg");
-                                            colorize: root.entry-icon.width > 0 ? #0000 : (root.kind == 2 ? #b68422 : root.kind == 3 ? #278879 : root.kind == 5 ? #8065b9 : root.kind == 6 ? #3d7ea6 : root.kind == 7 ? #c2633c : Palette.accent-background);
+                                            source: root.entry-icon.width > 0 ? root.entry-icon : root.has-action-icon ? root.system-action-icons[root.system-action-index] : root.kind == 2 ? @image-url("icons/folder.svg") : root.kind == 3 ? @image-url("icons/web.svg") : root.kind == 1 ? @image-url("icons/file.svg") : root.kind == 5 ? @image-url("icons/app.svg") : root.kind == 4 ? @image-url("icons/shortcut.svg") : root.kind == 6 ? @image-url("icons/system.svg") : root.kind == 7 ? @image-url("icons/keystroke.svg") : @image-url("icons/program.svg");
+                                            colorize: root.entry-icon.width > 0 || root.has-action-icon ? #0000 : (root.kind == 2 ? #b68422 : root.kind == 3 ? #278879 : root.kind == 5 ? #8065b9 : root.kind == 6 ? #3d7ea6 : root.kind == 7 ? #c2633c : Palette.accent-background);
                                         }
                                     }
                                     Button { horizontal-stretch: 1; height: 28px; enabled: !root.saving; text: I18n.en ? "Choose icon" : "选择图标"; clicked => { root.browse-icon(); } }
@@ -1511,7 +1516,7 @@ export component EditorWindow inherits AppWindow {
                                 }
                                 HorizontalLayout { spacing: 10px; height: 28px;
                                     Text { width: root.label-width; text: I18n.en ? "Type" : "类型"; color: Palette.foreground; vertical-alignment: center; }
-                                    ScrollSelect { horizontal-stretch: 1; height: 28px; viewport-height: root.height; popup-min-width: 180px; model: I18n.en ? ["Program", "File", "Folder", "URL", "Shortcut", "App AUMID", "System Action", "Keystroke"] : ["程序", "文件", "文件夹", "网址", "快捷方式", "应用 AUMID", "系统功能", "快捷键"]; current-index <=> root.kind; accessible-name: I18n.en ? "Target type" : "目标类型"; selected(_) => { if root.recording-keystroke { root.captured-keystroke(""); } if root.kind == 6 { root.system-action-changed(root.system-action-index); } } }
+                                    ScrollSelect { horizontal-stretch: 1; height: 28px; viewport-height: root.height; popup-min-width: 180px; model: I18n.en ? ["Program", "File", "Folder", "URL", "Shortcut", "App AUMID", "System Action", "Keystroke"] : ["程序", "文件", "文件夹", "网址", "快捷方式", "应用 AUMID", "系统功能", "快捷键"]; current-index <=> root.kind; accessible-name: I18n.en ? "Target type" : "目标类型"; selected(_) => { root.error = ""; if root.kind == 6 { root.system-action-changed(root.system-action-index); } } }
                                 }
                                 HorizontalLayout { spacing: 10px; height: 28px;
                                     Text { width: root.label-width; text: I18n.en ? "Category" : "所属分类"; color: Palette.foreground; vertical-alignment: center; }
@@ -1549,6 +1554,7 @@ export component EditorWindow inherits AppWindow {
                                     ScrollSelect {
                                         horizontal-stretch: 1; height: 28px; viewport-height: root.height; popup-min-width: 240px;
                                         model: root.system-action-names;
+                                        icons: root.system-action-icons;
                                         current-index <=> root.system-action-index;
                                         accessible-name: I18n.en ? "Windows system action" : "Windows 系统功能";
                                         selected(_) => { root.system-action-changed(root.system-action-index); }
@@ -1556,14 +1562,23 @@ export component EditorWindow inherits AppWindow {
                                 }
                                 if root.kind == 7: VerticalLayout { spacing: 6px;
                                     HorizontalLayout { spacing: 10px; height: 28px;
-                                        Text { width: root.label-width; text: I18n.en ? "Shortcut" : "快捷键"; color: Palette.foreground; vertical-alignment: center; }
-                                        HorizontalLayout { horizontal-stretch: 1; spacing: 6px;
-                                            LineEdit { horizontal-stretch: 1; height: 28px; text <=> root.target; enabled: !root.recording-keystroke; accessible-label: I18n.en ? "Keystroke" : "快捷键"; placeholder-text: I18n.en ? "e.g. Win+D, Ctrl+Shift+S" : "例如 Win+D、Ctrl+Shift+S"; accepted => { if !root.composing { root.save(); } } }
-                                            Button { width: 76px; height: 28px; text: root.recording-keystroke ? (I18n.en ? "Press…" : "按组合键…") : (I18n.en ? "Record" : "录制"); clicked => { root.record-keystroke(); } }
+                                        Text { width: root.label-width; text: I18n.en ? "Modifiers" : "修饰键"; color: Palette.foreground; vertical-alignment: center; }
+                                        HorizontalLayout { horizontal-stretch: 1; spacing: 5px;
+                                            Button { horizontal-stretch: 1; height: 28px; text: "Win"; checkable: true; checked <=> root.key-win; clicked => { root.error = ""; primary-key.focus(); } }
+                                            Button { horizontal-stretch: 1; height: 28px; text: "Ctrl"; checkable: true; checked <=> root.key-ctrl; clicked => { root.error = ""; primary-key.focus(); } }
+                                            Button { horizontal-stretch: 1; height: 28px; text: "Alt"; checkable: true; checked <=> root.key-alt; clicked => { root.error = ""; primary-key.focus(); } }
+                                            Button { horizontal-stretch: 1; height: 28px; text: "Shift"; checkable: true; checked <=> root.key-shift; clicked => { root.error = ""; primary-key.focus(); } }
                                         }
                                     }
-                                    HorizontalLayout { padding-left: root.label-width + 10px;
-                                        Text { text: I18n.en ? "Hides Raptim to return focus before sending keys (use System Action for Lock Screen)" : "点击后自动隐藏并交还焦点给上一个窗口再发送（锁屏等受限操作请选「系统功能」）"; color: Theme.muted; font-size: 11.5px; wrap: word-wrap; }
+                                    HorizontalLayout { spacing: 10px; height: 28px;
+                                        Text { width: root.label-width; text: I18n.en ? "Key" : "主键"; color: Palette.foreground; vertical-alignment: center; }
+                                        primary-key := LineEdit {
+                                            horizontal-stretch: 1; height: 28px; text <=> root.key-input;
+                                            accessible-label: I18n.en ? "Primary key" : "主键";
+                                            placeholder-text: I18n.en ? "e.g. D, F12, Space" : "例如 D、F12、Space";
+                                            edited(value) => { root.error = ""; root.key-edited(value); }
+                                            accepted => { if !root.composing { root.save(); } }
+                                        }
                                     }
                                 }
                                 if root.kind < 6: HorizontalLayout { spacing: 10px; height: 28px;

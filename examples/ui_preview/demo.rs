@@ -298,6 +298,12 @@ fn default_notice_items(en: bool) -> Vec<NoticeItem> {
             ),
         ),
         (
+            "Lucide",
+            "0.468.0",
+            "ISC",
+            t("系统功能图标", "System Action icons"),
+        ),
+        (
             "pinyin",
             "0.10.0",
             "MIT",
@@ -863,7 +869,7 @@ fn preview_from_export(export: Export, base_dir: &Path, en: bool) -> PreviewData
         .filter(|e| e.collection_id == i64::from(active_category))
         .enumerate()
     {
-        let icon = raptim::icons::display(&e.icon);
+        let icon = raptim::icons::target_icon(&e.target, raptim::icons::display(&e.icon));
         let tip = raptim::paths::display_target(&e.target, base_dir);
         let detail = e.list_detail();
         grid_items.push(make_item(
@@ -886,7 +892,7 @@ fn preview_from_export(export: Export, base_dir: &Path, en: bool) -> PreviewData
         index.sync(&entries);
         for id in index.query(&search_query, &entries).into_iter().take(6) {
             if let Some(e) = entries.iter().find(|x| x.id == id) {
-                let icon = raptim::icons::display(&e.icon);
+                let icon = raptim::icons::target_icon(&e.target, raptim::icons::display(&e.icon));
                 let tip = raptim::paths::display_target(&e.target, base_dir);
                 search_results.push(make_item(
                     e.id as i32,

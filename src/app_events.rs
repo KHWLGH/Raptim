@@ -297,7 +297,9 @@ impl App {
                 }
                 self.icon_pending = false;
                 if let Some(session) = &mut self.editor {
-                    if session.window.get_target().as_str() != requested_target {
+                    if session.window.get_kind() >= 6
+                        || session.window.get_target().as_str() != requested_target
+                    {
                         session.icon_attempted = false;
                         session.window.set_saving(false);
                         if self.saving_editor {
