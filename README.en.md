@@ -73,7 +73,7 @@ Built natively with **Rust**, **Slint**, and embedded **SQLite**, Raptim require
     <td width="50%" valign="top">
       <strong>📌 Edge Auto-Hide &amp; Flexible Summon</strong><br />
       <sub><code>EDGE DOCK · HOTKEY</code></sub><br /><br />
-      Choose a screen edge or hot corners. Hover to reveal the launcher, move away to hide it after a delay, or move back to cancel. You can also use the global hotkey (<code>Ctrl+Alt+Space</code> by default), middle-click, or tray.
+      Drag the launcher to the left, right or top edge, or any corner of the work area. Move away to let it slide out of view and hover at its dock to reveal it. You can also use the global hotkey (<code>Ctrl+Alt+Space</code> by default), middle-click, or tray.
     </td>
   </tr>
   <tr>
@@ -244,7 +244,7 @@ Built natively with **Rust**, **Slint**, and embedded **SQLite**, Raptim require
 </details>
 
 > [!TIP]
-> To render all 25 UI scenes locally, including waterfall sections, batch selection and hot corners, run `powershell -File scripts/preview.ps1 -Preset all -Lang en`. See [Headless UI Preview Generator](docs/en/DEVELOPMENT.md#headless-ui-preview-generator).
+> To render all 23 UI scenes locally, including waterfall sections, batch selection and the compact settings pages, run `powershell -File scripts/preview.ps1 -Preset all -Lang en`. See [Headless UI Preview Generator](docs/en/DEVELOPMENT.md#headless-ui-preview-generator).
 
 ## Performance & Lightweight Benchmarks
 

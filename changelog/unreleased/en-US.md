@@ -5,14 +5,14 @@
 ### Added
 
 - Undo the latest single, batch or broken-item removal within 8 seconds, with original category and duplicate checks.
-- Search now shows session recents, name highlights, alias and note hints. Settings supports cross-tab filtering, an auto-hide delay preview and shortcut help.
+- Search now shows session recents, name highlights, alias and note hints.
 - Ctrl-click or Shift-click to select, review hidden selections, use Ctrl+wheel to size icons, and hold Ctrl while dragging across categories to copy. Optional gestures reveal file locations and add items from blank space.
 - Waterfall categories can collapse and remember their state. Dragging supports automatic scrolling and duplicate previews.
 - **Hide category sidebar & sectioned waterfall view**: Toggle **Hide Sidebar (Waterfall)** from **Settings → General → Appearance** or **More / Blank-area context menu → View** to keep only the top group bar. Single-category groups render as a clean flat grid, while multi-category groups display each subcategory as a titled waterfall section with:
   - **Tri-state subcategory checkboxes** in batch selection mode (unchecked / partial / all selected with `selected/total` counts);
   - **Seamless cross-category drag-and-drop** onto items, category headers, dedicated **empty-category drop zones**, **trailing blank space on partial rows**, or the **bottom blank area** (atomically appending with duplicate checks);
   - Header context menus, quick-add hover buttons, category drag-reordering, and section-aware external drops.
-- **Hot corners**: Choose **Hot corners** in **Settings → Edge & Window**. By default, hover at the top left for `160 ms` to reveal. Leaving uses the same collapse delay as edge docking. Returning cancels the fade; pinning or opening a child window pauses auto-hide. Respects held buttons, leave-to-rearm and Game DND.
+- **Corner docking**: Drag the launcher to a work-area corner. It slides away diagonally and reopens when you hover at the same corner. Shares edge docking settings, delays, pinning and Game DND rules, and remembers the dock across restarts.
 - **New `System Action` and `Keystroke` item types**:
   - **System Action**: 42 built-in native Windows shortcuts (Show Desktop, Task View, Screenshot, Clipboard History, Emoji Panel, Lock Screen, Turn Off Display, Sleep/Hibernate, confirmed Sign Out/Restart/Shut Down, volume/media controls, File Explorer, Recycle Bin / Empty Recycle Bin, Task Manager, Calculator, Notepad, Command Prompt/PowerShell, Remote Desktop, On-Screen Keyboard, Magnifier, and common Windows Settings/admin tools).
   - **Keystroke**: Record or type key combinations (including single keys and function/media keys). Clicking hides Raptim to release focus back to the previous window before sending keys via `SendInput`, with extended-VK handling, key-release settling, global-hotkey loopback checks, and UIPI warning over elevated windows.
@@ -21,7 +21,7 @@
 
 ### Changed
 
-- Moved settings search and save confirmation to the title bar, split General by task and separated the shortcut reference. Switch auto-hide modes directly and preview their delays.
+- **Redesigned compact card-based Settings window**: Rebuilt Settings from a `620 × 500` six-tab split dialog into a `472 × 492` unified single-header, rounded grouped-card layout with a four-tab segmented switcher (**General / Window / DND / Data & About**, eliminating stacked header bars). Arranged all options directly across grouped cards without hidden foldouts, aligned segmented pills, sliders, dropdowns, shortcut rows, and the data folder row to a strict `210px` right-column grid (`28px` uniform control height) with equal-width full-row action buttons, kept the header **Saved** indicator, and removed the settings search box, static shortcut table, delay preview strip, redundant build-info card, and duplicate Close button in the legal modal while preserving `AboutSlint` attribution and removing the separate hot-corner mode and global corner listener.
 - The editor expands advanced and search fields on demand and recognizes explicit HTTP and HTTPS URLs in new items.
 - Empty results offer a wider search, adding an item or scanning apps. Recent items require an explicit selection before Enter opens them.
 - **Removed the hardcoded 3/4/5 column cap**: Grid columns now adapt freely to the window width based solely on the chosen Small / Medium / Large icon size, and raised the visible-band icon tracking cap to 512.
@@ -32,11 +32,11 @@
 
 ### Fixed
 
-- Fixed hot corners being ignored while the launcher had focus, an empty corner selection disabling the feature, and premature collapse on the way from a corner to the window.
+- Fixed single-edge snapping near two adjacent edges and adjusted window insets, resize handles and drop coordinates for corner docks.
 - Fixed a waterfall heading that appeared in the middle of the item area. The original category heading and count now stay below the group tabs until the next heading pushes them up. Group tabs show only group names.
 - Cleared stale focus after changing views or hiding the window, guarded against removing changed items from stale audit results, and aligned search scope with sidebar visibility.
 - Preserved selections across filters and the current category when dismissing a blank-area menu. Conflicting pin shortcuts now show an error and revert.
 
 ### Performance & Maintenance
 
-- Consolidated category counts and indexed menu, search scope and waterfall lookups. Added coverage for undo, copy conflicts, folded navigation, settings filtering and shortcut conflicts. Bilingual previews now cover 25 scenes.
+- Consolidated category counts and indexed menu, search scope and waterfall lookups. Added coverage for undo, copy conflicts, folded navigation and shortcut conflicts. Bilingual previews cover 23 scenes.

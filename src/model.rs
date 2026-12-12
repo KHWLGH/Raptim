@@ -851,9 +851,12 @@ pub struct Settings {
     pub edge_strip_width_px: u32,
     pub edge_reveal_delay_ms: u32,
     pub edge_collapse_delay_ms: u32,
-    pub hot_corner_enabled: bool,
-    pub hot_corners: u8,
-    pub hot_corner_delay_ms: u32,
+    #[serde(rename = "hot_corner_enabled", skip_serializing)]
+    pub legacy_corner_enabled: bool,
+    #[serde(rename = "hot_corners", skip_serializing)]
+    pub legacy_corner_mask: u8,
+    #[serde(rename = "hot_corner_delay_ms", skip_serializing)]
+    pub legacy_corner_delay_ms: u32,
     pub hide_on_focus_loss: bool,
     pub hover_switch: bool,
     pub hover_delay_ms: u32,
@@ -873,18 +876,9 @@ impl Settings {
     pub const MIDDLE_CLICK_SCOPE_GLOBAL: u8 = 0;
     pub const MIDDLE_CLICK_SCOPE_DESKTOP_TASKBAR: u8 = 1;
     pub const DEFAULT_EDGE_REVEAL_DELAY_MS: u32 = 120;
-    pub const DEFAULT_HOT_CORNER_DELAY_MS: u32 = 160;
 
     pub fn effective_edge_hide(&self) -> bool {
-        self.edge_hide && !self.hot_corner_enabled
-    }
-
-    pub fn effective_hot_corners(&self) -> u8 {
-        if self.hot_corner_enabled && self.hot_corners == 0 {
-            crate::docking::HOT_CORNER_TOP_LEFT
-        } else {
-            self.hot_corners
-        }
+        self.edge_hide || self.legacy_corner_enabled
     }
 
     pub fn effective_summon_position(&self) -> u8 {
@@ -925,9 +919,9 @@ impl Default for Settings {
             edge_strip_width_px: 1,
             edge_reveal_delay_ms: Self::DEFAULT_EDGE_REVEAL_DELAY_MS,
             edge_collapse_delay_ms: 250,
-            hot_corner_enabled: false,
-            hot_corners: crate::docking::HOT_CORNER_TOP_LEFT,
-            hot_corner_delay_ms: Self::DEFAULT_HOT_CORNER_DELAY_MS,
+            legacy_corner_enabled: false,
+            legacy_corner_mask: 0,
+            legacy_corner_delay_ms: 0,
             hide_on_focus_loss: false,
             hover_switch: false,
             hover_delay_ms: 350,
@@ -1038,22 +1032,14 @@ mod tests {
         assert_eq!(settings.ui_scale_percent, DEFAULT_UI_SCALE_PERCENT);
     }
     #[test]
-    fn active_hot_corners_always_have_a_trigger_and_exclude_edge_hide() {
-        let mut settings = Settings {
-            edge_hide: true,
-            hot_corner_enabled: true,
-            hot_corners: 0,
-            ..Default::default()
-        };
-        assert_eq!(
-            settings.effective_hot_corners(),
-            crate::docking::HOT_CORNER_TOP_LEFT
-        );
-        assert!(!settings.effective_edge_hide());
-        settings.hot_corners = crate::docking::HOT_CORNER_BOTTOM_RIGHT;
-        assert_eq!(settings.effective_hot_corners(), settings.hot_corners);
-        settings.hot_corner_enabled = false;
+    fn legacy_corner_settings_are_read_without_reenabling_global_triggers() {
+        let settings: Settings = serde_json::from_str(r#"{"edge_hide":false,"hot_corner_enabled":true,"hot_corners":9,"hot_corner_delay_ms":160}"#).unwrap();
         assert!(settings.effective_edge_hide());
+        assert!(
+            !serde_json::to_string(&settings)
+                .unwrap()
+                .contains("hot_corner")
+        );
     }
 
     #[test]

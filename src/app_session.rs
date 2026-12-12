@@ -69,12 +69,7 @@ impl App {
         let Some((rect, work)) = platform::geometry(self.main.window()) else {
             return;
         };
-        let Some(edge) = state.edge.and_then(|e| match e {
-            0 => Some(raptim::docking::Edge::Left),
-            1 => Some(raptim::docking::Edge::Right),
-            2 => Some(raptim::docking::Edge::Top),
-            _ => None,
-        }) else {
+        let Some(edge) = state.edge.and_then(raptim::docking::Edge::from_id) else {
             return;
         };
         self.dock = Some((edge, rect));
@@ -186,16 +181,8 @@ impl App {
                 self.dock = self
                     .saved_window
                     .edge
-                    .and_then(|value| {
-                        use raptim::docking::{Edge, align_to_edge};
-                        let edge = match value {
-                            0 => Edge::Left,
-                            1 => Edge::Right,
-                            2 => Edge::Top,
-                            _ => return None,
-                        };
-                        Some((edge, align_to_edge(edge, r, work)))
-                    })
+                    .and_then(raptim::docking::Edge::from_id)
+                    .map(|edge| (edge, raptim::docking::align_to_edge(edge, r, work)))
                     .or_else(|| raptim::docking::dock(r, work, 0));
                 self.dock_work = Some(work);
                 self.sync_dock_overhang();
@@ -252,7 +239,7 @@ impl App {
         let destination = if self.main.get_external_category() != 0 {
             self.category_for(i64::from(self.main.get_external_category()))
         } else if self.settings.hide_category_rail && self.grid_layout.has_headers {
-            let inset_top = if self.main.get_dock_edge() == 2 {
+            let inset_top = if self.main.get_dock_top() {
                 self.main.get_dock_overhang()
             } else {
                 0.0
@@ -457,12 +444,7 @@ impl App {
         rows_changed
     }
     pub(super) fn schedule_interaction(&self) {
-        let animating = self.main.window().is_visible()
-            && (self.edge_motion.is_some()
-                || self
-                    .corner_popup
-                    .as_ref()
-                    .is_some_and(raptim::docking::CornerPopup::moving));
+        let animating = self.main.window().is_visible() && self.edge_motion.is_some();
         self.frame_clock.set_active(animating);
         if animating {
             self.interaction_timer.stop();
@@ -472,9 +454,8 @@ impl App {
             self.main.window().is_visible(),
             // The focus fade only runs in the undocked branch of tick_window, so a docked
             // launcher must not ask for the animation rate just because it lacks focus.
-            self.dock.is_none() && self.corner_popup.is_none() && self.focus_hide_active(),
+            self.dock.is_none() && self.focus_hide_active(),
             self.dock.is_some()
-                || self.corner_popup.is_some()
                 || self.dragging
                 || self.was_sizing
                 || platform::is_sizing(self.main.window()),
@@ -539,11 +520,7 @@ impl App {
             width: base.0,
             height: base.1,
             monitor: platform::monitor_name(rect),
-            edge: self.dock.map(|(e, _)| match e {
-                raptim::docking::Edge::Left => 0,
-                raptim::docking::Edge::Right => 1,
-                raptim::docking::Edge::Top => 2,
-            }),
+            edge: self.dock.map(|(edge, _)| edge as u8),
             group: self.group,
             category: self.collection,
             collapsed: self.browsing.collapsed.clone(),

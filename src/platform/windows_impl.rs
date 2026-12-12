@@ -155,7 +155,6 @@ pub enum NativeSignal {
     DisplayChanged,
     SystemThemeChanged,
     MiddleClickSummon,
-    HotCornerSummon(crate::docking::Corner, (i32, i32)),
 }
 impl NativeSignal {
     pub fn requires_ticket(&self) -> bool {
@@ -167,7 +166,6 @@ impl NativeSignal {
                 | Self::TrayRestorePosition
                 | Self::SecondaryInstanceSummon
                 | Self::MiddleClickSummon
-                | Self::HotCornerSummon(_, _)
         )
     }
 }
@@ -1757,106 +1755,6 @@ pub fn move_to_cursor_screen(
     }
     true
 }
-pub fn move_to_hot_corner(
-    window: &slint::Window,
-    logical_size: (f32, f32),
-    min_logical: (f32, f32),
-    corner: crate::docking::Corner,
-    point: (i32, i32),
-) -> bool {
-    let Some((work, monitor_scale)) = monitor_work_and_scale_at(point) else {
-        return false;
-    };
-    let os_scale = monitor_scale.unwrap_or_else(|| os_scale_factor(window));
-    let effective_scale = if std::env::var_os("SLINT_SCALE_FACTOR").is_some() {
-        window.scale_factor().max(0.5)
-    } else {
-        crate::windowing::effective_scale_factor_for_work(
-            os_scale,
-            crate::windowing::ui_scale_percent(),
-            Some(work),
-        )
-    };
-    let (width_u, height_u) = crate::windowing::scaled_physical_size(
-        logical_size.0.max(min_logical.0),
-        logical_size.1.max(min_logical.1),
-        effective_scale,
-        work,
-    );
-    let (min_w, min_h) = crate::windowing::scaled_min_physical_size(
-        min_logical.0,
-        min_logical.1,
-        effective_scale,
-        Some(work),
-    );
-    let size = (width_u as i32, height_u as i32);
-    let margin = crate::docking::hot_corner_margin_px(os_scale);
-    let (x, y) = crate::docking::corner_popup_position(corner, size, work, margin);
-    crate::windowing::close_popups(window);
-    window.set_position(slint::PhysicalPosition::new(x, y));
-    let scale_changed = std::env::var_os("SLINT_SCALE_FACTOR").is_none()
-        && (window.scale_factor() - effective_scale).abs() > 0.001;
-    let size_changed = outer_size_of(window) != Some((width_u, height_u));
-    if scale_changed {
-        window.dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged {
-            scale_factor: effective_scale,
-        });
-    }
-    set_min_physical_size(window, min_w, min_h);
-    if size_changed || scale_changed {
-        window.set_size(slint::PhysicalSize::new(width_u, height_u));
-        crate::windowing::sync_logical_size(window, width_u, height_u, effective_scale);
-    }
-    if window.position() != slint::PhysicalPosition::new(x, y) {
-        window.set_position(slint::PhysicalPosition::new(x, y));
-    }
-    true
-}
-unsafe extern "system" fn collect_monitor_with_scale(
-    monitor: HMONITOR,
-    _: HDC,
-    rect: *mut RECT,
-    data: LPARAM,
-) -> windows::core::BOOL {
-    use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
-    if !rect.is_null() {
-        let list = unsafe { &mut *(data.0 as *mut Vec<(crate::windowing::Rect, f32)>) };
-        let r = unsafe { *rect };
-        let mut dpi_x = 0u32;
-        let mut dpi_y = 0u32;
-        let scale = unsafe {
-            if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y).is_ok()
-                && dpi_x > 0
-            {
-                dpi_x as f32 / 96.0
-            } else {
-                1.0
-            }
-        };
-        list.push((
-            crate::windowing::Rect {
-                x: r.left,
-                y: r.top,
-                width: r.right - r.left,
-                height: r.bottom - r.top,
-            },
-            scale,
-        ));
-    }
-    true.into()
-}
-pub fn monitors_with_scale() -> Vec<(crate::windowing::Rect, f32)> {
-    let mut list = Vec::new();
-    unsafe {
-        let _ = EnumDisplayMonitors(
-            None,
-            None,
-            Some(collect_monitor_with_scale),
-            LPARAM(&mut list as *mut Vec<(crate::windowing::Rect, f32)> as isize),
-        );
-    }
-    list
-}
 thread_local! {
     static MONITOR_CACHE: RefCell<Option<Vec<crate::windowing::Rect>>> = const { RefCell::new(None) };
 }
@@ -2570,11 +2468,18 @@ pub fn restore_saved(window: &slint::Window, state: &crate::session::WindowState
         let mut y = state
             .y
             .clamp(work.y, work.y + (work.height - height).max(0));
-        match state.edge {
-            Some(0) => x = work.x,
-            Some(1) => x = work.x + work.width - width,
-            Some(2) => y = work.y,
-            _ => {}
+        if let Some(edge) = state.edge.and_then(crate::docking::Edge::from_id) {
+            let aligned = crate::docking::align_to_edge(
+                edge,
+                crate::windowing::Rect {
+                    x,
+                    y,
+                    width,
+                    height,
+                },
+                work,
+            );
+            (x, y) = (aligned.x, aligned.y);
         }
         // Move to the destination monitor first so winit adjusts DPI and minimum-size constraints
         // before resizing across monitors with different scale factors.

@@ -1,180 +1,91 @@
 use crate::windowing::Rect;
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Edge {
-    Left,
-    Right,
-    Top,
-}
-
+pub const CORNER_TIP_PX: i32 = 12;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Corner {
-    TopLeft,
-    TopRight,
-    BottomLeft,
-    BottomRight,
+#[repr(u8)]
+pub enum Edge {
+    Left = 0,
+    Right = 1,
+    Top = 2,
+    TopLeft = 3,
+    TopRight = 4,
+    BottomLeft = 5,
+    BottomRight = 6,
 }
 
-pub const HOT_CORNER_TOP_LEFT: u8 = 1 << 0;
-pub const HOT_CORNER_TOP_RIGHT: u8 = 1 << 1;
-pub const HOT_CORNER_BOTTOM_LEFT: u8 = 1 << 2;
-pub const HOT_CORNER_BOTTOM_RIGHT: u8 = 1 << 3;
-pub const HOT_CORNER_ALL: u8 =
-    HOT_CORNER_TOP_LEFT | HOT_CORNER_TOP_RIGHT | HOT_CORNER_BOTTOM_LEFT | HOT_CORNER_BOTTOM_RIGHT;
+impl Edge {
+    pub fn from_id(id: u8) -> Option<Self> {
+        match id {
+            0 => Some(Self::Left),
+            1 => Some(Self::Right),
+            2 => Some(Self::Top),
+            3 => Some(Self::TopLeft),
+            4 => Some(Self::TopRight),
+            5 => Some(Self::BottomLeft),
+            6 => Some(Self::BottomRight),
+            _ => None,
+        }
+    }
 
-pub const HOT_CORNER_HIT_DIP: f32 = 8.0;
-pub const HOT_CORNER_RELEASE_DIP: f32 = 28.0;
-pub const HOT_CORNER_MARGIN_DIP: f32 = 8.0;
-
-impl Corner {
-    pub const fn bit(self) -> u8 {
+    fn axes(self) -> (i32, i32) {
         match self {
-            Self::TopLeft => HOT_CORNER_TOP_LEFT,
-            Self::TopRight => HOT_CORNER_TOP_RIGHT,
-            Self::BottomLeft => HOT_CORNER_BOTTOM_LEFT,
-            Self::BottomRight => HOT_CORNER_BOTTOM_RIGHT,
+            Self::Left => (-1, 0),
+            Self::Right => (1, 0),
+            Self::Top => (0, -1),
+            Self::TopLeft => (-1, -1),
+            Self::TopRight => (1, -1),
+            Self::BottomLeft => (-1, 1),
+            Self::BottomRight => (1, 1),
         }
     }
-}
 
-fn corner_zone(corner: Corner, monitor: Rect, size_px: i32) -> Rect {
-    let s = size_px
-        .max(1)
-        .min(monitor.width.max(1))
-        .min(monitor.height.max(1));
-    match corner {
-        Corner::TopLeft => Rect {
-            x: monitor.x,
-            y: monitor.y,
-            width: s,
-            height: s,
-        },
-        Corner::TopRight => Rect {
-            x: monitor.x + monitor.width - s,
-            y: monitor.y,
-            width: s,
-            height: s,
-        },
-        Corner::BottomLeft => Rect {
-            x: monitor.x,
-            y: monitor.y + monitor.height - s,
-            width: s,
-            height: s,
-        },
-        Corner::BottomRight => Rect {
-            x: monitor.x + monitor.width - s,
-            y: monitor.y + monitor.height - s,
-            width: s,
-            height: s,
-        },
+    pub fn pad_axes(self, pad: u32) -> (u32, u32) {
+        let (horizontal, vertical) = self.axes();
+        (
+            horizontal.unsigned_abs() * pad,
+            vertical.unsigned_abs() * pad,
+        )
+    }
+
+    pub fn is_corner(self) -> bool {
+        let (horizontal, vertical) = self.axes();
+        horizontal != 0 && vertical != 0
     }
 }
 
-pub fn corner_anchor(corner: Corner, monitor: Rect) -> (i32, i32) {
-    let pixel = corner_zone(corner, monitor, 1);
-    (pixel.x, pixel.y)
-}
-
-pub fn hot_corner_hit_px(os_scale: f32) -> i32 {
-    (HOT_CORNER_HIT_DIP * os_scale.max(1.0)).round().max(6.0) as i32
-}
-
-pub fn hot_corner_release_px(os_scale: f32) -> i32 {
-    (HOT_CORNER_RELEASE_DIP * os_scale.max(1.0))
-        .round()
-        .max(24.0) as i32
-}
-
-pub fn hot_corner_margin_px(os_scale: f32) -> i32 {
-    (HOT_CORNER_MARGIN_DIP * os_scale.max(1.0)).round().max(6.0) as i32
-}
-
-/// Checks whether `point` lies inside an enabled physical corner of its monitor.
-pub fn hit_hot_corner(
-    monitors: &[(Rect, f32)],
-    point: (i32, i32),
-    mask: u8,
-) -> Option<(Corner, Rect, f32)> {
-    if mask & HOT_CORNER_ALL == 0 {
-        return None;
-    }
-    for &(monitor, scale) in monitors {
-        if !contains(monitor, point) {
-            continue;
-        }
-        let hit_px = hot_corner_hit_px(scale);
-        for corner in [
-            Corner::TopLeft,
-            Corner::TopRight,
-            Corner::BottomLeft,
-            Corner::BottomRight,
-        ] {
-            if mask & corner.bit() != 0 && contains(corner_zone(corner, monitor, hit_px), point) {
-                return Some((corner, monitor, scale));
-            }
-        }
-        return None;
-    }
-    None
-}
-
-/// Larger hysteresis zone around a triggered corner so the pointer must leave it before re-arming.
-pub fn in_hot_corner_release_zone(
-    corner: Corner,
-    monitor: Rect,
-    scale: f32,
-    point: (i32, i32),
-) -> bool {
-    contains(
-        corner_zone(corner, monitor, hot_corner_release_px(scale)),
-        point,
-    )
-}
-
-/// Places a direct-summon window snugly next to the triggered corner within `work`.
-pub fn corner_popup_position(
-    corner: Corner,
-    size: (i32, i32),
-    work: Rect,
-    margin_px: i32,
-) -> (i32, i32) {
-    let margin = margin_px.max(0);
-    let max_x = work.x + (work.width - size.0).max(0);
-    let max_y = work.y + (work.height - size.1).max(0);
-    let x = match corner {
-        Corner::TopLeft | Corner::BottomLeft => (work.x + margin).min(max_x),
-        Corner::TopRight | Corner::BottomRight => (max_x - margin).max(work.x),
-    };
-    let y = match corner {
-        Corner::TopLeft | Corner::TopRight => (work.y + margin).min(max_y),
-        Corner::BottomLeft | Corner::BottomRight => (max_y - margin).max(work.y),
-    };
-    (x.clamp(work.x, max_x), y.clamp(work.y, max_y))
-}
 pub fn dock(rect: Rect, work: Rect, threshold: i32) -> Option<(Edge, Rect)> {
-    let edge = if rect.x <= work.x + threshold {
-        Edge::Left
-    } else if rect.x + rect.width >= work.x + work.width - threshold {
-        Edge::Right
-    } else if rect.y <= work.y + threshold {
-        Edge::Top
-    } else {
-        return None;
+    let left = rect.x - work.x;
+    let right = work.x + work.width - rect.x - rect.width;
+    let top = rect.y - work.y;
+    let bottom = work.y + work.height - rect.y - rect.height;
+    let side = (left.min(right) <= threshold).then_some(left <= right);
+    let vertical =
+        (top.min(bottom) <= threshold && rect.height < work.height).then_some(top <= bottom);
+    let edge = match (side, vertical) {
+        (Some(true), Some(true)) => Edge::TopLeft,
+        (Some(false), Some(true)) => Edge::TopRight,
+        (Some(true), Some(false)) => Edge::BottomLeft,
+        (Some(false), Some(false)) => Edge::BottomRight,
+        (Some(true), None) => Edge::Left,
+        (Some(false), None) => Edge::Right,
+        (None, _) if top <= threshold => Edge::Top,
+        _ => return None,
     };
-    Some((edge, place_at_edge(edge, rect, work)))
+    Some((edge, align_to_edge(edge, rect, work)))
 }
 
 fn place_at_edge(edge: Edge, mut rect: Rect, work: Rect) -> Rect {
     let right = work.x + (work.width - rect.width).max(0);
     let bottom = work.y + (work.height - rect.height).max(0);
-    rect.x = match edge {
-        Edge::Left => work.x,
-        Edge::Right => right,
-        Edge::Top => rect.x.clamp(work.x, right),
+    let (horizontal, vertical) = edge.axes();
+    rect.x = match horizontal {
+        -1 => work.x,
+        1 => right,
+        _ => rect.x.clamp(work.x, right),
     };
-    rect.y = if edge == Edge::Top {
-        work.y
-    } else {
-        rect.y.clamp(work.y, bottom)
+    rect.y = match vertical {
+        -1 => work.y,
+        1 => bottom,
+        _ => rect.y.clamp(work.y, bottom),
     };
     rect
 }
@@ -194,59 +105,33 @@ pub fn overhang_px(scale: f32) -> i32 {
 /// corners on that edge stay off-screen throughout both rest and sliding.
 pub fn docked_hwnd_rect(edge: Edge, visible: Rect, overhang: i32) -> Rect {
     let pad = overhang.max(0);
-    match edge {
-        Edge::Left => Rect {
-            x: visible.x - pad,
-            y: visible.y,
-            width: visible.width + pad,
-            height: visible.height,
-        },
-        Edge::Right => Rect {
-            x: visible.x,
-            y: visible.y,
-            width: visible.width + pad,
-            height: visible.height,
-        },
-        Edge::Top => Rect {
-            x: visible.x,
-            y: visible.y - pad,
-            width: visible.width,
-            height: visible.height + pad,
-        },
+    let (horizontal, vertical) = edge.axes();
+    Rect {
+        x: visible.x + horizontal.min(0) * pad,
+        y: visible.y + vertical.min(0) * pad,
+        width: visible.width + horizontal.abs() * pad,
+        height: visible.height + vertical.abs() * pad,
     }
 }
 
 pub fn visible_rect_from_hwnd(edge: Edge, hwnd: Rect, overhang: i32) -> Rect {
     let pad = overhang.max(0);
-    match edge {
-        Edge::Left => Rect {
-            x: hwnd.x + pad,
-            y: hwnd.y,
-            width: (hwnd.width - pad).max(1),
-            height: hwnd.height.max(1),
-        },
-        Edge::Right => Rect {
-            x: hwnd.x,
-            y: hwnd.y,
-            width: (hwnd.width - pad).max(1),
-            height: hwnd.height.max(1),
-        },
-        Edge::Top => Rect {
-            x: hwnd.x,
-            y: hwnd.y + pad,
-            width: hwnd.width.max(1),
-            height: (hwnd.height - pad).max(1),
-        },
+    let (horizontal, vertical) = edge.axes();
+    Rect {
+        x: hwnd.x - horizontal.min(0) * pad,
+        y: hwnd.y - vertical.min(0) * pad,
+        width: (hwnd.width - horizontal.abs() * pad).max(1),
+        height: (hwnd.height - vertical.abs() * pad).max(1),
     }
 }
 
 pub fn hidden_hwnd_position(edge: Edge, visible: Rect, strip: i32, overhang: i32) -> (i32, i32) {
     let hwnd = docked_hwnd_rect(edge, visible, overhang);
-    match edge {
-        Edge::Left => (visible.x - hwnd.width + strip, hwnd.y),
-        Edge::Right => (visible.x + visible.width - strip, hwnd.y),
-        Edge::Top => (hwnd.x, visible.y - hwnd.height + strip),
-    }
+    let (horizontal, vertical) = edge.axes();
+    (
+        hwnd.x + horizontal * (visible.width - strip),
+        hwnd.y + vertical * (visible.height - strip),
+    )
 }
 pub fn contains(r: Rect, p: (i32, i32)) -> bool {
     p.0 >= r.x && p.0 < r.x + r.width && p.1 >= r.y && p.1 < r.y + r.height
@@ -285,6 +170,10 @@ pub fn allowed_resize_edges(dock: Option<Edge>, hidden: bool, moving: bool) -> u
         Some(Edge::Left) => RESIZE_RIGHT | RESIZE_TOP | RESIZE_BOTTOM,
         Some(Edge::Right) => RESIZE_LEFT | RESIZE_TOP | RESIZE_BOTTOM,
         Some(Edge::Top) => RESIZE_LEFT | RESIZE_RIGHT | RESIZE_BOTTOM,
+        Some(Edge::TopLeft) => RESIZE_RIGHT | RESIZE_BOTTOM,
+        Some(Edge::TopRight) => RESIZE_LEFT | RESIZE_BOTTOM,
+        Some(Edge::BottomLeft) => RESIZE_RIGHT | RESIZE_TOP,
+        Some(Edge::BottomRight) => RESIZE_LEFT | RESIZE_TOP,
     }
 }
 
@@ -375,14 +264,16 @@ pub fn near_expanded_edge(rect: Rect, edge: Edge, point: (i32, i32), margin_px: 
         return false;
     }
     let m = margin_px.max(0);
-    let left_pad = if edge == Edge::Left { 0 } else { m };
-    let right_pad = if edge == Edge::Right { 0 } else { m };
-    let top_pad = if edge == Edge::Top { 0 } else { m };
+    let (horizontal, vertical) = edge.axes();
+    let left_pad = if horizontal == -1 { 0 } else { m };
+    let right_pad = if horizontal == 1 { 0 } else { m };
+    let top_pad = if vertical == -1 { 0 } else { m };
+    let bottom_pad = if vertical == 1 { 0 } else { m };
     let expanded = Rect {
         x: rect.x - left_pad,
         y: rect.y - top_pad,
         width: rect.width + left_pad + right_pad,
-        height: rect.height + top_pad + m,
+        height: rect.height + top_pad + bottom_pad,
     };
     contains(expanded, point)
 }
@@ -420,19 +311,26 @@ pub fn needs_work_clip(window: Rect, work: Rect, monitors: impl IntoIterator<Ite
 }
 
 pub fn reveal_band(edge: Edge, rect: Rect, width: i32) -> Rect {
-    let width = width.max(1);
-    match edge {
-        Edge::Left => Rect { width, ..rect },
-        Edge::Right => Rect {
-            x: rect.x + rect.width - width,
-            width,
-            ..rect
+    let size = if edge.is_corner() {
+        width.max(CORNER_TIP_PX)
+    } else {
+        width.max(1)
+    };
+    let (horizontal, vertical) = edge.axes();
+    let band = Rect {
+        width: if horizontal == 0 {
+            rect.width
+        } else {
+            size.min(rect.width)
         },
-        Edge::Top => Rect {
-            height: width,
-            ..rect
+        height: if vertical == 0 {
+            rect.height
+        } else {
+            size.min(rect.height)
         },
-    }
+        ..rect
+    };
+    place_at_edge(edge, band, rect)
 }
 
 /// The reveal band grown by `margin` and stretched across the whole work area. A collapsed
@@ -440,19 +338,7 @@ pub fn reveal_band(edge: Edge, rect: Rect, width: i32) -> Rect {
 /// not just the window: someone sliding along the screen edge from outside the window's reach
 /// must be back on the fine rate before the reveal dwell can elapse.
 pub fn approach_band(edge: Edge, work: Rect, width: i32, margin: i32) -> Rect {
-    let width = (width + margin).max(1);
-    match edge {
-        Edge::Left => Rect { width, ..work },
-        Edge::Right => Rect {
-            x: work.x + work.width - width,
-            width,
-            ..work
-        },
-        Edge::Top => Rect {
-            height: width,
-            ..work
-        },
-    }
+    reveal_band(edge, work, width + margin)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -462,71 +348,6 @@ pub struct Motion {
     pub started: std::time::Instant,
     pub velocity: f32,
     omega: f32,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct CornerPopup {
-    trigger: (i32, i32),
-    outside_since: Option<std::time::Instant>,
-    motion: Option<Motion>,
-}
-
-impl CornerPopup {
-    pub fn new(trigger: (i32, i32), now: std::time::Instant, animate: bool) -> Self {
-        Self {
-            trigger,
-            outside_since: None,
-            motion: animate.then(|| Motion::new(1., 0., false, now, true)),
-        }
-    }
-
-    pub fn moving(&self) -> bool {
-        self.motion.is_some()
-    }
-
-    pub fn contains(&self, window: Rect, cursor: (i32, i32)) -> bool {
-        let left = window.x.min(self.trigger.0);
-        let top = window.y.min(self.trigger.1);
-        let right = (window.x + window.width).max(self.trigger.0 + 1);
-        let bottom = (window.y + window.height).max(self.trigger.1 + 1);
-        cursor.0 >= left && cursor.0 < right && cursor.1 >= top && cursor.1 < bottom
-    }
-
-    pub fn pause(&mut self) {
-        self.outside_since = None;
-        self.motion = None;
-    }
-
-    pub fn opacity(
-        &mut self,
-        inside: bool,
-        delay_ms: u32,
-        animate: bool,
-        now: std::time::Instant,
-    ) -> f32 {
-        let hide = if inside {
-            self.outside_since = None;
-            false
-        } else {
-            let since = *self.outside_since.get_or_insert(now);
-            now.saturating_duration_since(since)
-                >= std::time::Duration::from_millis(delay_ms.into())
-        };
-        if !animate {
-            self.motion = None;
-            return if hide { 0. } else { 1. };
-        }
-        let (progress, velocity, done) = self
-            .motion
-            .map_or((0., 0., true), |motion| motion.sample(now));
-        if self.motion.is_some_and(|motion| motion.to == 1.) != hide {
-            self.motion = Some(Motion::new(progress, velocity, hide, now, true));
-        } else if done {
-            self.motion = None;
-            return if hide { 0. } else { 1. };
-        }
-        (1. - progress).max(0.01)
-    }
 }
 
 /// A focus transition cannot outlive the setting or an application interaction.
@@ -757,6 +578,80 @@ mod tests {
     use std::time::{Duration, Instant};
 
     #[test]
+    fn corners_snap_slide_and_reveal_only_on_the_docked_monitor() {
+        let work = Rect {
+            x: -1600,
+            y: 40,
+            width: 1600,
+            height: 860,
+        };
+        for (edge, position, free) in [
+            (Edge::TopLeft, (-1600, 40), RESIZE_RIGHT | RESIZE_BOTTOM),
+            (Edge::TopRight, (-360, 40), RESIZE_LEFT | RESIZE_BOTTOM),
+            (Edge::BottomLeft, (-1600, 400), RESIZE_RIGHT | RESIZE_TOP),
+            (Edge::BottomRight, (-360, 400), RESIZE_LEFT | RESIZE_TOP),
+        ] {
+            let (horizontal, vertical) = edge.axes();
+            let near = Rect {
+                x: position.0 - horizontal * 10,
+                y: position.1 - vertical * 10,
+                width: 360,
+                height: 500,
+            };
+            let (snapped, rect) = dock(near, work, 14).unwrap();
+            assert_eq!(snapped, edge);
+            assert_eq!((rect.x, rect.y), position);
+            assert_eq!(Edge::from_id(edge as u8), Some(edge));
+            assert_eq!(allowed_resize_edges(Some(edge), false, false), free);
+            let native = docked_hwnd_rect(edge, rect, 15);
+            assert_eq!(visible_rect_from_hwnd(edge, native, 15), rect);
+            for strip in [0, 1, 12] {
+                let (left, top) = hidden_hwnd_position(edge, rect, strip, 15);
+                let visible_width =
+                    (left + native.width).min(work.x + work.width) - left.max(work.x);
+                let visible_height =
+                    (top + native.height).min(work.y + work.height) - top.max(work.y);
+                assert_eq!((visible_width, visible_height), (strip, strip));
+                let band = reveal_band(edge, rect, strip);
+                let tip = (
+                    if horizontal < 0 { work.x } else { -1 },
+                    if vertical < 0 { work.y } else { 899 },
+                );
+                assert!(contains(band, tip));
+                assert!(!contains(band, (tip.0 + horizontal, tip.1)));
+                assert!(!contains(band, (tip.0, rect.y + rect.height / 2)));
+                assert!(contains(approach_band(edge, work, strip, 96), tip));
+            }
+        }
+        assert_eq!(Edge::from_id(7), None);
+        let bottom = Rect {
+            x: -800,
+            y: 400,
+            width: 360,
+            height: 500,
+        };
+        assert!(dock(bottom, work, 14).is_none());
+        assert_eq!(
+            dock(
+                Rect {
+                    x: -1600,
+                    y: 100,
+                    ..bottom
+                },
+                work,
+                14
+            )
+            .unwrap()
+            .0,
+            Edge::Left
+        );
+        assert_eq!(
+            dock(Rect { y: 40, ..bottom }, work, 14).unwrap().0,
+            Edge::Top
+        );
+    }
+
+    #[test]
     fn dock_and_overhang_geometry() {
         let work = Rect {
             x: 0,
@@ -804,57 +699,6 @@ mod tests {
             let docked = align_to_edge(edge, previous, work);
             assert!(contains(reveal_band(edge, docked, 0), cursor));
         }
-    }
-
-    #[test]
-    fn corner_popup_keeps_the_route_from_each_corner_to_the_window_open() {
-        let window = Rect {
-            x: -800,
-            y: 100,
-            width: 400,
-            height: 500,
-        };
-        for trigger in [(-810, 0), (-390, 0), (-810, 660), (-390, 660)] {
-            let popup = CornerPopup::new(trigger, Instant::now(), false);
-            assert!(popup.contains(window, trigger));
-            assert!(popup.contains(window, (-600, 350)));
-            assert!(popup.contains(window, ((trigger.0 - 600) / 2, trigger.1)));
-            assert!(!popup.contains(window, (10, 350)));
-        }
-    }
-
-    #[test]
-    fn corner_popup_delays_collapse_and_reverses_when_reentered() {
-        let start = Instant::now();
-        let at = |ms| start + Duration::from_millis(ms);
-        let mut popup = CornerPopup::new((0, 0), start, true);
-        assert!(popup.moving());
-        assert_eq!(popup.opacity(true, 250, true, at(400)), 1.);
-        assert!(!popup.moving());
-        assert_eq!(popup.opacity(false, 250, true, at(410)), 1.);
-        assert_eq!(popup.opacity(false, 250, true, at(659)), 1.);
-        assert_eq!(popup.opacity(false, 250, true, at(660)), 1.);
-        let fading = popup.opacity(false, 250, true, at(700));
-        assert!(fading > 0. && fading < 1.);
-        assert_eq!(popup.opacity(true, 250, true, at(700)), fading);
-        assert_eq!(popup.opacity(true, 250, true, at(1100)), 1.);
-        popup.opacity(false, 250, true, at(1200));
-        popup.opacity(false, 250, true, at(1450));
-        assert_eq!(popup.opacity(false, 250, true, at(1850)), 0.);
-    }
-
-    #[test]
-    fn corner_popup_pauses_and_respects_disabled_animations() {
-        let start = Instant::now();
-        let mut popup = CornerPopup::new((0, 0), start, false);
-        assert_eq!(popup.opacity(false, 150, false, start), 1.);
-        popup.pause();
-        let resumed = start + Duration::from_secs(4);
-        assert_eq!(popup.opacity(false, 150, false, resumed), 1.);
-        assert_eq!(
-            popup.opacity(false, 150, false, resumed + Duration::from_millis(150)),
-            0.
-        );
     }
 
     #[test]
@@ -964,76 +808,5 @@ mod tests {
         assert!(!should_reveal_edge(true, true, false, 500, 120));
         assert!(should_reveal_edge(true, true, true, 120, 120));
         assert!(!should_reveal_edge(true, true, true, 119, 120));
-    }
-
-    #[test]
-    fn hot_corner_hit_release_and_popup_placement() {
-        let m1 = Rect {
-            x: 0,
-            y: 0,
-            width: 1920,
-            height: 1080,
-        };
-        let m2 = Rect {
-            x: 1920,
-            y: 0,
-            width: 2560,
-            height: 1440,
-        };
-        let monitors = [(m1, 1.0), (m2, 1.5)];
-
-        assert_eq!(
-            hit_hot_corner(&monitors, (0, 0), HOT_CORNER_TOP_LEFT),
-            Some((Corner::TopLeft, m1, 1.0))
-        );
-        assert_eq!(hit_hot_corner(&monitors, (8, 0), HOT_CORNER_TOP_LEFT), None);
-        assert_eq!(
-            hit_hot_corner(&monitors, (1919, 0), HOT_CORNER_TOP_LEFT),
-            None
-        );
-        // 150% DPI monitor has 12px corner hit zone.
-        assert_eq!(
-            hit_hot_corner(&monitors, (1920 + 11, 11), HOT_CORNER_TOP_LEFT),
-            Some((Corner::TopLeft, m2, 1.5))
-        );
-        assert_eq!(
-            hit_hot_corner(&monitors, (1920 + 2559, 1439), HOT_CORNER_BOTTOM_RIGHT),
-            Some((Corner::BottomRight, m2, 1.5))
-        );
-        assert!(in_hot_corner_release_zone(
-            Corner::TopLeft,
-            m1,
-            1.0,
-            (20, 20)
-        ));
-        assert!(!in_hot_corner_release_zone(
-            Corner::TopLeft,
-            m1,
-            1.0,
-            (35, 10)
-        ));
-
-        let work = Rect {
-            x: 0,
-            y: 0,
-            width: 1920,
-            height: 1040,
-        };
-        assert_eq!(
-            corner_popup_position(Corner::TopLeft, (400, 500), work, 8),
-            (8, 8)
-        );
-        assert_eq!(
-            corner_popup_position(Corner::TopRight, (400, 500), work, 8),
-            (1512, 8)
-        );
-        assert_eq!(
-            corner_popup_position(Corner::BottomLeft, (400, 500), work, 8),
-            (8, 532)
-        );
-        assert_eq!(
-            corner_popup_position(Corner::BottomRight, (400, 500), work, 8),
-            (1512, 532)
-        );
     }
 }

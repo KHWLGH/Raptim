@@ -96,6 +96,7 @@ export component IconButton inherits Rectangle {
     accessible-enabled: enabled;
     accessible-action-default => { if root.enabled { root.clicked(); } }
     forward-focus: focus;
+    out property <bool> has-focus: focus.has-focus;
     Rectangle {
         width: parent.width;
         height: parent.height;
@@ -139,6 +140,7 @@ export component AppWindow inherits Window {
     in property <length> inset-left: 0px;
     in property <length> inset-right: 0px;
     in property <length> inset-top: 0px;
+    in property <length> inset-bottom: 0px;
     no-frame: true;
     resize-border-width: 0px;
     background: Palette.background;
@@ -148,7 +150,7 @@ export component AppWindow inherits Window {
         x: root.inset-left;
         y: root.inset-top;
         width: parent.width - root.inset-left - root.inset-right;
-        height: parent.height - root.inset-top;
+        height: parent.height - root.inset-top - root.inset-bottom;
         @children
     }
 }
@@ -158,14 +160,14 @@ export component SettingRow inherits Rectangle {
     in property <string> description;
     in property <bool> enabled: true;
     in property <bool> divider: true;
-    in property <length> control-width: 136px;
-    private property <length> pad-y: description == "" ? 5px : 7px;
-    min-height: max(description == "" ? 38px : 52px, text-col.preferred-height + root.pad-y * 2);
+    in property <length> control-width: 210px;
+    private property <length> pad-y: description == "" ? 6px : 7px;
+    min-height: max(description == "" ? 40px : 52px, text-col.preferred-height + root.pad-y * 2);
     preferred-height: self.min-height;
     text-col := VerticalLayout {
-        x: 0px;
+        x: 14px;
         y: (parent.height - self.height) / 2;
-        width: max(0px, parent.width - root.control-width - 12px);
+        width: max(0px, parent.width - root.control-width - 40px);
         height: self.preferred-height;
         padding: 0px;
         spacing: 2px;
@@ -180,12 +182,12 @@ export component SettingRow inherits Rectangle {
         if root.description != "": Text {
             text: root.description;
             color: Theme.muted;
-            font-size: 12px;
+            font-size: 11.5px;
             wrap: word-wrap;
         }
     }
     VerticalLayout {
-        x: parent.width - root.control-width;
+        x: parent.width - root.control-width - 14px;
         y: 0px;
         width: root.control-width;
         height: parent.height;
@@ -198,23 +200,172 @@ export component SettingRow inherits Rectangle {
             @children
         }
     }
-    if root.divider: Rectangle { y: parent.height - Theme.hairline; width: 100%; height: Theme.hairline; background: Theme.subtle-stroke; }
+    if root.divider: Rectangle { x: 14px; y: parent.height - Theme.hairline; width: max(0px, parent.width - 28px); height: Theme.hairline; background: Theme.subtle-stroke; }
 }
 
-export component SettingsSection inherits VerticalLayout {
+export component CardDivider inherits HorizontalLayout {
+    padding-left: 14px;
+    padding-right: 14px;
+    height: Theme.hairline;
+    Rectangle { height: Theme.hairline; background: Theme.subtle-stroke; }
+}
+
+export component SettingsCard inherits VerticalLayout {
     in property <string> title;
-    spacing: 4px;
+    in property <string> meta;
+    spacing: 5px;
     alignment: start;
-    if root.title != "": Text {
-        text: root.title;
-        font-size: 14px;
-        font-weight: 600;
-        color: Palette.foreground;
+    if root.title != "": HorizontalLayout {
+        padding-left: 4px;
+        padding-right: 4px;
+        spacing: 8px;
+        Text {
+            text: root.title;
+            font-size: 12px;
+            font-weight: 600;
+            color: Theme.muted;
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+        }
+        if root.meta != "": Text {
+            text: root.meta;
+            font-size: 11.5px;
+            color: Theme.muted;
+            vertical-alignment: center;
+        }
     }
-    VerticalLayout {
-        spacing: 0px;
-        alignment: start;
-        @children
+    Rectangle {
+        border-radius: Theme.radius-lg;
+        background: Theme.elevated;
+        border-width: Theme.hairline;
+        border-color: Theme.subtle-stroke;
+        VerticalLayout {
+            padding: 0px;
+            spacing: 0px;
+            alignment: start;
+            @children
+        }
+    }
+}
+
+export component SegmentedControl inherits Rectangle {
+    in property <[string]> model;
+    in property <bool> enabled: true;
+    in-out property <int> current-index: 0;
+    in property <string> accessible-name;
+    callback selected(int);
+    height: 28px;
+    Rectangle {
+        width: parent.width;
+        height: parent.height;
+        border-radius: Theme.radius-md;
+        background: Theme.navigation;
+        border-width: Theme.hairline;
+        border-color: Theme.subtle-stroke;
+        HorizontalLayout {
+            padding: 2px;
+            spacing: 2px;
+            for option[index] in root.model: seg := Rectangle {
+                property <bool> active: root.current-index == index;
+                horizontal-stretch: 1;
+                height: parent.height - 4px;
+                accessible-role: tab;
+                accessible-label: root.accessible-name != "" ? root.accessible-name + ": " + option : option;
+                accessible-checked: seg.active;
+                accessible-enabled: root.enabled;
+                accessible-action-default => {
+                    if root.enabled && root.current-index != index {
+                        root.current-index = index;
+                        root.selected(index);
+                    }
+                }
+                Rectangle {
+                    width: parent.width;
+                    height: parent.height;
+                    border-radius: Theme.radius-sm;
+                    background: seg.active ? Theme.elevated : seg-touch.has-hover && root.enabled ? Theme.hover : transparent;
+                    border-width: seg-focus.has-focus ? 1px : seg.active ? Theme.hairline : 0px;
+                    border-color: seg-focus.has-focus ? Palette.accent-background : Theme.stroke;
+                    animate background { duration: 100ms; easing: ease-out; }
+                    Text {
+                        x: 4px;
+                        width: max(0px, parent.width - 8px);
+                        height: parent.height;
+                        text: option;
+                        font-size: 12px;
+                        font-weight: seg.active ? 600 : 400;
+                        color: !root.enabled ? Theme.muted : seg.active ? Palette.foreground : Theme.muted;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+                seg-focus := FocusScope {
+                    x: 0px;
+                    width: 0px;
+                    enabled: root.enabled;
+                    key-pressed(event) => {
+                        if !root.enabled { return reject; }
+                        if (event.text == Key.Return || event.text == " ") && root.current-index != index {
+                            root.current-index = index;
+                            root.selected(index);
+                            return accept;
+                        }
+                        if event.text == Key.LeftArrow && root.current-index > 0 {
+                            root.current-index -= 1;
+                            root.selected(root.current-index);
+                            return accept;
+                        }
+                        if event.text == Key.RightArrow && root.current-index + 1 < root.model.length {
+                            root.current-index += 1;
+                            root.selected(root.current-index);
+                            return accept;
+                        }
+                        return reject;
+                    }
+                }
+                seg-touch := TouchArea {
+                    enabled: root.enabled;
+                    mouse-cursor: root.enabled ? pointer : default;
+                    clicked => {
+                        if root.enabled && root.current-index != index {
+                            root.current-index = index;
+                            root.selected(index);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component SegmentedRow inherits Rectangle {
+    in property <string> label;
+    in property <string> description;
+    in property <bool> enabled: true;
+    in property <bool> divider: true;
+    in property <length> control-width: 210px;
+    in property <[string]> model;
+    in-out property <int> current-index: 0;
+    callback selected(int);
+    preferred-height: setting-row.preferred-height;
+    min-height: setting-row.min-height;
+    setting-row := SettingRow {
+        width: parent.width;
+        height: parent.height;
+        label: root.label;
+        description: root.description;
+        enabled: root.enabled;
+        divider: root.divider;
+        control-width: root.control-width;
+        SegmentedControl {
+            width: root.control-width;
+            enabled: root.enabled;
+            accessible-name: root.label;
+            model: root.model;
+            current-index <=> root.current-index;
+            selected(index) => { root.selected(index); }
+        }
     }
 }
 
@@ -480,7 +631,7 @@ export component SelectRow inherits Rectangle {
     in property <string> description;
     in property <bool> enabled: true;
     in property <bool> divider: true;
-    in property <length> control-width: 136px;
+    in property <length> control-width: 210px;
     in property <[string]> model;
     in-out property <int> current-index: 0;
     in property <length> viewport-height: 0px;

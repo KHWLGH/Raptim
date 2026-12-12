@@ -64,7 +64,7 @@ flowchart TB
 | `src/icons.rs` | 128 px `Lanczos3` 入库编码、1:1 物理显示目标（`target_physical_edge`，保留 `decode_bucket` 兼容）、预乘 Alpha `Rgba<u16>` 重采样（>2× 降采样 `Lanczos3`，其余 `CatmullRom`）与 `36×36` 拖拽缩略图、惰性多线程解码池、单调 `generation` 防 ABA 及多尺寸 `(id, edge)` 16 MiB LRU 缓存 |
 | `src/menus.rs` | 纯数据双语菜单树（`tree` / `tree_for_locale`）与区域归属校验（`region`） |
 | `src/policy.rs` | 全屏/严格应用保护决策、`DisplayPolicy` 延迟释放状态机、`hotkey_enabled()`（非 `Strict`）、`ShowSource`（含 `MiddleClick` / `HotCorner`）与单调 `ticket` |
-| `src/docking.rs` | 贴边吸附几何、贴边过伸（`DOCK_OVERHANG_DIP`）、屏幕热角几何与重武装区（`Corner` / `hit_hot_corner` / `corner_popup_position`）、`should_reveal_edge` 悬停/按键抑制判定、临界阻尼动画与收起外观状态 |
+| `src/docking.rs` | 边缘与四角吸附、双轴过伸（`DOCK_OVERHANG_DIP`）、`should_reveal_edge` 悬停/按键抑制判定、临界阻尼动画与收起外观状态 |
 | `src/gestures.rs` | `DragGuard`（180 ms / 12 DIP）与 `CompositionGuard`（IME preedit 游标区判定） |
 | `src/hotkey.rs` | 全局热键、窗口内临时固定快捷键与模拟按键解析校验及扩展虚拟键判定 |
 | `src/importing.rs` | 外部拖入文件路径展开与文本网址批量构造 |
@@ -116,7 +116,7 @@ flowchart LR
   - 主窗口、设置与编辑窗口全部隐藏且保护态为 `Normal` 时，500 ms 常规评估停止轮询（`should_poll_tick` 返回 `false`），后台完全零轮询等待系统唤醒信号。
   - 悬停探测定时器在界面线程暂时忙碌时保留下一次检测机会。窗口滑动或收纳时，根据展开位置确定停靠屏幕和感应带。允许唤出后若 Windows 仍将原生窗口标记为隐藏，则重新显示窗口。
   - 贴边收纳态使用 `collapsed_probe` 检测鼠标与停靠揭示带的距离：鼠标位于 96 px 接近带（`APPROACH_MARGIN_PX`）外时降频至 **32 ms**，进入接近带内恢复 **16 ms**；展开触发在 `tick_window` 与 `collapsed_probe` 两处统一经过 `docking::should_reveal_edge` 校验驻留时间（`edge_reveal_delay_ms`，默认 `120 ms`）并结合 `platform::any_mouse_button_down()` 与 `drop_hover` 抑制按键拖拽期间误展开；未贴边失焦淡出期间为 **8 ms**。收纳态复用 500 ms 巡检校准工作区和感应带。
-  - 热角由鼠标钩子驻留计时，策略放行并定位成功后才创建 `CornerPopup`。窗口可见时按 **16 ms** 检查指针，物理角点与窗口间的空隙也算停留区。淡入淡出复用 `Motion` 和 `FrameClock`；移回反转淡出，固定或辅助窗口交互时重置计时。隐藏后停止交互计时器，普通呼出不继承热角自动收起。
+  - `Edge` 保留左、右、上编号 `0–2`，左上、右上、左下、右下使用 `3–6`。四角沿双轴过伸、裁剪和滑动，工作区内只保留停靠角的 `12 × 12` 物理像素感应区。沿用贴边的 `EdgeHover` 策略与延迟，不启用全局鼠标钩子。旧配置中的独立角落触发字段仅供读取兼容。
   - 贴边滑动动画由专用线程 `FrameClock`（高分辨率可等待定时器配合 `DwmGetCompositionTimingInfo` 计算下一次 VBlank 时刻）按单帧未确认队列推进，不阻塞 UI 线程，静止或隐藏后立即休眠。
 
 ## 核心启动与唤出时序

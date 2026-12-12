@@ -66,22 +66,10 @@ fn apply_common_winit_event(
                 );
                 let dock = main.and_then(slint::Weak::upgrade).and_then(|ui| {
                     use raptim::docking::Edge;
-                    let edge = match ui.get_dock_edge() {
-                        0 => Edge::Left,
-                        1 => Edge::Right,
-                        2 => Edge::Top,
-                        _ => return None,
-                    };
+                    let edge = Edge::from_id(ui.get_dock_edge().try_into().ok()?)?;
                     Some((edge, (ui.get_dock_overhang() * old_sf).round() as u32))
                 });
-                let pad_axes = |edge, pad| {
-                    if edge == raptim::docking::Edge::Top {
-                        (0, pad)
-                    } else {
-                        (pad, 0)
-                    }
-                };
-                let old_pad = dock.map_or((0, 0), |(edge, pad)| pad_axes(edge, pad));
+                let old_pad = dock.map_or((0, 0), |(edge, pad)| edge.pad_axes(pad));
                 let (visible_w, visible_h) = windowing::dpi_changed_physical_size(
                     (
                         current_phys.0.saturating_sub(old_pad.0),
@@ -95,10 +83,7 @@ fn apply_common_winit_event(
                 let (min_w, min_h) =
                     windowing::scaled_min_physical_size(min_logical.0, min_logical.1, eff, work);
                 let new_pad = dock.map_or((0, 0), |(edge, _)| {
-                    pad_axes(
-                        edge,
-                        raptim::docking::overhang_px(*scale_factor as f32) as u32,
-                    )
+                    edge.pad_axes(raptim::docking::overhang_px(*scale_factor as f32) as u32)
                 });
                 let (target_w, target_h) = (visible_w + new_pad.0, visible_h + new_pad.1);
                 let (min_w, min_h) = (min_w + new_pad.0, min_h + new_pad.1);
@@ -251,7 +236,7 @@ pub(super) fn install_keys(
                         .as_ref()
                         .and_then(|w| w.upgrade())
                         .map_or(34., |ui| {
-                            34. + if ui.get_dock_edge() == 2 {
+                            34. + if ui.get_dock_top() {
                                 f64::from(ui.get_dock_overhang())
                             } else {
                                 0.
@@ -306,12 +291,12 @@ pub(super) fn install_keys(
                             }
                         };
                         if step != 0 {
-                            let inset_top = if ui.get_dock_edge() == 2 {
+                            let inset_top = if ui.get_dock_top() {
                                 f64::from(ui.get_dock_overhang())
                             } else {
                                 0.0
                             };
-                            let inset_left = if ui.get_dock_edge() == 0 {
+                            let inset_left = if ui.get_dock_left() {
                                 f64::from(ui.get_dock_overhang())
                             } else {
                                 0.0
@@ -409,7 +394,10 @@ pub(super) fn install_settings_keys(ui: &SettingsWindow, events: EventSink) {
             &events,
             &mut full_frame_pending,
             &mut modifiers,
-            ((470.0, 340.0), windowing::ScaleMode::Damped),
+            (
+                app_settings::SETTINGS_MIN_LOGICAL,
+                windowing::ScaleMode::Damped,
+            ),
             None,
         ) {
             return result;
@@ -484,10 +472,6 @@ pub(super) fn install_settings_keys(ui: &SettingsWindow, events: EventSink) {
                         && !ui.get_restore_confirm()
                         && let Key::Character(c) = &event.logical_key
                     {
-                        if c.eq_ignore_ascii_case("f") {
-                            ui.invoke_focus_filter();
-                            return EventResult::PreventDefault;
-                        }
                         if matches!(c.as_str(), "=" | "+") {
                             events.send(AppEvent::StepUiScale(1));
                             return EventResult::PreventDefault;
@@ -509,8 +493,6 @@ pub(super) fn install_settings_keys(ui: &SettingsWindow, events: EventSink) {
                             ui.set_legal_open(false);
                         } else if ui.get_restore_confirm() {
                             ui.invoke_cancel_restore();
-                        } else if !ui.get_filter_text().is_empty() {
-                            ui.set_filter_text("".into());
                         } else {
                             ui.invoke_cancel();
                         }

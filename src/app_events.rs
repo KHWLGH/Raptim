@@ -143,9 +143,6 @@ impl App {
                     NativeSignal::MiddleClickSummon => {
                         self.toggle_summon_visibility(ShowSource::MiddleClick)
                     }
-                    NativeSignal::HotCornerSummon(corner, point) => {
-                        self.summon_at_hot_corner(corner, point)
-                    }
                     NativeSignal::StatusMessage(text) => self.status(text),
                     NativeSignal::TrayShow => self.show_main(ShowSource::Tray),
                     NativeSignal::TraySettings => self.show_settings(),
@@ -163,7 +160,6 @@ impl App {
                     NativeSignal::ForegroundChanged => self.evaluate_suggested(),
                     NativeSignal::DisplayChanged => {
                         platform::invalidate_monitors();
-                        self.mouse_hook.refresh_monitors();
                         self.evaluate_suggested();
                     }
                     NativeSignal::TrayTogglePin => {

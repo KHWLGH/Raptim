@@ -661,12 +661,12 @@ pub(super) fn bind_ui_commands(app: &Rc<RefCell<App>>) {
                 if s.settings_ui.is_none() {
                     return;
                 }
-                s.settings_page = 4;
+                s.settings_page = app_settings::SETTINGS_PAGE_DATA_ABOUT;
                 s.dismiss_update_notice(true);
                 if let Some(ui) = s.settings_ui.as_ref() {
                     ui.set_recording_hotkey(false);
                     ui.set_recording_pin_shortcut(false);
-                    ui.set_page(4);
+                    ui.set_page(app_settings::SETTINGS_PAGE_DATA_ABOUT);
                 }
                 s.sync_summon_inputs();
                 s.dialog(if action == 2 {

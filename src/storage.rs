@@ -785,11 +785,13 @@ impl Store {
         Self::settings_in(&self.conn)
     }
     fn settings_in(conn: &Connection) -> Result<Settings> {
-        Ok(
-            conn.query_row("SELECT payload FROM settings WHERE id=1", [], |r| {
-                json_from_row(r, 0)
-            })?,
-        )
+        let mut settings: Settings =
+            conn.query_row("SELECT payload FROM settings WHERE id=1", [], |row| {
+                json_from_row(row, 0)
+            })?;
+        settings.edge_hide = settings.effective_edge_hide();
+        settings.legacy_corner_enabled = false;
+        Ok(settings)
     }
     pub fn save_settings(&mut self, settings: &Settings) -> Result<()> {
         validate_settings(settings)?;
@@ -1987,12 +1989,12 @@ pub fn validate_settings(settings: &Settings) -> Result<()> {
             .into(),
         ));
     }
-    if settings.hot_corners > crate::docking::HOT_CORNER_ALL {
+    if settings.legacy_corner_mask > 0x0f {
         return Err(Error::Invalid(
             crate::i18n::t("热角配置无效", "Invalid hot corner mask.").into(),
         ));
     }
-    if settings.hot_corner_delay_ms > 1000 {
+    if settings.legacy_corner_delay_ms > 1000 {
         return Err(Error::Invalid(
             crate::i18n::t(
                 "热角呼出延迟应在 0–1000 ms 之间",
@@ -3002,7 +3004,7 @@ mod tests {
         ));
 
         let bad_corners = Settings {
-            hot_corners: 0x10,
+            legacy_corner_mask: 0x10,
             ..Settings::default()
         };
         assert!(matches!(
@@ -3011,7 +3013,7 @@ mod tests {
         ));
 
         let bad_corner_delay = Settings {
-            hot_corner_delay_ms: 1001,
+            legacy_corner_delay_ms: 1001,
             ..Settings::default()
         };
         assert!(matches!(

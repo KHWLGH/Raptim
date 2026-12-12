@@ -64,7 +64,7 @@ flowchart TB
 | `src/icons.rs` | `STORE_MAX = 128` `Lanczos3` encoder, 1:1 physical display target (`target_physical_edge`, retaining `decode_bucket` for compatibility), premultiplied-alpha `Rgba<u16>` resampling (`Lanczos3` for `> 2×` downscale, `CatmullRom` otherwise) + `36×36` drag ghost, lazy multi-worker decode pool, monotonic `generation` ABA guard, and multi-edge `(id, edge)` 16 MiB LRU decode cache |
 | `src/menus.rs` | Pure-data localized menu trees (`tree` / `tree_for_locale`) and region validation (`region`) |
 | `src/policy.rs` | Fullscreen/strict app protection decision logic, debounced `DisplayPolicy`, `hotkey_enabled()` (`!= Strict`), `ShowSource` (including `MiddleClick` and `HotCorner`), and monotonic `ticket` |
-| `src/docking.rs` | Screen-edge snapping, overhang (`DOCK_OVERHANG_DIP`), hot corner hit/release geometry (`Corner` / `hit_hot_corner` / `corner_popup_position`), `should_reveal_edge` dwell + button-held gating, critically damped animation, and collapse appearance |
+| `src/docking.rs` | Edge and corner snapping, two-axis overhang (`DOCK_OVERHANG_DIP`), `should_reveal_edge` dwell and button-held gating, critically damped animation, and collapse appearance |
 | `src/gestures.rs` | `DragGuard` (180 ms / 12 DIP) and `CompositionGuard` (IME preedit + cursor area) |
 | `src/hotkey.rs` | Global hotkey, local pin shortcut, and simulated keystroke parsers plus extended-VK detection |
 | `src/importing.rs` | File path classification and browser URL/URI-list parsing |
@@ -116,7 +116,7 @@ flowchart LR
   - When all windows are hidden and protection is `Normal`, 500 ms periodic checks stop (`should_poll_tick() == false`) and only OS wakeups run.
   - The hover timer stays scheduled if the UI is busy. While sliding or collapsed, the expanded rectangle identifies the docked monitor and its reveal strip. After the display policy admits a summon, Raptim checks native visibility and shows the window if Windows still marks it hidden.
   - While edge-hidden, pointer polling ticks at **32 ms** outside `APPROACH_MARGIN_PX` (96 px) and **16 ms** near the strip; both `tick_window` and `collapsed_probe` gate edge expansion through `docking::should_reveal_edge` using `settings.edge_reveal_delay_ms` (default `120 ms`), `platform::any_mouse_button_down()`, and `drop_hover`; focus-loss fade ticks at **8 ms**; `FrameClock` advances slides in sync with DWM composition timing.
-  - The mouse hook times corner dwell. Only an allowed, successfully positioned summon creates a `CornerPopup`. While visible it checks the pointer every **16 ms**, including the gap from the physical corner to the window. Fades reuse `Motion` and `FrameClock`. Returning reverses a fade; pinning or interacting with a child resets the countdown. Hiding stops the interaction timer, and ordinary summons do not inherit corner auto-hide.
+  - `Edge` keeps IDs `0–2` for left, right and top. IDs `3–6` represent top left, top right, bottom left and bottom right. Corner docks overhang, clip and slide on both axes. Only the docked work-area corner has a `12 × 12` physical pixel reveal zone. Corners use the same `EdgeHover` policy and delays without installing a global mouse hook. Former corner trigger fields are accepted for read compatibility only.
 
 ## Startup & Summon Sequence
 

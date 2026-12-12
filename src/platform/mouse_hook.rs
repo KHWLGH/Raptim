@@ -8,10 +8,6 @@ const MOUSE_HOOK_TRIGGER: u32 = WM_APP + 13;
 const MOUSE_HOOK_ARM_TIMER: u32 = WM_APP + 14;
 const MOUSE_HOOK_REPLAY_CLICK: u32 = WM_APP + 16;
 const MOUSE_HOOK_REPLAY_DOWN: u32 = WM_APP + 17;
-const MOUSE_HOOK_ARM_CORNER_TIMER: u32 = WM_APP + 18;
-const MOUSE_HOOK_CANCEL_CORNER_TIMER: u32 = WM_APP + 19;
-const MOUSE_HOOK_TRIGGER_CORNER: u32 = WM_APP + 20;
-const MOUSE_HOOK_REFRESH_MONITORS: u32 = WM_APP + 21;
 
 /// Tagged onto synthesized replay `MOUSEINPUT.dwExtraInfo` so our own hook passes
 /// replayed clicks straight through without re-entering gesture recognition.
@@ -34,207 +30,6 @@ pub struct HookConfig {
     pub enabled: bool,
     pub long_press: bool,
     pub desktop_taskbar_only: bool,
-    pub hot_corner_enabled: bool,
-    pub hot_corners: u8,
-    pub hot_corner_delay_ms: u32,
-}
-
-impl HookConfig {
-    pub const fn needs_hook(self) -> bool {
-        self.enabled
-            || (self.hot_corner_enabled && (self.hot_corners & crate::docking::HOT_CORNER_ALL) != 0)
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum HotCornerEffect {
-    None,
-    ArmTimer { epoch: u64, delay_ms: u32 },
-    CancelTimer,
-    Trigger(crate::docking::Corner, (i32, i32)),
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-enum HotCornerState {
-    #[default]
-    Idle,
-    Dwelling {
-        corner: crate::docking::Corner,
-        monitor: crate::windowing::Rect,
-        scale: f32,
-        point: (i32, i32),
-        epoch: u64,
-    },
-    Latched {
-        corner: crate::docking::Corner,
-        monitor: crate::windowing::Rect,
-        scale: f32,
-    },
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-pub struct HotCornerMachine {
-    state: HotCornerState,
-    next_gen: u64,
-}
-
-impl HotCornerMachine {
-    pub const fn new() -> Self {
-        Self {
-            state: HotCornerState::Idle,
-            next_gen: 0,
-        }
-    }
-
-    pub fn reset(&mut self) {
-        self.state = HotCornerState::Idle;
-    }
-
-    pub fn active_timer_gen(&self) -> Option<u64> {
-        match self.state {
-            HotCornerState::Dwelling { epoch, .. } => Some(epoch),
-            _ => None,
-        }
-    }
-
-    pub fn on_button_down(&mut self) -> HotCornerEffect {
-        if matches!(self.state, HotCornerState::Dwelling { .. }) {
-            self.state = HotCornerState::Idle;
-            HotCornerEffect::CancelTimer
-        } else {
-            HotCornerEffect::None
-        }
-    }
-
-    pub fn on_move(
-        &mut self,
-        point: (i32, i32),
-        monitors: &[(crate::windowing::Rect, f32)],
-        config: HookConfig,
-        button_down: bool,
-        modifiers_down: bool,
-    ) -> HotCornerEffect {
-        if !config.hot_corner_enabled || (config.hot_corners & crate::docking::HOT_CORNER_ALL) == 0
-        {
-            let cancel = matches!(self.state, HotCornerState::Dwelling { .. });
-            self.state = HotCornerState::Idle;
-            return if cancel {
-                HotCornerEffect::CancelTimer
-            } else {
-                HotCornerEffect::None
-            };
-        }
-
-        if let HotCornerState::Latched {
-            corner,
-            monitor,
-            scale,
-        } = self.state
-        {
-            if crate::docking::in_hot_corner_release_zone(corner, monitor, scale, point) {
-                return HotCornerEffect::None;
-            }
-            self.state = HotCornerState::Idle;
-        }
-
-        let hit = if button_down || modifiers_down {
-            None
-        } else {
-            crate::docking::hit_hot_corner(monitors, point, config.hot_corners)
-        };
-
-        match (self.state, hit) {
-            (
-                HotCornerState::Dwelling {
-                    corner: cur_c,
-                    monitor: cur_m,
-                    scale: cur_s,
-                    epoch,
-                    ..
-                },
-                Some((c, m, s)),
-            ) if cur_c == c && cur_m == m => {
-                self.state = HotCornerState::Dwelling {
-                    corner: cur_c,
-                    monitor: cur_m,
-                    scale: cur_s.max(s),
-                    point,
-                    epoch,
-                };
-                HotCornerEffect::None
-            }
-            (HotCornerState::Dwelling { .. }, None) => {
-                self.state = HotCornerState::Idle;
-                HotCornerEffect::CancelTimer
-            }
-            (_, Some((corner, monitor, scale))) => {
-                if config.hot_corner_delay_ms == 0 {
-                    self.state = HotCornerState::Latched {
-                        corner,
-                        monitor,
-                        scale,
-                    };
-                    HotCornerEffect::Trigger(corner, crate::docking::corner_anchor(corner, monitor))
-                } else {
-                    self.next_gen = self.next_gen.wrapping_add(1).max(1);
-                    let epoch = self.next_gen;
-                    self.state = HotCornerState::Dwelling {
-                        corner,
-                        monitor,
-                        scale,
-                        point,
-                        epoch,
-                    };
-                    HotCornerEffect::ArmTimer {
-                        epoch,
-                        delay_ms: config.hot_corner_delay_ms,
-                    }
-                }
-            }
-            _ => HotCornerEffect::None,
-        }
-    }
-
-    pub fn on_timer(
-        &mut self,
-        timer_gen: u64,
-        point: (i32, i32),
-        monitors: &[(crate::windowing::Rect, f32)],
-        config: HookConfig,
-        button_down: bool,
-        modifiers_down: bool,
-    ) -> Option<(crate::docking::Corner, (i32, i32))> {
-        let HotCornerState::Dwelling {
-            corner,
-            monitor,
-            scale,
-            epoch,
-            ..
-        } = self.state
-        else {
-            return None;
-        };
-        if epoch != timer_gen {
-            return None;
-        }
-        if !config.hot_corner_enabled || button_down || modifiers_down {
-            self.state = HotCornerState::Idle;
-            return None;
-        }
-        let still_in = crate::docking::hit_hot_corner(monitors, point, config.hot_corners)
-            .is_some_and(|(c, m, _)| c == corner && m == monitor);
-        if still_in {
-            self.state = HotCornerState::Latched {
-                corner,
-                monitor,
-                scale,
-            };
-            Some((corner, crate::docking::corner_anchor(corner, monitor)))
-        } else {
-            self.state = HotCornerState::Idle;
-            None
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -480,9 +275,6 @@ impl MiddleClickMachine {
 
 struct HookThreadState {
     machine: MiddleClickMachine,
-    hot_corner: HotCornerMachine,
-    monitors: Vec<(crate::windowing::Rect, f32)>,
-    pending_corner: Option<(crate::docking::Corner, (i32, i32))>,
     config: HookConfig,
     thread_id: u32,
 }
@@ -491,16 +283,10 @@ thread_local! {
     static HOOK_STATE: RefCell<HookThreadState> = const {
         RefCell::new(HookThreadState {
             machine: MiddleClickMachine::new(),
-            hot_corner: HotCornerMachine::new(),
-            monitors: Vec::new(),
-            pending_corner: None,
             config: HookConfig {
                 enabled: false,
                 long_press: true,
                 desktop_taskbar_only: false,
-                hot_corner_enabled: false,
-                hot_corners: 0,
-                hot_corner_delay_ms: 160,
             },
             thread_id: 0,
         })
@@ -705,32 +491,10 @@ unsafe extern "system" fn mouse_hook_proc(code: i32, wparam: WPARAM, lparam: LPA
             None
         };
 
-        let (decision, corner_effect, tid) = HOOK_STATE.with(|cell| {
+        let (decision, tid) = HOOK_STATE.with(|cell| {
             let mut state = cell.borrow_mut();
             let tid = state.thread_id;
             let config = state.config;
-            let corner_effect = match msg {
-                WM_MOUSEMOVE if config.hot_corner_enabled => {
-                    let button_down = any_mouse_button_down();
-                    let modifiers = unsafe { any_modifier_down() };
-                    let pt = (info.pt.x, info.pt.y);
-                    let HookThreadState {
-                        hot_corner,
-                        monitors,
-                        pending_corner,
-                        ..
-                    } = &mut *state;
-                    let effect = hot_corner.on_move(pt, monitors, config, button_down, modifiers);
-                    if let HotCornerEffect::Trigger(c, p) = effect {
-                        *pending_corner = Some((c, p));
-                    }
-                    effect
-                }
-                WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN if config.hot_corner_enabled => {
-                    state.hot_corner.on_button_down()
-                }
-                _ => HotCornerEffect::None,
-            };
             let decision = match msg {
                 WM_MBUTTONDOWN => {
                     let modifiers = unsafe { any_modifier_down() };
@@ -757,38 +521,11 @@ unsafe extern "system" fn mouse_hook_proc(code: i32, wparam: WPARAM, lparam: LPA
                 }
                 _ => HookDecision::pass(),
             };
-            (decision, corner_effect, tid)
+            (decision, tid)
         });
 
         if tid != 0 {
             unsafe {
-                match corner_effect {
-                    HotCornerEffect::None => {}
-                    HotCornerEffect::ArmTimer { epoch, delay_ms } => {
-                        let _ = PostThreadMessageW(
-                            tid,
-                            MOUSE_HOOK_ARM_CORNER_TIMER,
-                            WPARAM(epoch as usize),
-                            LPARAM(delay_ms as isize),
-                        );
-                    }
-                    HotCornerEffect::CancelTimer => {
-                        let _ = PostThreadMessageW(
-                            tid,
-                            MOUSE_HOOK_CANCEL_CORNER_TIMER,
-                            WPARAM(0),
-                            LPARAM(0),
-                        );
-                    }
-                    HotCornerEffect::Trigger(_, _) => {
-                        let _ = PostThreadMessageW(
-                            tid,
-                            MOUSE_HOOK_TRIGGER_CORNER,
-                            WPARAM(0),
-                            LPARAM(0),
-                        );
-                    }
-                }
                 match decision.effect {
                     SideEffect::None => {}
                     SideEffect::ArmTimer(epoch) => {
@@ -855,9 +592,6 @@ impl MouseHook {
                 enabled: false,
                 long_press: true,
                 desktop_taskbar_only: false,
-                hot_corner_enabled: false,
-                hot_corners: 0,
-                hot_corner_delay_ms: 160,
             },
         }
     }
@@ -879,27 +613,17 @@ impl MouseHook {
                 let _ = tx.send(tid);
                 let mut hook: Option<HHOOK> = None;
                 let mut active_timer: Option<(usize, u64)> = None;
-                let mut corner_timer: Option<(usize, u64)> = None;
                 while GetMessageW(&mut message, None, 0, 0).0 > 0 {
                     match message.message {
                         MOUSE_HOOK_CONTROL => {
                             while let Ok(config) = receiver.try_recv() {
                                 kill_active_timer(&mut active_timer);
-                                kill_active_timer(&mut corner_timer);
-                                let monitors = if config.hot_corner_enabled {
-                                    monitors_with_scale()
-                                } else {
-                                    Vec::new()
-                                };
                                 HOOK_STATE.with(|cell| {
                                     let mut state = cell.borrow_mut();
                                     state.config = config;
-                                    state.monitors = monitors;
-                                    state.pending_corner = None;
                                     state.machine.reset();
-                                    state.hot_corner.reset();
                                 });
-                                if config.needs_hook() {
+                                if config.enabled {
                                     if hook.is_none() {
                                         match SetWindowsHookExW(
                                             WH_MOUSE_LL,
@@ -924,19 +648,6 @@ impl MouseHook {
                                 }
                             }
                         }
-                        MOUSE_HOOK_REFRESH_MONITORS => {
-                            let needs =
-                                HOOK_STATE.with(|cell| cell.borrow().config.hot_corner_enabled);
-                            if needs {
-                                let monitors = monitors_with_scale();
-                                kill_active_timer(&mut corner_timer);
-                                HOOK_STATE.with(|cell| {
-                                    let mut state = cell.borrow_mut();
-                                    state.monitors = monitors;
-                                    state.hot_corner.reset();
-                                });
-                            }
-                        }
                         MOUSE_HOOK_ARM_TIMER => {
                             let req_gen = message.wParam.0 as u64;
                             let still_pending = HOOK_STATE.with(|cell| {
@@ -948,32 +659,6 @@ impl MouseHook {
                                 if id != 0 {
                                     active_timer = Some((id, req_gen));
                                 }
-                            }
-                        }
-                        MOUSE_HOOK_ARM_CORNER_TIMER => {
-                            let req_gen = message.wParam.0 as u64;
-                            let delay_ms = (message.lParam.0 as u32).clamp(10, 1000);
-                            let still_pending = HOOK_STATE.with(|cell| {
-                                cell.borrow().hot_corner.active_timer_gen() == Some(req_gen)
-                            });
-                            if still_pending && hook.is_some() {
-                                kill_active_timer(&mut corner_timer);
-                                let id = SetTimer(None, 0, delay_ms, None);
-                                if id != 0 {
-                                    corner_timer = Some((id, req_gen));
-                                }
-                            }
-                        }
-                        MOUSE_HOOK_CANCEL_CORNER_TIMER => {
-                            kill_active_timer(&mut corner_timer);
-                        }
-                        MOUSE_HOOK_TRIGGER_CORNER => {
-                            let triggered =
-                                HOOK_STATE.with(|cell| cell.borrow_mut().pending_corner.take());
-                            if let Some((corner, pt)) = triggered
-                                && hook.is_some()
-                            {
-                                worker_notify(NativeSignal::HotCornerSummon(corner, pt));
                             }
                         }
                         WM_TIMER => {
@@ -995,35 +680,6 @@ impl MouseHook {
                                     }
                                     _ => {}
                                 }
-                            } else if corner_timer.is_some_and(|(id, _)| id == message.wParam.0)
-                                && let Some((id, epoch)) = corner_timer.take()
-                            {
-                                let _ = KillTimer(None, id);
-                                let pt = cursor();
-                                let button_down = any_mouse_button_down();
-                                let modifiers = any_modifier_down();
-                                let triggered = HOOK_STATE.with(|cell| {
-                                    let mut state = cell.borrow_mut();
-                                    let config = state.config;
-                                    let HookThreadState {
-                                        hot_corner,
-                                        monitors,
-                                        ..
-                                    } = &mut *state;
-                                    hot_corner.on_timer(
-                                        epoch,
-                                        pt,
-                                        monitors,
-                                        config,
-                                        button_down,
-                                        modifiers,
-                                    )
-                                });
-                                if let Some((corner, pt)) = triggered
-                                    && hook.is_some()
-                                {
-                                    worker_notify(NativeSignal::HotCornerSummon(corner, pt));
-                                }
                             }
                         }
                         MOUSE_HOOK_TRIGGER => {
@@ -1041,16 +697,12 @@ impl MouseHook {
                     }
                 }
                 kill_active_timer(&mut active_timer);
-                kill_active_timer(&mut corner_timer);
                 if let Some(installed) = hook.take() {
                     let _ = UnhookWindowsHookEx(installed);
                 }
                 HOOK_STATE.with(|cell| {
                     let mut state = cell.borrow_mut();
                     state.machine.reset();
-                    state.hot_corner.reset();
-                    state.monitors.clear();
-                    state.pending_corner = None;
                     state.thread_id = 0;
                 });
             })
@@ -1073,7 +725,7 @@ impl MouseHook {
         if self.requested == next {
             return;
         }
-        if self.worker.is_none() && !next.needs_hook() {
+        if self.worker.is_none() && !next.enabled {
             self.requested = next;
             return;
         }
@@ -1096,23 +748,7 @@ impl MouseHook {
             enabled,
             long_press,
             desktop_taskbar_only,
-            ..self.requested
         });
-    }
-
-    pub fn refresh_monitors(&self) {
-        if self.requested.hot_corner_enabled
-            && let Some(worker) = &self.worker
-        {
-            unsafe {
-                let _ = PostThreadMessageW(
-                    worker.thread_id,
-                    MOUSE_HOOK_REFRESH_MONITORS,
-                    WPARAM(0),
-                    LPARAM(0),
-                );
-            }
-        }
     }
 }
 
@@ -1137,25 +773,16 @@ mod tests {
         enabled: true,
         long_press: true,
         desktop_taskbar_only: false,
-        hot_corner_enabled: false,
-        hot_corners: 0,
-        hot_corner_delay_ms: 160,
     };
     const CLICK_GLOBAL: HookConfig = HookConfig {
         enabled: true,
         long_press: false,
         desktop_taskbar_only: false,
-        hot_corner_enabled: false,
-        hot_corners: 0,
-        hot_corner_delay_ms: 160,
     };
     const LONG_SHELL: HookConfig = HookConfig {
         enabled: true,
         long_press: true,
         desktop_taskbar_only: true,
-        hot_corner_enabled: false,
-        hot_corners: 0,
-        hot_corner_delay_ms: 160,
     };
 
     #[test]
@@ -1397,138 +1024,5 @@ mod tests {
         hook.set_enabled(false, false, false);
         hook.set_enabled(false, true, true);
         assert!(hook.worker.is_none());
-    }
-
-    #[test]
-    fn hot_corner_machine_dwells_latches_and_rearms_cleanly() {
-        let monitors = [(
-            crate::windowing::Rect {
-                x: 0,
-                y: 0,
-                width: 1920,
-                height: 1080,
-            },
-            1.0,
-        )];
-        let cfg = HookConfig {
-            hot_corner_enabled: true,
-            hot_corners: crate::docking::HOT_CORNER_TOP_LEFT
-                | crate::docking::HOT_CORNER_BOTTOM_RIGHT,
-            hot_corner_delay_ms: 160,
-            ..Default::default()
-        };
-        let mut hc = HotCornerMachine::new();
-
-        // Outside corners does nothing.
-        assert_eq!(
-            hc.on_move((500, 500), &monitors, cfg, false, false),
-            HotCornerEffect::None
-        );
-
-        // Mouse button held suppresses corner arming.
-        assert_eq!(
-            hc.on_move((2, 2), &monitors, cfg, true, false),
-            HotCornerEffect::None
-        );
-
-        // Entering top-left corner arms timer.
-        let HotCornerEffect::ArmTimer { epoch, delay_ms } =
-            hc.on_move((2, 2), &monitors, cfg, false, false)
-        else {
-            panic!("expected ArmTimer");
-        };
-        assert_eq!(delay_ms, 160);
-
-        // Moving slightly inside the same corner keeps timer armed.
-        assert_eq!(
-            hc.on_move((5, 5), &monitors, cfg, false, false),
-            HotCornerEffect::None
-        );
-
-        // Timer fires while still inside corner -> triggers and latches.
-        assert_eq!(
-            hc.on_timer(epoch, (3, 3), &monitors, cfg, false, false),
-            Some((crate::docking::Corner::TopLeft, (0, 0)))
-        );
-
-        // Staying in or near release zone does not re-trigger.
-        assert_eq!(
-            hc.on_move((2, 2), &monitors, cfg, false, false),
-            HotCornerEffect::None
-        );
-        assert_eq!(
-            hc.on_move((20, 20), &monitors, cfg, false, false),
-            HotCornerEffect::None
-        );
-
-        // Leaving release zone re-arms for next entry.
-        assert_eq!(
-            hc.on_move((60, 60), &monitors, cfg, false, false),
-            HotCornerEffect::None
-        );
-        assert!(matches!(
-            hc.on_move((1, 1), &monitors, cfg, false, false),
-            HotCornerEffect::ArmTimer { .. }
-        ));
-        // Button press cancels dwell.
-        assert_eq!(hc.on_button_down(), HotCornerEffect::CancelTimer);
-        assert_eq!(hc.active_timer_gen(), None);
-    }
-
-    #[test]
-    fn corner_dwell_does_not_transfer_between_monitors_or_across_modifier_presses() {
-        use crate::docking::{Corner, HOT_CORNER_BOTTOM_RIGHT};
-        use crate::windowing::Rect;
-        let monitors = [
-            (
-                Rect {
-                    x: -960,
-                    y: 0,
-                    width: 960,
-                    height: 720,
-                },
-                1.5,
-            ),
-            (
-                Rect {
-                    x: 0,
-                    y: 0,
-                    width: 1280,
-                    height: 720,
-                },
-                1.,
-            ),
-        ];
-        let config = HookConfig {
-            hot_corner_enabled: true,
-            hot_corners: HOT_CORNER_BOTTOM_RIGHT,
-            hot_corner_delay_ms: 160,
-            ..Default::default()
-        };
-        assert!(config.needs_hook());
-        let mut machine = HotCornerMachine::new();
-        let left = (-3, 718);
-        let right = (1278, 718);
-        machine.on_move(left, &monitors, config, false, false);
-        let stale = machine.active_timer_gen().unwrap();
-        machine.on_move(right, &monitors, config, false, false);
-        let current = machine.active_timer_gen().unwrap();
-        assert_ne!(stale, current);
-        assert_eq!(
-            machine.on_timer(stale, right, &monitors, config, false, false),
-            None
-        );
-        assert_eq!(machine.active_timer_gen(), Some(current));
-        assert_eq!(
-            machine.on_timer(current, right, &monitors, config, false, true),
-            None
-        );
-        assert_eq!(machine.active_timer_gen(), None);
-        machine.on_move(left, &monitors, config, false, false);
-        let current = machine.active_timer_gen().unwrap();
-        assert_eq!(
-            machine.on_timer(current, left, &monitors, config, false, false),
-            Some((Corner::BottomRight, (-1, 719)))
-        );
     }
 }

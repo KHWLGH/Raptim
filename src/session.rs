@@ -37,7 +37,9 @@ impl WindowState {
             && self.height.is_finite()
             && (320.0..=10000.0).contains(&self.width)
             && (360.0..=10000.0).contains(&self.height)
-            && self.edge.is_none_or(|e| e <= 2)
+            && self
+                .edge
+                .is_none_or(|id| crate::docking::Edge::from_id(id).is_some())
     }
 }
 
@@ -239,6 +241,13 @@ mod tests {
             ..Default::default()
         };
         assert!(s.valid_geometry());
+        for id in 0..=6 {
+            s.edge = Some(id);
+            assert!(s.valid_geometry());
+        }
+        s.edge = Some(7);
+        assert!(!s.valid_geometry());
+        s.edge = None;
         s.width = 319.;
         assert!(!s.valid_geometry());
         s.width = 320.;

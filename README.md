@@ -73,7 +73,7 @@ Raptim 可以把常用的程序、文件、文件夹、网址和系统应用集�
     <td width="50%" valign="top">
       <strong>📌 贴边自动收纳与随时呼出</strong><br />
       <sub><code>EDGE DOCK · HOTKEY</code></sub><br /><br />
-      可选贴边收纳或热角收纳。悬停屏幕边缘或选中的角落即可展开，移出后延迟收起，及时移回可取消。也可用全局热键（默认 <code>Ctrl+Alt+Space</code>）、鼠标中键或托盘呼出。
+      把窗口拖到工作区左边、右边、上边或四角即可停靠。指针离开后窗口沿原方向收起，悬停停靠处即可展开。也可用全局热键（默认 <code>Ctrl+Alt+Space</code>）、鼠标中键或托盘呼出。
     </td>
   </tr>
   <tr>
@@ -244,7 +244,7 @@ Raptim 可以把常用的程序、文件、文件夹、网址和系统应用集�
 </details>
 
 > [!TIP]
-> 运行 `powershell -File scripts/preview.ps1 -Preset all` 可在本地生成全部 25 个场景，包含分类瀑布流、批量整理和热角设置。详见[界面预览生成工具](docs/DEVELOPMENT.md#界面预览生成工具)。
+> 运行 `powershell -File scripts/preview.ps1 -Preset all` 可在本地生成全部 23 个场景，包含分类瀑布流、批量整理与精简设置页。详见[界面预览生成工具](docs/DEVELOPMENT.md#界面预览生成工具)。
 
 ## 性能与轻量化实测
 
