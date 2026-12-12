@@ -14,7 +14,7 @@ impl App {
         }
         let Some(state) = self
             .protection_resume
-            .take(self.settings.edge_hide, self.main.get_pinned())
+            .take(self.settings.effective_edge_hide(), self.main.get_pinned())
         else {
             return;
         };
@@ -133,7 +133,7 @@ impl App {
                 );
             }
             self.sync_all_scale_themes();
-            if self.settings.edge_hide
+            if self.settings.effective_edge_hide()
                 && let Some((r, work)) = platform::geometry(self.main.window())
             {
                 self.dock = self
@@ -204,6 +204,18 @@ impl App {
         }
         let destination = if self.main.get_external_category() != 0 {
             self.category_for(i64::from(self.main.get_external_category()))
+        } else if self.settings.hide_category_rail && self.grid_layout.has_headers {
+            let inset_top = if self.main.get_dock_edge() == 2 {
+                self.main.get_dock_overhang()
+            } else {
+                0.0
+            };
+            let local_y = self.main.get_external_y() - inset_top - 77.0;
+            let content_y = -self.main.get_grid_scroll_y() + local_y.max(0.0);
+            self.grid_layout
+                .category_at_y(content_y)
+                .map(|id| self.category_for(id))
+                .unwrap_or(self.collection)
         } else {
             self.collection
         };
@@ -282,36 +294,34 @@ impl App {
         let grid_edge =
             raptim::icons::target_physical_edge(self.grid_icon_logical_px(), scale_factor);
         let search_edge = raptim::icons::target_physical_edge(24, scale_factor);
-        let mut raw_bands = vec![(
+        let (grid_start, grid_end) = self.grid_layout.visible_item_range(
+            self.main.get_grid_scroll_y(),
+            self.main.get_grid_viewport_height().max(360.0),
+            (self.grid_row_height_px() * 2) as f32,
+        );
+        let mut bands = vec![(
             self.main.get_items(),
             &self.grid_ids[..],
-            self.main.get_grid_first(),
-            self.main.get_grid_visible_count().max(36),
+            grid_start.min(self.grid_ids.len()),
+            grid_end.min(grid_start + 512).min(self.grid_ids.len()),
             grid_edge,
         )];
         if self.main.get_search_open() {
-            raw_bands.push((
+            let start = (self.main.get_search_first().max(0) as usize).min(self.result_ids.len());
+            let count = self.main.get_search_visible_count().clamp(12, 512) as usize;
+            let end = (start + count).min(self.result_ids.len());
+            bands.push((
                 self.main.get_results(),
                 &self.result_ids[..],
-                self.main.get_search_first(),
-                self.main.get_search_visible_count().max(12),
+                start,
+                end,
                 search_edge,
             ));
         }
-        // `grid_first` can overshoot `row_count` right after a rebuild, and unlike `row_data` a
-        // slice index would panic on it.
-        let bands: Vec<_> = raw_bands
-            .into_iter()
-            .map(|(model, ids, first, count, edge)| {
-                let start = (first.max(0) as usize).min(ids.len());
-                let end = (start + count.min(256) as usize).min(ids.len());
-                (model, ids, start, end, edge)
-            })
-            .collect();
         let mut visible_pairs = std::collections::HashSet::new();
         for (_, ids, start, end, edge) in &bands {
             for &id in &ids[*start..*end] {
-                if visible_pairs.len() < 256 {
+                if visible_pairs.len() < 512 {
                     visible_pairs.insert((id, *edge));
                 }
             }
@@ -519,18 +529,28 @@ impl App {
             .iter()
             .position(|&id| id == i64::from(focus))
             .unwrap_or(0);
+        let view_key = if self.settings.hide_category_rail {
+            -self.group
+        } else {
+            self.collection
+        };
         self.browsing
             .views
-            .insert(self.collection, (self.main.get_grid_scroll(), focus, index));
+            .insert(view_key, (self.main.get_grid_scroll(), focus, index));
         self.browsing
             .group_categories
             .insert(self.group, self.collection);
     }
     pub(super) fn restore_view(&self) {
+        let view_key = if self.settings.hide_category_rail {
+            -self.group
+        } else {
+            self.collection
+        };
         let (scroll, focus, index) = self
             .browsing
             .views
-            .get(&self.collection)
+            .get(&view_key)
             .copied()
             .unwrap_or_default();
         self.main.set_grid_scroll(scroll);
@@ -556,6 +576,7 @@ impl App {
     pub(super) fn clear_batch(&mut self) {
         self.reset_batch_selection();
         self.main.set_batch_mode(false);
+        self.rebuild_grid_rows();
     }
     pub(super) fn reset_batch_selection(&mut self) {
         // Every search keystroke arrives here. With nothing selected there is no row left to

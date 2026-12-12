@@ -92,6 +92,7 @@ pub struct MenuContext {
     pub target: Option<MenuEntry>,
     pub list_view: bool,
     pub compact_list: bool,
+    pub hide_category_rail: bool,
     pub icon_size: i32,
     /// An editor session, an import or a file dialog is open, so batch mode cannot start.
     pub batch_blocked: bool,
@@ -128,7 +129,7 @@ pub enum Region {
 pub fn region(kind: i32, command: u32) -> Option<Region> {
     match kind {
         0 | 4 => {
-            if command == BATCH_BASE || (VIEW_BASE..VIEW_BASE + 9).contains(&command) {
+            if command == BATCH_BASE || (VIEW_BASE..VIEW_BASE + 11).contains(&command) {
                 Some(Region::Manage)
             } else if kind == 0 && (1..=9).contains(&command) {
                 Some(Region::App)
@@ -138,9 +139,7 @@ pub fn region(kind: i32, command: u32) -> Option<Region> {
         }
         1 => ((1..=4).contains(&command) || (6..=15).contains(&command) || command >= MOVE_BASE)
             .then_some(Region::Item),
-        2 | 3 => {
-            (matches!(command, 1 | 3..=6) || command >= MOVE_BASE).then_some(Region::Collection)
-        }
+        2 | 3 => (matches!(command, 1..=6) || command >= MOVE_BASE).then_some(Region::Collection),
         _ => None,
     }
 }
@@ -204,7 +203,7 @@ fn manage_menu(ctx: &MenuContext, locale: crate::i18n::Locale) -> Vec<MenuItem> 
     let s = |zh, en| crate::i18n::t_for(locale, zh, en);
     let check = |active: bool| if active { '\u{e73e}' } else { '\u{e80a}' };
     let grid = !ctx.list_view;
-    vec![
+    let mut items = vec![
         MenuItem::action(s("多选整理", "Select Multiple"), BATCH_BASE)
             .icon('\u{e73a}')
             .disabled(ctx.batch_blocked),
@@ -213,15 +212,22 @@ fn manage_menu(ctx: &MenuContext, locale: crate::i18n::Locale) -> Vec<MenuItem> 
         MenuItem::action(s("添加文件…", "Add Files…"), VIEW_BASE + 1).icon('\u{e8b7}'),
         MenuItem::action(s("扫描导入软件…", "Scan Installed Apps…"), VIEW_BASE + 7)
             .icon('\u{e773}'),
+    ];
+    if ctx.hide_category_rail {
+        items.push(
+            MenuItem::action(s("新建子分类", "New Category"), VIEW_BASE + 10).icon('\u{e8f4}'),
+        );
+    }
+    items.extend([
         MenuItem::separator(),
         MenuItem::submenu(
             s("图标大小", "Icon Size"),
             vec![
-                MenuItem::action(s("小图标 · 五列", "Small · 5 Columns"), VIEW_BASE + 2)
+                MenuItem::action(s("小图标", "Small"), VIEW_BASE + 2)
                     .icon(check(grid && ctx.icon_size == 0)),
-                MenuItem::action(s("中图标 · 四列", "Medium · 4 Columns"), VIEW_BASE + 3)
+                MenuItem::action(s("中图标", "Medium"), VIEW_BASE + 3)
                     .icon(check(grid && ctx.icon_size == 1)),
-                MenuItem::action(s("大图标 · 三列", "Large · 3 Columns"), VIEW_BASE + 4)
+                MenuItem::action(s("大图标", "Large"), VIEW_BASE + 4)
                     .icon(check(grid && ctx.icon_size == 2)),
             ],
         )
@@ -246,8 +252,21 @@ fn manage_menu(ctx: &MenuContext, locale: crate::i18n::Locale) -> Vec<MenuItem> 
             ],
         )
         .icon('\u{e8fd}'),
+        MenuItem::action(
+            s(
+                "隐藏左侧分类栏（瀑布流）",
+                "Hide Category Sidebar (Waterfall)",
+            ),
+            VIEW_BASE + 9,
+        )
+        .icon(if ctx.hide_category_rail {
+            '\u{e73e}'
+        } else {
+            '\u{e8a9}'
+        }),
         MenuItem::action(s("按名称排序", "Sort by Name"), VIEW_BASE + 6).icon('\u{e8cb}'),
-    ]
+    ]);
+    items
 }
 
 /// Destinations under `parent`, numbered by their index in `ctx.destinations` so the binary can
@@ -289,7 +308,11 @@ fn item_menu(ctx: &MenuContext, locale: crate::i18n::Locale) -> Vec<MenuItem> {
     let file = ctx
         .target
         .as_ref()
-        .is_some_and(|entry| entry.kind != 3 && entry.kind != 5);
+        .is_some_and(|entry| !matches!(entry.kind, 3 | 5 | 6 | 7));
+    let virtual_action = ctx
+        .target
+        .as_ref()
+        .is_some_and(|entry| matches!(entry.kind, 6 | 7));
     let run_as_admin = ctx
         .target
         .as_ref()
@@ -299,7 +322,9 @@ fn item_menu(ctx: &MenuContext, locale: crate::i18n::Locale) -> Vec<MenuItem> {
         MenuItem::action(s("打开所在位置", "Open File Location"), 2)
             .icon('\u{e8b7}')
             .disabled(!file),
-        MenuItem::action(s("复制路径 / 网址", "Copy Path / URL"), 3).icon('\u{e8c8}'),
+        MenuItem::action(s("复制路径 / 网址", "Copy Path / URL"), 3)
+            .icon('\u{e8c8}')
+            .disabled(virtual_action),
         MenuItem::separator(),
         MenuItem::action(s("编辑…", "Edit…"), 4).icon('\u{e70f}'),
         MenuItem::action(s("重新定位…", "Relocate…"), 11)
@@ -312,8 +337,12 @@ fn item_menu(ctx: &MenuContext, locale: crate::i18n::Locale) -> Vec<MenuItem> {
         MenuItem::action(s("Windows 原生菜单", "Windows Context Menu"), 13)
             .icon('\u{e700}')
             .disabled(!file),
-        MenuItem::action(s("创建桌面快捷方式", "Create Desktop Shortcut"), 14).icon('\u{e8a7}'),
-        MenuItem::action(s("刷新图标缓存", "Refresh Icon"), 15).icon('\u{e72c}'),
+        MenuItem::action(s("创建桌面快捷方式", "Create Desktop Shortcut"), 14)
+            .icon('\u{e8a7}')
+            .disabled(virtual_action),
+        MenuItem::action(s("刷新图标缓存", "Refresh Icon"), 15)
+            .icon('\u{e72c}')
+            .disabled(virtual_action),
         MenuItem::separator(),
         cascade(ctx, s("移动到", "Move to"), '\u{e8de}', MOVE_BASE, |d| {
             d.holds_entry
@@ -361,6 +390,11 @@ fn collection_menu(ctx: &MenuContext, kind: i32, locale: crate::i18n::Locale) ->
             1,
         )
         .icon('\u{e710}'),
+    ];
+    if kind == 2 {
+        items.push(MenuItem::action(s("新建子分类", "New Category"), 2).icon('\u{e8f4}'));
+    }
+    items.extend([
         MenuItem::action(s("编辑…", "Rename…"), 3).icon('\u{e70f}'),
         MenuItem::separator(),
         MenuItem::submenu(
@@ -374,7 +408,7 @@ fn collection_menu(ctx: &MenuContext, kind: i32, locale: crate::i18n::Locale) ->
                     .disabled(!ctx.can_move_down),
             ],
         ),
-    ];
+    ]);
     if kind == 3 {
         let groups = ctx
             .groups
@@ -511,7 +545,9 @@ mod tests {
         for kind in [0, 4] {
             assert_eq!(region(kind, VIEW_BASE + 5), Some(Region::Manage));
             assert_eq!(region(kind, VIEW_BASE + 8), Some(Region::Manage));
-            assert_eq!(region(kind, VIEW_BASE + 9), None);
+            assert_eq!(region(kind, VIEW_BASE + 9), Some(Region::Manage));
+            assert_eq!(region(kind, VIEW_BASE + 10), Some(Region::Manage));
+            assert_eq!(region(kind, VIEW_BASE + 11), None);
             for (list_view, compact_list, checked) in [
                 (false, false, None),
                 (false, true, None),

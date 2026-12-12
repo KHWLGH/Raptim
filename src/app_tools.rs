@@ -281,7 +281,9 @@ impl App {
             for (entry_id, entry_name, entry_target) in entries {
                 let resolved = raptim::paths::resolve_for_shell(&entry_target, &data_dir);
                 let reason = match &resolved {
-                    Target::Url { .. } => None,
+                    Target::Url { .. } | Target::SystemAction { .. } | Target::Keystroke { .. } => {
+                        None
+                    }
                     Target::App { aumid } => {
                         if installed.contains(&aumid.to_lowercase()) {
                             None

@@ -397,7 +397,10 @@ impl Store {
         use std::fmt::Write as _;
         out.clear();
         match target {
-            Target::Url { .. } | Target::App { .. } => out.push_str(&target.duplicate_key()),
+            Target::Url { .. }
+            | Target::App { .. }
+            | Target::SystemAction { .. }
+            | Target::Keystroke { .. } => out.push_str(&target.duplicate_key()),
             Target::Program {
                 path,
                 arguments,
@@ -1226,6 +1229,83 @@ impl Store {
         tx.commit()?;
         Ok(())
     }
+    /// Reorders within the same category, or atomically moves `id` into `before`'s category
+    /// (checking duplicate targets first) and places it before/after `before`.
+    pub fn move_at_or_across(&mut self, id: i64, before: i64, after: bool) -> Result<()> {
+        if id == before {
+            return Ok(());
+        }
+        let all = self.entry_positions()?;
+        let Some(&(_, source_collection)) = all.iter().find(|(eid, _)| *eid == id) else {
+            return Err(Error::Invalid(
+                crate::i18n::t("项目已不存在", "Item no longer exists.").into(),
+            ));
+        };
+        let Some(&(_, dest_collection)) = all.iter().find(|(eid, _)| *eid == before) else {
+            return Err(Error::Invalid(
+                crate::i18n::t("目标位置已不存在", "Destination item no longer exists.").into(),
+            ));
+        };
+        if source_collection == dest_collection {
+            return self.move_at(id, before, after);
+        }
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        let Some((mut entry, dup_key)) = tx
+            .query_row(
+                "SELECT payload,dup_key FROM entries WHERE id=?1",
+                [id],
+                |r| Ok((json_from_row::<Entry>(r, 0)?, r.get::<_, String>(1)?)),
+            )
+            .optional()?
+        else {
+            return Err(Error::Invalid(
+                crate::i18n::t("项目已不存在", "Item no longer exists.").into(),
+            ));
+        };
+        let clash: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM entries WHERE collection_id=?1 AND dup_key=?2 AND id<>?3)",
+            params![dest_collection, dup_key, id],
+            |r| r.get(0),
+        )?;
+        if clash {
+            return Err(Error::Invalid(match crate::i18n::locale() {
+                crate::i18n::Locale::ZhCn => format!("目标分类已有重复项目：{}", entry.name),
+                crate::i18n::Locale::EnUs => {
+                    format!("Duplicate target in destination category: {}", entry.name)
+                }
+            }));
+        }
+        let mut order: Vec<i64> = all
+            .into_iter()
+            .filter(|(eid, cid)| *cid == dest_collection && *eid != id)
+            .map(|(eid, _)| eid)
+            .collect();
+        let index = order
+            .iter()
+            .position(|e| *e == before)
+            .unwrap_or(order.len());
+        order.insert((index + usize::from(after)).min(order.len()), id);
+        let new_pos = order.iter().position(|&eid| eid == id).unwrap_or(0) as i64;
+        entry.id = id;
+        entry.collection_id = dest_collection;
+        entry.position = new_pos;
+        let next_payload = Self::payload_of(&entry)?;
+        tx.execute(
+            "UPDATE entries SET collection_id=?1,payload=?2,position=?3 WHERE id=?4",
+            params![dest_collection, next_payload, new_pos, id],
+        )?;
+        for (position, eid) in order.iter().enumerate() {
+            tx.execute(
+                "UPDATE entries SET position=?1 WHERE id=?2",
+                params![position as i64, eid],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
     pub fn move_entry(&mut self, id: i64, direction: i32) -> Result<()> {
         let all = self.entry_positions()?;
         let Some(&(_, collection_id)) = all.iter().find(|(eid, _)| *eid == id) else {
@@ -1740,6 +1820,7 @@ pub fn validate_settings(settings: &Settings) -> Result<()> {
         ));
     }
     crate::hotkey::parse(&settings.hotkey).map_err(Error::Invalid)?;
+    crate::hotkey::parse_pin_shortcut(&settings.pin_shortcut).map_err(Error::Invalid)?;
     if settings
         .summon_position
         .is_some_and(|v| v > Settings::SUMMON_POSITION_AT_CURSOR)
@@ -1767,6 +1848,20 @@ pub fn validate_settings(settings: &Settings) -> Result<()> {
             crate::i18n::t(
                 "贴边呼出延迟应在 0–1000 ms 之间",
                 "Edge reveal delay must be between 0 and 1000 ms.",
+            )
+            .into(),
+        ));
+    }
+    if settings.hot_corners > crate::docking::HOT_CORNER_ALL {
+        return Err(Error::Invalid(
+            crate::i18n::t("热角配置无效", "Invalid hot corner mask.").into(),
+        ));
+    }
+    if settings.hot_corner_delay_ms > 1000 {
+        return Err(Error::Invalid(
+            crate::i18n::t(
+                "热角呼出延迟应在 0–1000 ms 之间",
+                "Hot corner delay must be between 0 and 1000 ms.",
             )
             .into(),
         ));
@@ -2702,5 +2797,108 @@ mod tests {
             validate_settings(&bad_delay),
             Err(Error::Invalid(_))
         ));
+
+        let bad_pin = Settings {
+            pin_shortcut: "Enter".into(),
+            ..Settings::default()
+        };
+        assert!(matches!(
+            validate_settings(&bad_pin),
+            Err(Error::Invalid(_))
+        ));
+
+        let bad_corners = Settings {
+            hot_corners: 0x10,
+            ..Settings::default()
+        };
+        assert!(matches!(
+            validate_settings(&bad_corners),
+            Err(Error::Invalid(_))
+        ));
+
+        let bad_corner_delay = Settings {
+            hot_corner_delay_ms: 1001,
+            ..Settings::default()
+        };
+        assert!(matches!(
+            validate_settings(&bad_corner_delay),
+            Err(Error::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn move_at_or_across_moves_between_categories_and_rejects_duplicates() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("raptim.db")).unwrap();
+        let cat_a = store
+            .collections()
+            .unwrap()
+            .into_iter()
+            .find(|c| c.parent_id.is_some())
+            .unwrap()
+            .id;
+        let cat_b = store.save_collection(None, Some(1), "Second").unwrap();
+
+        let make = |cid: i64, name: &str, target: Target| Entry {
+            icon: vec![],
+            id: 0,
+            collection_id: cid,
+            name: name.into(),
+            aliases: String::new(),
+            notes: String::new(),
+            target,
+            position: 0,
+        };
+
+        let a1 = store
+            .save_entry(&make(
+                cat_a,
+                "Show Desktop",
+                Target::SystemAction {
+                    action: SystemAction::ShowDesktop,
+                },
+            ))
+            .unwrap();
+        let a2 = store
+            .save_entry(&make(
+                cat_a,
+                "Win+D",
+                Target::Keystroke {
+                    keys: "Win+D".into(),
+                },
+            ))
+            .unwrap();
+        let b1 = store
+            .save_entry(&make(
+                cat_b,
+                "Lock",
+                Target::SystemAction {
+                    action: SystemAction::LockScreen,
+                },
+            ))
+            .unwrap();
+        let b2 = store
+            .save_entry(&make(
+                cat_b,
+                "Same Keystroke",
+                Target::Keystroke {
+                    keys: "win + d".into(),
+                },
+            ))
+            .unwrap();
+
+        // Moving a1 after b1 across categories succeeds and preserves order.
+        store.move_at_or_across(a1, b1, true).unwrap();
+        let b_ids: Vec<i64> = store
+            .entries()
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.collection_id == cat_b)
+            .map(|e| e.id)
+            .collect();
+        assert_eq!(b_ids, vec![b1, a1, b2]);
+
+        // Moving a2 into cat_b is rejected because b2 has the normalized same keystroke dup_key.
+        assert!(store.move_at_or_across(a2, b1, false).is_err());
     }
 }

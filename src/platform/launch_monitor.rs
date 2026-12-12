@@ -50,7 +50,10 @@ impl LaunchMatchHint {
                     _ => Self::default(),
                 }
             }
-            Target::File { .. } | Target::Url { .. } => Self::default(),
+            Target::File { .. }
+            | Target::Url { .. }
+            | Target::SystemAction { .. }
+            | Target::Keystroke { .. } => Self::default(),
         }
     }
 }
@@ -72,6 +75,8 @@ pub(super) fn can_relocate(target: &Target) -> bool {
                 show: ShowMode::Minimized,
                 ..
             }
+            | Target::SystemAction { .. }
+            | Target::Keystroke { .. }
     ) {
         return false;
     }

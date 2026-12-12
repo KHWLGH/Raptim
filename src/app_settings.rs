@@ -93,6 +93,7 @@ impl App {
         self.edge_since = Instant::now();
         let close_result = if let Some(ui) = self.settings_ui.as_ref() {
             ui.set_recording_hotkey(false);
+            ui.set_recording_pin_shortcut(false);
             ui.set_legal_open(false);
             ui.set_status("".into());
             windowing::close_child(ui.window(), self.main.window())
@@ -244,14 +245,24 @@ impl App {
         self.main.set_icon_size(i32::from(self.settings.icon_size));
         self.main.set_list_view(self.settings.list_view);
         self.main.set_compact_list(self.settings.compact_list);
+        self.main
+            .set_hide_category_rail(self.settings.hide_category_rail);
         self.main.set_hover_switch(self.settings.hover_switch);
         self.main
             .set_hover_delay(self.settings.hover_delay_ms as i32);
+        self.main
+            .set_wheel_switch_tabs(self.settings.wheel_switch_tabs);
+        self.main
+            .set_pin_shortcut_enabled(self.settings.pin_shortcut_enabled);
+        self.main
+            .set_pin_shortcut_text(self.settings.pin_shortcut.clone().into());
         self.sync_edge_ui();
         let tooltip = if self.settings.hotkey_enabled {
             format!("Raptim · {}", self.settings.hotkey)
         } else if self.settings.middle_click_summon {
             format!("Raptim · {}", raptim::i18n::t("鼠标中键", "Middle-click"))
+        } else if self.settings.hot_corner_enabled && self.settings.hot_corners != 0 {
+            format!("Raptim · {}", raptim::i18n::t("热角呼出", "Hot corner"))
         } else {
             "Raptim".to_string()
         };
@@ -265,6 +276,11 @@ impl App {
         };
         ui.set_hotkey_text(self.settings.hotkey.clone().into());
         ui.set_hotkey_enabled(self.settings.hotkey_enabled);
+        ui.set_pin_shortcut_enabled(self.settings.pin_shortcut_enabled);
+        ui.set_pin_shortcut_text(self.settings.pin_shortcut.clone().into());
+        ui.set_pin_shortcut_error("".into());
+        ui.set_wheel_switch_tabs(self.settings.wheel_switch_tabs);
+        ui.set_hide_category_rail(self.settings.hide_category_rail);
         ui.set_middle_click_summon(self.settings.middle_click_summon);
         ui.set_middle_click_long_press(self.settings.middle_click_long_press);
         ui.set_middle_click_scope(i32::from(self.settings.middle_click_scope));
@@ -282,7 +298,19 @@ impl App {
         );
         ui.set_double_click(self.settings.double_click);
         ui.set_type_to_search(self.settings.type_to_search);
-        ui.set_edge_hide(self.settings.edge_hide);
+        ui.set_edge_hide(self.settings.effective_edge_hide());
+        ui.set_hot_corner_enabled(self.settings.hot_corner_enabled);
+        ui.set_hot_corner_tl(self.settings.hot_corners & raptim::docking::HOT_CORNER_TOP_LEFT != 0);
+        ui.set_hot_corner_tr(
+            self.settings.hot_corners & raptim::docking::HOT_CORNER_TOP_RIGHT != 0,
+        );
+        ui.set_hot_corner_bl(
+            self.settings.hot_corners & raptim::docking::HOT_CORNER_BOTTOM_LEFT != 0,
+        );
+        ui.set_hot_corner_br(
+            self.settings.hot_corners & raptim::docking::HOT_CORNER_BOTTOM_RIGHT != 0,
+        );
+        ui.set_hot_corner_delay(self.settings.hot_corner_delay_ms as i32);
         ui.set_keep_topmost(self.saved_window.always_on_top);
         ui.set_edge_strip_visible(self.settings.edge_strip_visible);
         ui.set_edge_strip_width(self.settings.edge_strip_width_px as i32);
@@ -305,6 +333,10 @@ impl App {
         let mut draft = self.settings.clone();
         draft.hotkey = ui.get_hotkey_text().to_string();
         draft.hotkey_enabled = ui.get_hotkey_enabled();
+        draft.pin_shortcut_enabled = ui.get_pin_shortcut_enabled();
+        draft.pin_shortcut = ui.get_pin_shortcut_text().to_string();
+        draft.wheel_switch_tabs = ui.get_wheel_switch_tabs();
+        draft.hide_category_rail = ui.get_hide_category_rail();
         draft.middle_click_summon = ui.get_middle_click_summon();
         draft.middle_click_long_press = ui.get_middle_click_long_press();
         draft.middle_click_scope = ui.get_middle_click_scope().clamp(0, 1) as u8;
@@ -323,7 +355,23 @@ impl App {
         draft.autostart = ui.get_autostart();
         draft.double_click = ui.get_double_click();
         draft.type_to_search = ui.get_type_to_search();
-        draft.edge_hide = ui.get_edge_hide();
+        draft.hot_corner_enabled = ui.get_hot_corner_enabled();
+        draft.edge_hide = ui.get_edge_hide() && !draft.hot_corner_enabled;
+        let mut corners = 0u8;
+        if ui.get_hot_corner_tl() {
+            corners |= raptim::docking::HOT_CORNER_TOP_LEFT;
+        }
+        if ui.get_hot_corner_tr() {
+            corners |= raptim::docking::HOT_CORNER_TOP_RIGHT;
+        }
+        if ui.get_hot_corner_bl() {
+            corners |= raptim::docking::HOT_CORNER_BOTTOM_LEFT;
+        }
+        if ui.get_hot_corner_br() {
+            corners |= raptim::docking::HOT_CORNER_BOTTOM_RIGHT;
+        }
+        draft.hot_corners = corners;
+        draft.hot_corner_delay_ms = ui.get_hot_corner_delay().max(0) as u32;
         draft.edge_strip_visible = ui.get_edge_strip_visible();
         draft.edge_strip_width_px = ui.get_edge_strip_width() as u32;
         draft.edge_reveal_delay_ms = ui.get_edge_reveal_delay().max(0) as u32;
@@ -451,13 +499,17 @@ impl App {
         match self.store.save_settings(&draft) {
             Ok(()) => {
                 self.user_summon_edge();
-                if !draft.edge_hide {
+                if !draft.effective_edge_hide() {
                     self.protection_resume.cancel();
                     self.dock = None;
+                    self.edge_hidden = false;
+                    self.edge_progress = 0.;
+                    self.edge_motion = None;
                     self.edge_hold.clear();
                 }
                 let lang_changed = draft.language != self.settings.language;
                 let scale_changed = draft.ui_scale_percent != self.settings.ui_scale_percent;
+                let rail_changed = draft.hide_category_rail != self.settings.hide_category_rail;
                 self.settings = draft;
                 if lang_changed {
                     self.apply_language();
@@ -466,12 +518,13 @@ impl App {
                     self.apply_ui_scale();
                 }
                 self.sync_dock_overhang();
-                if !self.settings.edge_hide {
+                if !self.settings.effective_edge_hide() {
                     platform::decorate(self.main.window());
                 }
                 raptim::diagnostics::set_protection_log(self.settings.protection_log);
                 if let Some(ui) = self.settings_ui.as_ref() {
                     ui.set_hotkey_error("".into());
+                    ui.set_pin_shortcut_error("".into());
                     ui.set_autostart_warning(
                         platform::autostart_mismatch(&self.data_dir, self.settings.autostart)
                             .unwrap_or_default()
@@ -480,6 +533,9 @@ impl App {
                     ui.set_status("".into());
                 }
                 self.sync_main_settings();
+                if rail_changed {
+                    self.render_items();
+                }
                 self.apply_theme();
                 self.evaluate();
             }
@@ -833,32 +889,17 @@ fn create_settings(
         }
     });
     bind!(settings_ui, on_record_hotkey, |s| {
-        let allowed = s.allowed(ShowSource::Settings);
-        if !allowed {
+        if !s.allowed(ShowSource::Settings) {
             return;
         }
-        let Some((hotkey_enabled, label, middle_enabled, middle_long_press, middle_desktop_only)) =
-            s.settings_ui.as_ref().map(|ui| {
-                let recording = !ui.get_recording_hotkey();
-                ui.set_recording_hotkey(recording);
-                ui.set_hotkey_error("".into());
-                if allowed {
-                    platform::focus(ui.window());
-                }
-                (
-                    !recording && s.settings.hotkey_enabled && s.policy.hotkey_enabled(),
-                    s.settings.hotkey.clone(),
-                    !recording && s.settings.middle_click_summon && s.policy.hotkey_enabled(),
-                    s.settings.middle_click_long_press,
-                    s.settings.middle_click_scope == Settings::MIDDLE_CLICK_SCOPE_DESKTOP_TASKBAR,
-                )
-            })
-        else {
-            return;
-        };
-        s.hotkey.set_enabled(&label, hotkey_enabled);
-        s.mouse_hook
-            .set_enabled(middle_enabled, middle_long_press, middle_desktop_only);
+        if let Some(ui) = s.settings_ui.as_ref() {
+            let recording = !ui.get_recording_hotkey();
+            ui.set_recording_hotkey(recording);
+            ui.set_recording_pin_shortcut(false);
+            ui.set_hotkey_error("".into());
+            platform::focus(ui.window());
+        }
+        s.sync_summon_inputs();
     });
     bind!(settings_ui, on_reset_hotkey, |s| {
         let Some(ui) = s.settings_ui.as_ref() else {
@@ -895,6 +936,48 @@ fn create_settings(
                 Err(error) => {
                     ui.set_hotkey_error(error.into());
                     ui.set_recording_hotkey(true);
+                }
+            }
+        }
+        s.evaluate();
+    });
+    bind!(settings_ui, on_record_pin_shortcut, |s| {
+        if !s.allowed(ShowSource::Settings) {
+            return;
+        }
+        if let Some(ui) = s.settings_ui.as_ref() {
+            let recording = !ui.get_recording_pin_shortcut();
+            ui.set_recording_pin_shortcut(recording);
+            ui.set_recording_hotkey(false);
+            ui.set_pin_shortcut_error("".into());
+            platform::focus(ui.window());
+        }
+        s.sync_summon_inputs();
+    });
+    bind!(settings_ui, on_reset_pin_shortcut, |s| {
+        let Some(ui) = s.settings_ui.as_ref() else {
+            return;
+        };
+        ui.set_recording_pin_shortcut(false);
+        ui.set_pin_shortcut_error("".into());
+        ui.set_pin_shortcut_text(raptim::hotkey::DEFAULT_PIN.into());
+        s.apply_settings(0);
+    });
+    bind!(settings_ui, on_captured_pin_shortcut, |s, value| {
+        let Some(ui) = s.settings_ui.as_ref() else {
+            return;
+        };
+        ui.set_recording_pin_shortcut(false);
+        if !value.is_empty() {
+            match raptim::hotkey::parse_pin_shortcut(&value) {
+                Ok(shortcut) => {
+                    ui.set_pin_shortcut_text(shortcut.label.into());
+                    ui.set_pin_shortcut_error("".into());
+                    s.apply_settings(0);
+                }
+                Err(error) => {
+                    ui.set_pin_shortcut_error(error.into());
+                    ui.set_recording_pin_shortcut(true);
                 }
             }
         }

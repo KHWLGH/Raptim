@@ -38,6 +38,231 @@ impl ShowMode {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SystemAction {
+    #[default]
+    ShowDesktop,
+    TaskView,
+    Screenshot,
+    ClipboardHistory,
+    EmojiPanel,
+    LockScreen,
+    ScreenOff,
+    Sleep,
+    Hibernate,
+    SignOut,
+    Restart,
+    Shutdown,
+    VolumeMute,
+    VolumeUp,
+    VolumeDown,
+    MediaPlayPause,
+    MediaNext,
+    MediaPrev,
+    FileExplorer,
+    RecycleBin,
+    EmptyRecycleBin,
+    TaskManager,
+    Calculator,
+    Notepad,
+    CommandPrompt,
+    PowerShell,
+    RemoteDesktop,
+    OnScreenKeyboard,
+    Magnifier,
+    WindowsSettings,
+    ControlPanel,
+    NetworkSettings,
+    BluetoothSettings,
+    SoundSettings,
+    DisplaySettings,
+    PowerSettings,
+    AppsSettings,
+    StartupApps,
+    DeviceManager,
+    Services,
+    DiskCleanup,
+    RegistryEditor,
+}
+
+impl SystemAction {
+    pub const ALL: &'static [Self] = &[
+        Self::ShowDesktop,
+        Self::TaskView,
+        Self::Screenshot,
+        Self::ClipboardHistory,
+        Self::EmojiPanel,
+        Self::LockScreen,
+        Self::ScreenOff,
+        Self::Sleep,
+        Self::Hibernate,
+        Self::SignOut,
+        Self::Restart,
+        Self::Shutdown,
+        Self::VolumeMute,
+        Self::VolumeUp,
+        Self::VolumeDown,
+        Self::MediaPlayPause,
+        Self::MediaNext,
+        Self::MediaPrev,
+        Self::FileExplorer,
+        Self::RecycleBin,
+        Self::EmptyRecycleBin,
+        Self::TaskManager,
+        Self::Calculator,
+        Self::Notepad,
+        Self::CommandPrompt,
+        Self::PowerShell,
+        Self::RemoteDesktop,
+        Self::OnScreenKeyboard,
+        Self::Magnifier,
+        Self::WindowsSettings,
+        Self::ControlPanel,
+        Self::NetworkSettings,
+        Self::BluetoothSettings,
+        Self::SoundSettings,
+        Self::DisplaySettings,
+        Self::PowerSettings,
+        Self::AppsSettings,
+        Self::StartupApps,
+        Self::DeviceManager,
+        Self::Services,
+        Self::DiskCleanup,
+        Self::RegistryEditor,
+    ];
+
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::ShowDesktop => "show_desktop",
+            Self::TaskView => "task_view",
+            Self::Screenshot => "screenshot",
+            Self::ClipboardHistory => "clipboard_history",
+            Self::EmojiPanel => "emoji_panel",
+            Self::LockScreen => "lock_screen",
+            Self::ScreenOff => "screen_off",
+            Self::Sleep => "sleep",
+            Self::Hibernate => "hibernate",
+            Self::SignOut => "sign_out",
+            Self::Restart => "restart",
+            Self::Shutdown => "shutdown",
+            Self::VolumeMute => "volume_mute",
+            Self::VolumeUp => "volume_up",
+            Self::VolumeDown => "volume_down",
+            Self::MediaPlayPause => "media_play_pause",
+            Self::MediaNext => "media_next",
+            Self::MediaPrev => "media_prev",
+            Self::FileExplorer => "file_explorer",
+            Self::RecycleBin => "recycle_bin",
+            Self::EmptyRecycleBin => "empty_recycle_bin",
+            Self::TaskManager => "task_manager",
+            Self::Calculator => "calculator",
+            Self::Notepad => "notepad",
+            Self::CommandPrompt => "command_prompt",
+            Self::PowerShell => "powershell",
+            Self::RemoteDesktop => "remote_desktop",
+            Self::OnScreenKeyboard => "on_screen_keyboard",
+            Self::Magnifier => "magnifier",
+            Self::WindowsSettings => "windows_settings",
+            Self::ControlPanel => "control_panel",
+            Self::NetworkSettings => "network_settings",
+            Self::BluetoothSettings => "bluetooth_settings",
+            Self::SoundSettings => "sound_settings",
+            Self::DisplaySettings => "display_settings",
+            Self::PowerSettings => "power_settings",
+            Self::AppsSettings => "apps_settings",
+            Self::StartupApps => "startup_apps",
+            Self::DeviceManager => "device_manager",
+            Self::Services => "services",
+            Self::DiskCleanup => "disk_cleanup",
+            Self::RegistryEditor => "registry_editor",
+        }
+    }
+
+    pub fn from_code(code: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|a| a.code() == code)
+    }
+
+    pub fn index(self) -> usize {
+        Self::ALL.iter().position(|&a| a == self).unwrap_or(0)
+    }
+
+    pub fn from_index(index: i32) -> Self {
+        Self::ALL
+            .get(index.max(0) as usize)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    pub fn label_for(self, locale: crate::i18n::Locale) -> &'static str {
+        let (zh, en) = match self {
+            Self::ShowDesktop => ("显示桌面", "Show Desktop"),
+            Self::TaskView => ("任务视图", "Task View"),
+            Self::Screenshot => ("屏幕截图", "Screenshot"),
+            Self::ClipboardHistory => ("剪贴板历史", "Clipboard History"),
+            Self::EmojiPanel => ("表情符号面板", "Emoji Panel"),
+            Self::LockScreen => ("锁定屏幕", "Lock Screen"),
+            Self::ScreenOff => ("关闭显示器", "Turn Off Display"),
+            Self::Sleep => ("睡眠", "Sleep"),
+            Self::Hibernate => ("休眠", "Hibernate"),
+            Self::SignOut => ("注销当前用户", "Sign Out"),
+            Self::Restart => ("重启电脑", "Restart"),
+            Self::Shutdown => ("关机", "Shut Down"),
+            Self::VolumeMute => ("静音切换", "Mute / Unmute"),
+            Self::VolumeUp => ("增大音量", "Volume Up"),
+            Self::VolumeDown => ("减小音量", "Volume Down"),
+            Self::MediaPlayPause => ("播放 / 暂停", "Play / Pause"),
+            Self::MediaNext => ("下一曲", "Next Track"),
+            Self::MediaPrev => ("上一曲", "Previous Track"),
+            Self::FileExplorer => ("文件资源管理器", "File Explorer"),
+            Self::RecycleBin => ("打开回收站", "Open Recycle Bin"),
+            Self::EmptyRecycleBin => ("清空回收站", "Empty Recycle Bin"),
+            Self::TaskManager => ("任务管理器", "Task Manager"),
+            Self::Calculator => ("计算器", "Calculator"),
+            Self::Notepad => ("记事本", "Notepad"),
+            Self::CommandPrompt => ("命令提示符", "Command Prompt"),
+            Self::PowerShell => ("PowerShell", "PowerShell"),
+            Self::RemoteDesktop => ("远程桌面连接", "Remote Desktop"),
+            Self::OnScreenKeyboard => ("屏幕键盘", "On-Screen Keyboard"),
+            Self::Magnifier => ("放大镜", "Magnifier"),
+            Self::WindowsSettings => ("Windows 设置", "Windows Settings"),
+            Self::ControlPanel => ("控制面板", "Control Panel"),
+            Self::NetworkSettings => ("网络设置", "Network Settings"),
+            Self::BluetoothSettings => ("蓝牙与设备", "Bluetooth & Devices"),
+            Self::SoundSettings => ("声音设置", "Sound Settings"),
+            Self::DisplaySettings => ("显示设置", "Display Settings"),
+            Self::PowerSettings => ("电源与电池设置", "Power & Battery"),
+            Self::AppsSettings => ("已安装的应用", "Installed Apps"),
+            Self::StartupApps => ("启动应用设置", "Startup Apps"),
+            Self::DeviceManager => ("设备管理器", "Device Manager"),
+            Self::Services => ("系统服务", "Services"),
+            Self::DiskCleanup => ("磁盘清理", "Disk Cleanup"),
+            Self::RegistryEditor => ("注册表编辑器", "Registry Editor"),
+        };
+        crate::i18n::t_for(locale, zh, en)
+    }
+
+    pub fn label(self) -> &'static str {
+        self.label_for(crate::i18n::locale())
+    }
+
+    pub const fn is_destructive(self) -> bool {
+        matches!(self, Self::SignOut | Self::Restart | Self::Shutdown)
+    }
+
+    pub const fn needs_hide_before_run(self) -> bool {
+        matches!(
+            self,
+            Self::ShowDesktop
+                | Self::TaskView
+                | Self::Screenshot
+                | Self::ClipboardHistory
+                | Self::EmojiPanel
+                | Self::ScreenOff
+        )
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Target {
@@ -63,6 +288,12 @@ pub enum Target {
     },
     App {
         aumid: String,
+    },
+    SystemAction {
+        action: SystemAction,
+    },
+    Keystroke {
+        keys: String,
     },
 }
 /// Accept the shapes a person actually types or drags in: "example.com", "www.example.com/a?b=1"
@@ -115,6 +346,8 @@ impl Target {
             | Self::Shortcut { path, .. } => path,
             Self::Url { url } => url,
             Self::App { aumid } => aumid,
+            Self::SystemAction { action } => action.code(),
+            Self::Keystroke { keys } => keys,
         }
     }
     pub fn kind_index(&self) -> i32 {
@@ -125,9 +358,18 @@ impl Target {
             Self::Url { .. } => 3,
             Self::Shortcut { .. } => 4,
             Self::App { .. } => 5,
+            Self::SystemAction { .. } => 6,
+            Self::Keystroke { .. } => 7,
         }
     }
     pub fn validate(&self) -> Result<()> {
+        if let Self::SystemAction { .. } = self {
+            return Ok(());
+        }
+        if let Self::Keystroke { keys } = self {
+            crate::hotkey::parse_keystroke(keys).map_err(Error::Invalid)?;
+            return Ok(());
+        }
         let value = self.value();
         if value.trim().is_empty() || value.contains('\0') || value.len() > 32760 {
             return Err(Error::Invalid(
@@ -231,11 +473,14 @@ impl Target {
             Self::File { .. } => Self::File { path },
             Self::Folder { .. } => Self::Folder { path },
             Self::Shortcut { show, .. } => Self::Shortcut { path, show: *show },
-            Self::Url { .. } | Self::App { .. } => {
+            Self::Url { .. }
+            | Self::App { .. }
+            | Self::SystemAction { .. }
+            | Self::Keystroke { .. } => {
                 return Err(Error::Invalid(
                     crate::i18n::t(
-                        "网址和应用标识没有可重新定位的文件路径",
-                        "URLs and app AUMIDs have no file path to relocate.",
+                        "该类型没有可重新定位的文件路径",
+                        "This target type has no file path to relocate.",
                     )
                     .into(),
                 ));
@@ -243,7 +488,13 @@ impl Target {
         })
     }
     pub fn relocatable(&self) -> bool {
-        !matches!(self, Self::Url { .. } | Self::App { .. })
+        !matches!(
+            self,
+            Self::Url { .. }
+                | Self::App { .. }
+                | Self::SystemAction { .. }
+                | Self::Keystroke { .. }
+        )
     }
     pub fn duplicate_key(&self) -> String {
         match self {
@@ -251,6 +502,13 @@ impl Target {
             Self::Url { url } => url::Url::parse(url)
                 .map(|u| u.to_string())
                 .unwrap_or_else(|_| url.clone()),
+            Self::SystemAction { action } => format!("6|{}", action.code()),
+            Self::Keystroke { keys } => {
+                let normalized = crate::hotkey::parse_keystroke(keys)
+                    .map(|s| s.label)
+                    .unwrap_or_else(|_| keys.trim().to_string());
+                format!("7|{}", normalized.to_ascii_lowercase())
+            }
             Self::Program {
                 path,
                 arguments,
@@ -415,13 +673,17 @@ mod base64_bytes {
 }
 impl Entry {
     pub fn list_detail(&self) -> std::borrow::Cow<'_, str> {
+        let fallback = || match &self.target {
+            Target::SystemAction { action } => std::borrow::Cow::Borrowed(action.label()),
+            _ => std::borrow::Cow::Borrowed(self.target.value()),
+        };
         if self.notes.is_empty() {
-            return std::borrow::Cow::Borrowed(self.target.value());
+            return fallback();
         }
         if !self.notes.contains(['\n', '\r']) {
             let note = self.notes.trim();
             return if note.is_empty() {
-                std::borrow::Cow::Borrowed(self.target.value())
+                fallback()
             } else {
                 std::borrow::Cow::Borrowed(note)
             };
@@ -434,7 +696,7 @@ impl Entry {
             out.push_str(line);
         }
         if out.is_empty() {
-            std::borrow::Cow::Borrowed(self.target.value())
+            fallback()
         } else {
             std::borrow::Cow::Owned(out)
         }
@@ -507,6 +769,8 @@ pub fn step_ui_scale_percent(current: u16, delta: i32) -> u16 {
 pub struct Settings {
     pub hotkey: String,
     pub hotkey_enabled: bool,
+    pub pin_shortcut_enabled: bool,
+    pub pin_shortcut: String,
     pub summon_at_cursor: bool,
     pub summon_position: Option<u8>,
     pub middle_click_summon: bool,
@@ -521,14 +785,19 @@ pub struct Settings {
     pub icon_size: u8,
     pub list_view: bool,
     pub compact_list: bool,
+    pub hide_category_rail: bool,
     pub edge_hide: bool,
     pub edge_strip_visible: bool,
     pub edge_strip_width_px: u32,
     pub edge_reveal_delay_ms: u32,
     pub edge_collapse_delay_ms: u32,
+    pub hot_corner_enabled: bool,
+    pub hot_corners: u8,
+    pub hot_corner_delay_ms: u32,
     pub hide_on_focus_loss: bool,
     pub hover_switch: bool,
     pub hover_delay_ms: u32,
+    pub wheel_switch_tabs: bool,
     pub relative_paths: bool,
     pub hide_after_launch: bool,
     pub launch_on_cursor_screen: bool,
@@ -544,6 +813,11 @@ impl Settings {
     pub const MIDDLE_CLICK_SCOPE_GLOBAL: u8 = 0;
     pub const MIDDLE_CLICK_SCOPE_DESKTOP_TASKBAR: u8 = 1;
     pub const DEFAULT_EDGE_REVEAL_DELAY_MS: u32 = 120;
+    pub const DEFAULT_HOT_CORNER_DELAY_MS: u32 = 160;
+
+    pub fn effective_edge_hide(&self) -> bool {
+        self.edge_hide && !self.hot_corner_enabled
+    }
 
     pub fn effective_summon_position(&self) -> u8 {
         self.summon_position.unwrap_or(if self.summon_at_cursor {
@@ -558,6 +832,8 @@ impl Default for Settings {
         Self {
             hotkey: crate::hotkey::DEFAULT.into(),
             hotkey_enabled: true,
+            pin_shortcut_enabled: true,
+            pin_shortcut: crate::hotkey::DEFAULT_PIN.into(),
             summon_at_cursor: false,
             summon_position: None,
             middle_click_summon: false,
@@ -572,14 +848,19 @@ impl Default for Settings {
             icon_size: 1,
             list_view: false,
             compact_list: false,
+            hide_category_rail: false,
             edge_hide: true,
             edge_strip_visible: true,
             edge_strip_width_px: 1,
             edge_reveal_delay_ms: Self::DEFAULT_EDGE_REVEAL_DELAY_MS,
             edge_collapse_delay_ms: 250,
+            hot_corner_enabled: false,
+            hot_corners: crate::docking::HOT_CORNER_TOP_LEFT,
+            hot_corner_delay_ms: Self::DEFAULT_HOT_CORNER_DELAY_MS,
             hide_on_focus_loss: false,
             hover_switch: false,
             hover_delay_ms: 350,
+            wheel_switch_tabs: false,
             relative_paths: false,
             hide_after_launch: false,
             launch_on_cursor_screen: false,
@@ -989,6 +1270,70 @@ mod tests {
                 aumid: "Example.App!Entry".into()
             }
             .relocatable()
+        );
+        assert!(
+            Target::SystemAction {
+                action: SystemAction::ShowDesktop
+            }
+            .with_path("C:\\x")
+            .is_err()
+        );
+        assert!(
+            !Target::SystemAction {
+                action: SystemAction::ShowDesktop
+            }
+            .relocatable()
+        );
+        assert!(
+            Target::Keystroke {
+                keys: "Win+D".into()
+            }
+            .with_path("C:\\x")
+            .is_err()
+        );
+        assert!(
+            !Target::Keystroke {
+                keys: "Win+D".into()
+            }
+            .relocatable()
+        );
+    }
+
+    #[test]
+    fn system_actions_and_keystrokes_validate_and_deduplicate() {
+        let mut codes = std::collections::HashSet::new();
+        for (i, &action) in SystemAction::ALL.iter().enumerate() {
+            assert!(codes.insert(action.code()), "duplicate code {:?}", action);
+            assert_eq!(SystemAction::from_code(action.code()), Some(action));
+            assert_eq!(action.index(), i);
+            assert_eq!(SystemAction::from_index(i as i32), action);
+            assert!(!action.label_for(crate::i18n::Locale::ZhCn).is_empty());
+            assert!(!action.label_for(crate::i18n::Locale::EnUs).is_empty());
+            let target = Target::SystemAction { action };
+            assert!(target.validate().is_ok());
+            let json = serde_json::to_string(&target).unwrap();
+            let roundtrip: Target = serde_json::from_str(&json).unwrap();
+            assert_eq!(roundtrip, target);
+        }
+        assert!(SystemAction::Shutdown.is_destructive());
+        assert!(SystemAction::Restart.is_destructive());
+        assert!(SystemAction::SignOut.is_destructive());
+        assert!(!SystemAction::LockScreen.is_destructive());
+
+        let k1 = Target::Keystroke {
+            keys: "shift + ctrl + s".into(),
+        };
+        let k2 = Target::Keystroke {
+            keys: "Ctrl+Shift+S".into(),
+        };
+        assert!(k1.validate().is_ok());
+        assert_eq!(k1.duplicate_key(), k2.duplicate_key());
+        assert!(
+            Target::Keystroke {
+                keys: "Win+L".into()
+            }
+            .validate()
+            .is_err()
         );
     }
 }

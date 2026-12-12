@@ -89,6 +89,7 @@ pub enum ShowSource {
     NativeMenu,
     EdgeHover,
     MiddleClick,
+    HotCorner,
 }
 
 pub struct DisplayPolicy {
@@ -258,6 +259,8 @@ mod tests {
         assert!(policy.allows(ShowSource::EdgeHover, policy.ticket()));
         assert!(policy.allows(ShowSource::MiddleClick, policy.ticket()));
         assert_eq!(ShowSource::MiddleClick as u8, 9);
+        assert!(policy.allows(ShowSource::HotCorner, policy.ticket()));
+        assert_eq!(ShowSource::HotCorner as u8, 10);
 
         signals.notification = Notification::PresentationMode;
         assert_eq!(decide(signals), Protection::Fullscreen);

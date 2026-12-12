@@ -275,6 +275,200 @@ impl NoticeQueue {
         text
     }
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GridNav {
+    Left,
+    Right,
+    Up,
+    Down,
+    Home,
+    End,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GridRowSpec {
+    pub is_header: bool,
+    pub spacer: bool,
+    pub category_id: i64,
+    pub title: String,
+    pub empty: bool,
+    pub item_start: usize,
+    pub item_count: usize,
+    pub y_start: i32,
+    pub y_end: i32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GridLayout {
+    pub rows: Vec<GridRowSpec>,
+    pub total_items: usize,
+    pub has_headers: bool,
+    item_row_col: Vec<(usize, usize)>,
+}
+
+impl GridLayout {
+    pub fn build(
+        sections: &[(i64, &str, usize)],
+        columns: usize,
+        row_height: i32,
+        header_height: i32,
+        show_headers: bool,
+        batch_spacer: bool,
+    ) -> Self {
+        let cols = columns.max(1);
+        let row_h = row_height.max(1);
+        let header_h = header_height.max(1);
+        let mut rows = Vec::new();
+        let mut item_row_col = Vec::new();
+        let mut cursor = 0usize;
+        let mut y = 0i32;
+
+        for &(category_id, title, count) in sections {
+            if show_headers {
+                rows.push(GridRowSpec {
+                    is_header: true,
+                    spacer: false,
+                    category_id,
+                    title: title.to_string(),
+                    empty: count == 0,
+                    item_start: cursor,
+                    item_count: 0,
+                    y_start: y,
+                    y_end: y + header_h,
+                });
+                y += header_h;
+            }
+            let mut remaining = count;
+            while remaining > 0 {
+                let take = remaining.min(cols);
+                let row_idx = rows.len();
+                rows.push(GridRowSpec {
+                    is_header: false,
+                    spacer: false,
+                    category_id,
+                    title: String::new(),
+                    empty: false,
+                    item_start: cursor,
+                    item_count: take,
+                    y_start: y,
+                    y_end: y + row_h,
+                });
+                for col in 0..take {
+                    item_row_col.push((row_idx, col));
+                }
+                cursor += take;
+                remaining -= take;
+                y += row_h;
+            }
+        }
+        if batch_spacer && cursor > 0 {
+            rows.push(GridRowSpec {
+                is_header: false,
+                spacer: true,
+                category_id: 0,
+                title: String::new(),
+                empty: false,
+                item_start: cursor,
+                item_count: 0,
+                y_start: y,
+                y_end: y + 48,
+            });
+        }
+        Self {
+            rows,
+            total_items: cursor,
+            has_headers: show_headers && !sections.is_empty(),
+            item_row_col,
+        }
+    }
+
+    pub fn visible_item_range(
+        &self,
+        scroll_y: f32,
+        viewport_h: f32,
+        overscan: f32,
+    ) -> (usize, usize) {
+        if self.total_items == 0 || self.rows.is_empty() {
+            return (0, 0);
+        }
+        let top = ((-scroll_y) - overscan.max(0.0)).max(0.0);
+        let bottom = ((-scroll_y) + viewport_h.max(1.0) + overscan.max(0.0)).max(top);
+        let first_row = self.rows.partition_point(|r| (r.y_end as f32) <= top);
+        let mut start = None;
+        let mut end = 0usize;
+        for row in self.rows.iter().skip(first_row) {
+            if (row.y_start as f32) >= bottom {
+                break;
+            }
+            if row.item_count > 0 {
+                if start.is_none() {
+                    start = Some(row.item_start);
+                }
+                end = row.item_start + row.item_count;
+            }
+        }
+        match start {
+            Some(s) => (s, end),
+            None => (0, 0),
+        }
+    }
+
+    pub fn item_y_bounds(&self, item_idx: usize) -> Option<(i32, i32)> {
+        let &(row_idx, _) = self.item_row_col.get(item_idx)?;
+        let row = self.rows.get(row_idx)?;
+        Some((row.y_start, row.y_end))
+    }
+
+    pub fn navigate(&self, current: Option<usize>, dir: GridNav) -> Option<usize> {
+        if self.total_items == 0 {
+            return None;
+        }
+        match dir {
+            GridNav::Home => Some(0),
+            GridNav::End => Some(self.total_items - 1),
+            GridNav::Right => Some(current.map_or(0, |i| (i + 1).min(self.total_items - 1))),
+            GridNav::Left => Some(current.map_or(self.total_items - 1, |i| i.saturating_sub(1))),
+            GridNav::Down => {
+                let Some(cur) = current else {
+                    return Some(0);
+                };
+                let &(row_idx, col) = self.item_row_col.get(cur)?;
+                for row in self.rows.iter().skip(row_idx + 1) {
+                    if row.item_count > 0 {
+                        return Some(row.item_start + col.min(row.item_count - 1));
+                    }
+                }
+                Some(cur)
+            }
+            GridNav::Up => {
+                let Some(cur) = current else {
+                    return Some(self.total_items - 1);
+                };
+                let &(row_idx, col) = self.item_row_col.get(cur)?;
+                for row in self.rows[..row_idx].iter().rev() {
+                    if row.item_count > 0 {
+                        return Some(row.item_start + col.min(row.item_count - 1));
+                    }
+                }
+                Some(cur)
+            }
+        }
+    }
+
+    pub fn category_at_y(&self, content_y_pos: f32) -> Option<i64> {
+        let mut last_cat = None;
+        for row in &self.rows {
+            if row.category_id != 0 {
+                last_cat = Some(row.category_id);
+            }
+            if content_y_pos < row.y_end as f32 && row.category_id != 0 {
+                return Some(row.category_id);
+            }
+        }
+        last_cat
+    }
+}
+
 #[cfg(test)]
 mod scheduling_tests {
     #[test]
@@ -302,5 +496,59 @@ mod scheduling_tests {
         assert_eq!(interval(true, false, true, false), Some(16));
         assert_eq!(interval(true, false, true, true), Some(32));
         assert_eq!(interval(true, false, false, true), None);
+    }
+
+    #[test]
+    fn waterfall_grid_layout_slices_navigates_and_resolves_visibility() {
+        use super::{GridLayout, GridNav};
+        let layout = GridLayout::build(
+            &[(10, "Tools", 5), (20, "Empty", 0), (30, "Games", 3)],
+            3,
+            90,
+            30,
+            true,
+            false,
+        );
+        assert_eq!(layout.total_items, 8);
+        assert!(layout.has_headers);
+        // Header(10) + 2 rows(3+2) + Header(20, empty) + Header(30) + 1 row(3) = 6 rows.
+        assert_eq!(layout.rows.len(), 6);
+        assert!(layout.rows[0].is_header && layout.rows[0].category_id == 10);
+        assert_eq!(
+            (layout.rows[1].item_start, layout.rows[1].item_count),
+            (0, 3)
+        );
+        assert_eq!(
+            (layout.rows[2].item_start, layout.rows[2].item_count),
+            (3, 2)
+        );
+        assert!(
+            layout.rows[3].is_header && layout.rows[3].empty && layout.rows[3].category_id == 20
+        );
+        assert!(
+            layout.rows[4].is_header && !layout.rows[4].empty && layout.rows[4].category_id == 30
+        );
+        assert_eq!(
+            (layout.rows[5].item_start, layout.rows[5].item_count),
+            (5, 3)
+        );
+
+        // Down from col 2 on row 1 (item 2) clamps to col 1 on ragged row 2 (item 4).
+        assert_eq!(layout.navigate(Some(2), GridNav::Down), Some(4));
+        // Down from item 4 skips empty section header(20) and header(30) to col 1 on Games (item 6).
+        assert_eq!(layout.navigate(Some(4), GridNav::Down), Some(6));
+        // Up from item 7 (Games col 2) skips headers back to ragged Tools col 1 (item 4).
+        assert_eq!(layout.navigate(Some(7), GridNav::Up), Some(4));
+        assert_eq!(layout.navigate(None, GridNav::Home), Some(0));
+        assert_eq!(layout.navigate(None, GridNav::End), Some(7));
+
+        // Visible item range at scroll 0, viewport 150px (covers header 0..30 + row1 30..120 + row2 120..210).
+        assert_eq!(layout.visible_item_range(0.0, 150.0, 0.0), (0, 5));
+        // Scrolled down past Tools into Games.
+        assert_eq!(layout.visible_item_range(-240.0, 200.0, 0.0), (5, 8));
+        // Category hit-testing by content Y.
+        assert_eq!(layout.category_at_y(15.0), Some(10));
+        assert_eq!(layout.category_at_y(225.0), Some(20));
+        assert_eq!(layout.category_at_y(290.0), Some(30));
     }
 }

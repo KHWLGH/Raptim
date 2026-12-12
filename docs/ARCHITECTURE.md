@@ -57,19 +57,19 @@ flowchart TB
 | `src/app_tools.rs` | 已安装软件扫描导入、失效项目巡检与就地重定位 |
 | `src/ui_commands.rs` | 右键/「更多」菜单上下文快照、命令路由及路径转换预览 |
 | `src/i18n.rs` | `Locale::{ZhCn, EnUs}`、无锁 `ACTIVE_LOCALE`、BCP-47 标签解析与运行时 `t()` 双语文案查找 |
-| `src/model.rs` | 六类 `Target`、网址归一化（`normalize_url`）、`Entry`（base64 图标字段）、界面缩放精细步进（`UI_SCALE_STEP_PERCENT = 5` / `step_ui_scale_percent`）、`Settings`（含 `hotkey_enabled` / `summon_position` / `middle_click_summon` / `middle_click_long_press` / `edge_reveal_delay_ms` 与 `effective_summon_position` 兼容映射）与 `Export` |
+| `src/model.rs` | 八类 `Target`（新增 `SystemAction` 42 项原生系统动作与 `Keystroke` 模拟快捷键）、网址归一化（`normalize_url`）、`Entry`（base64 图标字段）、界面缩放精细步进（`UI_SCALE_STEP_PERCENT = 5` / `step_ui_scale_percent`）、`Settings`（含 `hotkey_enabled` / `pin_shortcut_enabled` / `pin_shortcut` / `wheel_switch_tabs` / `hide_category_rail` / `hot_corner_enabled` / `hot_corners` / `hot_corner_delay_ms` / `summon_position` / `middle_click_summon` / `middle_click_long_press` / `edge_reveal_delay_ms` 与 `effective_edge_hide` / `effective_summon_position` 兼容映射）与 `Export` |
 | `src/storage.rs` | SQLite 读写、WAL 事务管理、`DEFERRED` 快照 `PRAGMA data_version` 与覆盖索引 `dup_key` 校验、元数据懒加载与批量读图标（`take_initial_state` / `entries_meta` / `icon_bytes_batch`）、`validate_settings`（含 `summon_position <= 2` 与 `edge_reveal_delay_ms <= 1000`）及 SQLite 备份和旧 JSON 恢复校验 |
 | `src/paths.rs` | 基准路径规范化、长路径前缀剥离、零分配绝对路径/展示路径格式化与同盘相对/盘根相对（`\...`）转换 |
 | `src/search.rs` | 基于 `pinyin`（无声调）的懒初始化增量搜索索引（单分配 NUL 字符区、惰性 `OnceCell` ID 索引、`u64` 指纹与 `query_filtered`），支持多词、全拼、首字母与驼峰匹配 |
 | `src/icons.rs` | 128 px `Lanczos3` 入库编码、1:1 物理显示目标（`target_physical_edge`，保留 `decode_bucket` 兼容）、预乘 Alpha `Rgba<u16>` 重采样（>2× 降采样 `Lanczos3`，其余 `CatmullRom`）与 `36×36` 拖拽缩略图、惰性多线程解码池、单调 `generation` 防 ABA 及多尺寸 `(id, edge)` 16 MiB LRU 缓存 |
 | `src/menus.rs` | 纯数据双语菜单树（`tree` / `tree_for_locale`）与区域归属校验（`region`） |
-| `src/policy.rs` | 全屏/严格应用保护决策、`DisplayPolicy` 延迟释放状态机、`hotkey_enabled()`（非 `Strict`）、`ShowSource`（含 `MiddleClick`）与单调 `ticket` |
-| `src/docking.rs` | 贴边吸附几何、贴边过伸（`DOCK_OVERHANG_DIP`）、`should_reveal_edge` 悬停/按键抑制判定、临界阻尼动画与收起外观状态 |
+| `src/policy.rs` | 全屏/严格应用保护决策、`DisplayPolicy` 延迟释放状态机、`hotkey_enabled()`（非 `Strict`）、`ShowSource`（含 `MiddleClick` / `HotCorner`）与单调 `ticket` |
+| `src/docking.rs` | 贴边吸附几何、贴边过伸（`DOCK_OVERHANG_DIP`）、屏幕热角几何与重武装区（`Corner` / `hit_hot_corner` / `corner_popup_position`）、`should_reveal_edge` 悬停/按键抑制判定、临界阻尼动画与收起外观状态 |
 | `src/gestures.rs` | `DragGuard`（180 ms / 12 DIP）与 `CompositionGuard`（IME preedit 游标区判定） |
-| `src/hotkey.rs` | 全局热键字符串与物理键名解析校验 |
+| `src/hotkey.rs` | 全局热键、窗口内临时固定快捷键与模拟按键解析校验及扩展虚拟键判定 |
 | `src/importing.rs` | 外部拖入文件路径展开与文本网址批量构造 |
 | `src/launch.rs` | 启动错误分类映射（`LaunchError`）与可重定位性判定 |
-| `src/session.rs` | 本机窗口状态（`WindowState`）、搜索范围、交互轮询间隔与 `NoticeQueue` |
+| `src/session.rs` | 本机窗口状态（`WindowState`）、分段瀑布流/网格预切行模型与跨段键盘导航（`GridLayout` / `GridNav`）、搜索范围、交互轮询间隔与 `NoticeQueue` |
 | `src/commands.rs` | 路径转换预览与集合排序命令封装 |
 | `src/diagnostics.rs` | 常开 `error-log.txt` 与按需 `protection-log.csv` 写入、路径脱敏与半段截断 |
 | `src/windowing.rs` | Slint 1.18.0 软件渲染脏区刷新桥接、分层界面缩放计算与应用（`ACTIVE_UI_SCALE_PERCENT` / `ScaleMode` / `settings_scale_ratio` `0.80` 阻尼 `[0.84, 1.40]` / `initial_child_logical_size` / `dpi_changed_physical_size` / `work_center_position` / `effective_scale_factor_for_mode` / `menu_scale_factor` / `dropdown_scale_ratio` / `reconcile_base_logical` / `sync_logical_size` / `clamp_to_work_area` / `apply_window_scale_with_mode` / `ChildScale` / `cursor_position`）、Tooltip 外框剥离与子窗口焦点交还 |

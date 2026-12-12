@@ -13,6 +13,10 @@ pub(super) struct EditorSession {
     pub(super) collections: Vec<i64>,
 }
 
+pub(super) fn system_action_labels() -> ModelRc<SharedString> {
+    strings(SystemAction::ALL.iter().map(|a| a.label().to_string()))
+}
+
 impl App {
     pub(super) fn convert_editor_path(&mut self, relative: bool) {
         let Some(entry) = self.editor_draft() else {
@@ -41,6 +45,13 @@ impl App {
             return;
         };
         let kind = session.window.get_kind();
+        if kind >= 6 {
+            session.icon.clear();
+            session.icon_attempted = true;
+            session.window.set_entry_icon(Default::default());
+            session.window.set_error("".into());
+            return;
+        }
         session.icon_attempted = true;
         let requested_target = session.window.get_target().to_string();
         // The lookup only ever needs the target string, so the path kinds share one variant here.
@@ -88,7 +99,15 @@ impl App {
                 path: value,
                 show: ShowMode::from_index(ui.get_show_mode()),
             },
-            _ => Target::App { aumid: value },
+            5 => Target::App { aumid: value },
+            6 => Target::SystemAction {
+                action: SystemAction::from_index(ui.get_system_action_index()),
+            },
+            _ => Target::Keystroke {
+                keys: raptim::hotkey::parse_keystroke(&value)
+                    .map(|s| s.label)
+                    .unwrap_or(value),
+            },
         };
         Some(Entry {
             icon: session.icon.clone(),
@@ -149,12 +168,36 @@ impl App {
             }
             return;
         }
+        if let Target::Keystroke { keys } = &entry.target
+            && self.settings.hotkey_enabled
+            && let (Ok(k), Ok(global)) = (
+                raptim::hotkey::parse_keystroke(keys),
+                raptim::hotkey::parse(&self.settings.hotkey),
+            )
+            && k.modifiers == global.modifiers
+            && k.key == global.key
+        {
+            if let Some(session) = &self.editor {
+                session.window.set_error(
+                    raptim::i18n::t(
+                        "该快捷键与 Raptim 全局呼出热键相同，会触发自身而非目标窗口",
+                        "This keystroke matches Raptim's global hotkey and would summon Raptim itself",
+                    )
+                    .into(),
+                );
+            }
+            return;
+        }
+        let skip_sync_icon = matches!(
+            entry.target,
+            Target::Url { .. } | Target::SystemAction { .. } | Target::Keystroke { .. }
+        );
         let fetch_url_icon = matches!(entry.target, Target::Url { .. })
             && self
                 .editor
                 .as_ref()
                 .is_some_and(|session| !session.icon_attempted && session.icon.is_empty());
-        if !fetch_url_icon
+        if !skip_sync_icon
             && self
                 .editor
                 .as_ref()
@@ -198,6 +241,17 @@ impl App {
             }
         }
         if self.file_dialog_open() {
+            return;
+        }
+        if self
+            .editor
+            .as_ref()
+            .is_some_and(|session| session.window.get_recording_keystroke())
+        {
+            if let Some(session) = &self.editor {
+                session.window.set_recording_keystroke(false);
+            }
+            self.sync_summon_inputs();
             return;
         }
         if self
@@ -271,6 +325,7 @@ impl App {
             let window = session.window;
             slint::Timer::single_shot(Duration::ZERO, move || drop(window));
         }
+        self.sync_summon_inputs();
     }
 }
 
@@ -366,6 +421,12 @@ pub(super) fn open_editor(app: &Rc<RefCell<App>>, id: i64) -> bool {
     ui.set_notes(entry.notes.clone().into());
     ui.set_editing(id != 0);
     ui.set_kind(entry.target.kind_index());
+    ui.set_system_action_names(system_action_labels());
+    ui.set_system_action_index(match &entry.target {
+        Target::SystemAction { action } => action.index() as i32,
+        _ => 0,
+    });
+    ui.set_recording_keystroke(false);
     ui.set_show_mode(match &entry.target {
         Target::Program { show, .. } | Target::Shortcut { show, .. } => show.index(),
         _ => 0,
@@ -402,6 +463,64 @@ pub(super) fn open_editor(app: &Rc<RefCell<App>>, id: i64) -> bool {
         }};
     }
     bind!(on_pick_app, |s: &mut App| s.open_app_picker());
+    {
+        let weak = Rc::downgrade(app);
+        ui.on_system_action_changed(move |idx| {
+            if let Some(app) = weak.upgrade() {
+                let s = app.borrow_mut();
+                if let Some(session) = &s.editor {
+                    let action = SystemAction::from_index(idx);
+                    session.window.set_target(action.code().into());
+                    let cur_name = session.window.get_entry_name();
+                    let is_default_or_empty = cur_name.trim().is_empty()
+                        || SystemAction::ALL.iter().any(|a| {
+                            a.label_for(raptim::i18n::Locale::ZhCn) == cur_name.as_str()
+                                || a.label_for(raptim::i18n::Locale::EnUs) == cur_name.as_str()
+                        });
+                    if is_default_or_empty {
+                        session.window.set_entry_name(action.label().into());
+                    }
+                    session.window.set_error("".into());
+                }
+            }
+        });
+    }
+    bind!(on_record_keystroke, |s: &mut App| {
+        if let Some(session) = &s.editor {
+            let rec = !session.window.get_recording_keystroke();
+            session.window.set_recording_keystroke(rec);
+            session.window.set_error("".into());
+            platform::focus(session.window.window());
+        }
+        s.sync_summon_inputs();
+    });
+    {
+        let weak = Rc::downgrade(app);
+        ui.on_captured_keystroke(move |value| {
+            if let Some(app) = weak.upgrade() {
+                let mut s = app.borrow_mut();
+                if let Some(session) = &s.editor {
+                    session.window.set_recording_keystroke(false);
+                    if !value.is_empty() {
+                        match raptim::hotkey::parse_keystroke(&value) {
+                            Ok(shortcut) => {
+                                session.window.set_target(shortcut.label.clone().into());
+                                if session.window.get_entry_name().trim().is_empty() {
+                                    session.window.set_entry_name(shortcut.label.into());
+                                }
+                                session.window.set_error("".into());
+                            }
+                            Err(err) => {
+                                session.window.set_error(err.into());
+                                session.window.set_recording_keystroke(true);
+                            }
+                        }
+                    }
+                }
+                s.sync_summon_inputs();
+            }
+        });
+    }
     bind!(on_pick_collection, |s: &mut App| s.pick_collection());
     bind!(on_picker_refilter, |s: &mut App| s.refresh_app_list());
     {
@@ -481,10 +600,42 @@ pub(super) fn open_editor(app: &Rc<RefCell<App>>, id: i64) -> bool {
         ui.window(),
         state.events.clone(),
         move |key| {
-            use slint::winit_030::winit::keyboard::{Key, NamedKey};
+            use slint::winit_030::winit::keyboard::{Key, NamedKey, PhysicalKey};
             let Some(ui) = weak.upgrade() else {
                 return false;
             };
+            if ui.get_recording_keystroke() {
+                if key.logical == &Key::Named(NamedKey::Escape) {
+                    ui.invoke_captured_keystroke("".into());
+                    return true;
+                }
+                let name = match key.physical {
+                    PhysicalKey::Code(code) => {
+                        raptim::hotkey::physical_key_name(&format!("{code:?}"), true)
+                    }
+                    _ => None,
+                };
+                let Some(name) = name else {
+                    return true;
+                };
+                let native_modifiers = platform::key_modifiers();
+                let mut parts = Vec::new();
+                if key.modifiers.control_key() || native_modifiers & 2 != 0 {
+                    parts.push("Ctrl".to_string());
+                }
+                if key.modifiers.alt_key() || native_modifiers & 1 != 0 {
+                    parts.push("Alt".to_string());
+                }
+                if key.modifiers.shift_key() || native_modifiers & 4 != 0 {
+                    parts.push("Shift".to_string());
+                }
+                if key.modifiers.super_key() || native_modifiers & 8 != 0 {
+                    parts.push("Win".to_string());
+                }
+                parts.push(name);
+                ui.invoke_captured_keystroke(parts.join("+").into());
+                return true;
+            }
             if key.logical == &Key::Named(NamedKey::Escape) {
                 ui.invoke_cancel();
                 true
@@ -564,7 +715,9 @@ pub(super) fn open_editor(app: &Rc<RefCell<App>>, id: i64) -> bool {
         sink.send(AppEvent::EnsureEditorDrop(generation));
     });
     if state.editor.as_ref().is_some_and(|e| {
-        e.window.get_kind() != 3 && e.icon.is_empty() && !e.window.get_target().is_empty()
+        !matches!(e.window.get_kind(), 3 | 6 | 7)
+            && e.icon.is_empty()
+            && !e.window.get_target().is_empty()
     }) {
         state.extract_editor_icon();
     }

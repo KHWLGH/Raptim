@@ -1,8 +1,34 @@
 use crate::PlatformHandle;
 use crate::demo::PreviewData;
-use raptim::{EditorWindow, I18n, Item, MainWindow, SettingsWindow};
+use raptim::{EditorWindow, GridRow, I18n, Item, MainWindow, SettingsWindow};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::rc::Rc;
+
+fn set_main_grid_rows(ui: &MainWindow, count: usize, cols: usize, row_height: i32, batch: bool) {
+    let layout = raptim::session::GridLayout::build(
+        &[(ui.get_category_id() as i64, "", count)],
+        cols,
+        row_height,
+        30,
+        false,
+        batch,
+    );
+    let rows: Vec<GridRow> = layout
+        .rows
+        .into_iter()
+        .map(|r| GridRow {
+            is_header: r.is_header,
+            spacer: r.spacer,
+            category_id: r.category_id as i32,
+            title: r.title.into(),
+            empty: r.empty,
+            item_start: r.item_start as i32,
+            item_count: r.item_count as i32,
+        })
+        .collect();
+    ui.set_has_waterfall_headers(false);
+    ui.set_grid_rows(Rc::new(VecModel::from(rows)).into());
+}
 
 #[derive(Clone, Copy)]
 pub struct SceneSpec {
@@ -347,7 +373,9 @@ fn configure_main(ui: &MainWindow, data: &PreviewData, batch_checked: bool, en: 
             item
         })
         .collect();
+    let count = items.len();
     ui.set_items(model(items));
+    set_main_grid_rows(ui, count, 4, 92, batch_checked);
 }
 
 fn configure_settings(ui: &SettingsWindow, data: &PreviewData, dark: bool, en: bool) {
@@ -391,7 +419,20 @@ pub fn render_scene(
                 item.checked = false;
                 item
             });
-            ui.set_items(model(items.collect()));
+            let list: Vec<Item> = items.collect();
+            let count = list.len();
+            ui.set_items(model(list));
+            set_main_grid_rows(
+                &ui,
+                count,
+                1,
+                if scene.id == "main-list-compact" {
+                    30
+                } else {
+                    48
+                },
+                false,
+            );
             if let Some(first) = data.list_items.first() {
                 ui.set_selected_id(first.id);
             }
@@ -496,6 +537,7 @@ pub fn render_scene(
             let ui = MainWindow::new().map_err(|e| e.to_string())?;
             configure_main(&ui, data, false, en);
             ui.set_items(ModelRc::default());
+            set_main_grid_rows(&ui, 0, 4, 92, false);
             platform.render_component(&ui, dark, scale, scene.width, scene.height)
         }
         "main-rename" => {

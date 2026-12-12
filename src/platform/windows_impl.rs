@@ -155,6 +155,7 @@ pub enum NativeSignal {
     DisplayChanged,
     SystemThemeChanged,
     MiddleClickSummon,
+    HotCornerSummon(crate::docking::Corner, (i32, i32)),
 }
 impl NativeSignal {
     pub fn requires_ticket(&self) -> bool {
@@ -166,6 +167,7 @@ impl NativeSignal {
                 | Self::TrayRestorePosition
                 | Self::SecondaryInstanceSummon
                 | Self::MiddleClickSummon
+                | Self::HotCornerSummon(_, _)
         )
     }
 }
@@ -315,6 +317,320 @@ pub fn launch(target: &Target) -> Result<(), LaunchError> {
     launch_with_cursor_screen(target, cursor(), false, &[])
 }
 
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn LockWorkStation() -> i32;
+}
+
+#[link(name = "powrprof")]
+unsafe extern "system" {
+    fn SetSuspendState(hibernate: u8, force_critical: u8, disable_wake_event: u8) -> u8;
+}
+
+fn keyboard_input(vk: u16, key_up: bool) -> INPUT {
+    let mut flags = if key_up {
+        KEYEVENTF_KEYUP
+    } else {
+        KEYBD_EVENT_FLAGS(0)
+    };
+    if crate::hotkey::is_extended_vk(u32::from(vk)) {
+        flags |= KEYEVENTF_EXTENDEDKEY;
+    }
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VIRTUAL_KEY(vk),
+                wScan: 0,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    }
+}
+
+fn wait_for_focus_and_keys_release() {
+    let my_pid = unsafe { GetCurrentProcessId() };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(250);
+    while std::time::Instant::now() < deadline {
+        let fg = unsafe { GetForegroundWindow() };
+        let mut fg_pid = 0u32;
+        if !fg.0.is_null() {
+            unsafe {
+                GetWindowThreadProcessId(fg, Some(&mut fg_pid));
+            }
+        }
+        if fg.0.is_null() || fg_pid != my_pid {
+            break;
+        }
+        thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let key_deadline = std::time::Instant::now() + std::time::Duration::from_millis(260);
+    let watched = [
+        VK_LBUTTON, VK_RBUTTON, VK_RETURN, VK_SPACE, VK_CONTROL, VK_MENU, VK_SHIFT, VK_LWIN,
+        VK_RWIN,
+    ];
+    while std::time::Instant::now() < key_deadline {
+        let any_down = watched
+            .iter()
+            .any(|vk| unsafe { (GetAsyncKeyState(i32::from(vk.0)) as u16 & 0x8000) != 0 });
+        if !any_down {
+            break;
+        }
+        thread::sleep(std::time::Duration::from_millis(10));
+    }
+    thread::sleep(std::time::Duration::from_millis(25));
+}
+
+fn send_shortcut_inputs(shortcut: &crate::hotkey::Shortcut) -> Result<(), LaunchError> {
+    let mut mods = Vec::with_capacity(4);
+    if shortcut.modifiers & 2 != 0 {
+        mods.push(VK_CONTROL.0);
+    }
+    if shortcut.modifiers & 1 != 0 {
+        mods.push(VK_MENU.0);
+    }
+    if shortcut.modifiers & 4 != 0 {
+        mods.push(VK_SHIFT.0);
+    }
+    if shortcut.modifiers & 8 != 0 {
+        mods.push(VK_LWIN.0);
+    }
+    let mut inputs = Vec::with_capacity(mods.len() * 2 + 2);
+    for &m in &mods {
+        inputs.push(keyboard_input(m, false));
+    }
+    inputs.push(keyboard_input(shortcut.key as u16, false));
+    inputs.push(keyboard_input(shortcut.key as u16, true));
+    for &m in mods.iter().rev() {
+        inputs.push(keyboard_input(m, true));
+    }
+    let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
+    if sent as usize != inputs.len() {
+        Err(LaunchError::Other(
+            crate::i18n::t(
+                "模拟快捷键被系统阻止（可能受目标窗口权限隔离限制）",
+                "Simulated keystroke was blocked by Windows (possibly UIPI).",
+            )
+            .into(),
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+fn send_keystroke_target(keys: &str, check_uipi: bool) -> Result<(), LaunchError> {
+    let shortcut = crate::hotkey::parse_keystroke(keys).map_err(LaunchError::Invalid)?;
+    wait_for_focus_and_keys_release();
+    let is_global_shell_or_media =
+        (shortcut.modifiers & 8 != 0) || matches!(shortcut.key, 0x5b | 0x2c | 0xad..=0xb3);
+    if check_uipi && !is_global_shell_or_media {
+        let fg = unsafe { GetForegroundWindow() };
+        if !fg.0.is_null() {
+            let mut fg_pid = 0u32;
+            unsafe {
+                GetWindowThreadProcessId(fg, Some(&mut fg_pid));
+            }
+            if fg_pid != 0 && mouse_hook::is_target_elevated_for_uipi(fg_pid) {
+                return Err(LaunchError::Other(
+                    crate::i18n::t(
+                        "目标窗口以管理员身份运行，受 Windows 权限隔离限制无法发送快捷键",
+                        "Target window is elevated; Windows UIPI blocks simulated keystrokes.",
+                    )
+                    .into(),
+                ));
+            }
+        }
+    }
+    send_shortcut_inputs(&shortcut)
+}
+
+fn shell_open(
+    file: &str,
+    params: &str,
+    show: SHOW_WINDOW_CMD,
+    monitor: HMONITOR,
+) -> Result<(), LaunchError> {
+    let file_w = wide(file);
+    let params_w = wide(params);
+    let mut f_mask = SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
+    if !monitor.is_invalid() {
+        f_mask |= SEE_MASK_HMONITOR;
+    }
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: f_mask,
+        lpVerb: w!("open"),
+        lpFile: PCWSTR(file_w.as_ptr()),
+        lpParameters: if params.is_empty() {
+            PCWSTR::null()
+        } else {
+            PCWSTR(params_w.as_ptr())
+        },
+        nShow: show.0,
+        Anonymous: if monitor.is_invalid() {
+            Default::default()
+        } else {
+            SHELLEXECUTEINFOW_0 {
+                hMonitor: HANDLE(monitor.0),
+            }
+        },
+        ..Default::default()
+    };
+    unsafe {
+        ShellExecuteExW(&mut info)
+            .map_err(|e| LaunchError::from_os_error(e.code().0 as u32 & 0xffff))?;
+    }
+    Ok(())
+}
+
+fn execute_system_action(
+    action: crate::model::SystemAction,
+    monitor: HMONITOR,
+) -> Result<(), LaunchError> {
+    use crate::model::SystemAction;
+    match action {
+        SystemAction::ShowDesktop => send_keystroke_target("Win+D", false),
+        SystemAction::TaskView => send_keystroke_target("Win+Tab", false),
+        SystemAction::Screenshot => {
+            wait_for_focus_and_keys_release();
+            shell_open("ms-screenclip:", "", SW_SHOWNORMAL, monitor)
+        }
+        SystemAction::ClipboardHistory => send_keystroke_target("Win+V", false),
+        SystemAction::EmojiPanel => send_keystroke_target("Win+.", false),
+        SystemAction::LockScreen => {
+            let ok = unsafe { LockWorkStation() != 0 };
+            if ok {
+                Ok(())
+            } else {
+                Err(LaunchError::Other(
+                    crate::i18n::t("无法锁定屏幕", "Failed to lock screen.").into(),
+                ))
+            }
+        }
+        SystemAction::ScreenOff => {
+            wait_for_focus_and_keys_release();
+            thread::sleep(std::time::Duration::from_millis(160));
+            unsafe {
+                let _ = PostMessageW(
+                    Some(HWND_BROADCAST),
+                    WM_SYSCOMMAND,
+                    WPARAM(SC_MONITORPOWER as usize),
+                    LPARAM(2),
+                );
+            }
+            Ok(())
+        }
+        SystemAction::Sleep => {
+            let ok = unsafe { SetSuspendState(0, 0, 0) != 0 };
+            if ok {
+                Ok(())
+            } else {
+                Err(LaunchError::Other(
+                    crate::i18n::t("无法进入睡眠状态", "Failed to enter sleep mode.").into(),
+                ))
+            }
+        }
+        SystemAction::Hibernate => {
+            let ok = unsafe { SetSuspendState(1, 0, 0) != 0 };
+            if ok {
+                Ok(())
+            } else {
+                Err(LaunchError::Other(
+                    crate::i18n::t(
+                        "无法进入休眠状态（请确认系统已启用休眠）",
+                        "Failed to hibernate (ensure hibernation is enabled in Windows).",
+                    )
+                    .into(),
+                ))
+            }
+        }
+        SystemAction::SignOut => shell_open("shutdown.exe", "/l", SW_HIDE, monitor),
+        SystemAction::Restart => shell_open("shutdown.exe", "/r /t 0", SW_HIDE, monitor),
+        SystemAction::Shutdown => shell_open("shutdown.exe", "/s /t 0", SW_HIDE, monitor),
+        SystemAction::VolumeMute => send_shortcut_inputs(&crate::hotkey::Shortcut {
+            modifiers: 0,
+            key: u32::from(VK_VOLUME_MUTE.0),
+            label: String::new(),
+        }),
+        SystemAction::VolumeUp => send_shortcut_inputs(&crate::hotkey::Shortcut {
+            modifiers: 0,
+            key: u32::from(VK_VOLUME_UP.0),
+            label: String::new(),
+        }),
+        SystemAction::VolumeDown => send_shortcut_inputs(&crate::hotkey::Shortcut {
+            modifiers: 0,
+            key: u32::from(VK_VOLUME_DOWN.0),
+            label: String::new(),
+        }),
+        SystemAction::MediaPlayPause => send_shortcut_inputs(&crate::hotkey::Shortcut {
+            modifiers: 0,
+            key: u32::from(VK_MEDIA_PLAY_PAUSE.0),
+            label: String::new(),
+        }),
+        SystemAction::MediaNext => send_shortcut_inputs(&crate::hotkey::Shortcut {
+            modifiers: 0,
+            key: u32::from(VK_MEDIA_NEXT_TRACK.0),
+            label: String::new(),
+        }),
+        SystemAction::MediaPrev => send_shortcut_inputs(&crate::hotkey::Shortcut {
+            modifiers: 0,
+            key: u32::from(VK_MEDIA_PREV_TRACK.0),
+            label: String::new(),
+        }),
+        SystemAction::FileExplorer => shell_open("explorer.exe", "", SW_SHOWNORMAL, monitor),
+        SystemAction::RecycleBin => shell_open(
+            "explorer.exe",
+            "shell:RecycleBinFolder",
+            SW_SHOWNORMAL,
+            monitor,
+        ),
+        SystemAction::EmptyRecycleBin => {
+            // Standard confirmation + progress dialog (flags = 0); already-empty returns E_UNEXPECTED.
+            let hr = unsafe { SHEmptyRecycleBinW(None, None, 0) };
+            match hr {
+                Ok(()) => Ok(()),
+                Err(e) if e.code() == windows::Win32::Foundation::E_UNEXPECTED => Ok(()),
+                Err(e) => Err(LaunchError::Other(e.message())),
+            }
+        }
+        SystemAction::TaskManager => shell_open("taskmgr.exe", "", SW_SHOWNORMAL, monitor),
+        SystemAction::Calculator => shell_open("calc.exe", "", SW_SHOWNORMAL, monitor),
+        SystemAction::Notepad => shell_open("notepad.exe", "", SW_SHOWNORMAL, monitor),
+        SystemAction::CommandPrompt => shell_open("cmd.exe", "", SW_SHOWNORMAL, monitor),
+        SystemAction::PowerShell => shell_open("powershell.exe", "", SW_SHOWNORMAL, monitor),
+        SystemAction::RemoteDesktop => shell_open("mstsc.exe", "", SW_SHOWNORMAL, monitor),
+        SystemAction::OnScreenKeyboard => shell_open("osk.exe", "", SW_SHOWNORMAL, monitor),
+        SystemAction::Magnifier => shell_open("magnify.exe", "", SW_SHOWNORMAL, monitor),
+        SystemAction::WindowsSettings => shell_open("ms-settings:", "", SW_SHOWNORMAL, monitor),
+        SystemAction::ControlPanel => shell_open("control.exe", "", SW_SHOWNORMAL, monitor),
+        SystemAction::NetworkSettings => {
+            shell_open("ms-settings:network", "", SW_SHOWNORMAL, monitor)
+        }
+        SystemAction::BluetoothSettings => {
+            shell_open("ms-settings:bluetooth", "", SW_SHOWNORMAL, monitor)
+        }
+        SystemAction::SoundSettings => shell_open("ms-settings:sound", "", SW_SHOWNORMAL, monitor),
+        SystemAction::DisplaySettings => {
+            shell_open("ms-settings:display", "", SW_SHOWNORMAL, monitor)
+        }
+        SystemAction::PowerSettings => {
+            shell_open("ms-settings:powersleep", "", SW_SHOWNORMAL, monitor)
+        }
+        SystemAction::AppsSettings => {
+            shell_open("ms-settings:appsfeatures", "", SW_SHOWNORMAL, monitor)
+        }
+        SystemAction::StartupApps => {
+            shell_open("ms-settings:startupapps", "", SW_SHOWNORMAL, monitor)
+        }
+        SystemAction::DeviceManager => shell_open("devmgmt.msc", "", SW_SHOWNORMAL, monitor),
+        SystemAction::Services => shell_open("services.msc", "", SW_SHOWNORMAL, monitor),
+        SystemAction::DiskCleanup => shell_open("cleanmgr.exe", "", SW_SHOWNORMAL, monitor),
+        SystemAction::RegistryEditor => shell_open("regedit.exe", "", SW_SHOWNORMAL, monitor),
+    }
+}
+
 /// Launches `target` with native `SEE_MASK_HMONITOR` pointing to `cursor_point`'s display,
 /// and when `relocate` is enabled, monitors briefly for the new top-level window to move it
 /// onto that display if the target ignored the shell hint.
@@ -341,6 +657,12 @@ pub fn launch_with_cursor_screen(
             },
             MONITOR_DEFAULTTONEAREST,
         );
+        if let Target::SystemAction { action } = target {
+            return execute_system_action(*action, monitor);
+        }
+        if let Target::Keystroke { keys } = target {
+            return send_keystroke_target(keys, true);
+        }
         let should_relocate =
             relocate && !monitor.is_invalid() && launch_monitor::can_relocate(target);
         let snapshot_hint = should_relocate.then(|| {
@@ -1435,6 +1757,106 @@ pub fn move_to_cursor_screen(
     }
     true
 }
+pub fn move_to_hot_corner(
+    window: &slint::Window,
+    logical_size: (f32, f32),
+    min_logical: (f32, f32),
+    corner: crate::docking::Corner,
+    point: (i32, i32),
+) -> bool {
+    let Some((work, monitor_scale)) = monitor_work_and_scale_at(point) else {
+        return false;
+    };
+    let os_scale = monitor_scale.unwrap_or_else(|| os_scale_factor(window));
+    let effective_scale = if std::env::var_os("SLINT_SCALE_FACTOR").is_some() {
+        window.scale_factor().max(0.5)
+    } else {
+        crate::windowing::effective_scale_factor_for_work(
+            os_scale,
+            crate::windowing::ui_scale_percent(),
+            Some(work),
+        )
+    };
+    let (width_u, height_u) = crate::windowing::scaled_physical_size(
+        logical_size.0.max(min_logical.0),
+        logical_size.1.max(min_logical.1),
+        effective_scale,
+        work,
+    );
+    let (min_w, min_h) = crate::windowing::scaled_min_physical_size(
+        min_logical.0,
+        min_logical.1,
+        effective_scale,
+        Some(work),
+    );
+    let size = (width_u as i32, height_u as i32);
+    let margin = crate::docking::hot_corner_margin_px(os_scale);
+    let (x, y) = crate::docking::corner_popup_position(corner, size, work, margin);
+    crate::windowing::close_popups(window);
+    window.set_position(slint::PhysicalPosition::new(x, y));
+    let scale_changed = std::env::var_os("SLINT_SCALE_FACTOR").is_none()
+        && (window.scale_factor() - effective_scale).abs() > 0.001;
+    let size_changed = outer_size_of(window) != Some((width_u, height_u));
+    if scale_changed {
+        window.dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged {
+            scale_factor: effective_scale,
+        });
+    }
+    set_min_physical_size(window, min_w, min_h);
+    if size_changed || scale_changed {
+        window.set_size(slint::PhysicalSize::new(width_u, height_u));
+        crate::windowing::sync_logical_size(window, width_u, height_u, effective_scale);
+    }
+    if window.position() != slint::PhysicalPosition::new(x, y) {
+        window.set_position(slint::PhysicalPosition::new(x, y));
+    }
+    true
+}
+unsafe extern "system" fn collect_monitor_with_scale(
+    monitor: HMONITOR,
+    _: HDC,
+    rect: *mut RECT,
+    data: LPARAM,
+) -> windows::core::BOOL {
+    use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+    if !rect.is_null() {
+        let list = unsafe { &mut *(data.0 as *mut Vec<(crate::windowing::Rect, f32)>) };
+        let r = unsafe { *rect };
+        let mut dpi_x = 0u32;
+        let mut dpi_y = 0u32;
+        let scale = unsafe {
+            if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y).is_ok()
+                && dpi_x > 0
+            {
+                dpi_x as f32 / 96.0
+            } else {
+                1.0
+            }
+        };
+        list.push((
+            crate::windowing::Rect {
+                x: r.left,
+                y: r.top,
+                width: r.right - r.left,
+                height: r.bottom - r.top,
+            },
+            scale,
+        ));
+    }
+    true.into()
+}
+pub fn monitors_with_scale() -> Vec<(crate::windowing::Rect, f32)> {
+    let mut list = Vec::new();
+    unsafe {
+        let _ = EnumDisplayMonitors(
+            None,
+            None,
+            Some(collect_monitor_with_scale),
+            LPARAM(&mut list as *mut Vec<(crate::windowing::Rect, f32)> as isize),
+        );
+    }
+    list
+}
 thread_local! {
     static MONITOR_CACHE: RefCell<Option<Vec<crate::windowing::Rect>>> = const { RefCell::new(None) };
 }
@@ -2079,7 +2501,7 @@ pub use discovery::{
 };
 pub use frame_clock::FrameClock;
 pub use hotkey_worker::Hotkey;
-pub use mouse_hook::MouseHook;
+pub use mouse_hook::{HookConfig, MouseHook};
 pub use protection::{ForegroundWatch, ProtectionCache, collect_signals, protection};
 pub use release_check::{ReleaseInfo, UpdateStatus, check_github_release};
 pub use shell_actions::{

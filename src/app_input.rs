@@ -3,6 +3,7 @@ use super::*;
 
 pub(super) struct KeyAction<'a> {
     pub(super) logical: &'a slint::winit_030::winit::keyboard::Key,
+    pub(super) physical: slint::winit_030::winit::keyboard::PhysicalKey,
     pub(super) modifiers: slint::winit_030::winit::keyboard::ModifiersState,
 }
 
@@ -207,6 +208,7 @@ pub(super) fn install_keys(
     };
     let mut gesture = raptim::gestures::DragGuard::default();
     let mut pointer = (0., 0.);
+    let mut wheel_accum = 0.0f64;
     // Force a full repaint on the first RedrawRequested after register_window; Slint's
     // ShownFirstTime pre-renders before ShowWindow, which DWM discards on Windows.
     let mut full_frame_pending = true;
@@ -254,6 +256,65 @@ pub(super) fn install_keys(
                 }
                 WindowEvent::Focused(false) | WindowEvent::CursorLeft { .. } => {
                     gesture.reset();
+                    wheel_accum = 0.0;
+                }
+                WindowEvent::MouseWheel { delta, .. } => {
+                    if let Some(ui) = drag_guard.as_ref().and_then(|w| w.upgrade())
+                        && ui.get_wheel_switch_tabs()
+                        && !ui.get_interacting()
+                        && ui.get_inline_kind() == 0
+                        && !windowing::has_popup(window)
+                    {
+                        use slint::winit_030::winit::event::MouseScrollDelta;
+                        let step = match delta {
+                            MouseScrollDelta::LineDelta(_, y) => {
+                                wheel_accum = 0.0;
+                                if *y > 0.0 {
+                                    -1
+                                } else if *y < 0.0 {
+                                    1
+                                } else {
+                                    0
+                                }
+                            }
+                            MouseScrollDelta::PixelDelta(pos) => {
+                                wheel_accum += pos.y;
+                                if wheel_accum >= 32.0 {
+                                    wheel_accum = 0.0;
+                                    -1
+                                } else if wheel_accum <= -32.0 {
+                                    wheel_accum = 0.0;
+                                    1
+                                } else {
+                                    0
+                                }
+                            }
+                        };
+                        if step != 0 {
+                            let inset_top = if ui.get_dock_edge() == 2 {
+                                f64::from(ui.get_dock_overhang())
+                            } else {
+                                0.0
+                            };
+                            let inset_left = if ui.get_dock_edge() == 0 {
+                                f64::from(ui.get_dock_overhang())
+                            } else {
+                                0.0
+                            };
+                            if pointer.1 >= inset_top + 34.0 && pointer.1 < inset_top + 69.0 {
+                                events.send(AppEvent::StepGroup(step));
+                                return EventResult::PreventDefault;
+                            }
+                            if !ui.get_hide_category_rail()
+                                && pointer.1 >= inset_top + 69.0
+                                && pointer.0 >= inset_left
+                                && pointer.0 < inset_left + 76.0
+                            {
+                                events.send(AppEvent::StepCategory(step));
+                                return EventResult::PreventDefault;
+                            }
+                        }
+                    }
                 }
                 _ => {}
             }
@@ -288,6 +349,7 @@ pub(super) fn install_keys(
                 }
                 if action(&KeyAction {
                     logical: &event.logical_key,
+                    physical: event.physical_key,
                     modifiers,
                 }) {
                     return EventResult::PreventDefault;
@@ -332,19 +394,29 @@ pub(super) fn install_settings_keys(ui: &SettingsWindow, events: EventSink) {
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 if let Some(ui) = weak.upgrade() {
-                    if ui.get_recording_hotkey() {
+                    if ui.get_recording_hotkey() || ui.get_recording_pin_shortcut() {
                         // A key pressed while composing belongs to the input method, not to the
                         // shortcut being recorded.
                         if composition.active() {
                             return EventResult::PreventDefault;
                         }
+                        let is_pin = ui.get_recording_pin_shortcut();
                         if event.logical_key == Key::Named(NamedKey::Escape) {
-                            ui.invoke_captured_hotkey("".into());
+                            if is_pin {
+                                ui.invoke_captured_pin_shortcut("".into());
+                            } else {
+                                ui.invoke_captured_hotkey("".into());
+                            }
                             return EventResult::PreventDefault;
                         }
                         let name = match event.physical_key {
                             PhysicalKey::Code(code) => {
-                                raptim::hotkey::physical_name(&format!("{code:?}"))
+                                let code_str = format!("{code:?}");
+                                if is_pin {
+                                    raptim::hotkey::physical_key_name(&code_str, false)
+                                } else {
+                                    raptim::hotkey::physical_name(&code_str)
+                                }
                             }
                             _ => None,
                         };
@@ -367,7 +439,12 @@ pub(super) fn install_settings_keys(ui: &SettingsWindow, events: EventSink) {
                             parts.push("Win".to_string());
                         }
                         parts.push(name);
-                        ui.invoke_captured_hotkey(parts.join("+").into());
+                        let captured = parts.join("+");
+                        if is_pin {
+                            ui.invoke_captured_pin_shortcut(captured.into());
+                        } else {
+                            ui.invoke_captured_hotkey(captured.into());
+                        }
                         return EventResult::PreventDefault;
                     }
                     if !composition.active()
@@ -450,6 +527,7 @@ pub(super) fn bind_main_input(main: &MainWindow, events: EventSink) {
             }
             if ui.get_collection_delete()
                 || ui.get_confirm_delete()
+                || ui.get_confirm_action_open()
                 || ui.get_relocate_open()
                 || ui.get_conversion_open()
             {
@@ -533,7 +611,12 @@ pub(super) fn bind_main_input(main: &MainWindow, events: EventSink) {
                 && !ui.get_batch_mode()
                 && !ui.get_search_open()
             {
-                step_events.send(AppEvent::StepCategory(if shift { -1 } else { 1 }));
+                let delta = if shift { -1 } else { 1 };
+                if ui.get_hide_category_rail() {
+                    step_events.send(AppEvent::StepGroup(delta));
+                } else {
+                    step_events.send(AppEvent::StepCategory(delta));
+                }
                 return true;
             }
             if ui.get_inline_kind() != 0 {
@@ -618,42 +701,18 @@ pub(super) fn bind_main_input(main: &MainWindow, events: EventSink) {
             ) && !control
                 && !alt
             {
-                let items = ui.get_items();
-                let count = items.row_count();
-                if count == 0 {
+                if ui.get_items().row_count() == 0 {
                     return false;
                 }
-                let cols = if ui.get_list_view() {
-                    1usize
-                } else {
-                    (ui.get_grid_columns().max(1)) as usize
+                let dir = match key.logical {
+                    Key::Named(NamedKey::ArrowRight) => raptim::session::GridNav::Right,
+                    Key::Named(NamedKey::ArrowLeft) => raptim::session::GridNav::Left,
+                    Key::Named(NamedKey::ArrowDown) => raptim::session::GridNav::Down,
+                    Key::Named(NamedKey::ArrowUp) => raptim::session::GridNav::Up,
+                    Key::Named(NamedKey::Home) => raptim::session::GridNav::Home,
+                    _ => raptim::session::GridNav::End,
                 };
-                let current = (0..count).find(|i| {
-                    items
-                        .row_data(*i)
-                        .is_some_and(|item| item.id == ui.get_selected_id())
-                });
-                let next = match key.logical {
-                    Key::Named(NamedKey::ArrowRight) => {
-                        current.map_or(0, |i| (i + 1).min(count - 1))
-                    }
-                    Key::Named(NamedKey::ArrowLeft) => {
-                        current.map_or(count - 1, |i| i.saturating_sub(1))
-                    }
-                    Key::Named(NamedKey::ArrowDown) => {
-                        current.map_or(0, |i| (i + cols).min(count - 1))
-                    }
-                    Key::Named(NamedKey::ArrowUp) => {
-                        current.map_or(count - 1, |i| if i >= cols { i - cols } else { i })
-                    }
-                    Key::Named(NamedKey::Home) => 0,
-                    _ => count - 1,
-                };
-                if let Some(item) = items.row_data(next) {
-                    ui.set_keyboard_focus(true);
-                    ui.set_selected_id(item.id);
-                    ui.invoke_reveal_grid_row((next / cols) as i32);
-                }
+                step_events.send(AppEvent::NavigateGrid(dir));
                 return true;
             }
 
@@ -703,6 +762,20 @@ pub(super) fn bind_main_input(main: &MainWindow, events: EventSink) {
                     ui.set_confirm_delete(true);
                     return true;
                 }
+            }
+
+            if ui.get_pin_shortcut_enabled()
+                && !ui.get_more_open()
+                && let slint::winit_030::winit::keyboard::PhysicalKey::Code(code) = key.physical
+                && let Some(key_name) =
+                    raptim::hotkey::physical_key_name(&format!("{code:?}"), false)
+                && let Ok(shortcut) =
+                    raptim::hotkey::parse_pin_shortcut(&ui.get_pin_shortcut_text())
+                && shortcut.matches(&key_name, control, alt, shift, super_key)
+            {
+                ui.set_pinned(!ui.get_pinned());
+                ui.invoke_pin_changed();
+                return true;
             }
 
             if ui.get_type_to_search()

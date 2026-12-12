@@ -426,6 +426,7 @@ pub fn icon_for(target: &Target, base: &Path) -> Vec<u8> {
     match target {
         Target::Url { url } => web_icon::fetch(url),
         Target::App { aumid } => app_icon(aumid),
+        Target::SystemAction { .. } | Target::Keystroke { .. } => Vec::new(),
         other => shell_icon(&crate::paths::absolute(other.value(), base)),
     }
 }

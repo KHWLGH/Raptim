@@ -4,6 +4,7 @@ import { Button, LineEdit, TextEdit, CheckBox, Slider, ListView, ScrollView, Pal
 import { AppWindow, TitleBar, IconButton, Theme, I18n, SettingRow, SettingsSection, SwitchRow, SelectRow, SettingsSelect, ScrollSelect, StepperButton, HintSurface, SimpleHint, BatchActionButton, ToastBar, ElevationShadow } from "chrome.slint";
 
 export struct NavItem { id: int, name: string }
+export struct GridRow { is-header: bool, spacer: bool, category-id: int, title: string, empty: bool, item-start: int, item-count: int }
 export struct ScopeNode { id: int, label: string, depth: int, state: int }
 export struct Item { checked: bool, id: int, name: string, detail: string, tooltip-path: string, tooltip-notes: string, kind: int, icon: image, drag-icon: image }
 export struct DestinationNode { id: int, parent: int, name: string, expanded: bool }
@@ -81,8 +82,8 @@ component Tile inherits Rectangle {
     callback can-drop(data-transfer) -> bool;
     callback drop-before(data-transfer, bool) -> bool;
     property <bool> insert-after;
-    property <color> kind-tint: item.kind == 2 ? #b68422 : item.kind == 3 ? #278879 : item.kind == 5 ? #8065b9 : Palette.accent-background;
-    property <image> kind-fallback-icon: item.kind == 2 ? @image-url("icons/folder.svg") : item.kind == 3 ? @image-url("icons/web.svg") : item.kind == 1 ? @image-url("icons/file.svg") : item.kind == 5 ? @image-url("icons/app.svg") : item.kind == 4 ? @image-url("icons/shortcut.svg") : @image-url("icons/program.svg");
+    property <color> kind-tint: item.kind == 2 ? #b68422 : item.kind == 3 ? #278879 : item.kind == 5 ? #8065b9 : item.kind == 6 ? #3d7ea6 : item.kind == 7 ? #c2633c : Palette.accent-background;
+    property <image> kind-fallback-icon: item.kind == 2 ? @image-url("icons/folder.svg") : item.kind == 3 ? @image-url("icons/web.svg") : item.kind == 1 ? @image-url("icons/file.svg") : item.kind == 5 ? @image-url("icons/app.svg") : item.kind == 4 ? @image-url("icons/shortcut.svg") : item.kind == 6 ? @image-url("icons/system.svg") : item.kind == 7 ? @image-url("icons/keystroke.svg") : @image-url("icons/program.svg");
     accessible-role: button;
     accessible-label: root.batch-mode ? (item.checked ? (I18n.en ? "Selected " : "已选 ") : (I18n.en ? "Unselected " : "未选 ")) + item.name : item.name;
     accessible-action-default => { root.launch(); }
@@ -238,6 +239,102 @@ component NavNode inherits Rectangle {
 
 }
 
+component WaterfallHeader inherits Rectangle {
+    in property <int> category-id;
+    in property <string> title;
+    in property <bool> empty;
+    in property <bool> sortable;
+    in property <length> external-x: -1px;
+    in property <length> external-y: -1px;
+    in property <bool> external-drag;
+    callback external-hit(int);
+    property <bool> external-inside: external-drag && external-x >= self.absolute-position.x && external-x < self.absolute-position.x + self.width && external-y >= self.absolute-position.y && external-y < self.absolute-position.y + self.height;
+    changed external-inside => { root.external-hit(self.external-inside ? root.category-id : -root.category-id); }
+
+    callback add-item;
+    callback open-menu;
+    callback rename;
+    pure callback drag-data() -> data-transfer;
+    callback can-drop(data-transfer) -> bool;
+    callback drop-data(data-transfer, bool) -> bool;
+    property <bool> insert-after;
+    accessible-role: button;
+    accessible-label: root.title;
+    forward-focus: header-focus;
+    Rectangle {
+        x: 0px;
+        y: 2px;
+        width: parent.width;
+        height: parent.height - 4px;
+        border-radius: Theme.radius-sm;
+        background: root.external-inside || header-drop.has-drag ? Theme.selection : header-touch.has-hover ? Theme.hover : transparent;
+        animate background { duration: 100ms; easing: ease-out; }
+        header-drop := DropArea {
+            enabled: root.sortable;
+            can-drop(event) => { root.insert-after = event.position.y > self.height / 2; return root.can-drop(event.data) ? DragAction.move : DragAction.none; }
+            dropped(event) => { return root.drop-data(event.data, root.insert-after) ? DragAction.move : DragAction.none; }
+            if self.has-drag: Rectangle { x: 0px; y: root.insert-after ? parent.height - 2px : 0px; width: parent.width; height: 2px; background: Palette.accent-background; }
+            DragArea {
+                enabled: root.sortable && root.category-id > 0;
+                allow-move: true;
+                data: root.drag-data();
+                Rectangle {
+                    header-focus := FocusScope {
+                        key-pressed(event) => {
+                            if event.text == Key.F2 && root.category-id > 0 { root.rename(); return accept; }
+                            return reject;
+                        }
+                    }
+                    header-touch := TouchArea {
+                        pointer-event(event) => {
+                            if event.button == PointerEventButton.right && event.kind == PointerEventKind.up {
+                                header-focus.focus();
+                                root.open-menu();
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        padding-left: 4px; padding-right: 2px; spacing: 6px;
+                        VerticalLayout { alignment: center; horizontal-stretch: 0;
+                            Rectangle { width: 3px; height: 12px; border-radius: 1.5px; background: Palette.accent-background.with-alpha(0.75); }
+                        }
+                        Text {
+                            text: root.title;
+                            color: root.external-inside || header-drop.has-drag ? Palette.accent-background : Palette.foreground;
+                            font-size: 12px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            horizontal-stretch: 0;
+                        }
+                        if root.empty: Text {
+                            text: I18n.en ? "(Empty)" : "（空）";
+                            color: Theme.muted;
+                            font-size: 11px;
+                            vertical-alignment: center;
+                            horizontal-stretch: 0;
+                        }
+                        VerticalLayout { alignment: center; horizontal-stretch: 1;
+                            Rectangle { height: Theme.hairline; background: Theme.subtle-stroke; }
+                        }
+                        Rectangle {
+                            width: 22px; height: 22px; y: (parent.height - 22px) / 2;
+                            horizontal-stretch: 0;
+                            opacity: header-touch.has-hover || add-btn-touch.has-hover ? 1 : 0;
+                            animate opacity { duration: 100ms; easing: ease-out; }
+                            border-radius: Theme.radius-sm;
+                            background: add-btn-touch.pressed ? Theme.active : add-btn-touch.has-hover ? Theme.hover : transparent;
+                            Image { x: 5px; y: 5px; width: 12px; height: 12px; source: @image-url("icons/add.svg"); colorize: Palette.foreground; }
+                            add-btn-touch := TouchArea { clicked => { root.add-item(); } }
+                            Tooltip { SimpleHint { title: I18n.en ? "Add item to this category" : "添加到此分类"; } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Expandable group / category tree shared by the batch organizer and the project editor, so the
 /// two cannot drift apart in indentation, focus ring or keyboard behaviour.
 component NavTree inherits Rectangle {
@@ -303,16 +400,29 @@ export component MainWindow inherits AppWindow {
     in property <int> icon-size: 1;
     in property <bool> list-view;
     in property <bool> compact-list;
+    in property <bool> hide-category-rail;
+    in property <bool> has-waterfall-headers;
     callback view-change(int);
     in property <bool> hover-switch;
     in property <int> hover-delay: 350;
+    in property <bool> wheel-switch-tabs;
+    in property <bool> pin-shortcut-enabled: true;
+    in property <string> pin-shortcut-text: "Space";
     in-out property <bool> keyboard-focus;
     out property <int> grid-columns: content.columns;
+    changed grid-columns => { root.grid-columns-changed(); }
+    callback grid-columns-changed;
+    callback add-in-category(int);
     callback pin-changed;
     callback drag-start;
     callback convert-path(int, bool);
     in property <[Item]> items;
+    in property <[GridRow]> grid-rows;
     in-out property <length> grid-scroll <=> content.content-y;
+    out property <length> grid-scroll-y: content.content-y;
+    out property <length> grid-viewport-height: content.visible-height;
+    changed grid-scroll-y => { root.viewport-changed(); }
+    changed grid-viewport-height => { root.viewport-changed(); }
     in-out property <int> search-scope;
     callback search-scope-changed;
     in-out property <bool> batch-mode;
@@ -338,12 +448,8 @@ export component MainWindow inherits AppWindow {
     callback interaction-changed;
     changed interacting => { root.interaction-changed(); }
     changed search-open => { root.interaction-changed(); }
-    out property <int> grid-first: max(0, floor(-content.content-y / content.row-height) - 1) * content.columns;
-    out property <int> grid-visible-count: (ceil(content.visible-height / content.row-height) + 3) * content.columns;
     out property <int> search-first: max(0, floor(-search-results.content-y / search-results.row-height) - 1);
     out property <int> search-visible-count: ceil(search-results.visible-height / search-results.row-height) + 3;
-    changed grid-first => { root.viewport-changed(); }
-    changed grid-visible-count => { root.viewport-changed(); }
     changed search-first => { root.viewport-changed(); }
     changed search-visible-count => { root.viewport-changed(); }
 
@@ -353,6 +459,9 @@ export component MainWindow inherits AppWindow {
     in-out property <string> query;
     in-out property <string> status;
     in-out property <bool> confirm-delete;
+    in-out property <bool> confirm-action-open;
+    in property <string> confirm-action-name;
+    callback confirm-action-execute;
     in-out property <bool> pinned;
     in-out property <bool> drop-hover;
     in-out property <length> external-x: -1px;
@@ -434,7 +543,7 @@ export component MainWindow inherits AppWindow {
     in property <string> relocate-message;
     function show-more() { root.native-menu(0,0); }
 
-    out property <bool> interacting: root.batch-mode || root.more-open || root.search-open || root.conversion-open || root.collection-delete || root.confirm-delete || root.relocate-open || root.discover-open || root.broken-open;
+    out property <bool> interacting: root.batch-mode || root.more-open || root.search-open || root.conversion-open || root.collection-delete || root.confirm-delete || root.confirm-action-open || root.relocate-open || root.discover-open || root.broken-open;
     changed discover-open => { if !root.discover-open { root.panel-closed(0); } }
     changed broken-open => { if !root.broken-open { root.panel-closed(1); } }
     changed conversion-open => { if !root.conversion-open { root.panel-closed(2); } }
@@ -445,10 +554,10 @@ export component MainWindow inherits AppWindow {
             search-results.content-y = min(0px, search-results.visible-height - (index + 1) * search-results.row-height);
         }
     }
-    public function reveal-grid-row(row: int) {
-        if row * content.row-height < -content.content-y { content.content-y = -row * content.row-height; }
-        else if (row + 1) * content.row-height > -content.content-y + content.visible-height {
-            content.content-y = min(0px, content.visible-height - (row + 1) * content.row-height);
+    public function reveal-grid-y(y-start: length, y-end: length) {
+        if y-start < -content.content-y { content.content-y = -y-start; }
+        else if y-end > -content.content-y + content.visible-height {
+            content.content-y = min(0px, content.visible-height - y-end);
         }
     }
     public function restore-grid-focus() { root.selected-id = root.saved-selection; grid-focus.focus(); }
@@ -499,7 +608,7 @@ export component MainWindow inherits AppWindow {
             }
             if !root.search-open: Rectangle { horizontal-stretch: 1; }
             if !root.search-open: IconButton { icon: @image-url("icons/add.svg"); label: I18n.en ? "Add item" : "添加项目"; clicked => { root.add(); } }
-            if !root.search-open: IconButton { icon: @image-url("icons/pin.svg"); label: root.pinned ? (I18n.en ? "Unpin" : "取消固定") : (I18n.en ? "Pin" : "临时固定"); checked: root.pinned; clicked => { root.pinned = !root.pinned; root.pin-changed(); } }
+            if !root.search-open: IconButton { icon: @image-url("icons/pin.svg"); label: (root.pinned ? (I18n.en ? "Unpin" : "取消固定") : (I18n.en ? "Pin" : "临时固定")) + (root.pin-shortcut-enabled && root.pin-shortcut-text != "" ? " · " + root.pin-shortcut-text : ""); checked: root.pinned; clicked => { root.pinned = !root.pinned; root.pin-changed(); } }
             IconButton { icon: @image-url("icons/more.svg"); label: I18n.en ? "More" : "更多"; checked: root.more-open; clicked => { root.show-more(); } }
             IconButton { icon: @image-url("icons/close.svg"); label: I18n.en ? "Close" : "关闭"; danger: true; clicked => { root.request-hide(); } }
             }
@@ -530,7 +639,7 @@ export component MainWindow inherits AppWindow {
         }
         Rectangle { height: Theme.hairline; background: Theme.stroke; }
         HorizontalLayout { spacing: 0px;
-            Rectangle { width: 76px; background: Theme.navigation;
+            if !root.hide-category-rail: Rectangle { width: 76px; background: Theme.navigation;
                 VerticalLayout { padding: 4px; spacing: 2px;
                     category-scroll := ScrollView { content-width: self.visible-width;
                         // Flickable does not compute content-height for `for` loops, so bind it
@@ -554,36 +663,53 @@ export component MainWindow inherits AppWindow {
                     IconButton { icon: @image-url("icons/add.svg"); label: I18n.en ? "New category" : "新建子分类"; clicked => { root.collection-action(0,1,0); } }
                 }
             }
-            Rectangle { width: Theme.hairline; horizontal-stretch: 0; background: Theme.subtle-stroke; }
+            if !root.hide-category-rail: Rectangle { width: Theme.hairline; horizontal-stretch: 0; background: Theme.subtle-stroke; }
             Rectangle { background: Theme.surface;
                 VerticalLayout { padding: 8px; spacing: 6px;
                     Rectangle {
                         TouchArea { pointer-event(event) => { if event.button == PointerEventButton.right && event.kind == PointerEventKind.up { root.native-menu(4,root.category-id); } } }
                         content := ListView {
                             content-width: self.visible-width;
-                            property <int> columns: root.list-view ? 1 : max(2, min(root.icon-size == 0 ? 5 : root.icon-size == 2 ? 3 : 4, floor(self.visible-width / (root.icon-size == 0 ? 52px : root.icon-size == 2 ? 84px : 66px))));
+                            property <int> columns: root.list-view ? 1 : max(2, floor(self.visible-width / (root.icon-size == 0 ? 52px : root.icon-size == 2 ? 84px : 66px)));
                             property <length> col-gap: root.list-view ? 0px : 4px;
                             property <length> cell-width: max(0px, (self.visible-width - self.col-gap * (self.columns - 1)) / self.columns);
                             property <length> row-height: root.list-view ? (root.compact-list ? 30px : 48px) : root.icon-size == 0 ? 78px : root.icon-size == 2 ? 106px : 92px;
-                            for row in ceil(root.items.length / content.columns) + (root.batch-mode && root.items.length > 0 ? ceil(48px / content.row-height) : 0): Rectangle {
-                            height: content.row-height;
-                            for col in max(0, min(content.columns, root.items.length - row * content.columns)): Tile {
-                                property <int> item-index: row * content.columns + col;
-                                property <Item> entry: root.items[self.item-index];
-                                item: self.entry; batch-mode: root.batch-mode; list-mode: root.list-view; compact-list: root.compact-list; icon-size: root.icon-size == 0 ? 26px : root.icon-size == 2 ? 44px : 34px; double-click: root.double-click;
-                                selected: root.selected-id == self.entry.id; keyboard-focused: root.keyboard-focus; sortable: !root.busy && !root.batch-mode && root.inline-kind == 0;
-                                x: col * (content.cell-width + content.col-gap);
-                                y: 0px;
-                                width: content.cell-width; height: content.row-height - (root.list-view && root.compact-list ? 2px : 4px);
-                                launch => { if !root.busy { root.launch(self.entry.id); } }
-                                select => { root.keyboard-focus = false; root.selected-id = self.entry.id; }
-                                edit => { root.edit(self.entry.id); } open-menu => { root.native-menu(1,self.entry.id); }
-                                make-drag => { return root.make-drag(self.entry.id); }
-                                can-drop(data) => { return root.can-drop(data); } drop-before(data,after) => { return root.drop-before(data,self.entry.id,after); }
-                            }
+                            property <length> header-height: 30px;
+                            for row in root.grid-rows: Rectangle {
+                                height: row.spacer ? 48px : row.is-header ? content.header-height : content.row-height;
+                                if row.is-header: WaterfallHeader {
+                                    width: parent.width; height: parent.height;
+                                    category-id: row.category-id;
+                                    title: row.title;
+                                    empty: row.empty;
+                                    sortable: !root.busy && !root.batch-mode && root.inline-kind == 0;
+                                    external-x: root.external-x; external-y: root.external-y;
+                                    external-drag: root.drop-hover && root.external-y >= content.absolute-position.y && root.external-y < content.absolute-position.y + content.height;
+                                    external-hit(id) => { if id > 0 { root.external-category = id; } else if root.external-category == -id { root.external-category = 0; } }
+                                    add-item => { root.add-in-category(row.category-id); }
+                                    open-menu => { root.native-menu(3, row.category-id); }
+                                    rename => { root.collection-action(row.category-id, 2, 0); }
+                                    drag-data => { return root.nav-drag(row.category-id); }
+                                    can-drop(data) => { return root.nav-can-drop(data, row.category-id); }
+                                    drop-data(data, after) => { return root.nav-drop(data, row.category-id, after); }
+                                }
+                                for col in row.item-count: Tile {
+                                    property <int> item-index: row.item-start + col;
+                                    property <Item> entry: root.items[self.item-index];
+                                    item: self.entry; batch-mode: root.batch-mode; list-mode: root.list-view; compact-list: root.compact-list; icon-size: root.icon-size == 0 ? 26px : root.icon-size == 2 ? 44px : 34px; double-click: root.double-click;
+                                    selected: root.selected-id == self.entry.id; keyboard-focused: root.keyboard-focus; sortable: !root.busy && !root.batch-mode && root.inline-kind == 0;
+                                    x: col * (content.cell-width + content.col-gap);
+                                    y: 0px;
+                                    width: content.cell-width; height: content.row-height - (root.list-view && root.compact-list ? 2px : 4px);
+                                    launch => { if !root.busy { root.launch(self.entry.id); } }
+                                    select => { root.keyboard-focus = false; root.selected-id = self.entry.id; }
+                                    edit => { root.edit(self.entry.id); } open-menu => { root.native-menu(1,self.entry.id); }
+                                    make-drag => { return root.make-drag(self.entry.id); }
+                                    can-drop(data) => { return root.can-drop(data); } drop-before(data,after) => { return root.drop-before(data,self.entry.id,after); }
+                                }
                             }
                         }
-                            if root.items.length == 0: VerticalLayout { width: parent.width; height: 220px; alignment: center; spacing: 12px;
+                            if root.items.length == 0 && !root.has-waterfall-headers: VerticalLayout { width: parent.width; height: 220px; alignment: center; spacing: 12px;
                                 Text { text: I18n.en ? "No items yet" : "还没有项目"; color: Palette.alternate-foreground; horizontal-alignment: center; }
                                 Text { text: I18n.en ? "You can also drop files, shortcuts, or URLs here" : "也可以直接拖入文件、快捷方式或网址"; color: Palette.alternate-foreground; font-size: 12px; horizontal-alignment: center; }
                                 HorizontalLayout { alignment: center; spacing: 8px;
@@ -734,6 +860,22 @@ export component MainWindow inherits AppWindow {
                 HorizontalLayout { alignment: end; spacing: 8px;
                     batch-cancel-button := Button { text: I18n.en ? "Cancel" : "取消"; clicked => { root.batch-confirm = false; root.focus-browser(); } }
                     batch-delete-button := Button { text: I18n.en ? "Delete" : "删除"; primary: true; clicked => { root.batch-execute(2,0); } }
+                }
+            }
+        }
+    }
+    if root.confirm-action-open: ModalScrim {
+        init => { action-cancel-button.focus(); }
+        first-focused: action-cancel-button.has-focus; last-focused: action-confirm-button.has-focus;
+        focus-first => { action-cancel-button.focus(); } focus-last => { action-confirm-button.focus(); }
+        Rectangle { x: 14px; y: (parent.height - self.height) / 2; width: parent.width - 28px; height: self.preferred-height; background: Theme.elevated; border-width: Theme.hairline; border-color: Theme.stroke; border-radius: Theme.radius-lg;
+            VerticalLayout { padding: 14px; spacing: 10px;
+                Text { text: I18n.en ? "Run system action?" : "执行系统操作？"; color: Palette.foreground; font-size: 15px; font-weight: 600; }
+                Text { text: root.confirm-action-name; color: Palette.foreground; font-weight: 600; overflow: elide; }
+                Text { text: I18n.en ? "This action will immediately sign out, restart, or shut down your computer." : "此操作会立即注销、重启或关闭计算机，请确认未保存的工作已妥善保存。"; color: Palette.alternate-foreground; wrap: word-wrap; }
+                HorizontalLayout { alignment: end; spacing: 8px;
+                    action-cancel-button := Button { text: I18n.en ? "Cancel" : "取消"; clicked => { root.confirm-action-open = false; root.focus-browser(); } }
+                    action-confirm-button := Button { text: I18n.en ? "Confirm" : "确认执行"; primary: true; clicked => { root.confirm-action-open = false; root.confirm-action-execute(); } }
                 }
             }
         }
@@ -952,6 +1094,12 @@ export component EditorWindow inherits AppWindow {
     in-out property <bool> elevated;
     in-out property <int> show-mode;
     in-out property <int> kind;
+    in-out property <int> system-action-index;
+    in property <[string]> system-action-names;
+    in-out property <bool> recording-keystroke;
+    callback system-action-changed(int);
+    callback record-keystroke;
+    callback captured-keystroke(string);
     in-out property <int> collection-id;
     in property <string> collection-name;
     in property <[DestinationNode]> collection-nodes;
@@ -997,16 +1145,16 @@ export component EditorWindow inherits AppWindow {
                             Text { width: I18n.en ? 76px : 58px; text: I18n.en ? "Icon" : "图标"; color: Palette.foreground; vertical-alignment: center; }
                             Image {
                                 width: 32px; height: 32px;
-                                source: root.entry-icon.width > 0 ? root.entry-icon : root.kind == 2 ? @image-url("icons/folder.svg") : root.kind == 3 ? @image-url("icons/web.svg") : root.kind == 1 ? @image-url("icons/file.svg") : root.kind == 5 ? @image-url("icons/app.svg") : root.kind == 4 ? @image-url("icons/shortcut.svg") : @image-url("icons/program.svg");
-                                colorize: root.entry-icon.width > 0 ? #0000 : (root.kind == 2 ? #b68422 : root.kind == 3 ? #278879 : root.kind == 5 ? #8065b9 : Palette.accent-background);
+                                source: root.entry-icon.width > 0 ? root.entry-icon : root.kind == 2 ? @image-url("icons/folder.svg") : root.kind == 3 ? @image-url("icons/web.svg") : root.kind == 1 ? @image-url("icons/file.svg") : root.kind == 5 ? @image-url("icons/app.svg") : root.kind == 4 ? @image-url("icons/shortcut.svg") : root.kind == 6 ? @image-url("icons/system.svg") : root.kind == 7 ? @image-url("icons/keystroke.svg") : @image-url("icons/program.svg");
+                                colorize: root.entry-icon.width > 0 ? #0000 : (root.kind == 2 ? #b68422 : root.kind == 3 ? #278879 : root.kind == 5 ? #8065b9 : root.kind == 6 ? #3d7ea6 : root.kind == 7 ? #c2633c : Palette.accent-background);
                             }
                             Button { enabled: !root.saving; text: I18n.en ? "Choose icon" : "选择图标"; clicked => { root.browse-icon(); } }
-                            Button { enabled: !root.saving; text: root.kind == 3 ? (I18n.en ? "Fetch web icon" : "提取网页图标") : root.kind == 5 ? (I18n.en ? "Extract app icon" : "提取应用图标") : (I18n.en ? "Extract from target" : "从目标提取"); clicked => { root.reset-icon(); } }
+                            if root.kind < 6 || root.entry-icon.width > 0: Button { enabled: !root.saving; text: root.kind >= 6 ? (I18n.en ? "Reset icon" : "恢复默认图标") : root.kind == 3 ? (I18n.en ? "Fetch web icon" : "提取网页图标") : root.kind == 5 ? (I18n.en ? "Extract app icon" : "提取应用图标") : (I18n.en ? "Extract from target" : "从目标提取"); clicked => { root.reset-icon(); } }
                         }
                         HorizontalLayout { spacing: 10px;
                             VerticalLayout { width: 128px; spacing: 6px;
                                 Text { text: I18n.en ? "Type" : "类型"; color: Palette.alternate-foreground; font-size: 12px; }
-                                SettingsSelect { min-width: 0px; height: 32px; viewport-height: root.height; popup-min-width: 136px; model: I18n.en ? ["Program", "File", "Folder", "URL", "Shortcut", "App AUMID"] : ["程序", "文件", "文件夹", "网址", "快捷方式", "应用 AUMID"]; current-index <=> root.kind; accessible-name: I18n.en ? "Target type" : "目标类型"; }
+                                ScrollSelect { min-width: 0px; height: 32px; viewport-height: root.height; popup-min-width: 144px; model: I18n.en ? ["Program", "File", "Folder", "URL", "Shortcut", "App AUMID", "System Action", "Keystroke"] : ["程序", "文件", "文件夹", "网址", "快捷方式", "应用 AUMID", "系统功能", "快捷键"]; current-index <=> root.kind; accessible-name: I18n.en ? "Target type" : "目标类型"; selected(_) => { if root.recording-keystroke { root.captured-keystroke(""); } if root.kind == 6 { root.system-action-changed(root.system-action-index); } } }
                             }
                             VerticalLayout { spacing: 6px;
                                 Text { text: I18n.en ? "Category" : "所属分类"; color: Palette.alternate-foreground; font-size: 12px; }
@@ -1014,13 +1162,33 @@ export component EditorWindow inherits AppWindow {
                             }
                         }
                         Rectangle { height: Theme.hairline; background: Theme.stroke; }
-                        HorizontalLayout { spacing: 10px;
+                        if root.kind == 6: HorizontalLayout { spacing: 10px;
+                            Text { width: I18n.en ? 76px : 58px; text: I18n.en ? "Action" : "系统功能"; color: Palette.foreground; vertical-alignment: center; }
+                            ScrollSelect {
+                                horizontal-stretch: 1; height: 32px; viewport-height: root.height; popup-min-width: 220px;
+                                model: root.system-action-names;
+                                current-index <=> root.system-action-index;
+                                accessible-name: I18n.en ? "Windows system action" : "Windows 系统功能";
+                                selected(_) => { root.system-action-changed(root.system-action-index); }
+                            }
+                        }
+                        if root.kind == 7: VerticalLayout { spacing: 6px;
+                            HorizontalLayout { spacing: 10px;
+                                Text { width: I18n.en ? 76px : 58px; text: I18n.en ? "Shortcut" : "快捷键"; color: Palette.foreground; vertical-alignment: center; }
+                                LineEdit { horizontal-stretch: 1; text <=> root.target; enabled: !root.recording-keystroke; accessible-label: I18n.en ? "Keystroke" : "快捷键"; placeholder-text: I18n.en ? "e.g. Win+D, Ctrl+Shift+S, PrintScreen" : "例如 Win+D、Ctrl+Shift+S、PrintScreen"; accepted => { if !root.composing { root.save(); } } }
+                                Button { height: 32px; text: root.recording-keystroke ? (I18n.en ? "Press keys…" : "请按组合键…") : (I18n.en ? "Record" : "录制"); clicked => { root.record-keystroke(); } }
+                            }
+                            HorizontalLayout { padding-left: I18n.en ? 86px : 68px;
+                                Text { text: I18n.en ? "Hides Raptim to release focus before sending keys to the previous window (use System Action for Lock Screen)" : "点击后自动隐藏并交还焦点给上一个窗口再发送快捷键（锁屏等受限操作请选「系统功能」）"; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
+                            }
+                        }
+                        if root.kind < 6: HorizontalLayout { spacing: 10px;
                             Text { width: I18n.en ? 76px : 58px; text: root.kind == 5 ? (I18n.en ? "App ID" : "应用标识") : root.kind == 3 ? (I18n.en ? "URL" : "网址") : (I18n.en ? "Target path" : "目标路径"); color: Palette.foreground; vertical-alignment: center; }
                             LineEdit { text <=> root.target; enabled: root.kind != 5; accessible-label: I18n.en ? "Target" : "目标"; placeholder-text: root.kind == 3 ? (I18n.en ? "https://example.com or example.com" : "https://example.com 或 example.com") : root.kind == 5 ? (I18n.en ? "Choose from app list" : "从下方应用列表选择") : (I18n.en ? "Choose or enter target" : "选择或输入目标"); accepted => { if !root.composing { root.save(); } } }
                             if root.kind == 5: VerticalLayout { alignment: center; horizontal-stretch: 0; IconButton { icon: @image-url("icons/app.svg"); label: I18n.en ? "Choose from installed apps" : "从应用列表选择"; clicked => { root.pick-app(); } } }
                             if root.kind != 3 && root.kind != 5: VerticalLayout { alignment: center; horizontal-stretch: 0; IconButton { icon: @image-url("icons/folder.svg"); label: I18n.en ? "Browse target" : "选择目标"; clicked => { root.browse(); } } }
                         }
-                        if root.kind != 3 && root.kind != 5: HorizontalLayout { padding-left: I18n.en ? 86px : 68px; alignment: start; spacing: 8px;
+                        if root.kind != 3 && root.kind != 5 && root.kind < 6: HorizontalLayout { padding-left: I18n.en ? 86px : 68px; alignment: start; spacing: 8px;
                             Button { text: I18n.en ? "To relative path" : "转为相对路径"; clicked => { root.convert-path(true); } }
                             Button { text: I18n.en ? "To absolute path" : "转为绝对路径"; clicked => { root.convert-path(false); } }
                         }
@@ -1245,6 +1413,13 @@ export component SettingsWindow inherits AppWindow {
     in-out property <bool> recording-hotkey;
     in-out property <string> hotkey-error;
     callback record-hotkey; callback reset-hotkey; callback captured-hotkey(string);
+    in-out property <bool> pin-shortcut-enabled: true;
+    in-out property <string> pin-shortcut-text: "Space";
+    in-out property <bool> recording-pin-shortcut;
+    in-out property <string> pin-shortcut-error;
+    callback record-pin-shortcut; callback reset-pin-shortcut; callback captured-pin-shortcut(string);
+    in-out property <bool> wheel-switch-tabs;
+    in-out property <bool> hide-category-rail;
     in-out property <int> page;
     in-out property <int> theme-mode: 0;
     in-out property <int> language-mode: 0;
@@ -1258,6 +1433,17 @@ export component SettingsWindow inherits AppWindow {
     changed double-click => { root.double-click-index = root.double-click ? 1 : 0; }
     in-out property <bool> type-to-search;
     in-out property <bool> edge-hide;
+    in-out property <bool> hot-corner-enabled;
+    property <int> edge-mode-index: root.hot-corner-enabled ? 2 : root.edge-hide ? 1 : 0;
+    changed edge-hide => { root.edge-mode-index = root.hot-corner-enabled ? 2 : root.edge-hide ? 1 : 0; }
+    changed hot-corner-enabled => { root.edge-mode-index = root.hot-corner-enabled ? 2 : root.edge-hide ? 1 : 0; }
+    in-out property <bool> hot-corner-tl: true;
+    in-out property <bool> hot-corner-tr;
+    in-out property <bool> hot-corner-bl;
+    in-out property <bool> hot-corner-br;
+    in-out property <int> hot-corner-delay: 160;
+    property <int> hot-corner-delay-index: root.hot-corner-delay <= 60 ? 0 : root.hot-corner-delay <= 200 ? 1 : root.hot-corner-delay <= 340 ? 2 : 3;
+    changed hot-corner-delay => { root.hot-corner-delay-index = root.hot-corner-delay <= 60 ? 0 : root.hot-corner-delay <= 200 ? 1 : root.hot-corner-delay <= 340 ? 2 : 3; }
     in-out property <bool> edge-strip-visible: true;
     in-out property <int> edge-strip-width: 1;
     in-out property <int> edge-collapse-delay: 250;
@@ -1294,6 +1480,7 @@ export component SettingsWindow inherits AppWindow {
     changed legal-open => { if !root.legal-open { root.legal-closed(); } }
     changed page => {
         if root.recording-hotkey { root.captured-hotkey(""); }
+        if root.recording-pin-shortcut { root.captured-pin-shortcut(""); }
         settings-scroll.content-y = 0px;
     }
     VerticalLayout {
@@ -1344,7 +1531,7 @@ export component SettingsWindow inherits AppWindow {
                                     SettingRow {
                                         label: I18n.en ? "UI size" : "界面大小";
                                         control-width: 212px;
-                                        divider: false;
+                                        divider: true;
                                         UiScaleSlider {
                                             width: 92px; height: 28px;
                                             scale-value <=> root.ui-scale-draft;
@@ -1414,6 +1601,13 @@ export component SettingsWindow inherits AppWindow {
                                             }
                                         }
                                     }
+                                    SwitchRow {
+                                        label: I18n.en ? "Hide category sidebar (waterfall)" : "隐藏左侧分类栏（瀑布流模式）";
+                                        description: I18n.en ? "Shows top groups only; multi-category groups display as sectioned waterfall grids" : "仅保留顶部分组栏，多分类分组将以分类标题分段瀑布流平铺展示";
+                                        divider: false;
+                                        checked <=> root.hide-category-rail;
+                                        toggled => { root.change(0); }
+                                    }
                                 }
                                 SettingsSection { title: I18n.en ? "Launch & browsing" : "启动与浏览";
                                     SelectRow { label: I18n.en ? "Launch click" : "启动方式"; divider: true; viewport-height: root.height;
@@ -1430,6 +1624,13 @@ export component SettingsWindow inherits AppWindow {
                                         toggled => { root.change(0); }
                                     }
                                     SwitchRow { label: I18n.en ? "Type to search when focused" : "获焦后直接打字搜索"; divider: true; checked <=> root.type-to-search; toggled => { root.change(0); } }
+                                    SwitchRow {
+                                        label: I18n.en ? "Switch tabs with scroll wheel" : "导航栏滚轮循环切页";
+                                        description: I18n.en ? "Scroll over the group or category bar to cycle pages" : "悬停在分组栏或分类栏上滚动鼠标滚轮时循环切换分页";
+                                        divider: true;
+                                        checked <=> root.wheel-switch-tabs;
+                                        toggled => { root.change(0); }
+                                    }
                                     SwitchRow { label: I18n.en ? "Switch categories on hover" : "悬停切换分类"; divider: root.hover-switch; checked <=> root.hover-switch; toggled => { root.change(0); } }
                                     if root.hover-switch: SelectRow { label: I18n.en ? "Hover delay" : "悬停延迟"; divider: false; viewport-height: root.height;
                                         model: ["200 ms", "350 ms", "600 ms"];
@@ -1509,10 +1710,23 @@ export component SettingsWindow inherits AppWindow {
                             }
 
                             if root.page == 2: VerticalLayout { spacing: 12px;
-                                SettingsSection { title: I18n.en ? "Screen-edge auto-hide" : "贴边收纳";
-                                    SwitchRow { label: I18n.en ? "Auto-hide at screen edge" : "贴边自动收纳"; divider: root.edge-hide; checked <=> root.edge-hide; toggled => { root.change(0); } }
-                                    if root.edge-hide: SwitchRow { label: I18n.en ? "Show edge strip" : "显示露边"; divider: true; checked <=> root.edge-strip-visible; toggled => { root.change(0); } }
-                                    if root.edge-hide: SettingRow {
+                                SettingsSection { title: I18n.en ? "Screen edge & hot corners" : "屏幕边缘与热角";
+                                    SelectRow {
+                                        label: I18n.en ? "Edge trigger mode" : "边缘交互模式";
+                                        description: I18n.en ? "Auto-hide at screen edge and hot corner summon are mutually exclusive" : "贴边自动收纳与屏幕热角直接呼出互斥，按需选择一种";
+                                        control-width: 146px;
+                                        divider: root.edge-hide || root.hot-corner-enabled;
+                                        viewport-height: root.height;
+                                        model: I18n.en ? ["Off", "Auto-hide at edge", "Hot corner summon"] : ["关闭", "贴边自动收纳", "热角直接呼出"];
+                                        current-index <=> root.edge-mode-index;
+                                        selected(_) => {
+                                            root.edge-hide = root.edge-mode-index == 1;
+                                            root.hot-corner-enabled = root.edge-mode-index == 2;
+                                            root.change(0);
+                                        }
+                                    }
+                                    if root.edge-hide && !root.hot-corner-enabled: SwitchRow { label: I18n.en ? "Show edge strip" : "显示露边"; divider: true; checked <=> root.edge-strip-visible; toggled => { root.change(0); } }
+                                    if root.edge-hide && !root.hot-corner-enabled: SettingRow {
                                         label: I18n.en ? "Edge strip width" : "露边宽度";
                                         description: I18n.en ? "Physical pixels; hovering the edge still expands when off" : "物理像素；关闭后悬停边缘仍可展开";
                                         control-width: 204px;
@@ -1525,7 +1739,7 @@ export component SettingsWindow inherits AppWindow {
                                             StepperButton { text: "+"; label: I18n.en ? "Increase strip width" : "增大露边宽度"; enabled: root.edge-strip-visible && root.edge-strip-width < 12; clicked => { root.edge-strip-width += 1; root.change(0); } }
                                         }
                                     }
-                                    if root.edge-hide: SelectRow {
+                                    if root.edge-hide && !root.hot-corner-enabled: SelectRow {
                                         label: I18n.en ? "Edge reveal delay" : "贴边呼出延迟";
                                         control-width: 146px;
                                         divider: true;
@@ -1534,15 +1748,56 @@ export component SettingsWindow inherits AppWindow {
                                         current-index <=> root.edge-reveal-delay-index;
                                         selected(_) => { root.edge-reveal-delay = root.edge-reveal-delay-index == 0 ? 24 : root.edge-reveal-delay-index == 1 ? 120 : root.edge-reveal-delay-index == 2 ? 240 : 400; root.change(0); }
                                     }
-                                    if root.edge-hide: SelectRow { label: I18n.en ? "Edge collapse delay" : "贴边收起延迟"; control-width: 146px; divider: false; viewport-height: root.height;
+                                    if root.edge-hide && !root.hot-corner-enabled: SelectRow { label: I18n.en ? "Edge collapse delay" : "贴边收起延迟"; control-width: 146px; divider: false; viewport-height: root.height;
                                         model: ["150 ms", "250 ms", "450 ms"];
                                         current-index <=> root.edge-collapse-delay-index;
                                         selected(_) => { root.edge-collapse-delay = root.edge-collapse-delay-index == 0 ? 150 : root.edge-collapse-delay-index == 2 ? 450 : 250; root.change(0); }
+                                    }
+                                    if root.hot-corner-enabled: VerticalLayout {
+                                        padding-top: 8px; padding-bottom: 8px; spacing: 6px;
+                                        Text { text: I18n.en ? "Active screen corners" : "启用触发角"; font-size: 13px; color: Palette.foreground; }
+                                        Text { text: I18n.en ? "Move cursor into a selected corner to summon Raptim directly (pair with Hide on focus loss for best flow)" : "鼠标移入勾选的屏幕角落并停留即可直接呼出主窗（建议配合「失去焦点时隐藏」使用）"; font-size: 12px; color: Theme.muted; wrap: word-wrap; }
+                                        HorizontalLayout { spacing: 12px; alignment: start;
+                                            CheckBox { text: I18n.en ? "Top-left" : "左上角"; checked <=> root.hot-corner-tl; toggled => { root.change(0); } }
+                                            CheckBox { text: I18n.en ? "Top-right" : "右上角"; checked <=> root.hot-corner-tr; toggled => { root.change(0); } }
+                                        }
+                                        HorizontalLayout { spacing: 12px; alignment: start;
+                                            CheckBox { text: I18n.en ? "Bottom-left" : "左下角"; checked <=> root.hot-corner-bl; toggled => { root.change(0); } }
+                                            CheckBox { text: I18n.en ? "Bottom-right" : "右下角"; checked <=> root.hot-corner-br; toggled => { root.change(0); } }
+                                        }
+                                    }
+                                    if root.hot-corner-enabled: Rectangle { height: Theme.hairline; background: Theme.subtle-stroke; }
+                                    if root.hot-corner-enabled: SelectRow {
+                                        label: I18n.en ? "Hot corner delay" : "热角呼出延迟";
+                                        control-width: 146px;
+                                        divider: false;
+                                        viewport-height: root.height;
+                                        model: I18n.en ? ["40ms (Fast)", "160ms (Default)", "280ms (Balanced)", "450ms (Strict)"] : ["40ms (灵敏)", "160ms (默认)", "280ms (防误触)", "450ms (保守)"];
+                                        current-index <=> root.hot-corner-delay-index;
+                                        selected(_) => { root.hot-corner-delay = root.hot-corner-delay-index == 0 ? 40 : root.hot-corner-delay-index == 1 ? 160 : root.hot-corner-delay-index == 2 ? 280 : 450; root.change(0); }
                                     }
                                 }
                                 SettingsSection { title: I18n.en ? "Window behavior" : "窗口行为";
                                     SwitchRow { label: I18n.en ? "Always on top" : "窗口始终置顶"; divider: true; checked <=> root.keep-topmost; toggled => { root.change(3); } }
                                     SwitchRow { label: I18n.en ? "Hide on focus loss" : "失去焦点时隐藏"; divider: true; checked <=> root.hide-on-focus-loss; toggled => { root.change(0); } }
+                                    SwitchRow {
+                                        label: I18n.en ? "Pin shortcut" : "临时固定快捷键";
+                                        description: I18n.en ? "Press inside the main window to quickly pin or unpin" : "在主窗口内按快捷键快速切换临时固定状态";
+                                        divider: true;
+                                        checked <=> root.pin-shortcut-enabled;
+                                        toggled => { root.change(0); }
+                                    }
+                                    if root.pin-shortcut-enabled: SettingRow {
+                                        label: I18n.en ? "Shortcut key" : "固定快捷键";
+                                        control-width: root.compact-layout ? 206px : 236px;
+                                        divider: true;
+                                        Button { width: root.compact-layout ? 132px : 156px; height: 28px; text: root.recording-pin-shortcut ? (I18n.en ? "Press key · Esc to cancel" : "请按按键 · Esc 取消") : root.pin-shortcut-text; clicked => { root.record-pin-shortcut(); } }
+                                        Button { width: root.compact-layout ? 68px : 74px; height: 28px; text: I18n.en ? "Reset" : "恢复默认"; clicked => { root.reset-pin-shortcut(); } }
+                                    }
+                                    if root.pin-shortcut-error != "": VerticalLayout {
+                                        padding-bottom: 8px;
+                                        Text { text: root.pin-shortcut-error; wrap: word-wrap; color: Theme.danger; font-size: 12px; }
+                                    }
                                     SettingRow { label: I18n.en ? "Window position off-screen?" : "主窗口位置异常"; divider: false;
                                         Button { width: 136px; height: 28px; text: I18n.en ? "Reset position" : "恢复窗口位置"; clicked => { root.restore-position(); } }
                                     }

@@ -71,10 +71,15 @@ pub(crate) fn absolute_normalized_base(value: &str, base: &Path) -> PathBuf {
     }
     out
 }
-/// Tooltip 显示目标：网址与应用标识原样显示，文件路径按数据库目录解析为绝对路径。
+/// Tooltip 显示目标：网址、应用标识、系统功能与快捷键原样/语义显示，文件路径按数据库目录解析为绝对路径。
 pub fn display_target<'a>(target: &'a Target, base: &Path) -> Cow<'a, str> {
-    if matches!(target, Target::Url { .. } | Target::App { .. })
-        || is_clean_drive_absolute(target.value())
+    if let Target::SystemAction { action } = target {
+        return Cow::Borrowed(action.label());
+    }
+    if matches!(
+        target,
+        Target::Url { .. } | Target::App { .. } | Target::Keystroke { .. }
+    ) || is_clean_drive_absolute(target.value())
     {
         Cow::Borrowed(target.value())
     } else {
@@ -165,11 +170,7 @@ pub fn convert_target(target: &Target, base: &Path, relative: bool) -> Result<Ta
         }
         _ => {
             return Err(Error::Invalid(
-                crate::i18n::t(
-                    "网址和应用标识没有文件路径",
-                    "URLs and app AUMIDs have no file path.",
-                )
-                .into(),
+                crate::i18n::t("该类型没有文件路径", "This target type has no file path.").into(),
             ));
         }
     }

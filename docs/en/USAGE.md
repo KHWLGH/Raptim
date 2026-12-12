@@ -48,8 +48,8 @@ The main window uses Fluent styling and Windows 11 rounded corners, keeping rena
 | --- | --- |
 | Title bar | Drag region on the left; Search, Add item, Pin, **More**, and Close buttons on the right. **Close hides the window** (summon again via hotkey, tray, or relaunch); there is no minimize button. |
 | Top group bar | Horizontally scrollable top-level groups, plus a trailing **+** button to create a group (no background context menu). |
-| Left category sidebar | Subcategories under the selected group with wrapping labels, vertical scrolling, and a bottom **+** button (no background context menu). |
-| Item view | Grid view (Small 26 px ≤ 5 cols / Medium 34 px ≤ 4 cols / Large 44 px ≤ 3 cols, dropping to ≥ 2 cols on narrow windows) and two single-column list layouts: Standard shows name plus trimmed notes (falling back to target when notes are empty), and Compact shows icon and name on a single tight row. Clicking shows focus outlines during keyboard navigation without sticky highlight boxes. |
+| Left category sidebar | Subcategories under the selected group with wrapping labels, vertical scrolling, and a bottom **+** button (no background context menu); can be toggled via **Hide category sidebar (waterfall)** so single-category groups render as a flat grid and multi-category groups display as titled waterfall sections. |
+| Item view | Grid view (Small 26 px / Medium 34 px / Large 44 px, adapting columns freely to the window width with at least 2 cols on narrow windows) and two single-column list layouts: Standard shows name plus trimmed notes (falling back to target when notes are empty), and Compact shows icon and name on a single tight row. Waterfall mode supports titled category sections and cross-category drag reordering. Clicking shows focus outlines during keyboard navigation without sticky highlight boxes. |
 | Hover tooltip & status bar | Hovering reveals name, full target path/URL, and up to 6 lines of notes. Bottom status messages auto-dismiss after 4.2 seconds (pausing while hovered) and coalesce identical messages. |
 
 Empty categories offer direct **Add item** and **Scan & import** buttons plus drag-and-drop hints.
@@ -68,6 +68,8 @@ Click **+** or press `Ctrl+N` to open the editor window:
 | `URL` | Scheme-less domains (e.g. `example.com`) auto-complete to `https://example.com`; only `http://` and `https://` allowed |
 | `Shortcut` | `.lnk` shortcut path with Run mode (`Normal` / `Maximized` / `Minimized`) |
 | `App AUMID` | Opens the in-window `shell:AppsFolder` app picker to select installed Store/UWP apps and extract their icons |
+| `System Action` | 42 built-in native Windows quick actions (Show Desktop, Task View, Screenshot, Clipboard History, Emoji Panel, Lock Screen, Turn Off Display, Sleep/Hibernate, confirmed Sign Out/Restart/Shut Down, volume/media keys, File Explorer/Recycle Bin, Task Manager, and common Settings/admin tools) |
+| `Keystroke` | Record or type single keys or key combos (e.g. `Win+D`, `Ctrl+Shift+S`, `PrintScreen`); clicking hides Raptim to release focus back to the previous window before sending keys via `SendInput` (use System Action for `Win+L`; shows a UIPI hint over elevated windows) |
 
 - **Category picker**: Keyboard-friendly group/category tree (`Enter` to select, `Esc` closes the tree overlay without losing form edits).
 - **Icons & image drop**: Extracts up to 256 px Shell icons and downscales to 128 px PNG. Web URL favicons are fetched on save, external drop (only for newly added URLs), or manual **Refresh icon** (startup icon backfill never connects to the internet). Drag any PNG, JPEG, or ICO image (up to 16 MB, 4096×4096) onto the editor to use a custom icon.
@@ -103,7 +105,8 @@ Click the search icon or press `Ctrl+F` to open the live search overlay. When **
 | `Ctrl+N` | Main window | Open Add item window |
 | `Ctrl+,` | Main window | Open Settings window |
 | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Main / Settings | Zoom in / zoom out by 5% (`80%–150%`) or reset UI size to `100%` and save |
-| `Ctrl+Tab` / `Ctrl+Shift+Tab` | Main window | Switch to next / previous category |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | Main window | Switch to next / previous category (cycles groups when the category sidebar is hidden) |
+| `Space` (default, customizable / toggleable) | Main window | Quickly pin or unpin the main window in normal view |
 | `↑` `↓` `←` `→` / `Home` `End` | Main window | Navigate items or search results |
 | `Enter` | Item / Search result | Launch item (or toggle checkbox in batch mode) |
 | `Shift+Enter` | Item / Search result | Run as administrator |
@@ -148,10 +151,12 @@ Settings are organized into six tabs with grouped Fluent cards (changes apply an
 | **General** | **Appearance** · Theme | `Follow system` (default) / `Light` / `Dark` |
 | | **Appearance** · Language | `Follow system` (default, matches Windows UI language) / `简体中文` / `English`; applies live without restarting |
 | | **Appearance** · UI size | Fine-grained `80%–150%` slider and `−` / `+` steppers in `5%` increments (click percentage pill to reset to `100%`; validates `80%–175%`); scales Main and Editor windows directly with work-area fitting and non-destructive size recovery, while Settings automatically derives an OS-DPI-anchored `0.80` damped scale curve (`0.84×–1.40×`, with no separate manual parameter) so higher scales stay legible while remaining capped to the work area; context menus/tooltips (`0.92×–1.24×`) and dropdown popups (`0.92×–1.35×`) likewise use OS-anchored damping (with viewport-aware upward flip and right alignment for dropdowns) |
+| | **Appearance** · Hide category sidebar (waterfall) | Hides the left category rail and keeps only top groups (off by default); single-category groups render as a clean flat grid while multi-category groups show titled waterfall sections with cross-category drag reordering |
 | | **Launch & browsing** · Launch click | `Single click` (default) / `Double click` |
 | | **Launch & browsing** · Hide after launch | Automatically hides main window after launching an item (off) |
 | | **Launch & browsing** · Open launched apps on cursor's screen | Every external launch passes native `SEE_MASK_HMONITOR` for the cursor's display; enabling this option (off by default) also briefly watches for newly created, visible standard top-level windows (matched by PID, resolved `.lnk` target, UWP `ApplicationFrameWindow` child PID, or Explorer window, while skipping elevated/existing/minimized/fullscreen/strict-protected windows) and relocates them onto the cursor's display with DPI-aware scaling, work-area clamping, and maximized-state preservation |
 | | **Launch & browsing** · Type to search when focused | Printable keystrokes open live search immediately (off) |
+| | **Launch & browsing** · Switch tabs with scroll wheel | Cycles groups or categories when scrolling the wheel over the navigation bars (off) |
 | | **Launch & browsing** · Switch categories on hover / Hover delay | Auto-select hovered tabs after `200 ms` / `350 ms` (default) / `600 ms` (off) |
 | | **System** · Launch at startup | Writes HKCU `CurrentVersion\Run` with `--data-dir` & `--silent` (off by default); warns if path moved or disabled in Task Manager |
 | **Summon** | **Keyboard hotkey** · Enable global hotkey | Enabled by default; disabling unregisters the global hotkey and collapses the shortcut row (edge hover, tray, and middle-click remain usable) |
@@ -160,11 +165,12 @@ Settings are organized into six tabs with grouped Fluent cards (changes apply an
 | | **Middle-click** · Trigger mode | Shown when **Middle-click to show/hide** is on; choose **Long-press (rec.)** (default) or **Single click**. Long-press intercepts `WM_MBUTTONDOWN` immediately and triggers at **240 ms** (consuming down/up cleanly so browsers never auto-scroll or close tabs); releasing early or dragging `> 6 px`, scrolling the wheel, or pressing L/R buttons cancels and replays the native middle-click/drag via tagged `SendInput` (and automatically passes straight through over elevated admin windows due to Windows UIPI). Single click triggers on release within `<= 6 px` and `<= 600 ms`, swallowing clicks only over Raptim, the desktop, or the taskbar |
 | | **Middle-click** · Scope | Shown when **Middle-click to show/hide** is on; choose **Anywhere** (default) or **Desktop & taskbar**. Desktop & taskbar mode leaves middle-clicks inside browsers and other apps untouched while still hiding when Raptim is already open |
 | | **Position** · Summon position | Choose `Last position` (`0`, default), `Cursor screen center` (`1`), or `At cursor` (`2`); applies to both global hotkey and middle-click, adapts to mixed-DPI work areas, and detaches if docked. Legacy `summon_at_cursor` configs map seamlessly (`true` → `At cursor`, `false` → `Last position`) |
-| **Edge & Window** | **Screen-edge auto-hide** · Auto-hide / Show strip / Width | Enabled / Enabled / `1` physical px (`1–12`); sub-rows collapse when edge auto-hide is off |
-| | **Screen-edge auto-hide** · Edge reveal delay | Presets `24 ms (Fast)` / `120 ms (Default)` / `240 ms (Balanced)` / `400 ms (Strict)` (validated `0–1000 ms`); suppresses reveal while mouse buttons are held except when dragging files onto the strip |
-| | **Screen-edge auto-hide** · Edge collapse delay | `150 ms` / `250 ms` (default) / `450 ms` |
+| **Edge & Window** | **Screen edge & hot corners** · Edge trigger mode | `Off` / `Auto-hide at edge` (default) / `Hot corner summon` (edge auto-hide and hot corners are mutually exclusive) |
+| | **Screen edge & hot corners** · Edge options (strip / width / delays) | Shown in **Auto-hide at edge** mode: strip visibility (on), width `1–12` physical px (default `1`), reveal delay `24 / 120 / 240 / 400 ms` (default `120 ms`), collapse delay `150 / 250 / 450 ms` (default `250 ms`) |
+| | **Screen edge & hot corners** · Hot corner options (corners / delay) | Shown in **Hot corner summon** mode: toggle any of the 4 physical corners (default top-left only) and dwell delay `40 / 160 / 280 / 450 ms` (default `160 ms`); summons the main window directly at the triggered corner with leave-to-rearm hysteresis |
 | | **Window behavior** · Always on top | Persisted per machine in `local_state` (off) |
 | | **Window behavior** · Hide on focus loss | Wait 100 ms + 100 ms fade out when undocked (off) |
+| | **Window behavior** · Pin shortcut | Enabled by default with `Space`; customizable key/combo or toggle off |
 | | **Window behavior** · Window position off-screen? | **Reset position** centers the window on the nearest display |
 | **Game DND** | **Protection** · Fullscreen / Pause / Log decisions | Toggles fullscreen protection (on by default), session-only DND bypass, and path-redacted `protection-log.csv` logging |
 | | **Strict protected apps** | Up to 100 executable paths. Paths starting with `.\` or `..\` resolve against the current data directory |

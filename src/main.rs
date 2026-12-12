@@ -1,7 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 use raptim::{
-    AppOption, BrokenOption, DestinationNode, DiscoverOption, EditorWindow, I18n, Item, MainWindow,
-    NavItem, NoticeItem, Palette, ScopeNode, SettingsWindow, Theme,
+    AppOption, BrokenOption, DestinationNode, DiscoverOption, EditorWindow, GridRow, I18n, Item,
+    MainWindow, NavItem, NoticeItem, Palette, ScopeNode, SettingsWindow, Theme,
     launch::Failure,
     model::*,
     platform,
@@ -98,6 +98,7 @@ struct App {
     resize_grace_until: Option<Instant>,
     dock: Option<(raptim::docking::Edge, windowing::Rect)>,
     dock_overhang: Option<(raptim::docking::Edge, i32)>,
+    pending_hot_corner: Option<(raptim::docking::Corner, (i32, i32))>,
     edge_hidden: bool,
     /// Set by `collapsed_probe` when the pointer is outside the approach margin, so the next
     /// interaction tick can run at half rate.
@@ -123,6 +124,7 @@ struct App {
     /// Row ids parallel to the `items` and `results` models, so the viewport sweep can read an id
     /// without cloning a whole row. Rebuilt exactly when the matching model is.
     grid_ids: Vec<i64>,
+    grid_layout: raptim::session::GridLayout,
     result_ids: Vec<i64>,
     icon_bands: Vec<(usize, usize)>,
     /// The on-screen collection's ids. `on_can_drop` fires on every mouse-move of a reorder drag.
@@ -139,6 +141,7 @@ struct App {
     /// Entry the relocate panel is pointing at; 0 when nothing is armed. Kept on the Rust side
     /// so the panel's display properties stay strings and no id crosses the Slint int boundary.
     relocate_pending: i64,
+    pending_action_entry: i64,
     search_was_open: bool,
     pending_import: Option<PreparedRestore>,
     restore_generation: u64,
@@ -296,7 +299,7 @@ impl App {
     fn sync_dock_overhang(&mut self) {
         let scale = self.main.window().scale_factor().max(0.5);
         let os_scale = platform::os_scale_factor(self.main.window());
-        let wanted = if self.settings.edge_hide {
+        let wanted = if self.settings.effective_edge_hide() {
             self.dock
                 .map(|(edge, _)| (edge, raptim::docking::overhang_px(os_scale)))
         } else {
@@ -431,6 +434,9 @@ impl App {
         }
         if let Some(editor) = &self.editor {
             editor.window.global::<I18n>().set_en(en);
+            editor
+                .window
+                .set_system_action_names(app_editor::system_action_labels());
         }
         windowing::invalidate(self.main.window());
         if let Some(ui) = self.settings_ui.as_ref() {
@@ -535,7 +541,7 @@ impl App {
                     );
                     self.dock = Some((edge, new_vis));
                     self.dock_work = Some(work);
-                    let pad = if self.settings.edge_hide {
+                    let pad = if self.settings.effective_edge_hide() {
                         raptim::docking::overhang_px(os_sf)
                     } else {
                         0
@@ -665,7 +671,7 @@ impl App {
     fn sync_edge_appearance(&self) {
         self.sync_edge_ui();
         let appearance = raptim::docking::collapsed_appearance(
-            self.dock.is_some() && self.settings.edge_hide,
+            self.dock.is_some() && self.settings.effective_edge_hide(),
             self.edge_hidden,
             self.edge_progress,
             self.edge_motion.is_some(),
@@ -853,7 +859,7 @@ impl App {
         if self.dragging {
             if !platform::mouse_down() {
                 self.dragging = false;
-                if self.settings.edge_hide
+                if self.settings.effective_edge_hide()
                     && let Some((raw, work)) = geometry
                 {
                     let r = if let Some((edge, pad)) = self.dock_overhang {
@@ -927,7 +933,7 @@ impl App {
         if let Some((edge, r)) = self.dock {
             self.focus_hide.reset();
             platform::set_opacity(self.main.window(), 1.);
-            if !self.settings.edge_hide {
+            if !self.settings.effective_edge_hide() {
                 self.reveal_edge();
                 self.dock = None;
                 self.edge_hold.clear();
@@ -1093,7 +1099,7 @@ impl App {
             return;
         }
         let applied_pad = self.dock_overhang_for(edge);
-        let wanted_pad = if self.settings.edge_hide {
+        let wanted_pad = if self.settings.effective_edge_hide() {
             raptim::docking::overhang_px(platform::os_scale_factor(self.main.window()))
         } else {
             0
@@ -1176,7 +1182,7 @@ impl App {
         if self.edge_motion.is_some()
             || self.dragging
             || self.protected_edge_waiting
-            || !self.settings.edge_hide
+            || !self.settings.effective_edge_hide()
             || self.main.get_search_open()
             || !self.main.window().is_visible()
             || self.policy.protection() != Protection::Normal
@@ -1410,13 +1416,126 @@ impl App {
         self.collection_names.get(&id).cloned().unwrap_or_default()
     }
 
-    fn render_items(&mut self) {
-        let items: Vec<_> = self
-            .entries
+    fn grid_row_height_px(&self) -> i32 {
+        if self.main.get_list_view() {
+            if self.main.get_compact_list() { 30 } else { 48 }
+        } else {
+            match self.settings.icon_size {
+                0 => 78,
+                1 => 92,
+                _ => 106,
+            }
+        }
+    }
+
+    fn rebuild_grid_rows(&mut self) -> bool {
+        let cols = if self.main.get_list_view() {
+            1usize
+        } else {
+            self.main.get_grid_columns().max(2) as usize
+        };
+        let row_h = self.grid_row_height_px();
+        let sections: Vec<(i64, String, usize)> = if self.settings.hide_category_rail {
+            self.collections
+                .iter()
+                .filter(|c| c.parent_id == Some(self.group))
+                .map(|c| {
+                    let count = self
+                        .entries
+                        .iter()
+                        .filter(|e| e.collection_id == c.id)
+                        .count();
+                    (c.id, c.name.clone(), count)
+                })
+                .collect()
+        } else {
+            let name = self
+                .collections
+                .iter()
+                .find(|c| c.id == self.collection)
+                .map(|c| c.name.clone())
+                .unwrap_or_default();
+            let count = self.grid_ids.len();
+            vec![(self.collection, name, count)]
+        };
+        let show_headers = self.settings.hide_category_rail && sections.len() >= 2;
+        let section_refs: Vec<(i64, &str, usize)> = sections
             .iter()
-            .filter(|e| e.collection_id == self.collection)
-            .map(|e| self.display_item(e, false))
+            .map(|(id, name, count)| (*id, name.as_str(), *count))
             .collect();
+        let next = raptim::session::GridLayout::build(
+            &section_refs,
+            cols,
+            row_h,
+            30,
+            show_headers,
+            self.main.get_batch_mode(),
+        );
+        if next == self.grid_layout {
+            return false;
+        }
+        let ui_rows: Vec<GridRow> = next
+            .rows
+            .iter()
+            .map(|r| GridRow {
+                is_header: r.is_header,
+                spacer: r.spacer,
+                category_id: r.category_id as i32,
+                title: r.title.clone().into(),
+                empty: r.empty,
+                item_start: r.item_start as i32,
+                item_count: r.item_count as i32,
+            })
+            .collect();
+        self.main.set_has_waterfall_headers(next.has_headers);
+        self.main
+            .set_grid_rows(Rc::new(VecModel::from(ui_rows)).into());
+        self.grid_layout = next;
+        true
+    }
+
+    fn navigate_grid(&mut self, dir: raptim::session::GridNav) {
+        if self.grid_ids.is_empty() {
+            return;
+        }
+        let selected = i64::from(self.main.get_selected_id());
+        let current = self.grid_ids.iter().position(|&id| id == selected);
+        if let Some(next_idx) = self.grid_layout.navigate(current, dir)
+            && let Some(&next_id) = self.grid_ids.get(next_idx)
+        {
+            self.main.set_keyboard_focus(true);
+            self.main.set_selected_id(next_id as i32);
+            if let Some((y_start, y_end)) = self.grid_layout.item_y_bounds(next_idx) {
+                self.main.invoke_reveal_grid_y(y_start as f32, y_end as f32);
+            }
+            if self.update_visible_icons() {
+                self.main.window().request_redraw();
+            }
+        }
+    }
+
+    fn render_items(&mut self) {
+        let items: Vec<_> = if self.settings.hide_category_rail {
+            let group_cats: Vec<i64> = self
+                .collections
+                .iter()
+                .filter(|c| c.parent_id == Some(self.group))
+                .map(|c| c.id)
+                .collect();
+            let mut out = Vec::new();
+            for cat_id in group_cats {
+                for e in self.entries.iter().filter(|e| e.collection_id == cat_id) {
+                    out.push(self.display_item(e, false));
+                }
+            }
+            out
+        } else {
+            self.entries
+                .iter()
+                .filter(|e| e.collection_id == self.collection)
+                .map(|e| self.display_item(e, false))
+                .collect()
+        };
         let signature = item_signatures(&items);
         let rows_changed = signature != self.items_signature;
         if rows_changed {
@@ -1427,13 +1546,14 @@ impl App {
             self.visible_icons.clear();
             self.icon_bands.clear();
         }
+        let layout_changed = self.rebuild_grid_rows();
         let search_rows_changed = if self.main.get_search_open() {
             self.render_search()
         } else {
             false
         };
         let icon_rows_changed = self.update_visible_icons();
-        if rows_changed || search_rows_changed || icon_rows_changed {
+        if rows_changed || layout_changed || search_rows_changed || icon_rows_changed {
             self.main.window().request_redraw();
         }
     }
@@ -1496,7 +1616,12 @@ impl App {
             self.search_index.sync(&self.entries);
             self.search_dirty = false;
         }
-        let scope = self.main.get_search_scope();
+        let raw_scope = self.main.get_search_scope();
+        let scope = if self.settings.hide_category_rail && raw_scope == 2 {
+            1
+        } else {
+            raw_scope
+        };
         let scope_key = (scope, self.group, self.collection);
         if self
             .eligible
@@ -1570,16 +1695,25 @@ impl App {
         let recording = self
             .settings_ui
             .as_ref()
-            .is_some_and(|ui| ui.get_recording_hotkey());
+            .is_some_and(|ui| ui.get_recording_hotkey() || ui.get_recording_pin_shortcut())
+            || self
+                .editor
+                .as_ref()
+                .is_some_and(|e| e.window.get_recording_keystroke());
         self.hotkey.set_enabled(
             &self.settings.hotkey,
             self.settings.hotkey_enabled && self.policy.hotkey_enabled() && !recording,
         );
-        self.mouse_hook.set_enabled(
-            self.settings.middle_click_summon && self.policy.hotkey_enabled() && !recording,
-            self.settings.middle_click_long_press,
-            self.settings.middle_click_scope == Settings::MIDDLE_CLICK_SCOPE_DESKTOP_TASKBAR,
-        );
+        let hook_allowed = self.policy.hotkey_enabled() && !recording;
+        self.mouse_hook.configure(platform::HookConfig {
+            enabled: self.settings.middle_click_summon && hook_allowed,
+            long_press: self.settings.middle_click_long_press,
+            desktop_taskbar_only: self.settings.middle_click_scope
+                == Settings::MIDDLE_CLICK_SCOPE_DESKTOP_TASKBAR,
+            hot_corner_enabled: self.settings.hot_corner_enabled && hook_allowed,
+            hot_corners: self.settings.hot_corners,
+            hot_corner_delay_ms: self.settings.hot_corner_delay_ms,
+        });
     }
 
     fn apply_protection(&mut self, signal: Protection, now: Instant, hold: bool) {
@@ -1604,7 +1738,7 @@ impl App {
                 self.save_window(true);
                 self.protection_resume.enter(
                     self.main.window().is_visible() && self.dock.is_some(),
-                    self.settings.edge_hide,
+                    self.settings.effective_edge_hide(),
                     self.main.get_pinned(),
                     &self.saved_window,
                 );
@@ -1662,6 +1796,7 @@ impl App {
     fn hide_windows(&mut self) {
         if let Some(ui) = &self.settings_ui {
             ui.set_recording_hotkey(false);
+            ui.set_recording_pin_shortcut(false);
         }
         self.sync_summon_inputs();
         let was_visible = self.main.window().is_visible();
@@ -1759,6 +1894,33 @@ impl App {
         platform::move_to_cursor_screen(self.main.window(), base, (320.0, 360.0), at_cursor)
     }
 
+    fn position_main_for_hot_corner(
+        &mut self,
+        corner: raptim::docking::Corner,
+        point: (i32, i32),
+    ) -> bool {
+        let base = self.main_base_logical.unwrap_or((396.0, 540.0));
+        platform::move_to_hot_corner(self.main.window(), base, (320.0, 360.0), corner, point)
+    }
+
+    fn summon_at_hot_corner(&mut self, corner: raptim::docking::Corner, point: (i32, i32)) {
+        if !self.settings.hot_corner_enabled {
+            return;
+        }
+        // If already visible and focused without being hidden, leave it open rather than closing
+        // accidentally when the pointer nears the window's top-left controls.
+        if self.main.window().is_visible()
+            && !self.edge_hidden
+            && platform::is_native_visible(self.main.window())
+            && platform::app_has_focus()
+        {
+            return;
+        }
+        self.pending_hot_corner = Some((corner, point));
+        self.show_main(ShowSource::HotCorner);
+        self.pending_hot_corner = None;
+    }
+
     fn show_main(&mut self, source: ShowSource) {
         let silent = std::mem::take(&mut self.silent_startup);
         if !self.allowed(source) {
@@ -1769,7 +1931,7 @@ impl App {
 
     fn show_main_after_allowed(&mut self, source: ShowSource, silent: bool) {
         if source == ShowSource::Startup && silent {
-            if self.settings.edge_hide
+            if self.settings.effective_edge_hide()
                 && let Some(edge) = self.saved_window.edge.and_then(|e| match e {
                     0 => Some(raptim::docking::Edge::Left),
                     1 => Some(raptim::docking::Edge::Right),
@@ -1813,22 +1975,36 @@ impl App {
             }
             return;
         }
+        let hot_corner = (source == ShowSource::HotCorner)
+            .then_some(self.pending_hot_corner)
+            .flatten()
+            .filter(|_| {
+                !self.auto_hide_guard().auxiliary_open()
+                    && !self.dragging
+                    && !platform::is_sizing(self.main.window())
+            });
         let summon_pos = self.settings.effective_summon_position();
-        let follow_cursor = matches!(source, ShowSource::Hotkey | ShowSource::MiddleClick)
+        let follow_cursor = hot_corner.is_none()
+            && matches!(source, ShowSource::Hotkey | ShowSource::MiddleClick)
             && summon_pos != Settings::SUMMON_POSITION_REMEMBER
             && !self.auto_hide_guard().auxiliary_open()
             && !self.dragging
             && !platform::is_sizing(self.main.window());
         let at_cursor = summon_pos == Settings::SUMMON_POSITION_AT_CURSOR;
-        let mut positioned_at_cursor = false;
-        if follow_cursor && platform::native_ready(self.main.window()) {
+        let reposition = hot_corner.is_some() || follow_cursor;
+        let mut positioned = false;
+        if reposition && platform::native_ready(self.main.window()) {
             self.detach_dock_for_reposition(false);
-            positioned_at_cursor = self.position_main_for_summon(at_cursor);
-            if positioned_at_cursor {
+            positioned = if let Some((corner, pt)) = hot_corner {
+                self.position_main_for_hot_corner(corner, pt)
+            } else {
+                self.position_main_for_summon(at_cursor)
+            };
+            if positioned {
                 self.position_restored = true;
             }
         }
-        let visible_edge = !follow_cursor
+        let visible_edge = !reposition
             && self.main.window().is_visible()
             && self.dock.is_some()
             && (self.edge_progress > 0. || self.edge_motion.is_some());
@@ -1845,11 +2021,15 @@ impl App {
             }
         }
         self.initialize_native_state();
-        if follow_cursor && !positioned_at_cursor {
+        if reposition && !positioned {
             self.detach_dock_for_reposition(false);
-            self.position_main_for_summon(at_cursor);
+            if let Some((corner, pt)) = hot_corner {
+                self.position_main_for_hot_corner(corner, pt);
+            } else {
+                self.position_main_for_summon(at_cursor);
+            }
         }
-        if follow_cursor {
+        if reposition {
             self.edge_since = Instant::now();
             self.sync_edge_appearance();
             platform::decorate(self.main.window());
@@ -1866,7 +2046,7 @@ impl App {
         self.apply_main_topmost(self.edge_motion.is_some() || self.wants_topmost());
         platform::focus(self.main.window());
         self.focus_hide.reset();
-        if self.dock.is_some() && self.settings.edge_hide && !self.edge_hidden {
+        if self.dock.is_some() && self.settings.effective_edge_hide() && !self.edge_hidden {
             self.edge_hold
                 .arm(Instant::now(), platform::app_has_focus());
         }
@@ -1903,20 +2083,30 @@ impl App {
     }
 
     fn launch_elevated(&mut self, id: i64) {
-        self.launch_with_elevation(id, true);
+        self.launch_entry(id, true, true);
     }
 
     fn launch(&mut self, id: i64) {
-        self.launch_with_elevation(id, false);
+        self.launch_entry(id, false, false);
     }
 
-    fn launch_with_elevation(&mut self, id: i64, elevated: bool) {
+    fn launch_entry(&mut self, id: i64, elevated: bool, confirmed_destructive: bool) {
         if self.main.get_busy() || !self.allowed(ShowSource::Hotkey) {
             return;
         }
         let Some(entry) = self.entries.iter().find(|e| e.id == id) else {
             return;
         };
+        if !confirmed_destructive
+            && let Target::SystemAction { action } = entry.target
+            && action.is_destructive()
+        {
+            self.pending_action_entry = id;
+            self.main
+                .set_confirm_action_name(format!("{} · {}", entry.name, action.label()).into());
+            self.main.set_confirm_action_open(true);
+            return;
+        }
         let mut target = raptim::paths::resolve_for_shell(&entry.target, &self.data_dir);
         if elevated {
             target = match target {
@@ -1948,6 +2138,19 @@ impl App {
                     return;
                 }
             };
+        }
+        let release_focus = matches!(target, Target::Keystroke { .. })
+            || matches!(target, Target::SystemAction { action } if action.needs_hide_before_run());
+        if release_focus {
+            if self.dock.is_some() && self.settings.effective_edge_hide() && !self.main.get_pinned()
+            {
+                self.dismiss_search_state();
+                self.main.set_keyboard_focus(false);
+                self.edge_hold.clear();
+                self.animate_edge(true);
+            } else {
+                self.hide_all();
+            }
         }
         self.main.set_busy(true);
         self.main.set_status("".into());
@@ -2357,7 +2560,7 @@ impl App {
                             s.evaluate();
                         }
                         if s.main.window().is_visible()
-                            && s.settings.edge_hide
+                            && s.settings.effective_edge_hide()
                             && s.edge_hidden
                             && s.edge_motion.is_none()
                             && !s.dragging
@@ -2391,7 +2594,8 @@ impl App {
             && !self.main.get_interacting()
             && self.main.get_inline_kind() == 0;
         if can_toggle_off {
-            if self.dock.is_some() && self.settings.edge_hide && !self.main.get_pinned() {
+            if self.dock.is_some() && self.settings.effective_edge_hide() && !self.main.get_pinned()
+            {
                 self.dismiss_search_state();
                 self.main.set_keyboard_focus(false);
                 self.animate_edge(true);
@@ -2402,6 +2606,41 @@ impl App {
             }
         } else {
             self.show_main(source);
+        }
+    }
+
+    fn step_group(&mut self, step: i32) {
+        if !self.finish_inline() {
+            return;
+        }
+        let groups: Vec<i64> = self
+            .collections
+            .iter()
+            .filter(|c| c.parent_id.is_none())
+            .map(|c| c.id)
+            .collect();
+        if groups.len() <= 1 {
+            return;
+        }
+        let current = groups.iter().position(|&g| g == self.group).unwrap_or(0);
+        let next = if step >= 0 {
+            (current + 1) % groups.len()
+        } else {
+            (current + groups.len() - 1) % groups.len()
+        };
+        let group = groups[next];
+        self.remember_view();
+        self.reset_batch_selection();
+        self.group = group;
+        self.collection = self
+            .browsing
+            .group_categories
+            .get(&group)
+            .copied()
+            .unwrap_or(group);
+        self.main.set_keyboard_focus(false);
+        if let Err(e) = self.rebuild_navigation() {
+            self.status(e);
         }
     }
 
@@ -2582,11 +2821,15 @@ fn run_at_with_mode(
     )
     .map_err(Error::Invalid)?;
     let mut mouse_hook = platform::MouseHook::new(notify.clone());
-    mouse_hook.set_enabled(
-        settings.middle_click_summon && policy.hotkey_enabled(),
-        settings.middle_click_long_press,
-        settings.middle_click_scope == Settings::MIDDLE_CLICK_SCOPE_DESKTOP_TASKBAR,
-    );
+    mouse_hook.configure(platform::HookConfig {
+        enabled: settings.middle_click_summon && policy.hotkey_enabled(),
+        long_press: settings.middle_click_long_press,
+        desktop_taskbar_only: settings.middle_click_scope
+            == Settings::MIDDLE_CLICK_SCOPE_DESKTOP_TASKBAR,
+        hot_corner_enabled: settings.hot_corner_enabled && policy.hotkey_enabled(),
+        hot_corners: settings.hot_corners,
+        hot_corner_delay_ms: settings.hot_corner_delay_ms,
+    });
     #[cfg(debug_assertions)]
     eprintln!("hotkey worker ready");
     instance.listen(notify.clone());
@@ -2650,6 +2893,7 @@ fn run_at_with_mode(
         resize_grace_until: None,
         dock: None,
         dock_overhang: None,
+        pending_hot_corner: None,
         edge_hidden: false,
         collapsed_far: false,
         protected_edge_waiting: false,
@@ -2673,6 +2917,7 @@ fn run_at_with_mode(
         items_signature: Default::default(),
         results_signature: Default::default(),
         grid_ids: Default::default(),
+        grid_layout: Default::default(),
         result_ids: Default::default(),
         icon_bands: Default::default(),
         collection_ids: Default::default(),
@@ -2684,6 +2929,7 @@ fn run_at_with_mode(
         delete_destinations: Vec::new(),
         delete_collection_id: 0,
         relocate_pending: 0,
+        pending_action_entry: 0,
         search_was_open: false,
         pending_import: None,
         restore_generation: 0,
@@ -2792,7 +3038,7 @@ fn run_at_with_mode(
         if !s.main.get_query().is_empty() || s.main.get_busy() || s.main.get_batch_mode() {
             return false;
         }
-        match s.store.move_at(id, i64::from(before), after) {
+        match s.store.move_at_or_across(id, i64::from(before), after) {
             Ok(()) => {
                 s.main.set_selected_id(id as i32);
                 s.report_refresh();
@@ -2804,6 +3050,42 @@ fn run_at_with_mode(
             }
         }
     });
+    let grid_columns_pending = Rc::new(std::cell::Cell::new(false));
+    let grid_columns_sink = events.clone();
+    let grid_columns_weak = Rc::downgrade(&app);
+    main.on_grid_columns_changed(move || {
+        if grid_columns_pending.replace(true) {
+            return;
+        }
+        let pending = grid_columns_pending.clone();
+        let sink = grid_columns_sink.clone();
+        let weak = grid_columns_weak.clone();
+        slint::Timer::single_shot(Duration::ZERO, move || {
+            pending.set(false);
+            if let Some(app) = weak.upgrade()
+                && let Ok(mut s) = app.try_borrow_mut()
+            {
+                if s.rebuild_grid_rows() {
+                    s.update_visible_icons();
+                    s.main.window().request_redraw();
+                }
+            } else {
+                sink.send(AppEvent::GridColumnsChanged);
+            }
+        });
+    });
+    {
+        let weak = Rc::downgrade(&app);
+        main.on_add_in_category(move |cat_id| {
+            if let Some(app) = weak.upgrade() {
+                {
+                    let mut s = app.borrow_mut();
+                    s.collection = s.category_for(i64::from(cat_id));
+                }
+                open_editor(&app, 0);
+            }
+        });
+    }
     bind!(main, on_add_files, |s| {
         s.dialog(DialogKind::AddFiles);
     });
@@ -2886,6 +3168,7 @@ fn run_at_with_mode(
     });
     bind!(main, on_view_change, |s, mode| {
         let mut settings = s.settings.clone();
+        let mut rail_toggled = false;
         match mode {
             3 | 4 => {
                 settings.list_view = true;
@@ -2895,14 +3178,24 @@ fn run_at_with_mode(
                 settings.icon_size = mode as u8;
                 settings.list_view = false;
             }
+            5 => {
+                settings.hide_category_rail = !settings.hide_category_rail;
+                rail_toggled = true;
+            }
             _ => return,
         }
         match s.store.save_settings(&settings) {
             Ok(()) => {
                 s.settings = settings;
-                s.sync_main_settings();
-                if s.update_visible_icons() {
-                    s.main.window().request_redraw();
+                s.sync_settings_ui();
+                if rail_toggled {
+                    s.render_items();
+                } else {
+                    let layout_changed = s.rebuild_grid_rows();
+                    let icons_changed = s.update_visible_icons();
+                    if layout_changed || icons_changed {
+                        s.main.window().request_redraw();
+                    }
                 }
             }
             Err(e) => s.status(e),
@@ -2985,6 +3278,7 @@ fn run_at_with_mode(
             return;
         }
         s.main.set_batch_mode(true);
+        s.rebuild_grid_rows();
         s.update_selection();
     });
     bind!(main, on_batch_all, |s| {
@@ -3009,6 +3303,7 @@ fn run_at_with_mode(
     });
     bind!(main, on_batch_cancel, |s| {
         s.clear_batch();
+        s.rebuild_grid_rows();
         s.update_selection();
     });
     bind!(main, on_batch_execute, |s, action, destination| {
@@ -3040,12 +3335,22 @@ fn run_at_with_mode(
     bind!(main, on_quit, |s| {
         s.request_quit();
     });
+    bind!(main, on_confirm_action_execute, |s| {
+        let id = std::mem::take(&mut s.pending_action_entry);
+        if id != 0 {
+            s.launch_entry(id, false, true);
+        }
+    });
     bind!(main, on_escape, |s| {
         if s.main.get_discover_open() {
             s.main.set_discover_open(false);
             s.main.invoke_focus_browser();
         } else if s.main.get_broken_open() {
             s.main.set_broken_open(false);
+            s.main.invoke_focus_browser();
+        } else if s.main.get_confirm_action_open() {
+            s.main.set_confirm_action_open(false);
+            s.pending_action_entry = 0;
             s.main.invoke_focus_browser();
         } else if s.main.get_relocate_open() {
             s.main.set_relocate_open(false);
@@ -3191,7 +3496,13 @@ fn run_at_with_mode(
         let wanted: Vec<_> = s
             .entries
             .iter()
-            .filter(|e| !s.has_icon.contains(&e.id) && !matches!(e.target, Target::Url { .. }))
+            .filter(|e| {
+                !s.has_icon.contains(&e.id)
+                    && !matches!(
+                        e.target,
+                        Target::Url { .. } | Target::SystemAction { .. } | Target::Keystroke { .. }
+                    )
+            })
             .map(|e| (e.id, e.target.clone()))
             .collect();
         s.fill_icons(wanted);
@@ -3253,9 +3564,13 @@ mod unit_tests {
         let space = Key::Character(" ".into());
         let tab = Key::Named(NamedKey::Tab);
 
+        let phys = slint::winit_030::winit::keyboard::PhysicalKey::Code(
+            slint::winit_030::winit::keyboard::KeyCode::KeyG,
+        );
         assert_eq!(
             type_search_char(&KeyAction {
                 logical: &g,
+                physical: phys,
                 modifiers: plain
             }),
             Some("g")
@@ -3263,6 +3578,7 @@ mod unit_tests {
         assert_eq!(
             type_search_char(&KeyAction {
                 logical: &plus,
+                physical: phys,
                 modifiers: shift
             }),
             Some("+")
@@ -3270,6 +3586,7 @@ mod unit_tests {
         assert_eq!(
             type_search_char(&KeyAction {
                 logical: &g,
+                physical: phys,
                 modifiers: ctrl
             }),
             None
@@ -3277,6 +3594,7 @@ mod unit_tests {
         assert_eq!(
             type_search_char(&KeyAction {
                 logical: &space,
+                physical: phys,
                 modifiers: plain
             }),
             None
@@ -3284,6 +3602,7 @@ mod unit_tests {
         assert_eq!(
             type_search_char(&KeyAction {
                 logical: &tab,
+                physical: phys,
                 modifiers: plain
             }),
             None

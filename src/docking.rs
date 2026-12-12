@@ -5,6 +5,146 @@ pub enum Edge {
     Right,
     Top,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Corner {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+pub const HOT_CORNER_TOP_LEFT: u8 = 1 << 0;
+pub const HOT_CORNER_TOP_RIGHT: u8 = 1 << 1;
+pub const HOT_CORNER_BOTTOM_LEFT: u8 = 1 << 2;
+pub const HOT_CORNER_BOTTOM_RIGHT: u8 = 1 << 3;
+pub const HOT_CORNER_ALL: u8 =
+    HOT_CORNER_TOP_LEFT | HOT_CORNER_TOP_RIGHT | HOT_CORNER_BOTTOM_LEFT | HOT_CORNER_BOTTOM_RIGHT;
+
+pub const HOT_CORNER_HIT_DIP: f32 = 8.0;
+pub const HOT_CORNER_RELEASE_DIP: f32 = 28.0;
+pub const HOT_CORNER_MARGIN_DIP: f32 = 8.0;
+
+impl Corner {
+    pub const fn bit(self) -> u8 {
+        match self {
+            Self::TopLeft => HOT_CORNER_TOP_LEFT,
+            Self::TopRight => HOT_CORNER_TOP_RIGHT,
+            Self::BottomLeft => HOT_CORNER_BOTTOM_LEFT,
+            Self::BottomRight => HOT_CORNER_BOTTOM_RIGHT,
+        }
+    }
+}
+
+fn corner_zone(corner: Corner, monitor: Rect, size_px: i32) -> Rect {
+    let s = size_px
+        .max(1)
+        .min(monitor.width.max(1))
+        .min(monitor.height.max(1));
+    match corner {
+        Corner::TopLeft => Rect {
+            x: monitor.x,
+            y: monitor.y,
+            width: s,
+            height: s,
+        },
+        Corner::TopRight => Rect {
+            x: monitor.x + monitor.width - s,
+            y: monitor.y,
+            width: s,
+            height: s,
+        },
+        Corner::BottomLeft => Rect {
+            x: monitor.x,
+            y: monitor.y + monitor.height - s,
+            width: s,
+            height: s,
+        },
+        Corner::BottomRight => Rect {
+            x: monitor.x + monitor.width - s,
+            y: monitor.y + monitor.height - s,
+            width: s,
+            height: s,
+        },
+    }
+}
+
+pub fn hot_corner_hit_px(os_scale: f32) -> i32 {
+    (HOT_CORNER_HIT_DIP * os_scale.max(1.0)).round().max(6.0) as i32
+}
+
+pub fn hot_corner_release_px(os_scale: f32) -> i32 {
+    (HOT_CORNER_RELEASE_DIP * os_scale.max(1.0))
+        .round()
+        .max(24.0) as i32
+}
+
+pub fn hot_corner_margin_px(os_scale: f32) -> i32 {
+    (HOT_CORNER_MARGIN_DIP * os_scale.max(1.0)).round().max(6.0) as i32
+}
+
+/// Checks whether `point` lies inside an enabled physical corner of its monitor.
+pub fn hit_hot_corner(
+    monitors: &[(Rect, f32)],
+    point: (i32, i32),
+    mask: u8,
+) -> Option<(Corner, Rect, f32)> {
+    if mask & HOT_CORNER_ALL == 0 {
+        return None;
+    }
+    for &(monitor, scale) in monitors {
+        if !contains(monitor, point) {
+            continue;
+        }
+        let hit_px = hot_corner_hit_px(scale);
+        for corner in [
+            Corner::TopLeft,
+            Corner::TopRight,
+            Corner::BottomLeft,
+            Corner::BottomRight,
+        ] {
+            if mask & corner.bit() != 0 && contains(corner_zone(corner, monitor, hit_px), point) {
+                return Some((corner, monitor, scale));
+            }
+        }
+        return None;
+    }
+    None
+}
+
+/// Larger hysteresis zone around a triggered corner so the pointer must leave it before re-arming.
+pub fn in_hot_corner_release_zone(
+    corner: Corner,
+    monitor: Rect,
+    scale: f32,
+    point: (i32, i32),
+) -> bool {
+    contains(
+        corner_zone(corner, monitor, hot_corner_release_px(scale)),
+        point,
+    )
+}
+
+/// Places a direct-summon window snugly next to the triggered corner within `work`.
+pub fn corner_popup_position(
+    corner: Corner,
+    size: (i32, i32),
+    work: Rect,
+    margin_px: i32,
+) -> (i32, i32) {
+    let margin = margin_px.max(0);
+    let max_x = work.x + (work.width - size.0).max(0);
+    let max_y = work.y + (work.height - size.1).max(0);
+    let x = match corner {
+        Corner::TopLeft | Corner::BottomLeft => (work.x + margin).min(max_x),
+        Corner::TopRight | Corner::BottomRight => (max_x - margin).max(work.x),
+    };
+    let y = match corner {
+        Corner::TopLeft | Corner::TopRight => (work.y + margin).min(max_y),
+        Corner::BottomLeft | Corner::BottomRight => (max_y - margin).max(work.y),
+    };
+    (x.clamp(work.x, max_x), y.clamp(work.y, max_y))
+}
 pub fn dock(rect: Rect, work: Rect, threshold: i32) -> Option<(Edge, Rect)> {
     let edge = if rect.x <= work.x + threshold {
         Edge::Left
@@ -703,5 +843,76 @@ mod tests {
         assert!(!should_reveal_edge(true, true, false, 500, 120));
         assert!(should_reveal_edge(true, true, true, 120, 120));
         assert!(!should_reveal_edge(true, true, true, 119, 120));
+    }
+
+    #[test]
+    fn hot_corner_hit_release_and_popup_placement() {
+        let m1 = Rect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        };
+        let m2 = Rect {
+            x: 1920,
+            y: 0,
+            width: 2560,
+            height: 1440,
+        };
+        let monitors = [(m1, 1.0), (m2, 1.5)];
+
+        assert_eq!(
+            hit_hot_corner(&monitors, (0, 0), HOT_CORNER_TOP_LEFT),
+            Some((Corner::TopLeft, m1, 1.0))
+        );
+        assert_eq!(hit_hot_corner(&monitors, (8, 0), HOT_CORNER_TOP_LEFT), None);
+        assert_eq!(
+            hit_hot_corner(&monitors, (1919, 0), HOT_CORNER_TOP_LEFT),
+            None
+        );
+        // 150% DPI monitor has 12px corner hit zone.
+        assert_eq!(
+            hit_hot_corner(&monitors, (1920 + 11, 11), HOT_CORNER_TOP_LEFT),
+            Some((Corner::TopLeft, m2, 1.5))
+        );
+        assert_eq!(
+            hit_hot_corner(&monitors, (1920 + 2559, 1439), HOT_CORNER_BOTTOM_RIGHT),
+            Some((Corner::BottomRight, m2, 1.5))
+        );
+        assert!(in_hot_corner_release_zone(
+            Corner::TopLeft,
+            m1,
+            1.0,
+            (20, 20)
+        ));
+        assert!(!in_hot_corner_release_zone(
+            Corner::TopLeft,
+            m1,
+            1.0,
+            (35, 10)
+        ));
+
+        let work = Rect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1040,
+        };
+        assert_eq!(
+            corner_popup_position(Corner::TopLeft, (400, 500), work, 8),
+            (8, 8)
+        );
+        assert_eq!(
+            corner_popup_position(Corner::TopRight, (400, 500), work, 8),
+            (1512, 8)
+        );
+        assert_eq!(
+            corner_popup_position(Corner::BottomLeft, (400, 500), work, 8),
+            (8, 532)
+        );
+        assert_eq!(
+            corner_popup_position(Corner::BottomRight, (400, 500), work, 8),
+            (1512, 532)
+        );
     }
 }

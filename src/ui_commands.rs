@@ -68,7 +68,15 @@ impl App {
         }
     }
     pub(super) fn current_scope(&self) -> std::collections::HashSet<i64> {
-        std::iter::once(self.collection).collect()
+        if self.settings.hide_category_rail {
+            self.collections
+                .iter()
+                .filter(|c| c.parent_id == Some(self.group))
+                .map(|c| c.id)
+                .collect()
+        } else {
+            std::iter::once(self.collection).collect()
+        }
     }
 
     /// Snapshot what a context menu needs. `groups` and `destinations` are derived with the same
@@ -131,6 +139,7 @@ impl App {
             target,
             list_view: self.main.get_list_view(),
             compact_list: self.main.get_compact_list(),
+            hide_category_rail: self.settings.hide_category_rail,
             icon_size: self.main.get_icon_size(),
             batch_blocked: self.editor.is_some() || self.importing || self.file_dialog_open(),
             can_move_up,
@@ -356,6 +365,8 @@ fn dispatch_manage(ui: &MainWindow, command: u32) {
         46 => ui.invoke_global_action(7),
         47 => ui.invoke_discover_apps(),
         48 => ui.invoke_view_change(4),
+        49 => ui.invoke_view_change(5),
+        50 => ui.invoke_collection_action(0, 1, 0),
         _ => {}
     }
 }
@@ -419,6 +430,7 @@ fn dispatch_item(
 fn dispatch_collection(ui: &MainWindow, ctx: &MenuContext, id: i32, kind: i32, command: u32) {
     match command {
         1 => ui.invoke_collection_action(id, if kind == 2 { 0 } else { 1 }, 0),
+        2 => ui.invoke_collection_action(id, 1, 0),
         3 => ui.invoke_collection_action(id, 2, 0),
         4 | 5 => ui.invoke_collection_action(id, 5, if command == 4 { -1 } else { 1 }),
         6 => ui.invoke_collection_action(id, 3, 0),
@@ -636,8 +648,11 @@ pub(super) fn bind_ui_commands(app: &Rc<RefCell<App>>) {
                 s.settings_page = 4;
                 s.dismiss_update_notice(true);
                 if let Some(ui) = s.settings_ui.as_ref() {
+                    ui.set_recording_hotkey(false);
+                    ui.set_recording_pin_shortcut(false);
                     ui.set_page(4);
                 }
+                s.sync_summon_inputs();
                 s.dialog(if action == 2 {
                     DialogKind::BackupDatabase
                 } else {

@@ -147,6 +147,16 @@ pub fn create_shortcut_in(
     name: &str,
     target: &Target,
 ) -> Result<std::path::PathBuf, String> {
+    if matches!(
+        target,
+        Target::SystemAction { .. } | Target::Keystroke { .. }
+    ) {
+        return Err(crate::i18n::t(
+            "系统功能和快捷键不支持创建桌面快捷方式",
+            "System actions and keystrokes cannot be exported as desktop shortcuts.",
+        )
+        .into());
+    }
     target.validate().map_err(|e| e.to_string())?;
     let _com = ComGuard::new()?;
     let safe: String = name

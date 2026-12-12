@@ -18,6 +18,7 @@ pub(super) enum AppEvent {
     WindowInteraction,
     WindowMoved,
     ViewportChanged,
+    GridColumnsChanged,
     MainPanelClosed(i32),
     ThemeChanged,
     EnsureEditorDrop(u64),
@@ -26,7 +27,9 @@ pub(super) enum AppEvent {
         path: String,
     },
     ExternalDrop(raptim::importing::ExternalDrop),
+    StepGroup(i32),
     StepCategory(i32),
+    NavigateGrid(raptim::session::GridNav),
     StepUiScale(i32),
     ScaleChanged,
     DockDpiChanged(raptim::docking::Edge, u32, u32),
@@ -140,6 +143,9 @@ impl App {
                     NativeSignal::MiddleClickSummon => {
                         self.toggle_summon_visibility(ShowSource::MiddleClick)
                     }
+                    NativeSignal::HotCornerSummon(corner, point) => {
+                        self.summon_at_hot_corner(corner, point)
+                    }
                     NativeSignal::StatusMessage(text) => self.status(text),
                     NativeSignal::TrayShow => self.show_main(ShowSource::Tray),
                     NativeSignal::TraySettings => self.show_settings(),
@@ -157,6 +163,7 @@ impl App {
                     NativeSignal::ForegroundChanged => self.evaluate_suggested(),
                     NativeSignal::DisplayChanged => {
                         platform::invalidate_monitors();
+                        self.mouse_hook.refresh_monitors();
                         self.evaluate_suggested();
                     }
                     NativeSignal::TrayTogglePin => {
@@ -187,6 +194,12 @@ impl App {
             }
             AppEvent::ViewportChanged => {
                 self.update_visible_icons();
+            }
+            AppEvent::GridColumnsChanged => {
+                if self.rebuild_grid_rows() {
+                    self.update_visible_icons();
+                    self.main.window().request_redraw();
+                }
             }
             AppEvent::MainPanelClosed(panel) => match panel {
                 0 if !self.main.get_discover_open() => {
@@ -229,7 +242,9 @@ impl App {
                 }
             }
             AppEvent::ExternalDrop(drop_data) => self.handle_external_drop(drop_data),
+            AppEvent::StepGroup(step) => self.step_group(step),
             AppEvent::StepCategory(step) => self.step_category(step),
+            AppEvent::NavigateGrid(dir) => self.navigate_grid(dir),
             AppEvent::StepUiScale(delta) => self.step_ui_scale(delta),
             AppEvent::DockDpiChanged(edge, width, height) => {
                 if let Some((current, old)) = self.dock
