@@ -135,7 +135,9 @@ All context menus are owner-drawn in Light/Dark theme with icons and semantic se
 
 ## Edge Auto-Hide & Window Controls
 
-With **Auto-hide at screen edge** enabled, dragging the main window within ~14 DIP of the left, right, or top screen edge snaps it there:
+Choose **Settings → Edge & Window → Hot corners** and keep at least one corner selected. Close Settings and hover in a selected corner to reveal the launcher there without docking it first. The gap across the taskbar stays open on the way to the window. Moving away starts the collapse delay; returning before the fade ends cancels it. Pinning, searching, dragging items or opening a child window pauses auto-hide. Drag the window away or summon it normally to leave corner mode for that session.
+
+With **Screen edge** selected, dragging the main window within ~14 DIP of the left, right, or top screen edge snaps it there:
 
 - **Hover expand, edge resizing & collapse delay**: Resting the pointer on the edge strip for the **Edge reveal delay** (`24 / 120 / 240 / 400 ms` presets, **120 ms** default; automatically suppressed while any mouse button is held down except when dragging external files onto the strip) expands the window; moving out waits **150 / 250 / 450 ms** (default 250 ms) before sliding shut. Native `WM_NCHITTEST` provides wider resize edges and L-shaped corners; hovering a resize border, actively dragging to resize, just finishing a resize, or aiming within ~16 DIP outside a free edge pauses or gently extends auto-collapse so docked windows are easy to resize without immediately snapping shut (moving farther away still collapses at the exact configured delay). Summoning via hotkey, middle-click, tray, or second instance keeps the window open until pointer/focus leaves so it doesn't collapse immediately.
 - **Edge strip & cloak**: Configure strip visibility and **1–12 physical pixels** width (default 1 px). Disabling **Show edge strip** cloaks the hidden window with DWM while still responding to hover at the edge (after the configured reveal delay), hotkeys, middle-click, or tray. At a shared screen edge, hover on the side of the monitor where you docked the launcher.
@@ -151,23 +153,23 @@ With **Auto-hide at screen edge** enabled, dragging the main window within ~14 D
 
 ## Settings Reference
 
-Use space-separated keywords to find cards across the six tabs. Changes save immediately. Invalid paths and conflicting shortcuts show an error and revert. Pin shortcuts cannot duplicate the enabled summon hotkey or reserved commands. **Edge & Window** includes a corner diagram and a hover preview for edge delays.
+Use space-separated keywords in the title bar to find sections across the six tabs. `Ctrl+F` focuses search; `Esc` or the clear button returns to the previous tab. Changes apply immediately and the title bar briefly shows **Saved** after a successful write. Invalid paths and conflicting shortcuts show an error and revert. Pin shortcuts cannot duplicate the enabled summon hotkey or reserved commands. Live corner summons pause while Settings is open. Hover over **Delay preview** in **Edge & Window**, then move away to try both delays.
 
 | Tab | Card & Setting | Description & Default |
 | --- | --- | --- |
 | **General** | **Appearance** · Theme | `Follow system` (default) / `Light` / `Dark` |
 | | **Appearance** · Language | `Follow system` (default, matches Windows UI language) / `简体中文` / `English`; applies live without restarting |
 | | **Appearance** · UI size | Fine-grained `80%–150%` slider and `−` / `+` steppers in `5%` increments (click percentage pill to reset to `100%`; validates `80%–175%`); scales Main and Editor windows directly with work-area fitting and non-destructive size recovery, while Settings automatically derives an OS-DPI-anchored `0.80` damped scale curve (`0.84×–1.40×`, with no separate manual parameter) so higher scales stay legible while remaining capped to the work area; context menus/tooltips (`0.92×–1.24×`) and dropdown popups (`0.92×–1.35×`) likewise use OS-anchored damping (with viewport-aware upward flip and right alignment for dropdowns) |
-| | **Appearance** · Hide category sidebar (waterfall) | Hides the left category rail and keeps only top groups (off by default); single-category groups render as a clean flat grid while multi-category groups show titled waterfall sections with cross-category drag reordering |
-| | **Launch & browsing** · Launch click | `Single click` (default) / `Double click` |
-| | **Launch & browsing** · Hide after launch | Automatically hides main window after launching an item (off) |
-| | **Launch & browsing** · Open launched apps on cursor's screen | Every external launch passes native `SEE_MASK_HMONITOR` for the cursor's display; enabling this option (off by default) also briefly watches for newly created, visible standard top-level windows (matched by PID, resolved `.lnk` target, UWP `ApplicationFrameWindow` child PID, or Explorer window, while skipping elevated/existing/minimized/fullscreen/strict-protected windows) and relocates them onto the cursor's display with DPI-aware scaling, work-area clamping, and maximized-state preservation |
-| | **Launch & browsing** · Type to search when focused | Printable keystrokes open live search immediately (off) |
-| | **Launch & browsing** · Show recent items in search | Keeps the last 10 distinct successful launches in memory for this session. Enabled by default. Turning it off clears history |
-| | **Launch & browsing** · Double-click blank space to add | Opens the editor from an empty grid or list area (off) |
-| | **Launch & browsing** · Middle-click to show file location | Works for programs, files, folders and shortcuts (off). Disable global middle-click summon first |
-| | **Launch & browsing** · Switch tabs with scroll wheel | Cycles groups or categories when scrolling the wheel over the navigation bars (off) |
-| | **Launch & browsing** · Switch categories on hover / Hover delay | Auto-select hovered tabs after `200 ms` / `350 ms` (default) / `600 ms` (off) |
+| | **Appearance** · Waterfall view (hide sidebar) | Hides the left category rail and keeps only top groups (off by default); single-category groups render as a clean flat grid while multi-category groups show titled waterfall sections with cross-category drag reordering |
+| | **Launching items** · Launch click | `Single click` (default) / `Double click` |
+| | **Launching items** · Hide after launch | Automatically hides main window after launching an item (off) |
+| | **Launching items** · Open launched apps on cursor's screen | Every external launch passes native `SEE_MASK_HMONITOR` for the cursor's display; enabling this option (off by default) also briefly watches for newly created, visible standard top-level windows (matched by PID, resolved `.lnk` target, UWP `ApplicationFrameWindow` child PID, or Explorer window, while skipping elevated/existing/minimized/fullscreen/strict-protected windows) and relocates them onto the cursor's display with DPI-aware scaling, work-area clamping, and maximized-state preservation |
+| | **Search** · Type to search when focused | Printable keystrokes open live search immediately (off) |
+| | **Search** · Show recent items | Keeps the last 10 distinct successful launches in memory for this session. Enabled by default. Turning it off clears history |
+| | **Mouse & navigation** · Double-click blank space to add | Opens the editor from an empty grid or list area (off) |
+| | **Mouse & navigation** · Middle-click to show file location | Works for programs, files, folders and shortcuts (off). Disable global middle-click summon first |
+| | **Mouse & navigation** · Switch tabs with scroll wheel | Cycles groups or categories when scrolling the wheel over the navigation bars (off) |
+| | **Mouse & navigation** · Switch categories on hover / Hover delay | Auto-select hovered tabs after `200 ms` / `350 ms` (default) / `600 ms` (off) |
 | | **System** · Launch at startup | Writes HKCU `CurrentVersion\Run` with `--data-dir` & `--silent` (off by default); warns if path moved or disabled in Task Manager |
 | **Summon** | **Keyboard hotkey** · Enable global hotkey | Enabled by default; disabling unregisters the global hotkey and collapses the shortcut row (edge hover, tray, and middle-click remain usable) |
 | | **Keyboard hotkey** · Global hotkey | Record shortcut or reset to `Ctrl+Alt+Space`; keeps previous shortcut on conflict (hotkey and middle-click hook pause while recording) |
@@ -175,13 +177,14 @@ Use space-separated keywords to find cards across the six tabs. Changes save imm
 | | **Middle-click** · Trigger mode | Shown when **Middle-click to show/hide** is on; choose **Long-press (rec.)** (default) or **Single click**. Long-press intercepts `WM_MBUTTONDOWN` immediately and triggers at **240 ms** (consuming down/up cleanly so browsers never auto-scroll or close tabs); releasing early or dragging `> 6 px`, scrolling the wheel, or pressing L/R buttons cancels and replays the native middle-click/drag via tagged `SendInput` (and automatically passes straight through over elevated admin windows due to Windows UIPI). Single click triggers on release within `<= 6 px` and `<= 600 ms`, swallowing clicks only over Raptim, the desktop, or the taskbar |
 | | **Middle-click** · Scope | Shown when **Middle-click to show/hide** is on; choose **Anywhere** (default) or **Desktop & taskbar**. Desktop & taskbar mode leaves middle-clicks inside browsers and other apps untouched while still hiding when Raptim is already open |
 | | **Position** · Summon position | Choose `Last position` (`0`, default), `Cursor screen center` (`1`), or `At cursor` (`2`); applies to both global hotkey and middle-click, adapts to mixed-DPI work areas, and detaches if docked. Legacy `summon_at_cursor` configs map seamlessly (`true` → `At cursor`, `false` → `Last position`) |
-| **Edge & Window** | **Screen edge & hot corners** · Edge trigger mode | `Off` / `Auto-hide at edge` (default) / `Hot corner summon` (edge auto-hide and hot corners are mutually exclusive) |
-| | **Screen edge & hot corners** · Edge options (strip / width / delays) | Shown in **Auto-hide at edge** mode: strip visibility (on), width `1–12` physical px (default `1`), reveal delay `24 / 120 / 240 / 400 ms` (default `120 ms`), collapse delay `150 / 250 / 450 ms` (default `250 ms`) |
-| | **Screen edge & hot corners** · Hot corner options (corners / delay) | Shown in **Hot corner summon** mode: toggle any of the 4 physical corners (default top-left only) and dwell delay `40 / 160 / 280 / 450 ms` (default `160 ms`); summons the main window directly at the triggered corner with leave-to-rearm hysteresis |
+| **Edge & Window** | **Auto-hide** | Choose `Off`, `Screen edge` (default) or `Hot corners` |
+| | **Screen edge** | Strip visibility (on), width `1–12` physical px (default `1`), reveal delay `24 / 120 / 240 / 400 ms` (default `120 ms`) |
+| | **Hot corners** | Top left by default. Select a new corner before clearing the last one. Reveal delay `40 / 160 / 280 / 450 ms` (default `160 ms`); leave the corner to rearm it |
+| | **Collapse delay** | Shared by both modes: `150 / 250 / 450 ms` (default `250 ms`) |
 | | **Window behavior** · Always on top | Persisted per machine in `local_state` (off) |
 | | **Window behavior** · Hide on focus loss | Wait 100 ms + 100 ms fade out when undocked (off) |
-| | **Window behavior** · Pin shortcut | Enabled by default with `Space`; customizable key/combo or toggle off |
-| | **Window behavior** · Window position off-screen? | **Reset position** centers the window on the nearest display |
+| | **Window behavior** · Main window position | **Reset position** centers the window on the nearest display |
+| | **Temporary pin** · Shortcut key | Enabled by default with `Space`; customizable key/combo or toggle off |
 | **Game DND** | **Protection** · Fullscreen / Pause / Log decisions | Toggles fullscreen protection (on by default), session-only DND bypass, and path-redacted `protection-log.csv` logging |
 | | **Strict protected apps** | Up to 100 executable paths. Paths starting with `.\` or `..\` resolve against the current data directory |
 | **Data** | **Storage & paths** · Data directory / Relative paths | Displays active database folder and toggles storing new item paths relative to it for portable setups (off) |

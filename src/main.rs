@@ -99,6 +99,7 @@ struct App {
     dock: Option<(raptim::docking::Edge, windowing::Rect)>,
     dock_overhang: Option<(raptim::docking::Edge, i32)>,
     pending_hot_corner: Option<(raptim::docking::Corner, (i32, i32))>,
+    corner_popup: Option<raptim::docking::CornerPopup>,
     edge_hidden: bool,
     /// Set by `collapsed_probe` when the pointer is outside the approach margin, so the next
     /// interaction tick can run at half rate.
@@ -210,7 +211,9 @@ impl App {
 
     fn wants_topmost(&self) -> bool {
         self.policy.protection() == Protection::Normal
-            && (self.saved_window.always_on_top || self.main.get_pinned())
+            && (self.saved_window.always_on_top
+                || self.main.get_pinned()
+                || self.corner_popup.is_some())
     }
 
     fn child_topmost(&self) -> bool {
@@ -752,6 +755,7 @@ impl App {
         self.user_summon_edge();
         self.apply_main_topmost(self.wants_topmost());
         self.sync_tray_states();
+        self.schedule_interaction();
     }
 
     fn sync_tray_states(&self) {
@@ -830,6 +834,7 @@ impl App {
         }
         let sizing = platform::is_sizing(self.main.window());
         if sizing {
+            self.pause_corner_popup();
             self.was_sizing = true;
             self.edge_hold.refresh_pending(now);
             self.edge_since = now;
@@ -911,6 +916,7 @@ impl App {
                         && geometry
                             .is_some_and(|(rect, _)| raptim::docking::contains(rect, cursor)))));
         if paused {
+            self.pause_corner_popup();
             if self.dock.is_none() {
                 self.focus_hide.reset();
                 platform::set_opacity(self.main.window(), 1.);
@@ -1043,6 +1049,21 @@ impl App {
                 } else if self.edge_progress > 0.60 || done {
                     platform::request_redraw_now(self.main.window());
                 }
+            }
+        } else if let Some(popup) = self.corner_popup.as_mut() {
+            let inside = geometry.is_none_or(|(rect, _)| popup.contains(rect, cursor))
+                || captured
+                || self.main.get_dragged_item() != 0;
+            let opacity = popup.opacity(
+                inside,
+                self.settings.edge_collapse_delay_ms,
+                platform::animations_enabled(),
+                now,
+            );
+            if opacity == 0. {
+                self.hide_all();
+            } else {
+                platform::set_opacity(self.main.window(), opacity);
             }
         } else {
             self.edge_hold.clear();
@@ -1807,7 +1828,7 @@ impl App {
             desktop_taskbar_only: self.settings.middle_click_scope
                 == Settings::MIDDLE_CLICK_SCOPE_DESKTOP_TASKBAR,
             hot_corner_enabled: self.settings.hot_corner_enabled && hook_allowed,
-            hot_corners: self.settings.hot_corners,
+            hot_corners: self.settings.effective_hot_corners(),
             hot_corner_delay_ms: self.settings.hot_corner_delay_ms,
         });
     }
@@ -1900,6 +1921,7 @@ impl App {
     }
 
     fn hide_windows(&mut self) {
+        self.corner_popup = None;
         self.clear_grid_focus();
         if let Some(ui) = &self.settings_ui {
             ui.set_recording_hotkey(false);
@@ -1943,6 +1965,7 @@ impl App {
     }
 
     fn detach_dock_for_reposition(&mut self, resize_here: bool) {
+        self.corner_popup = None;
         if self.position_restored
             && let Some((actual, work)) = platform::geometry(self.main.window())
         {
@@ -2010,16 +2033,20 @@ impl App {
         platform::move_to_hot_corner(self.main.window(), base, (320.0, 360.0), corner, point)
     }
 
-    fn summon_at_hot_corner(&mut self, corner: raptim::docking::Corner, point: (i32, i32)) {
-        if !self.settings.hot_corner_enabled {
-            return;
+    fn pause_corner_popup(&mut self) {
+        if let Some(popup) = self.corner_popup.as_mut() {
+            popup.pause();
+            platform::set_opacity(self.main.window(), 1.);
         }
-        // If already visible and focused without being hidden, leave it open rather than closing
-        // accidentally when the pointer nears the window's top-left controls.
-        if self.main.window().is_visible()
-            && !self.edge_hidden
-            && platform::is_native_visible(self.main.window())
-            && platform::app_has_focus()
+    }
+
+    fn summon_at_hot_corner(&mut self, corner: raptim::docking::Corner, point: (i32, i32)) {
+        if !self.settings.hot_corner_enabled
+            || self.settings.effective_hot_corners() & corner.bit() == 0
+            || self.auto_hide_guard().paused()
+            || self.main.get_dragged_item() != 0
+            || platform::any_mouse_button_down()
+            || platform::key_modifiers() != 0
         {
             return;
         }
@@ -2037,6 +2064,10 @@ impl App {
     }
 
     fn show_main_after_allowed(&mut self, source: ShowSource, silent: bool) {
+        if !matches!(source, ShowSource::Settings | ShowSource::Editor) {
+            self.pause_corner_popup();
+            self.corner_popup = None;
+        }
         if source == ShowSource::Startup && silent {
             if self.settings.effective_edge_hide()
                 && let Some(edge) = self.saved_window.edge.and_then(|e| match e {
@@ -2084,12 +2115,9 @@ impl App {
         }
         let hot_corner = (source == ShowSource::HotCorner)
             .then_some(self.pending_hot_corner)
-            .flatten()
-            .filter(|_| {
-                !self.auto_hide_guard().auxiliary_open()
-                    && !self.dragging
-                    && !platform::is_sizing(self.main.window())
-            });
+            .flatten();
+        let already_visible =
+            self.main.window().is_visible() && platform::is_native_visible(self.main.window());
         let summon_pos = self.settings.effective_summon_position();
         let follow_cursor = hot_corner.is_none()
             && matches!(source, ShowSource::Hotkey | ShowSource::MiddleClick)
@@ -2115,14 +2143,23 @@ impl App {
             && self.main.window().is_visible()
             && self.dock.is_some()
             && (self.edge_progress > 0. || self.edge_motion.is_some());
-        if !self.main.window().is_visible()
-            || (platform::native_ready(self.main.window())
-                && !platform::is_native_visible(self.main.window()))
-        {
+        let animate_corner =
+            hot_corner.is_some() && !already_visible && platform::animations_enabled();
+        if !already_visible {
             if platform::native_ready(self.main.window()) {
                 self.apply_main_topmost(self.wants_topmost());
             }
-            if let Err(e) = windowing::show(self.main.window()) {
+            let result = if hot_corner.is_some() && positioned {
+                windowing::mark_full_frame(self.main.window());
+                if animate_corner {
+                    platform::set_opacity(self.main.window(), 0.01);
+                }
+                platform::show_without_activation(self.main.window())
+            } else {
+                windowing::show(self.main.window())
+            };
+            if let Err(e) = result {
+                platform::set_opacity(self.main.window(), 1.);
                 self.status(e);
                 return;
             }
@@ -2131,7 +2168,7 @@ impl App {
         if reposition && !positioned {
             self.detach_dock_for_reposition(false);
             if let Some((corner, pt)) = hot_corner {
-                self.position_main_for_hot_corner(corner, pt);
+                positioned = self.position_main_for_hot_corner(corner, pt);
             } else {
                 self.position_main_for_summon(at_cursor);
             }
@@ -2148,11 +2185,25 @@ impl App {
             self.user_summon_edge();
             windowing::invalidate(self.main.window());
         }
-        self.schedule_interaction();
+        if let Some((_, point)) = hot_corner
+            && positioned
+        {
+            self.corner_popup = Some(raptim::docking::CornerPopup::new(
+                point,
+                Instant::now(),
+                animate_corner,
+            ));
+            if animate_corner {
+                platform::set_opacity(self.main.window(), 0.01);
+            }
+        }
         platform::launcher_window(self.main.window());
         self.apply_main_topmost(self.edge_motion.is_some() || self.wants_topmost());
-        platform::focus(self.main.window());
+        if hot_corner.is_none() || !positioned {
+            platform::focus(self.main.window());
+        }
         self.focus_hide.reset();
+        self.schedule_interaction();
         if self.dock.is_some() && self.settings.effective_edge_hide() && !self.edge_hidden {
             self.edge_hold
                 .arm(Instant::now(), platform::app_has_focus());
@@ -2939,7 +2990,7 @@ fn run_at_with_mode(
         desktop_taskbar_only: settings.middle_click_scope
             == Settings::MIDDLE_CLICK_SCOPE_DESKTOP_TASKBAR,
         hot_corner_enabled: settings.hot_corner_enabled && policy.hotkey_enabled(),
-        hot_corners: settings.hot_corners,
+        hot_corners: settings.effective_hot_corners(),
         hot_corner_delay_ms: settings.hot_corner_delay_ms,
     });
     #[cfg(debug_assertions)]
@@ -2987,7 +3038,7 @@ fn run_at_with_mode(
         main_base_logical: saved_window
             .valid_geometry()
             .then_some((saved_window.width, saved_window.height)),
-        settings_base_logical: (520.0, 400.0),
+        settings_base_logical: (620.0, 500.0),
         editor_base_logical: (430.0, 510.0),
         browsing: raptim::session::Browsing {
             collapsed: saved_window.collapsed.clone(),
@@ -3012,6 +3063,7 @@ fn run_at_with_mode(
         dock: None,
         dock_overhang: None,
         pending_hot_corner: None,
+        corner_popup: None,
         edge_hidden: false,
         collapsed_far: false,
         protected_edge_waiting: false,
@@ -3435,6 +3487,10 @@ fn run_at_with_mode(
         s.apply_pin();
     });
     bind!(main, on_drag_start, |s| {
+        if s.corner_popup.take().is_some() {
+            platform::set_opacity(s.main.window(), 1.);
+            s.apply_main_topmost(s.wants_topmost());
+        }
         s.reveal_edge();
         s.dock = None;
         s.edge_hold.clear();

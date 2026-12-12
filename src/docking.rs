@@ -69,6 +69,11 @@ fn corner_zone(corner: Corner, monitor: Rect, size_px: i32) -> Rect {
     }
 }
 
+pub fn corner_anchor(corner: Corner, monitor: Rect) -> (i32, i32) {
+    let pixel = corner_zone(corner, monitor, 1);
+    (pixel.x, pixel.y)
+}
+
 pub fn hot_corner_hit_px(os_scale: f32) -> i32 {
     (HOT_CORNER_HIT_DIP * os_scale.max(1.0)).round().max(6.0) as i32
 }
@@ -459,6 +464,71 @@ pub struct Motion {
     omega: f32,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct CornerPopup {
+    trigger: (i32, i32),
+    outside_since: Option<std::time::Instant>,
+    motion: Option<Motion>,
+}
+
+impl CornerPopup {
+    pub fn new(trigger: (i32, i32), now: std::time::Instant, animate: bool) -> Self {
+        Self {
+            trigger,
+            outside_since: None,
+            motion: animate.then(|| Motion::new(1., 0., false, now, true)),
+        }
+    }
+
+    pub fn moving(&self) -> bool {
+        self.motion.is_some()
+    }
+
+    pub fn contains(&self, window: Rect, cursor: (i32, i32)) -> bool {
+        let left = window.x.min(self.trigger.0);
+        let top = window.y.min(self.trigger.1);
+        let right = (window.x + window.width).max(self.trigger.0 + 1);
+        let bottom = (window.y + window.height).max(self.trigger.1 + 1);
+        cursor.0 >= left && cursor.0 < right && cursor.1 >= top && cursor.1 < bottom
+    }
+
+    pub fn pause(&mut self) {
+        self.outside_since = None;
+        self.motion = None;
+    }
+
+    pub fn opacity(
+        &mut self,
+        inside: bool,
+        delay_ms: u32,
+        animate: bool,
+        now: std::time::Instant,
+    ) -> f32 {
+        let hide = if inside {
+            self.outside_since = None;
+            false
+        } else {
+            let since = *self.outside_since.get_or_insert(now);
+            now.saturating_duration_since(since)
+                >= std::time::Duration::from_millis(delay_ms.into())
+        };
+        if !animate {
+            self.motion = None;
+            return if hide { 0. } else { 1. };
+        }
+        let (progress, velocity, done) = self
+            .motion
+            .map_or((0., 0., true), |motion| motion.sample(now));
+        if self.motion.is_some_and(|motion| motion.to == 1.) != hide {
+            self.motion = Some(Motion::new(progress, velocity, hide, now, true));
+        } else if done {
+            self.motion = None;
+            return if hide { 0. } else { 1. };
+        }
+        (1. - progress).max(0.01)
+    }
+}
+
 /// A focus transition cannot outlive the setting or an application interaction.
 #[derive(Default)]
 pub struct FocusHide {
@@ -734,6 +804,57 @@ mod tests {
             let docked = align_to_edge(edge, previous, work);
             assert!(contains(reveal_band(edge, docked, 0), cursor));
         }
+    }
+
+    #[test]
+    fn corner_popup_keeps_the_route_from_each_corner_to_the_window_open() {
+        let window = Rect {
+            x: -800,
+            y: 100,
+            width: 400,
+            height: 500,
+        };
+        for trigger in [(-810, 0), (-390, 0), (-810, 660), (-390, 660)] {
+            let popup = CornerPopup::new(trigger, Instant::now(), false);
+            assert!(popup.contains(window, trigger));
+            assert!(popup.contains(window, (-600, 350)));
+            assert!(popup.contains(window, ((trigger.0 - 600) / 2, trigger.1)));
+            assert!(!popup.contains(window, (10, 350)));
+        }
+    }
+
+    #[test]
+    fn corner_popup_delays_collapse_and_reverses_when_reentered() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut popup = CornerPopup::new((0, 0), start, true);
+        assert!(popup.moving());
+        assert_eq!(popup.opacity(true, 250, true, at(400)), 1.);
+        assert!(!popup.moving());
+        assert_eq!(popup.opacity(false, 250, true, at(410)), 1.);
+        assert_eq!(popup.opacity(false, 250, true, at(659)), 1.);
+        assert_eq!(popup.opacity(false, 250, true, at(660)), 1.);
+        let fading = popup.opacity(false, 250, true, at(700));
+        assert!(fading > 0. && fading < 1.);
+        assert_eq!(popup.opacity(true, 250, true, at(700)), fading);
+        assert_eq!(popup.opacity(true, 250, true, at(1100)), 1.);
+        popup.opacity(false, 250, true, at(1200));
+        popup.opacity(false, 250, true, at(1450));
+        assert_eq!(popup.opacity(false, 250, true, at(1850)), 0.);
+    }
+
+    #[test]
+    fn corner_popup_pauses_and_respects_disabled_animations() {
+        let start = Instant::now();
+        let mut popup = CornerPopup::new((0, 0), start, false);
+        assert_eq!(popup.opacity(false, 150, false, start), 1.);
+        popup.pause();
+        let resumed = start + Duration::from_secs(4);
+        assert_eq!(popup.opacity(false, 150, false, resumed), 1.);
+        assert_eq!(
+            popup.opacity(false, 150, false, resumed + Duration::from_millis(150)),
+            0.
+        );
     }
 
     #[test]

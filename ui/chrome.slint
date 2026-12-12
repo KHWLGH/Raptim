@@ -203,28 +203,18 @@ export component SettingRow inherits Rectangle {
 
 export component SettingsSection inherits VerticalLayout {
     in property <string> title;
-    spacing: 5px;
+    spacing: 4px;
     alignment: start;
     if root.title != "": Text {
         text: root.title;
-        font-size: 12px;
+        font-size: 14px;
         font-weight: 600;
-        color: Theme.muted;
+        color: Palette.foreground;
     }
-    Rectangle {
-        border-radius: Theme.radius-md;
-        background: Theme.navigation;
-        border-width: Theme.hairline;
-        border-color: Theme.stroke;
-        VerticalLayout {
-            padding-left: 10px;
-            padding-right: 10px;
-            padding-top: 2px;
-            padding-bottom: 2px;
-            spacing: 0px;
-            alignment: start;
-            @children
-        }
+    VerticalLayout {
+        spacing: 0px;
+        alignment: start;
+        @children
     }
 }
 

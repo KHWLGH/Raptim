@@ -116,6 +116,7 @@ flowchart LR
   - When all windows are hidden and protection is `Normal`, 500 ms periodic checks stop (`should_poll_tick() == false`) and only OS wakeups run.
   - The hover timer stays scheduled if the UI is busy. While sliding or collapsed, the expanded rectangle identifies the docked monitor and its reveal strip. After the display policy admits a summon, Raptim checks native visibility and shows the window if Windows still marks it hidden.
   - While edge-hidden, pointer polling ticks at **32 ms** outside `APPROACH_MARGIN_PX` (96 px) and **16 ms** near the strip; both `tick_window` and `collapsed_probe` gate edge expansion through `docking::should_reveal_edge` using `settings.edge_reveal_delay_ms` (default `120 ms`), `platform::any_mouse_button_down()`, and `drop_hover`; focus-loss fade ticks at **8 ms**; `FrameClock` advances slides in sync with DWM composition timing.
+  - The mouse hook times corner dwell. Only an allowed, successfully positioned summon creates a `CornerPopup`. While visible it checks the pointer every **16 ms**, including the gap from the physical corner to the window. Fades reuse `Motion` and `FrameClock`. Returning reverses a fade; pinning or interacting with a child resets the countdown. Hiding stops the interaction timer, and ordinary summons do not inherit corner auto-hide.
 
 ## Startup & Summon Sequence
 

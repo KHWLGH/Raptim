@@ -879,6 +879,14 @@ impl Settings {
         self.edge_hide && !self.hot_corner_enabled
     }
 
+    pub fn effective_hot_corners(&self) -> u8 {
+        if self.hot_corner_enabled && self.hot_corners == 0 {
+            crate::docking::HOT_CORNER_TOP_LEFT
+        } else {
+            self.hot_corners
+        }
+    }
+
     pub fn effective_summon_position(&self) -> u8 {
         self.summon_position.unwrap_or(if self.summon_at_cursor {
             Self::SUMMON_POSITION_AT_CURSOR
@@ -1029,6 +1037,25 @@ mod tests {
         assert!(!settings.launch_on_cursor_screen);
         assert_eq!(settings.ui_scale_percent, DEFAULT_UI_SCALE_PERCENT);
     }
+    #[test]
+    fn active_hot_corners_always_have_a_trigger_and_exclude_edge_hide() {
+        let mut settings = Settings {
+            edge_hide: true,
+            hot_corner_enabled: true,
+            hot_corners: 0,
+            ..Default::default()
+        };
+        assert_eq!(
+            settings.effective_hot_corners(),
+            crate::docking::HOT_CORNER_TOP_LEFT
+        );
+        assert!(!settings.effective_edge_hide());
+        settings.hot_corners = crate::docking::HOT_CORNER_BOTTOM_RIGHT;
+        assert_eq!(settings.effective_hot_corners(), settings.hot_corners);
+        settings.hot_corner_enabled = false;
+        assert!(settings.effective_edge_hide());
+    }
+
     #[test]
     fn settings_summon_and_edge_defaults_and_effective_position() {
         let defaults = Settings::default();

@@ -91,11 +91,11 @@ pub const SCENES: &[SceneSpec] = &[
         group_en: "Settings",
         title: "屏幕热角",
         title_en: "Hot corners",
-        description: "按显示器方位选择触发角。",
-        description_en: "Select active corners on a screen diagram.",
+        description: "选择屏幕热角并预览呼出与收起延迟。",
+        description_en: "Choose active corners and preview reveal and collapse delays.",
         in_showcase: false,
-        width: 520.,
-        height: 440.,
+        width: 620.,
+        height: 500.,
     },
     SceneSpec {
         id: "main-grid",
@@ -298,8 +298,8 @@ pub const SCENES: &[SceneSpec] = &[
         description: "配置浅深色外观主题、界面语言、界面大小缩放、开机静默启动、打开后隐藏、启动方式与悬停切换行为。",
         description_en: "Configure theme, UI language, UI size scaling, autostart, hide-after-launch, click mode, and hover switching.",
         in_showcase: true,
-        width: 520.0,
-        height: 400.0,
+        width: 620.0,
+        height: 500.0,
     },
     SceneSpec {
         id: "settings-summon",
@@ -310,8 +310,8 @@ pub const SCENES: &[SceneSpec] = &[
         description: "分组配置键盘全局热键、鼠标中键防冲突长按与生效范围，以及光标所在屏幕或跟随光标的呼出位置。",
         description_en: "Configure global hotkey, anti-conflict long-press middle-click and scope, plus cursor-screen or at-cursor summon position.",
         in_showcase: true,
-        width: 520.0,
-        height: 400.0,
+        width: 620.0,
+        height: 500.0,
     },
     SceneSpec {
         id: "settings-edge",
@@ -322,8 +322,8 @@ pub const SCENES: &[SceneSpec] = &[
         description: "设置贴边自动收纳、露边宽度与呼出/收起延迟，并控制窗口始终置顶、失焦隐藏与位置恢复。",
         description_en: "Tune screen-edge auto-hide, strip width, reveal/collapse delays, always-on-top, focus-loss hide, and position reset.",
         in_showcase: false,
-        width: 520.0,
-        height: 400.0,
+        width: 620.0,
+        height: 500.0,
     },
     SceneSpec {
         id: "settings-protection",
@@ -334,8 +334,8 @@ pub const SCENES: &[SceneSpec] = &[
         description: "管理全屏保护、临时旁路开关、脱敏判定日志与最多 100 项严格保护程序列表。",
         description_en: "Manage fullscreen protection, session bypass, redacted decision logs, and up to 100 strict-protected apps.",
         in_showcase: true,
-        width: 520.0,
-        height: 400.0,
+        width: 620.0,
+        height: 500.0,
     },
     SceneSpec {
         id: "settings-data",
@@ -346,8 +346,8 @@ pub const SCENES: &[SceneSpec] = &[
         description: "查看便携数据目录、切换相对路径偏好，以及备份数据库、恢复备份与打开目录。",
         description_en: "Inspect data folder, toggle relative-path preference, and back up and restore a database.",
         in_showcase: false,
-        width: 520.0,
-        height: 400.0,
+        width: 620.0,
+        height: 500.0,
     },
     SceneSpec {
         id: "settings-about",
@@ -358,8 +358,8 @@ pub const SCENES: &[SceneSpec] = &[
         description: "展示应用版本、Rust/Slint/SQLite 构建栈、GPL-3.0-only 许可声明与归属卡片。",
         description_en: "Show version, Rust/Slint/SQLite stack, GPL-3.0-only license, and attribution links.",
         in_showcase: true,
-        width: 520.0,
-        height: 400.0,
+        width: 620.0,
+        height: 500.0,
     },
     SceneSpec {
         id: "settings-notices",
@@ -370,8 +370,8 @@ pub const SCENES: &[SceneSpec] = &[
         description: "窗内离线浏览所有直接依赖 crate 的版本、开源协议与用途说明。",
         description_en: "Inspect versions, licenses, and roles of all direct crate dependencies offline.",
         in_showcase: false,
-        width: 520.0,
-        height: 400.0,
+        width: 620.0,
+        height: 500.0,
     },
 ];
 
@@ -793,6 +793,9 @@ pub fn render_scene(
             ui.set_page(2);
             ui.set_edge_hide(scene.id == "settings-edge");
             ui.set_hot_corner_enabled(scene.id == "settings-corners");
+            if ui.get_hot_corner_enabled() {
+                ui.invoke_saved();
+            }
             ui.set_edge_strip_visible(true);
             ui.set_edge_strip_width(3);
             ui.set_edge_reveal_delay(120);

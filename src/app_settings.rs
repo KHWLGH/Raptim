@@ -1,20 +1,24 @@
 // Settings window creation, synchronization and validation.
 use super::*;
 
-const SETTINGS_SECTIONS: [&str; 13] = [
+const SETTINGS_SECTIONS: [&str; 17] = [
     "常规 外观主题 浅色 深色 界面语言 大小 缩放 隐藏左侧分类栏 瀑布流 图标 general appearance theme light dark language size zoom scale hide category sidebar waterfall icons",
-    "常规 启动方式 单击 双击 打开项目后隐藏 光标所在屏幕 搜索 最近使用 滚轮切页 悬停延迟 中键 定位 所在位置 空白 添加 general launch browsing click hide cursor screen search recent wheel tabs hover delay double middle reveal location blank add",
+    "常规 项目启动 启动方式 单击 双击 打开项目后隐藏 光标所在屏幕 general launch launching items single double click hide cursor screen",
     "常规 系统 开机启动 自启动 general system startup autostart",
-    "呼出方式 键盘 全局热键 快捷键 主窗口常用快捷键 管理员 编辑 搜索 添加 summon keyboard global hotkey shortcut ctrl+f ctrl+n f2 shift+enter edit search administrator add",
+    "呼出方式 键盘 全局热键 快捷键 呼出热键 summon keyboard global hotkey shortcut",
     "呼出方式 鼠标中键 长按 单击 生效范围 桌面 任务栏 summon mouse middle click long press scope desktop taskbar",
     "呼出方式 呼出位置 光标 屏幕 居中 summon position cursor screen center",
-    "贴边与窗口 屏幕热角 边缘交互模式 自动收纳 露边宽度 呼出收起延迟 预览 edge window hide hot corner trigger strip width reveal collapse delay preview",
-    "贴边与窗口 窗口行为 始终置顶 失去焦点时隐藏 失焦 临时固定快捷键 热键 恢复位置 window always on top hide focus pin shortcut hotkey position",
+    "贴边与窗口 屏幕热角 热角收纳 贴边收纳 收纳模式 自动收纳 左上角 右上角 左下角 右下角 露边宽度 呼出延迟 收起延迟 延迟预览 edge window auto-hide hot corners trigger strip width reveal collapse delay preview top bottom left right",
+    "贴边与窗口 窗口行为 始终置顶 失去焦点时隐藏 失焦 恢复窗口位置 恢复位置 window always on top hide focus reset position",
     "游戏勿扰 保护策略 全屏 暂停 判定日志 game dnd fullscreen protection pause log",
     "游戏勿扰 严格保护程序 路径 game dnd strict protection apps path",
     "数据 存储与路径 数据目录 相对路径 data storage folder directory relative paths",
     "数据 备份 恢复 数据库 日志 data backup back up restore database logs",
     "关于 更新 版本 许可 第三方 about updates version license notices rust slint",
+    "常规 搜索 获焦后直接打字搜索 最近使用 历史记录 general type to search recent items history",
+    "常规 鼠标与导航 滚轮循环切页 悬停切换分类 悬停延迟 双击 中键 定位 所在位置 空白 添加 general mouse navigation wheel tabs hover delay double middle reveal location blank add",
+    "呼出方式 主窗口快捷键 常用快捷键 管理员 编辑 搜索 添加 打开 summon main window shortcuts ctrl+f ctrl+n f2 shift+enter edit search administrator add open",
+    "贴边与窗口 临时固定快捷键 热键 window temporary pin shortcut hotkey",
 ];
 
 fn settings_match(query: &str, section: i32) -> bool {
@@ -300,7 +304,7 @@ impl App {
             format!("Raptim · {}", self.settings.hotkey)
         } else if self.settings.middle_click_summon {
             format!("Raptim · {}", raptim::i18n::t("鼠标中键", "Middle-click"))
-        } else if self.settings.hot_corner_enabled && self.settings.hot_corners != 0 {
+        } else if self.settings.hot_corner_enabled {
             format!("Raptim · {}", raptim::i18n::t("热角呼出", "Hot corner"))
         } else {
             "Raptim".to_string()
@@ -342,16 +346,11 @@ impl App {
         ui.set_double_click_add(self.settings.double_click_add);
         ui.set_edge_hide(self.settings.effective_edge_hide());
         ui.set_hot_corner_enabled(self.settings.hot_corner_enabled);
-        ui.set_hot_corner_tl(self.settings.hot_corners & raptim::docking::HOT_CORNER_TOP_LEFT != 0);
-        ui.set_hot_corner_tr(
-            self.settings.hot_corners & raptim::docking::HOT_CORNER_TOP_RIGHT != 0,
-        );
-        ui.set_hot_corner_bl(
-            self.settings.hot_corners & raptim::docking::HOT_CORNER_BOTTOM_LEFT != 0,
-        );
-        ui.set_hot_corner_br(
-            self.settings.hot_corners & raptim::docking::HOT_CORNER_BOTTOM_RIGHT != 0,
-        );
+        let corners = self.settings.effective_hot_corners();
+        ui.set_hot_corner_tl(corners & raptim::docking::HOT_CORNER_TOP_LEFT != 0);
+        ui.set_hot_corner_tr(corners & raptim::docking::HOT_CORNER_TOP_RIGHT != 0);
+        ui.set_hot_corner_bl(corners & raptim::docking::HOT_CORNER_BOTTOM_LEFT != 0);
+        ui.set_hot_corner_br(corners & raptim::docking::HOT_CORNER_BOTTOM_RIGHT != 0);
         ui.set_hot_corner_delay(self.settings.hot_corner_delay_ms as i32);
         ui.set_keep_topmost(self.saved_window.always_on_top);
         ui.set_edge_strip_visible(self.settings.edge_strip_visible);
@@ -575,6 +574,10 @@ impl App {
         match self.store.save_settings(&draft) {
             Ok(()) => {
                 self.user_summon_edge();
+                if !draft.hot_corner_enabled && self.corner_popup.take().is_some() {
+                    platform::set_opacity(self.main.window(), 1.);
+                    self.apply_main_topmost(self.wants_topmost());
+                }
                 if !draft.effective_edge_hide() {
                     self.protection_resume.cancel();
                     self.dock = None;
@@ -618,6 +621,7 @@ impl App {
                 }
                 self.apply_theme();
                 self.evaluate();
+                self.schedule_interaction();
             }
             Err(e) => {
                 if hotkey_changed {
@@ -1168,10 +1172,17 @@ mod tests {
 
     #[test]
     fn filters_match_all_words_in_one_section_across_languages() {
-        assert!(settings_match("  MiDdLe  定位  ", 1));
-        assert!(settings_match("CTRL+F 快捷键", 3));
+        assert!(settings_match("  MiDdLe  定位  ", 14));
+        assert!(settings_match("CTRL+F 快捷键", 15));
+        assert!(settings_match("最近使用", 13));
+        assert!(!settings_match("最近使用", 1));
+        assert!(settings_match("热角收纳", 6));
+        assert!(settings_match("临时固定", 16));
         assert!(settings_match("热角  delay", -1));
         assert!(!settings_match("热角 backup", -1));
-        assert!(!settings_match("theme", 13));
+        assert!(!settings_match(
+            "theme",
+            super::SETTINGS_SECTIONS.len() as i32
+        ));
     }
 }

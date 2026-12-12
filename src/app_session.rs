@@ -457,9 +457,14 @@ impl App {
         rows_changed
     }
     pub(super) fn schedule_interaction(&self) {
-        let edge_animation = self.main.window().is_visible() && self.edge_motion.is_some();
-        self.frame_clock.set_active(edge_animation);
-        if edge_animation {
+        let animating = self.main.window().is_visible()
+            && (self.edge_motion.is_some()
+                || self
+                    .corner_popup
+                    .as_ref()
+                    .is_some_and(raptim::docking::CornerPopup::moving));
+        self.frame_clock.set_active(animating);
+        if animating {
             self.interaction_timer.stop();
             return;
         }
@@ -467,8 +472,9 @@ impl App {
             self.main.window().is_visible(),
             // The focus fade only runs in the undocked branch of tick_window, so a docked
             // launcher must not ask for the animation rate just because it lacks focus.
-            self.dock.is_none() && self.focus_hide_active(),
+            self.dock.is_none() && self.corner_popup.is_none() && self.focus_hide_active(),
             self.dock.is_some()
+                || self.corner_popup.is_some()
                 || self.dragging
                 || self.was_sizing
                 || platform::is_sizing(self.main.window()),

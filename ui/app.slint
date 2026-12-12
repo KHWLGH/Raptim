@@ -1665,7 +1665,7 @@ export component SettingsWindow inherits AppWindow {
     in-out property <bool> topmost-window;
     always-on-top: root.topmost-window;
     title: I18n.en ? "Settings · Raptim" : "设置 · Raptim";
-    preferred-width: 520px; preferred-height: 400px;
+    preferred-width: 620px; preferred-height: 500px;
     min-width: 470px; min-height: 340px;
     property <bool> compact-layout: root.width < (I18n.en ? 550px : 510px);
     in-out property <string> hotkey-text: "Ctrl+Alt+Space";
@@ -1707,12 +1707,18 @@ export component SettingsWindow inherits AppWindow {
     in-out property <bool> edge-hide;
     in-out property <bool> hot-corner-enabled;
     property <int> edge-mode-index: root.hot-corner-enabled ? 2 : root.edge-hide ? 1 : 0;
-    changed edge-hide => { root.edge-mode-index = root.hot-corner-enabled ? 2 : root.edge-hide ? 1 : 0; }
-    changed hot-corner-enabled => { root.edge-mode-index = root.hot-corner-enabled ? 2 : root.edge-hide ? 1 : 0; }
+    function choose-mode(mode: int) {
+        if root.edge-mode-index == mode { return; }
+        if mode == 2 && !root.hot-corner-tl && !root.hot-corner-tr && !root.hot-corner-bl && !root.hot-corner-br { root.hot-corner-tl = true; }
+        root.edge-hide = mode == 1;
+        root.hot-corner-enabled = mode == 2;
+        root.change(0);
+    }
     in-out property <bool> hot-corner-tl: true;
     in-out property <bool> hot-corner-tr;
     in-out property <bool> hot-corner-bl;
     in-out property <bool> hot-corner-br;
+    property <bool> any-corner: root.hot-corner-tl || root.hot-corner-tr || root.hot-corner-bl || root.hot-corner-br;
     in-out property <int> hot-corner-delay: 160;
     property <int> hot-corner-delay-index: root.hot-corner-delay <= 60 ? 0 : root.hot-corner-delay <= 200 ? 1 : root.hot-corner-delay <= 340 ? 2 : 3;
     changed hot-corner-delay => { root.hot-corner-delay-index = root.hot-corner-delay <= 60 ? 0 : root.hot-corner-delay <= 200 ? 1 : root.hot-corner-delay <= 340 ? 2 : 3; }
@@ -1757,27 +1763,64 @@ export component SettingsWindow inherits AppWindow {
     }
     VerticalLayout {
         padding: 0px; spacing: 0px;
-        TitleBar { title: I18n.en ? "Settings" : "设置"; close => { root.cancel(); } }
+        TitleBar {
+            title: I18n.en ? "Settings" : "设置";
+            close => { root.cancel(); }
+            Rectangle {
+                width: min(300px, root.width * 0.46); height: 28px;
+                background: Palette.control-background; border-radius: Theme.radius-md;
+                border-width: 1px; border-color: settings-filter.has-focus ? Palette.accent-background : Theme.stroke;
+                animate border-color { duration: 100ms; }
+                Image { x: 9px; y: 7px; width: 14px; height: 14px; source: @image-url("icons/search.svg"); colorize: Theme.muted; }
+                if root.filter-text == "" && !settings-filter.has-focus: Text {
+                    x: 30px; width: parent.width - 40px; height: parent.height;
+                    text: I18n.en ? "Search settings" : "搜索设置"; color: Theme.muted; vertical-alignment: center;
+                }
+                settings-filter := TextInput {
+                    x: 30px; width: parent.width - 60px; height: parent.height;
+                    enabled: !root.restore-confirm; single-line: true; vertical-alignment: center;
+                    color: Palette.foreground; selection-background-color: Palette.accent-background;
+                    selection-foreground-color: Palette.accent-foreground;
+                    accessible-label: I18n.en ? "Search settings" : "搜索设置";
+                    text <=> root.filter-text;
+                }
+                TouchArea { width: 30px; enabled: !root.restore-confirm; clicked => { settings-filter.focus(); } }
+                if root.filter-text != "": IconButton {
+                    x: parent.width - self.width; icon: @image-url("icons/close.svg");
+                    label: I18n.en ? "Clear search" : "清空搜索"; enabled: !root.restore-confirm;
+                    clicked => { root.filter-text = ""; settings-filter.focus(); }
+                }
+            }
+            WindowMoveArea {
+                width: 84px; height: 28px;
+                HorizontalLayout {
+                    alignment: center; spacing: 4px;
+                    opacity: root.saved-visible && root.status == "" && root.pin-shortcut-error == "" && root.hotkey-error == "" && root.protected-error == "" ? 1 : 0;
+                    animate opacity { duration: 140ms; easing: ease-out; }
+                    Image { width: 14px; height: 28px; image-fit: contain; source: @image-url("icons/check.svg"); colorize: Palette.accent-background; }
+                    Text { text: I18n.en ? "Saved" : "已保存"; color: Theme.muted; font-size: 12px; vertical-alignment: center; }
+                }
+            }
+        }
         HorizontalLayout {
             spacing: 0px;
             Rectangle {
-                width: I18n.en ? 130px : 104px; horizontal-stretch: 0; background: Theme.navigation;
-                VerticalLayout { padding: 6px; spacing: 2px; alignment: start;
-                    settings-filter := LineEdit { height: 28px; min-width: 0px; enabled: !root.restore-confirm; placeholder-text: I18n.en ? "Find settings" : "搜索设置"; accessible-label: I18n.en ? "Find settings" : "搜索设置"; text <=> root.filter-text; }
+                width: I18n.en ? 134px : root.compact-layout ? 104px : 118px; horizontal-stretch: 0; background: Theme.navigation;
+                VerticalLayout { padding: 7px; padding-top: 12px; spacing: 3px; alignment: start;
                     for name[index] in (I18n.en ? ["General", "Summon", "Edge & Window", "Game DND", "Data", "About"] : ["常规", "呼出方式", "贴边与窗口", "游戏勿扰", "数据", "关于"]): Rectangle {
-                        height: 30px; border-radius: Theme.radius-md;
-                        background: root.filter-text == "" && root.page == index ? Theme.selection : nav-touch.has-hover ? Theme.hover : transparent;
+                        property <bool> active: root.filter-text == "" && root.page == index;
+                        height: 34px; border-radius: Theme.radius-md;
+                        background: active ? Theme.selection : nav-touch.has-hover ? Theme.hover : transparent;
                         animate background { duration: 100ms; easing: ease-out; }
                         border-width: nav-focus.has-focus ? 1px : 0px;
                         border-color: Palette.accent-background;
                         function choose-page() { if index != 5 && (root.checking-update || root.update-version != "") { root.dismiss-update(); } root.filter-text = ""; root.page = index; }
                         accessible-role: button; accessible-label: name; accessible-action-default => { self.choose-page(); }
-                        if root.filter-text == "" && root.page == index: Rectangle { x: 0px; y: 7px; height: 16px; width: 3px; border-radius: 1.5px; background: Palette.accent-background; }
-                        Text { x: 10px; width: parent.width - 16px; height: parent.height; text: name; font-size: 13px; vertical-alignment: center; font-weight: root.page == index ? 600 : 400; color: root.page == index ? Palette.accent-background : Palette.foreground; overflow: elide; }
+                        if active: Rectangle { x: 0px; y: 9px; height: 16px; width: 3px; border-radius: 1.5px; background: Palette.accent-background; }
+                        Text { x: 10px; width: parent.width - 16px; height: parent.height; text: name; font-size: 13px; vertical-alignment: center; font-weight: parent.active ? 600 : 400; color: parent.active ? Palette.accent-background : Palette.foreground; overflow: elide; }
                         nav-focus := FocusScope { x: 0px; width: 0px; key-pressed(event) => { if event.text == Key.Return || event.text == " " { parent.choose-page(); return accept; } return reject; } }
                         nav-touch := TouchArea { clicked => { parent.choose-page(); } }
                     }
-                    if root.saved-visible: Text { text: I18n.en ? "✓ Saved" : "✓ 已保存"; color: Palette.accent-background; font-size: 12px; height: 24px; horizontal-alignment: center; }
                 }
             }
             Rectangle { width: Theme.hairline; horizontal-stretch: 0; background: Theme.subtle-stroke; }
@@ -1788,14 +1831,14 @@ export component SettingsWindow inherits AppWindow {
                         vertical-stretch: 1;
                         content-width: self.visible-width;
                         VerticalLayout {
-                            padding-left: 12px; padding-right: 12px;
-                            padding-top: 10px; padding-bottom: 14px;
-                            spacing: 12px; alignment: start;
-                            if root.filter-text != "": HorizontalLayout { spacing: 6px;
-                                Text { text: root.matches-section(root.filter-text,-1) ? (I18n.en ? "Matching settings" : "匹配的设置") : (I18n.en ? "No settings found" : "没有匹配的设置"); color: Theme.muted; vertical-alignment: center; horizontal-stretch: 1; }
-                                Button { text: I18n.en ? "Clear · Esc" : "清空 · Esc"; clicked => { root.filter-text = ""; } }
+                            padding-left: root.compact-layout ? 12px : 20px; padding-right: root.compact-layout ? 10px : 16px;
+                            padding-top: 16px; padding-bottom: 16px;
+                            spacing: 16px; alignment: start;
+                            if root.filter-text != "" && !root.matches-section(root.filter-text,-1): Text {
+                                height: 96px; text: I18n.en ? "No settings found" : "没有匹配的设置";
+                                color: Theme.muted; vertical-alignment: center; horizontal-alignment: center;
                             }
-                            if root.show-section(0,0) || root.show-section(1,0) || root.show-section(2,0): VerticalLayout { spacing: 12px;
+                            if root.show-section(0,0) || root.show-section(1,0) || root.show-section(2,0) || root.show-section(13,0) || root.show-section(14,0): VerticalLayout { spacing: 16px;
                                 if root.show-section(0,0): SettingsSection { title: I18n.en ? "Appearance" : "外观显示";
                                     SelectRow { label: I18n.en ? "Theme" : "外观主题"; divider: true; viewport-height: root.height;
                                         model: I18n.en ? ["Follow system", "Light", "Dark"] : ["跟随系统", "浅色", "深色"];
@@ -1881,14 +1924,13 @@ export component SettingsWindow inherits AppWindow {
                                         }
                                     }
                                     SwitchRow {
-                                        label: I18n.en ? "Hide category sidebar (waterfall)" : "隐藏左侧分类栏（瀑布流模式）";
-                                        description: I18n.en ? "Shows top groups only; multi-category groups display as sectioned waterfall grids" : "仅保留顶部分组栏，多分类分组将以分类标题分段瀑布流平铺展示";
+                                        label: I18n.en ? "Waterfall view (hide sidebar)" : "瀑布流显示（隐藏左侧分类栏）";
                                         divider: false;
                                         checked <=> root.hide-category-rail;
                                         toggled => { root.change(0); }
                                     }
                                 }
-                                if root.show-section(1,0): SettingsSection { title: I18n.en ? "Launch & browsing" : "启动与浏览";
+                                if root.show-section(1,0): SettingsSection { title: I18n.en ? "Launching items" : "项目启动";
                                     SelectRow { label: I18n.en ? "Launch click" : "启动方式"; divider: true; viewport-height: root.height;
                                         model: I18n.en ? ["Single click", "Double click"] : ["单击", "双击"];
                                         current-index <=> root.double-click-index;
@@ -1897,18 +1939,21 @@ export component SettingsWindow inherits AppWindow {
                                     SwitchRow { label: I18n.en ? "Hide after launch" : "打开项目后隐藏"; divider: true; checked <=> root.hide-after-launch; toggled => { root.change(0); } }
                                     SwitchRow {
                                         label: I18n.en ? "Open launched apps on cursor's screen" : "在光标所在屏幕打开目标程序";
-                                        description: I18n.en ? "Hints cursor screen on launch and moves newly opened windows there (excludes elevated and existing windows)" : "启动时传入光标所在屏幕并尝试将新打开的窗口移至该屏幕（管理员与已有窗口除外）";
-                                        divider: true;
+                                        description: I18n.en ? "Excludes existing and elevated windows" : "已有窗口和管理员窗口除外";
+                                        divider: false;
                                         checked <=> root.launch-on-cursor-screen;
                                         toggled => { root.change(0); }
                                     }
+                                }
+                                if root.show-section(13,0): SettingsSection { title: I18n.en ? "Search" : "搜索";
                                     SwitchRow { label: I18n.en ? "Type to search when focused" : "获焦后直接打字搜索"; divider: true; checked <=> root.type-to-search; toggled => { root.change(0); } }
-                                    SwitchRow { label: I18n.en ? "Show recent items in search" : "搜索中显示最近使用"; description: I18n.en ? "Last 10 launches this session. Turning off clears history." : "仅保留本次运行的最近 10 项，关闭即清空"; divider: true; checked <=> root.recent-items; toggled => { root.change(0); } }
+                                    SwitchRow { label: I18n.en ? "Show recent items" : "显示最近使用"; description: I18n.en ? "Last 10 launches this session. Turning off clears history." : "仅保留本次运行的最近 10 项，关闭即清空"; divider: false; checked <=> root.recent-items; toggled => { root.change(0); } }
+                                }
+                                if root.show-section(14,0): SettingsSection { title: I18n.en ? "Mouse & navigation" : "鼠标与导航";
                                     SwitchRow { label: I18n.en ? "Double-click blank space to add" : "双击项目区空白添加项目"; checked <=> root.double-click-add; toggled => { root.change(0); } }
                                     SwitchRow { label: I18n.en ? "Middle-click to show file location" : "中键打开项目所在位置"; description: root.middle-click-summon ? (I18n.en ? "Disable middle-click summon to use this action" : "请先关闭鼠标中键呼出与隐藏") : ""; enabled: !root.middle-click-summon; checked <=> root.middle-reveal; toggled => { root.change(0); } }
                                     SwitchRow {
                                         label: I18n.en ? "Switch tabs with scroll wheel" : "导航栏滚轮循环切页";
-                                        description: I18n.en ? "Scroll over the group or category bar to cycle pages" : "悬停在分组栏或分类栏上滚动鼠标滚轮时循环切换分页";
                                         divider: true;
                                         checked <=> root.wheel-switch-tabs;
                                         toggled => { root.change(0); }
@@ -1933,7 +1978,7 @@ export component SettingsWindow inherits AppWindow {
                                 }
                             }
 
-                            if root.show-section(3,1) || root.show-section(4,1) || root.show-section(5,1): VerticalLayout { spacing: 12px;
+                            if root.show-section(3,1) || root.show-section(4,1) || root.show-section(5,1) || root.show-section(15,1): VerticalLayout { spacing: 16px;
                                 if root.show-section(3,1): SettingsSection { title: I18n.en ? "Keyboard hotkey" : "键盘热键";
                                     SwitchRow { label: I18n.en ? "Enable global hotkey" : "启用呼出热键"; divider: root.hotkey-enabled; checked <=> root.hotkey-enabled; toggled => { root.change(0); } }
                                     if root.hotkey-enabled: SettingRow {
@@ -1947,22 +1992,16 @@ export component SettingsWindow inherits AppWindow {
                                         padding-bottom: 8px;
                                         Text { text: root.hotkey-error; wrap: word-wrap; color: Theme.danger; font-size: 12px; }
                                     }
-                                    VerticalLayout { padding-bottom: 10px; spacing: 4px;
-                                        Text { text: I18n.en ? "Main window shortcuts" : "主窗口常用快捷键"; color: Palette.foreground; font-size: 13px; }
-                                        Text { text: I18n.en ? "Ctrl+F  Search    Ctrl+N  Add    F2  Edit\nEnter  Open    Shift+Enter  Run as administrator (supported items)" : "Ctrl+F  搜索    Ctrl+N  添加    F2  编辑\nEnter  打开    Shift+Enter  以管理员身份运行（限支持的项目）"; wrap: word-wrap; color: Theme.muted; font-size: 12px; }
-                                    }
                                 }
                                 if root.show-section(4,1): SettingsSection { title: I18n.en ? "Middle-click" : "鼠标中键";
                                     SwitchRow {
                                         label: I18n.en ? "Middle-click to show/hide" : "鼠标中键呼出与隐藏";
-                                        description: I18n.en ? "Toggle window with middle mouse button (auto-disabled in Game DND)" : "用鼠标中键快速显隐窗口（游戏勿扰下自动禁用）";
                                         divider: root.middle-click-summon;
                                         checked <=> root.middle-click-summon;
                                         toggled => { root.change(0); }
                                     }
                                     if root.middle-click-summon: SelectRow {
                                         label: I18n.en ? "Trigger mode" : "触发方式";
-                                        description: I18n.en ? "Long-press intercepts at ~0.24 s; short clicks and drags replay to the active app" : "长按约 0.24 秒直接拦截触发，短按与拖动自动回放给原程序";
                                         control-width: 146px;
                                         divider: true;
                                         viewport-height: root.height;
@@ -1972,7 +2011,6 @@ export component SettingsWindow inherits AppWindow {
                                     }
                                     if root.middle-click-summon: SelectRow {
                                         label: I18n.en ? "Scope" : "生效范围";
-                                        description: I18n.en ? "Desktop & taskbar mode leaves app middle-clicks untouched; still hides when Raptim is open" : "仅桌面与任务栏模式下应用内中键完全放行；窗口已打开时仍可中键隐藏";
                                         control-width: 146px;
                                         divider: false;
                                         viewport-height: root.height;
@@ -1983,9 +2021,8 @@ export component SettingsWindow inherits AppWindow {
                                 }
                                 if root.show-section(5,1): SettingsSection { title: I18n.en ? "Position" : "呼出位置";
                                     SelectRow {
-                                        label: I18n.en ? "Summon position" : "呼出位置";
-                                        description: I18n.en ? "Hotkey and middle-click; detaches if docked" : "快捷键或中键呼出时生效；贴边时自动脱离边缘";
-                                        control-width: 146px;
+                                        label: I18n.en ? "Hotkey & middle-click" : "快捷键和鼠标中键";
+                                        control-width: I18n.en ? 174px : 146px;
                                         divider: false;
                                         viewport-height: root.height;
                                         model: I18n.en ? ["Last position", "Cursor screen center", "At cursor"] : ["记住上次位置", "光标所在屏幕居中", "跟随光标位置"];
@@ -1993,23 +2030,61 @@ export component SettingsWindow inherits AppWindow {
                                         selected(_) => { root.change(0); }
                                     }
                                 }
+                                if root.show-section(15,1): SettingsSection { title: I18n.en ? "Main window shortcuts" : "主窗口快捷键";
+                                    for name[index] in (I18n.en ? ["Search", "Add item", "Edit item", "Open item", "Run as administrator"] : ["搜索", "添加项目", "编辑项目", "打开项目", "以管理员身份运行"]): HorizontalLayout {
+                                        height: 28px;
+                                        Text { text: name; vertical-alignment: center; color: Palette.foreground; }
+                                        Text { text: ["Ctrl+F", "Ctrl+N", "F2", "Enter", "Shift+Enter"][index]; horizontal-alignment: right; vertical-alignment: center; color: Theme.muted; }
+                                    }
+                                }
                             }
 
-                            if root.show-section(6,2) || root.show-section(7,2): VerticalLayout { spacing: 12px;
-                                if root.show-section(6,2): SettingsSection { title: I18n.en ? "Screen edge & hot corners" : "屏幕边缘与热角";
-                                    SelectRow {
-                                        label: I18n.en ? "Edge trigger mode" : "边缘交互模式";
-                                        description: I18n.en ? "Auto-hide at screen edge and hot corner summon are mutually exclusive" : "贴边自动收纳与屏幕热角直接呼出互斥，按需选择一种";
-                                        control-width: 146px;
-                                        divider: root.edge-hide || root.hot-corner-enabled;
-                                        viewport-height: root.height;
-                                        model: I18n.en ? ["Off", "Edge auto-hide", "Hot corners"] : ["关闭", "贴边自动收纳", "热角直接呼出"];
-                                        current-index <=> root.edge-mode-index;
-                                        selected(_) => {
-                                            root.edge-hide = root.edge-mode-index == 1;
-                                            root.hot-corner-enabled = root.edge-mode-index == 2;
-                                            root.change(0);
+                            if root.show-section(6,2) || root.show-section(7,2) || root.show-section(16,2): VerticalLayout { spacing: 16px;
+                                if root.show-section(6,2): SettingsSection { title: I18n.en ? "Auto-hide" : "收纳模式";
+                                    VerticalLayout { padding-top: 6px; padding-bottom: 6px;
+                                        Rectangle {
+                                            height: 34px; background: Theme.navigation; border-radius: Theme.radius-md;
+                                            HorizontalLayout { padding: 3px; spacing: 3px;
+                                                for mode[index] in (I18n.en ? ["Off", "Screen edge", "Hot corners"] : ["关闭", "贴边收纳", "热角收纳"]): Rectangle {
+                                                    horizontal-stretch: 1; min-width: 0px; preferred-width: 0px;
+                                                    property <bool> selected: root.edge-mode-index == index;
+                                                    background: selected ? Palette.accent-background : mode-touch.has-hover ? Theme.hover : transparent;
+                                                    border-radius: Theme.radius-sm; border-width: mode-focus.has-focus ? 1px : 0px; border-color: Palette.foreground;
+                                                    accessible-role: button; accessible-label: mode; accessible-checked: selected;
+                                                    accessible-action-default => { root.choose-mode(index); }
+                                                    Text { width: parent.width; height: parent.height; text: mode; color: parent.selected ? Palette.accent-foreground : Palette.foreground; horizontal-alignment: center; vertical-alignment: center; }
+                                                    mode-focus := FocusScope {
+                                                        key-pressed(event) => {
+                                                            if event.text == Key.Return || event.text == " " { root.choose-mode(index); return accept; }
+                                                            return reject;
+                                                        }
+                                                    }
+                                                    mode-touch := TouchArea { clicked => { root.choose-mode(index); } }
+                                                }
+                                            }
                                         }
+                                    }
+                                    if root.hot-corner-enabled: VerticalLayout {
+                                        padding-top: 5px; padding-bottom: 8px; spacing: 4px;
+                                        HorizontalLayout {
+                                            CheckBox { text: I18n.en ? "Top left" : "左上角"; checked <=> root.hot-corner-tl; toggled => { if root.any-corner { root.change(0); } else { self.checked = true; } } }
+                                            Rectangle { horizontal-stretch: 1; }
+                                            CheckBox { width: I18n.en ? 110px : 82px; text: I18n.en ? "Top right" : "右上角"; checked <=> root.hot-corner-tr; toggled => { if root.any-corner { root.change(0); } else { self.checked = true; } } }
+                                        }
+                                        HorizontalLayout {
+                                            CheckBox { text: I18n.en ? "Bottom left" : "左下角"; checked <=> root.hot-corner-bl; toggled => { if root.any-corner { root.change(0); } else { self.checked = true; } } }
+                                            Rectangle { horizontal-stretch: 1; }
+                                            CheckBox { width: I18n.en ? 110px : 82px; text: I18n.en ? "Bottom right" : "右下角"; checked <=> root.hot-corner-br; toggled => { if root.any-corner { root.change(0); } else { self.checked = true; } } }
+                                        }
+                                    }
+                                    if root.hot-corner-enabled: Rectangle { height: Theme.hairline; background: Theme.subtle-stroke; }
+                                    if root.hot-corner-enabled: SelectRow {
+                                        label: I18n.en ? "Reveal delay" : "呼出延迟";
+                                        control-width: 146px;
+                                        viewport-height: root.height;
+                                        model: I18n.en ? ["40 ms (Fast)", "160 ms (Default)", "280 ms (Medium)", "450 ms (Slow)"] : ["40 ms（灵敏）", "160 ms（默认）", "280 ms（防误触）", "450 ms（保守）"];
+                                        current-index <=> root.hot-corner-delay-index;
+                                        selected(_) => { root.hot-corner-delay = root.hot-corner-delay-index == 0 ? 40 : root.hot-corner-delay-index == 1 ? 160 : root.hot-corner-delay-index == 2 ? 280 : 450; root.change(0); }
                                     }
                                     if root.edge-hide && !root.hot-corner-enabled: SwitchRow { label: I18n.en ? "Show edge strip" : "显示露边"; divider: true; checked <=> root.edge-strip-visible; toggled => { root.change(0); } }
                                     if root.edge-hide && !root.hot-corner-enabled: SettingRow {
@@ -2026,93 +2101,66 @@ export component SettingsWindow inherits AppWindow {
                                         }
                                     }
                                     if root.edge-hide && !root.hot-corner-enabled: SelectRow {
-                                        label: I18n.en ? "Edge reveal delay" : "贴边呼出延迟";
+                                        label: I18n.en ? "Reveal delay" : "呼出延迟";
                                         control-width: 146px;
                                         divider: true;
                                         viewport-height: root.height;
-                                        model: I18n.en ? ["24ms (Fast)", "120ms (Default)", "240ms (Balanced)", "400ms (Strict)"] : ["24ms (灵敏)", "120ms (默认)", "240ms (防误触)", "400ms (保守)"];
+                                        model: I18n.en ? ["24 ms (Fast)", "120 ms (Default)", "240 ms (Medium)", "400 ms (Slow)"] : ["24 ms（灵敏）", "120 ms（默认）", "240 ms（防误触）", "400 ms（保守）"];
                                         current-index <=> root.edge-reveal-delay-index;
                                         selected(_) => { root.edge-reveal-delay = root.edge-reveal-delay-index == 0 ? 24 : root.edge-reveal-delay-index == 1 ? 120 : root.edge-reveal-delay-index == 2 ? 240 : 400; root.change(0); }
                                     }
-                                    if root.edge-hide && !root.hot-corner-enabled: SelectRow { label: I18n.en ? "Edge collapse delay" : "贴边收起延迟"; control-width: 146px; divider: true; viewport-height: root.height;
+                                    if root.edge-mode-index != 0: SelectRow { label: I18n.en ? "Collapse delay" : "收起延迟"; control-width: 146px; divider: false; viewport-height: root.height;
                                         model: ["150 ms", "250 ms", "450 ms"];
                                         current-index <=> root.edge-collapse-delay-index;
                                         selected(_) => { root.edge-collapse-delay = root.edge-collapse-delay-index == 0 ? 150 : root.edge-collapse-delay-index == 2 ? 450 : 250; root.change(0); }
                                     }
-                                    if root.edge-hide && !root.hot-corner-enabled: Rectangle {
-                                        height: 48px;
+                                    if root.edge-mode-index != 0: Rectangle {
+                                        height: 40px;
                                         property <bool> expanded;
                                         Timer {
                                             running: preview-touch.has-hover != parent.expanded;
-                                            interval: (preview-touch.has-hover ? root.edge-reveal-delay : root.edge-collapse-delay) * 1ms;
+                                            interval: (preview-touch.has-hover ? (root.hot-corner-enabled ? root.hot-corner-delay : root.edge-reveal-delay) : root.edge-collapse-delay) * 1ms;
                                             triggered => { parent.expanded = preview-touch.has-hover; }
                                         }
                                         Rectangle {
-                                            y: 8px; height: 32px; width: parent.width; clip: true;
+                                            y: 4px; height: 32px; width: parent.width; clip: true;
                                             property <bool> revealed: parent.expanded;
-                                            border-radius: Theme.radius-sm; background: Theme.surface;
+                                            border-radius: Theme.radius-sm; background: Theme.navigation;
                                             Rectangle {
-                                                x: parent.revealed ? 0px : -self.width + 4px;
+                                                x: root.hot-corner-enabled || parent.revealed ? 0px : -self.width + 4px;
+                                                opacity: !root.hot-corner-enabled || parent.revealed ? 1 : 0;
                                                 width: 42px; background: Palette.accent-background; border-radius: Theme.radius-sm;
-                                                animate x { duration: 130ms; easing: ease-out; }
+                                                animate x, opacity { duration: 130ms; easing: ease-out; }
                                             }
-                                            Text { x: 48px; width: parent.width - 52px; text: I18n.en ? "Hover here, then leave to preview delays" : "移入再移出此区域，体验呼出和收起延迟"; color: Theme.muted; font-size: 12px; vertical-alignment: center; wrap: word-wrap; }
+                                            Text { width: parent.width; height: parent.height; text: I18n.en ? "Delay preview" : "延迟预览"; color: Theme.muted; font-size: 12px; horizontal-alignment: center; vertical-alignment: center; }
                                         }
                                         preview-touch := TouchArea { }
-                                    }
-                                    if root.hot-corner-enabled: VerticalLayout {
-                                        padding-top: 8px; padding-bottom: 8px; spacing: 6px;
-                                        Text { text: I18n.en ? "Active screen corners" : "启用触发角"; font-size: 13px; color: Palette.foreground; }
-                                        Text { text: I18n.en ? "Hover in a checked corner to open Raptim." : "鼠标在选中的屏幕角落停留即可呼出主窗口。"; font-size: 12px; color: Theme.muted; wrap: word-wrap; min-height: self.preferred-height; }
-                                        Rectangle { height: 104px; background: Theme.surface; border-width: 2px; border-color: Theme.stroke; border-radius: Theme.radius-md;
-                                        VerticalLayout { padding: 8px;
-                                        HorizontalLayout {
-                                            CheckBox { text: I18n.en ? "Top-left" : "左上角"; checked <=> root.hot-corner-tl; toggled => { root.change(0); } }
-                                            Rectangle { horizontal-stretch: 1; }
-                                            CheckBox { text: I18n.en ? "Top-right" : "右上角"; checked <=> root.hot-corner-tr; toggled => { root.change(0); } }
-                                        }
-                                        Text { text: root.hot-corner-tl || root.hot-corner-tr || root.hot-corner-bl || root.hot-corner-br ? (I18n.en ? "Dwell " : "停留 ") + root.hot-corner-delay + " ms" : (I18n.en ? "No active corners" : "未启用任何热角"); color: Theme.muted; font-size: 12px; horizontal-alignment: center; vertical-alignment: center; vertical-stretch: 1; }
-                                        HorizontalLayout {
-                                            CheckBox { text: I18n.en ? "Bottom-left" : "左下角"; checked <=> root.hot-corner-bl; toggled => { root.change(0); } }
-                                            Rectangle { horizontal-stretch: 1; }
-                                            CheckBox { text: I18n.en ? "Bottom-right" : "右下角"; checked <=> root.hot-corner-br; toggled => { root.change(0); } }
-                                        }
-                                        } }
-                                    }
-                                    if root.hot-corner-enabled: Rectangle { height: Theme.hairline; background: Theme.subtle-stroke; }
-                                    if root.hot-corner-enabled: SelectRow {
-                                        label: I18n.en ? "Hot corner delay" : "热角呼出延迟";
-                                        control-width: 146px;
-                                        divider: false;
-                                        viewport-height: root.height;
-                                        model: I18n.en ? ["40ms (Fast)", "160ms (Default)", "280ms (Balanced)", "450ms (Strict)"] : ["40ms (灵敏)", "160ms (默认)", "280ms (防误触)", "450ms (保守)"];
-                                        current-index <=> root.hot-corner-delay-index;
-                                        selected(_) => { root.hot-corner-delay = root.hot-corner-delay-index == 0 ? 40 : root.hot-corner-delay-index == 1 ? 160 : root.hot-corner-delay-index == 2 ? 280 : 450; root.change(0); }
                                     }
                                 }
                                 if root.show-section(7,2): SettingsSection { title: I18n.en ? "Window behavior" : "窗口行为";
                                     SwitchRow { label: I18n.en ? "Always on top" : "窗口始终置顶"; divider: true; checked <=> root.keep-topmost; toggled => { root.change(3); } }
                                     SwitchRow { label: I18n.en ? "Hide on focus loss" : "失去焦点时隐藏"; divider: true; checked <=> root.hide-on-focus-loss; toggled => { root.change(0); } }
+                                    SettingRow { label: I18n.en ? "Main window position" : "主窗口位置"; divider: false;
+                                        Button { width: 136px; height: 28px; text: I18n.en ? "Reset position" : "恢复窗口位置"; clicked => { root.restore-position(); } }
+                                    }
+                                }
+                                if root.show-section(16,2): SettingsSection { title: I18n.en ? "Temporary pin" : "临时固定";
                                     SwitchRow {
-                                        label: I18n.en ? "Pin shortcut" : "临时固定快捷键";
-                                        description: I18n.en ? "Press inside the main window to quickly pin or unpin" : "在主窗口内按快捷键快速切换临时固定状态";
-                                        divider: true;
+                                        label: I18n.en ? "Enable pin shortcut" : "启用固定快捷键";
+                                        divider: root.pin-shortcut-enabled;
                                         checked <=> root.pin-shortcut-enabled;
                                         toggled => { root.change(0); }
                                     }
                                     if root.pin-shortcut-enabled: SettingRow {
                                         label: I18n.en ? "Shortcut key" : "固定快捷键";
                                         control-width: root.compact-layout ? 206px : 236px;
-                                        divider: true;
+                                        divider: false;
                                         Button { width: root.compact-layout ? 132px : 156px; height: 28px; text: root.recording-pin-shortcut ? (I18n.en ? "Press key · Esc to cancel" : "请按按键 · Esc 取消") : root.pin-shortcut-text; clicked => { root.record-pin-shortcut(); } }
                                         Button { width: root.compact-layout ? 68px : 74px; height: 28px; text: I18n.en ? "Reset" : "恢复默认"; clicked => { root.reset-pin-shortcut(); } }
                                     }
                                     if root.pin-shortcut-error != "": VerticalLayout {
                                         padding-bottom: 8px;
                                         Text { text: root.pin-shortcut-error; wrap: word-wrap; color: Theme.danger; font-size: 12px; }
-                                    }
-                                    SettingRow { label: I18n.en ? "Window position off-screen?" : "主窗口位置异常"; divider: false;
-                                        Button { width: 136px; height: 28px; text: I18n.en ? "Reset position" : "恢复窗口位置"; clicked => { root.restore-position(); } }
                                     }
                                 }
                             }

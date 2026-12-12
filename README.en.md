@@ -61,7 +61,7 @@ Built natively with **Rust**, **Slint**, and embedded **SQLite**, Raptim require
     <td width="50%" valign="top">
       <strong>🔍 Instant Search &amp; Full Keyboard Flow</strong><br />
       <sub><code>PINYIN · KEYBOARD</code></sub><br /><br />
-      Search names, aliases and notes using multiple keywords, Chinese Pinyin or initials. Results highlight matches or explain their source. Open an empty search to see recent items from this session.
+      Search names, aliases and notes using multiple keywords, Chinese Pinyin or initials. An empty search shows recent items from this session. The Settings header supports cross-tab search and confirms successful saves.
     </td>
   </tr>
   <tr>
@@ -73,7 +73,7 @@ Built natively with **Rust**, **Slint**, and embedded **SQLite**, Raptim require
     <td width="50%" valign="top">
       <strong>📌 Edge Auto-Hide &amp; Flexible Summon</strong><br />
       <sub><code>EDGE DOCK · HOTKEY</code></sub><br /><br />
-      Dock to the left, right, or top edge and hover on the same monitor to reveal the launcher. Supports a configurable 1–12 px strip, critically damped slide animation, hide-on-focus-loss, always-on-top, tray, middle-click, and global hotkey (<code>Ctrl+Alt+Space</code> by default).
+      Choose a screen edge or hot corners. Hover to reveal the launcher, move away to hide it after a delay, or move back to cancel. You can also use the global hotkey (<code>Ctrl+Alt+Space</code> by default), middle-click, or tray.
     </td>
   </tr>
   <tr>

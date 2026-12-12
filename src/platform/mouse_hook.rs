@@ -174,7 +174,7 @@ impl HotCornerMachine {
                         monitor,
                         scale,
                     };
-                    HotCornerEffect::Trigger(corner, point)
+                    HotCornerEffect::Trigger(corner, crate::docking::corner_anchor(corner, monitor))
                 } else {
                     self.next_gen = self.next_gen.wrapping_add(1).max(1);
                     let epoch = self.next_gen;
@@ -229,7 +229,7 @@ impl HotCornerMachine {
                 monitor,
                 scale,
             };
-            Some((corner, point))
+            Some((corner, crate::docking::corner_anchor(corner, monitor)))
         } else {
             self.state = HotCornerState::Idle;
             None
@@ -901,13 +901,23 @@ impl MouseHook {
                                 });
                                 if config.needs_hook() {
                                     if hook.is_none() {
-                                        hook = SetWindowsHookExW(
+                                        match SetWindowsHookExW(
                                             WH_MOUSE_LL,
                                             Some(mouse_hook_proc),
                                             None,
                                             0,
-                                        )
-                                        .ok();
+                                        ) {
+                                            Ok(installed) => hook = Some(installed),
+                                            Err(error) => {
+                                                worker_notify(NativeSignal::StatusMessage(format!(
+                                                    "{}: {error}",
+                                                    crate::i18n::t(
+                                                        "无法启用鼠标呼出",
+                                                        "Could not enable mouse summon"
+                                                    )
+                                                )))
+                                            }
+                                        }
                                     }
                                 } else if let Some(installed) = hook.take() {
                                     let _ = UnhookWindowsHookEx(installed);
@@ -1438,7 +1448,7 @@ mod tests {
         // Timer fires while still inside corner -> triggers and latches.
         assert_eq!(
             hc.on_timer(epoch, (3, 3), &monitors, cfg, false, false),
-            Some((crate::docking::Corner::TopLeft, (3, 3)))
+            Some((crate::docking::Corner::TopLeft, (0, 0)))
         );
 
         // Staying in or near release zone does not re-trigger.
@@ -1463,5 +1473,62 @@ mod tests {
         // Button press cancels dwell.
         assert_eq!(hc.on_button_down(), HotCornerEffect::CancelTimer);
         assert_eq!(hc.active_timer_gen(), None);
+    }
+
+    #[test]
+    fn corner_dwell_does_not_transfer_between_monitors_or_across_modifier_presses() {
+        use crate::docking::{Corner, HOT_CORNER_BOTTOM_RIGHT};
+        use crate::windowing::Rect;
+        let monitors = [
+            (
+                Rect {
+                    x: -960,
+                    y: 0,
+                    width: 960,
+                    height: 720,
+                },
+                1.5,
+            ),
+            (
+                Rect {
+                    x: 0,
+                    y: 0,
+                    width: 1280,
+                    height: 720,
+                },
+                1.,
+            ),
+        ];
+        let config = HookConfig {
+            hot_corner_enabled: true,
+            hot_corners: HOT_CORNER_BOTTOM_RIGHT,
+            hot_corner_delay_ms: 160,
+            ..Default::default()
+        };
+        assert!(config.needs_hook());
+        let mut machine = HotCornerMachine::new();
+        let left = (-3, 718);
+        let right = (1278, 718);
+        machine.on_move(left, &monitors, config, false, false);
+        let stale = machine.active_timer_gen().unwrap();
+        machine.on_move(right, &monitors, config, false, false);
+        let current = machine.active_timer_gen().unwrap();
+        assert_ne!(stale, current);
+        assert_eq!(
+            machine.on_timer(stale, right, &monitors, config, false, false),
+            None
+        );
+        assert_eq!(machine.active_timer_gen(), Some(current));
+        assert_eq!(
+            machine.on_timer(current, right, &monitors, config, false, true),
+            None
+        );
+        assert_eq!(machine.active_timer_gen(), None);
+        machine.on_move(left, &monitors, config, false, false);
+        let current = machine.active_timer_gen().unwrap();
+        assert_eq!(
+            machine.on_timer(current, left, &monitors, config, false, false),
+            Some((Corner::BottomRight, (-1, 719)))
+        );
     }
 }
