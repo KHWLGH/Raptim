@@ -220,9 +220,10 @@ component NavNode inherits Rectangle {
     callback open-menu;
     callback action(int, int);
     pure callback drag-data() -> data-transfer;
-    callback can-drop(data-transfer) -> bool;
+    callback can-drop(data-transfer) -> int;
     callback drop-data(data-transfer, bool) -> bool;
     property <bool> insert-after;
+    property <int> drop-mode;
     preferred-width: max(52px, nav-label.preferred-width + 16px);
     preferred-height: max(28px, nav-label.preferred-height + 8px);
     accessible-role: button; accessible-label: nav-label.text; accessible-action-default => { root.select(); }
@@ -233,14 +234,22 @@ component NavNode inherits Rectangle {
         width: parent.width;
         height: parent.height;
         border-radius: Theme.radius-md;
-        background: root.active || root.external-inside ? Theme.selection : hit.has-hover ? Theme.hover : transparent;
-        animate background { duration: 120ms; easing: ease-out; }
+        border-width: drop.has-drag && root.drop-mode >= 2 ? 1px : 0px;
+        border-color: Palette.accent-background;
+        background: root.active || root.external-inside || (drop.has-drag && root.drop-mode >= 2) ? Theme.selection : hit.has-hover ? Theme.hover : transparent;
+        animate background, border-color { duration: 120ms; easing: ease-out; }
         if root.active: Rectangle { x: root.group ? 8px : 0px; y: root.group ? parent.height - 2.5px : 6px; width: root.group ? parent.width - 16px : 3px; height: root.group ? 2.5px : 16px; border-radius: 2px; background: Palette.accent-background; }
-        DropArea {
-        can-drop(event) => { root.insert-after = root.group ? event.position.x > self.width / 2 : event.position.y > self.height / 2; return root.can-drop(event.data) ? event.proposed-action : DragAction.none; }
-        dropped(event) => { return root.drop-data(event.data,root.insert-after) ? event.proposed-action : DragAction.none; }
-        Timer { running: parent.has-drag && !root.active; interval: 350ms; triggered => { root.select(); } }
-        if self.has-drag: Rectangle { x: root.group && root.insert-after ? parent.width - 2px : 0px; y: !root.group && root.insert-after ? parent.height - 2px : 0px; width: root.group ? 2px : parent.width; height: root.group ? parent.height : 2px; background: Palette.accent-background; }
+        drop := DropArea {
+        can-drop(event) => {
+            root.insert-after = root.group ? event.position.x > self.width / 2 : event.position.y > self.height / 2;
+            root.drop-mode = root.can-drop(event.data);
+            return root.drop-mode > 0 ? event.proposed-action : DragAction.none;
+        }
+        dropped(event) => {
+            return root.drop-data(event.data, root.group ? event.position.x > self.width / 2 : event.position.y > self.height / 2) ? event.proposed-action : DragAction.none;
+        }
+        Timer { running: parent.has-drag && root.drop-mode == 2 && !root.active; interval: 350ms; triggered => { root.select(); } }
+        if self.has-drag && root.drop-mode == 1: Rectangle { x: root.group && root.insert-after ? parent.width - 2px : 0px; y: !root.group && root.insert-after ? parent.height - 2px : 0px; width: root.group ? 2px : parent.width; height: root.group ? parent.height : 2px; background: Palette.accent-background; }
         DragArea { enabled: root.node.id > 0; allow-move: true; data: root.drag-data();
             Rectangle {
 
@@ -257,7 +266,7 @@ component NavNode inherits Rectangle {
                         }
                     }
                 }
-                Timer { running: root.hover-switch && hit.has-hover && !root.active; interval: root.hover-delay * 1ms; triggered => { root.select(); } }
+                Timer { running: root.hover-switch && hit.has-hover && !root.active && !drop.has-drag; interval: root.hover-delay * 1ms; triggered => { root.select(); } }
             }
         }
         }
@@ -312,7 +321,7 @@ component WaterfallHeader inherits Rectangle {
         header-drop := DropArea {
             enabled: root.sortable && !root.batch-mode;
             can-drop(event) => { root.insert-after = event.position.y > self.height / 2; return root.can-drop(event.data) ? event.proposed-action : DragAction.none; }
-            dropped(event) => { return root.drop-data(event.data, root.insert-after) ? event.proposed-action : DragAction.none; }
+            dropped(event) => { return root.drop-data(event.data, event.position.y > self.height / 2) ? event.proposed-action : DragAction.none; }
             DragArea {
                 enabled: root.sortable && !root.batch-mode && root.category-id > 0;
                 allow-move: true;
@@ -669,7 +678,7 @@ export component MainWindow inherits AppWindow {
     callback cancel-name;
     callback finish-delete(int);
     pure callback nav-drag(int) -> data-transfer;
-    callback nav-can-drop(data-transfer, int) -> bool;
+    callback nav-can-drop(data-transfer, int) -> int;
     callback nav-drop(data-transfer, int, bool) -> bool;
     in property <[Item]> results;
     in property <[ScopeNode]> scopes;
@@ -795,13 +804,24 @@ export component MainWindow inherits AppWindow {
         Rectangle { height: 34px; background: Theme.canvas;
             HorizontalLayout { padding-left: 8px; padding-right: 6px; padding-bottom: 4px; spacing: 4px;
                 group-tabs := ScrollView {
+                    height: 28px;
+                    vertical-scrollbar-policy: ScrollBarPolicy.always-off;
+                    horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
                     content-width: max(self.visible-width, group-row.preferred-width);
                     content-height: 28px;
                     group-row := HorizontalLayout { spacing: 4px; alignment: start;
                     for group in root.groups: NavNode {
                         horizontal-stretch: 0; height: 28px;
                         node: group; group: true; active: root.group-id == group.id;
-                        changed active => { if self.active { group-tabs.content-x = min(0px, max(group-tabs.visible-width - group-tabs.content-width, -self.x)); } }
+                        changed active => {
+                            if self.active && self.width > 0px && group-tabs.visible-width > 0px {
+                                if self.x < -group-tabs.content-x || self.width >= group-tabs.visible-width {
+                                    group-tabs.content-x = min(0px, max(group-tabs.visible-width - group-tabs.content-width, -self.x));
+                                } else if self.x + self.width > -group-tabs.content-x + group-tabs.visible-width {
+                                    group-tabs.content-x = min(0px, max(group-tabs.visible-width - group-tabs.content-width, group-tabs.visible-width - (self.x + self.width)));
+                                }
+                            }
+                        }
                         hover-switch: root.hover-switch && !root.interacting; hover-delay: root.hover-delay;
                         select => { root.choose-group(group.id); }
                         action(kind,target) => { root.collection-action(group.id,kind,target); }
@@ -951,7 +971,7 @@ export component MainWindow inherits AppWindow {
                                     rename => { root.collection-action(section.category-id, 2, 0); }
                                     toggle-batch-category => { root.selected-id = 0; root.batch-toggle-category(section.category-id); }
                                     drag-data => { return root.nav-drag(section.category-id); }
-                                    can-drop(data) => { return root.nav-can-drop(data, section.category-id); }
+                                    can-drop(data) => { return root.nav-can-drop(data, section.category-id) > 0; }
                                     drop-data(data, after) => { return root.nav-drop(data, section.category-id, after); }
                                 }
                             }

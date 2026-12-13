@@ -892,6 +892,12 @@ impl Store {
                 }
             }
             None => {
+                if clear_existing {
+                    tx.execute(
+                        "DELETE FROM entries WHERE collection_id=?1",
+                        [collection_id],
+                    )?;
+                }
                 settings
                     .linked_folders
                     .retain(|link| link.collection_id != collection_id);
@@ -902,7 +908,15 @@ impl Store {
             "UPDATE settings SET payload=?1 WHERE id=1",
             [serde_json::to_string(&settings)?],
         )?;
+        let total: Option<usize> = if clear_existing {
+            Some(tx.query_row("SELECT count(*) FROM entries", [], |r| r.get(0))?)
+        } else {
+            None
+        };
         tx.commit()?;
+        if let Some(total) = total {
+            self.last_entry_count = total;
+        }
         Ok(settings)
     }
     /// Atomically diffs a linked category's entries against a fresh folder scan.
@@ -3649,8 +3663,69 @@ mod tests {
             Some(r"C:\Apps")
         );
 
-        // Deleting a linked category cleans up its linked_folders record automatically.
+        // Unlinking with clear_existing = true removes the link and clears mirrored items only,
+        // without touching sibling regular categories.
+        let unlinked_settings = store.set_linked_folder(linked_cat, None, true).unwrap();
+        assert!(unlinked_settings.linked_folders.is_empty());
+        assert!(
+            !store
+                .entries()
+                .unwrap()
+                .iter()
+                .any(|e| e.collection_id == linked_cat)
+        );
+        assert!(
+            store
+                .entries()
+                .unwrap()
+                .iter()
+                .any(|e| e.id == copied_id && e.collection_id == normal_cat)
+        );
+
+        // Re-link and verify deleting a linked category cleans up its linked_folders record too.
+        store
+            .set_linked_folder(linked_cat, Some(r"C:\Apps".into()), false)
+            .unwrap();
         store.delete_collection_with_contents(linked_cat).unwrap();
         assert!(store.settings().unwrap().linked_folders.is_empty());
+    }
+
+    #[test]
+    fn group_reorder_moves_to_exact_slot_without_skipping() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("raptim.db");
+        let mut store = Store::open(&db).unwrap();
+        let g1 = 1;
+        let g2 = store.save_collection(None, None, "工具").unwrap();
+        let g3 = store.save_collection(None, None, "游戏").unwrap();
+        let g4 = store.save_collection(None, None, "工作").unwrap();
+
+        let group_ids = |s: &Store| -> Vec<i64> {
+            s.collections()
+                .unwrap()
+                .into_iter()
+                .filter(|c| c.parent_id.is_none())
+                .map(|c| c.id)
+                .collect()
+        };
+        assert_eq!(group_ids(&store), vec![g1, g2, g3, g4]);
+
+        // Drop g1 after g2 -> [g2, g1, g3, g4]
+        store.reorder_collection_at(g1, g2, true).unwrap();
+        assert_eq!(group_ids(&store), vec![g2, g1, g3, g4]);
+
+        // Drop g4 before g2 -> [g4, g2, g1, g3]
+        store.reorder_collection_at(g4, g2, false).unwrap();
+        assert_eq!(group_ids(&store), vec![g4, g2, g1, g3]);
+
+        // Dropping onto itself is a pure no-op.
+        store.reorder_collection_at(g1, g1, true).unwrap();
+        assert_eq!(group_ids(&store), vec![g4, g2, g1, g3]);
+
+        // Adjacent step left / right via reorder_collection (before).
+        store.reorder_collection(g1, g2).unwrap();
+        assert_eq!(group_ids(&store), vec![g4, g1, g2, g3]);
+        store.reorder_collection(g2, g1).unwrap();
+        assert_eq!(group_ids(&store), vec![g4, g2, g1, g3]);
     }
 }

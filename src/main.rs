@@ -47,6 +47,28 @@ fn dragged_id(data: &slint::DataTransfer) -> Option<i64> {
         .map(|v| v.0)
 }
 
+/// Updates a `VecModel` in place so Slint repeaters preserve existing element instances
+/// (keeping live drag-drop state and scroll offsets intact) instead of wiping and recreating them.
+fn sync_vec_model<T: Clone + PartialEq + 'static>(model: &VecModel<T>, next: &[T]) {
+    let old_len = model.row_count();
+    let new_len = next.len();
+    let shared = old_len.min(new_len);
+    for (i, item) in next.iter().take(shared).enumerate() {
+        if model.row_data(i).as_ref() != Some(item) {
+            model.set_row_data(i, item.clone());
+        }
+    }
+    if new_len > old_len {
+        for item in &next[old_len..] {
+            model.push(item.clone());
+        }
+    } else if old_len > new_len {
+        for i in (new_len..old_len).rev() {
+            model.remove(i);
+        }
+    }
+}
+
 struct App {
     events: EventSink,
     events_rx: std::sync::mpsc::Receiver<AppEvent>,
@@ -121,6 +143,8 @@ struct App {
     visible_icons: std::collections::HashSet<(i64, u32)>,
     items_signature: Vec<ItemSignature>,
     results_signature: Vec<ItemSignature>,
+    groups_model: Rc<VecModel<NavItem>>,
+    categories_model: Rc<VecModel<NavItem>>,
     /// Row ids parallel to the `items` and `results` models, so the viewport sweep can read an id
     /// without cloning a whole row. Rebuilt exactly when the matching model is.
     grid_ids: Vec<i64>,
@@ -1382,7 +1406,7 @@ impl App {
                 linked_path: "".into(),
             })
             .collect();
-        self.main.set_groups(Rc::new(VecModel::from(groups)).into());
+        sync_vec_model(&self.groups_model, &groups);
         self.main.set_group_id(self.group as i32);
         let categories: Vec<_> = self
             .collections
@@ -1398,8 +1422,7 @@ impl App {
                 }
             })
             .collect();
-        self.main
-            .set_categories(Rc::new(VecModel::from(categories)).into());
+        sync_vec_model(&self.categories_model, &categories);
         self.main.set_category_id(self.collection as i32);
         let current_link = self
             .settings
@@ -2981,15 +3004,16 @@ impl App {
                 if !self.settings.is_linked_category(cat_id) {
                     return;
                 }
-                match self.store.set_linked_folder(cat_id, None, false) {
+                match self.store.set_linked_folder(cat_id, None, true) {
                     Ok(settings) => {
                         self.settings = settings;
                         self.linked_sync_inflight.remove(&cat_id);
                         self.linked_sync_last.remove(&cat_id);
+                        self.discard_undo();
                         self.report_refresh();
                         self.status(raptim::i18n::t(
-                            "已取消文件夹关联，现有项目已保留为普通项目",
-                            "Folder link removed; existing items are kept as regular items",
+                            "已取消文件夹关联并清空镜像列表（原文件保留）",
+                            "Folder link removed and mirrored list cleared (original files untouched)",
                         ));
                     }
                     Err(e) => self.status(e),
@@ -3343,6 +3367,10 @@ fn run_at_with_mode(
     let tray = platform::Tray::new(notify).map_err(Error::Invalid)?;
     #[cfg(debug_assertions)]
     eprintln!("tray ready");
+    let groups_model = Rc::new(VecModel::<NavItem>::default());
+    let categories_model = Rc::new(VecModel::<NavItem>::default());
+    main.set_groups(groups_model.clone().into());
+    main.set_categories(categories_model.clone().into());
     let cache_sink = events.clone();
     let app = Rc::new(RefCell::new(App {
         events: events.clone(),
@@ -3426,6 +3454,8 @@ fn run_at_with_mode(
         visible_icons: Default::default(),
         items_signature: Default::default(),
         results_signature: Default::default(),
+        groups_model,
+        categories_model,
         grid_ids: Default::default(),
         grid_layout: Default::default(),
         grid_row_window: (0, 0),

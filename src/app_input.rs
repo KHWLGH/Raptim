@@ -544,6 +544,7 @@ pub(super) fn bind_main_input(main: &MainWindow, events: EventSink) {
             }
             if ui.get_collection_delete()
                 || ui.get_confirm_delete()
+                || ui.get_confirm_link_open()
                 || ui.get_confirm_action_open()
                 || ui.get_relocate_open()
                 || ui.get_conversion_open()

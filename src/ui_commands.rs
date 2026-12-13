@@ -866,33 +866,26 @@ pub(super) fn bind_ui_commands(app: &Rc<RefCell<App>>) {
     });
     let weak = Rc::downgrade(app);
     main.on_nav_can_drop(move |data, id| {
-        weak.upgrade().is_some_and(|app| {
+        weak.upgrade().map_or(0, |app| {
             let mut s = app.borrow_mut();
             if s.editor.is_some() || s.main.get_busy() {
-                return false;
+                return 0;
             }
             if dragged_id(&data).is_some() {
                 let category = s.category_for(i64::from(id));
-                return s.preview_drop(&data, category);
+                return if s.preview_drop(&data, category) {
+                    2
+                } else {
+                    0
+                };
             }
             let Some(source) = data
                 .user_data()
                 .and_then(|v| v.downcast_ref::<DraggedCollection>().map(|v| v.0))
             else {
-                return false;
+                return 0;
             };
-            s.collections
-                .iter()
-                .find(|c| c.id == source)
-                .is_some_and(|source| {
-                    s.collections
-                        .iter()
-                        .find(|c| c.id == i64::from(id))
-                        .is_some_and(|dest| {
-                            source.parent_id == dest.parent_id
-                                || (source.parent_id.is_some() && dest.parent_id.is_none())
-                        })
-                })
+            raptim::session::nav_collection_drop_mode(&s.collections, source, i64::from(id))
         })
     });
     let weak = Rc::downgrade(app);
@@ -912,21 +905,17 @@ pub(super) fn bind_ui_commands(app: &Rc<RefCell<App>>) {
             .user_data()
             .and_then(|v| v.downcast_ref::<DraggedCollection>().map(|v| v.0))
         {
-            if let (Some(c), Some(d)) = (
-                s.collections.iter().find(|c| c.id == source).cloned(),
-                s.collections.iter().find(|c| c.id == destination).cloned(),
-            ) {
-                if c.parent_id == d.parent_id {
-                    s.store.reorder_collection_at(source, destination, after)
-                } else if c.parent_id.is_some() && d.parent_id.is_none() {
+            match raptim::session::nav_collection_drop_mode(&s.collections, source, destination) {
+                1 => s.store.reorder_collection_at(source, destination, after),
+                3 => {
+                    let Some(c) = s.collections.iter().find(|c| c.id == source).cloned() else {
+                        return false;
+                    };
                     s.store
                         .save_collection(Some(source), Some(destination), &c.name)
                         .map(|_| ())
-                } else {
-                    return false;
                 }
-            } else {
-                return false;
+                _ => return false,
             }
         } else {
             return false;

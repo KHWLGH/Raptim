@@ -678,6 +678,56 @@ impl GridLayout {
     }
 }
 
+/// Classifies dragging one collection (`source`) onto another navigation node (`dest`):
+/// `0` = rejected (missing, self-drop, group onto subcategory, or subcategory onto its current group),
+/// `1` = same-level reorder (group over group, or subcategory over sibling subcategory),
+/// `3` = move subcategory into a different top-level group.
+/// (`2` is reserved for dropping an entry item into a group or subcategory, which permits spring-loading.)
+pub fn nav_collection_drop_mode(
+    collections: &[crate::model::Collection],
+    source: i64,
+    dest: i64,
+) -> i32 {
+    if source == dest {
+        return 0;
+    }
+    let Some(src) = collections.iter().find(|c| c.id == source) else {
+        return 0;
+    };
+    let Some(dst) = collections.iter().find(|c| c.id == dest) else {
+        return 0;
+    };
+    if src.parent_id == dst.parent_id {
+        1
+    } else if src.parent_id.is_some() && dst.parent_id.is_none() && src.parent_id != Some(dst.id) {
+        3
+    } else {
+        0
+    }
+}
+
+/// Computes the minimal horizontal `content_x` adjustment needed to bring a tab `[tab_x, tab_x + tab_w]`
+/// into view without jumping when it is already visible.
+pub fn reveal_tab_scroll_x(
+    content_x: f32,
+    visible_w: f32,
+    content_w: f32,
+    tab_x: f32,
+    tab_w: f32,
+) -> f32 {
+    if tab_w <= 0.0 || visible_w <= 0.0 {
+        return content_x;
+    }
+    let min_x = (visible_w - content_w).min(0.0);
+    if tab_x < -content_x || tab_w >= visible_w {
+        (-tab_x).clamp(min_x, 0.0)
+    } else if tab_x + tab_w > -content_x + visible_w {
+        (visible_w - (tab_x + tab_w)).clamp(min_x, 0.0)
+    } else {
+        content_x
+    }
+}
+
 #[cfg(test)]
 mod scheduling_tests {
     #[test]
@@ -849,5 +899,72 @@ mod scheduling_tests {
         // Row windowing slices exact intersecting rows with overscan.
         let (start, end) = expanded.visible_row_range(-214.0, 214.0, 0.0);
         assert_eq!((start, end), (3, 6));
+    }
+
+    #[test]
+    fn nav_drop_mode_and_tab_scroll_avoid_spurious_jumps() {
+        use super::{nav_collection_drop_mode, reveal_tab_scroll_x};
+        use crate::model::Collection;
+
+        let cols = vec![
+            Collection {
+                id: 1,
+                parent_id: None,
+                name: "G1".into(),
+                position: 0,
+            },
+            Collection {
+                id: 2,
+                parent_id: None,
+                name: "G2".into(),
+                position: 1,
+            },
+            Collection {
+                id: 10,
+                parent_id: Some(1),
+                name: "C1".into(),
+                position: 0,
+            },
+            Collection {
+                id: 11,
+                parent_id: Some(1),
+                name: "C2".into(),
+                position: 1,
+            },
+            Collection {
+                id: 20,
+                parent_id: Some(2),
+                name: "C3".into(),
+                position: 0,
+            },
+        ];
+
+        // Self-drop is always rejected.
+        assert_eq!(nav_collection_drop_mode(&cols, 1, 1), 0);
+        assert_eq!(nav_collection_drop_mode(&cols, 10, 10), 0);
+        // Same-level reorder returns 1 (never spring-loads).
+        assert_eq!(nav_collection_drop_mode(&cols, 1, 2), 1);
+        assert_eq!(nav_collection_drop_mode(&cols, 10, 11), 1);
+        // Subcategory onto a different group returns 3; onto its current group is rejected.
+        assert_eq!(nav_collection_drop_mode(&cols, 10, 2), 3);
+        assert_eq!(nav_collection_drop_mode(&cols, 10, 1), 0);
+        // Group onto subcategory or subcategory across parents is rejected.
+        assert_eq!(nav_collection_drop_mode(&cols, 1, 10), 0);
+        assert_eq!(nav_collection_drop_mode(&cols, 10, 20), 0);
+
+        // Tab already fully visible inside [100, 400] (content_x = -100, visible_w = 300) must not jump.
+        assert_eq!(
+            reveal_tab_scroll_x(-100.0, 300.0, 600.0, 160.0, 70.0),
+            -100.0
+        );
+        // Tab clipped on left scrolls minimally so left edge aligns.
+        assert_eq!(reveal_tab_scroll_x(-100.0, 300.0, 600.0, 60.0, 70.0), -60.0);
+        // Tab clipped on right scrolls minimally so right edge aligns.
+        assert_eq!(
+            reveal_tab_scroll_x(-100.0, 300.0, 600.0, 380.0, 70.0),
+            -150.0
+        );
+        // Non-overflowing bar never scrolls.
+        assert_eq!(reveal_tab_scroll_x(0.0, 300.0, 240.0, 120.0, 60.0), 0.0);
     }
 }
