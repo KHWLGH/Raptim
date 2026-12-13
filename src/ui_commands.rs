@@ -96,9 +96,23 @@ impl App {
                 name: c.name.clone(),
                 parent: parent as i32,
                 holds_entry: selected.is_some_and(|entry| entry.collection_id == c.id),
+                linked: self.settings.is_linked_category(c.id),
             })
             .collect();
         let siblings = |ids: Vec<i64>| movement(&ids, i64::from(id));
+        let linked_target = match kind {
+            1 => selected.is_some_and(|e| self.settings.is_linked_category(e.collection_id)),
+            3 => self.settings.is_linked_category(i64::from(id)),
+            4 => {
+                let target_cat = if id > 0 {
+                    self.category_for(i64::from(id))
+                } else {
+                    self.collection
+                };
+                self.settings.is_linked_category(target_cat)
+            }
+            _ => false,
+        };
         let (target, can_move_up, can_move_down) = match kind {
             1 => match selected {
                 Some(entry) => {
@@ -143,6 +157,7 @@ impl App {
             batch_blocked: self.editor.is_some() || self.importing || self.file_dialog_open(),
             can_move_up,
             can_move_down,
+            linked_target,
             groups: self
                 .collections
                 .iter()
@@ -209,7 +224,7 @@ impl App {
                             d.id != c.id
                                 && d.parent_id != Some(c.id)
                                 && (if c.parent_id.is_some() {
-                                    d.parent_id.is_some()
+                                    d.parent_id.is_some() && !self.settings.is_linked_category(d.id)
                                 } else {
                                     d.parent_id.is_none()
                                 })
@@ -217,6 +232,8 @@ impl App {
                         .map(|d| NavItem {
                             id: d.id as i32,
                             name: self.collection_name(d.id),
+                            linked: false,
+                            linked_path: "".into(),
                         })
                         .collect();
                     self.main
@@ -278,8 +295,13 @@ impl App {
             let children: Vec<_> = self
                 .collections
                 .iter()
-                .filter(|c| c.parent_id == Some(group.id))
+                .filter(|c| {
+                    c.parent_id == Some(group.id) && !self.settings.is_linked_category(c.id)
+                })
                 .collect();
+            if children.is_empty() {
+                continue;
+            }
             let ids: Vec<_> = children.iter().map(|c| c.id).collect();
             let selected = ids
                 .iter()
@@ -435,6 +457,10 @@ fn dispatch_collection(ui: &MainWindow, ctx: &MenuContext, id: i32, kind: i32, c
         3 => ui.invoke_collection_action(id, 2, 0),
         4 | 5 => ui.invoke_collection_action(id, 5, if command == 4 { -1 } else { 1 }),
         6 => ui.invoke_collection_action(id, 3, 0),
+        7 => ui.invoke_linked_folder_action(id, 0),
+        8 => ui.invoke_linked_folder_action(id, 1),
+        9 => ui.invoke_linked_folder_action(id, 2),
+        10 => ui.invoke_linked_folder_action(id, 3),
         n if n >= menus::MOVE_BASE => {
             if let Some(group) = ctx.groups.get((n - menus::MOVE_BASE) as usize) {
                 ui.invoke_collection_action(id, 4, group.id);
@@ -492,15 +518,22 @@ pub(super) fn bind_ui_commands(app: &Rc<RefCell<App>>) {
             let Some(command) = selected else {
                 return;
             };
-            if kind == 4 && id > 0 && ui.get_hide_category_rail() {
+            if kind == 4 {
+                let target_cat = if id > 0 { id } else { ui.get_category_id() };
                 match command {
-                    40 => return ui.invoke_add_in_category(id),
-                    41 => {
+                    53 => return ui.invoke_linked_folder_action(target_cat, 1),
+                    54 => return ui.invoke_linked_folder_action(target_cat, 2),
+                    40 if id > 0 && ui.get_hide_category_rail() => {
+                        return ui.invoke_add_in_category(id);
+                    }
+                    41 if id > 0 && ui.get_hide_category_rail() => {
                         return app
                             .borrow_mut()
                             .dialog_in(DialogKind::AddFiles, i64::from(id));
                     }
-                    47 => return app.borrow_mut().discover_in(i64::from(id)),
+                    47 if id > 0 && ui.get_hide_category_rail() => {
+                        return app.borrow_mut().discover_in(i64::from(id));
+                    }
                     _ => {}
                 }
             }
@@ -565,7 +598,11 @@ pub(super) fn bind_ui_commands(app: &Rc<RefCell<App>>) {
             ));
             return;
         }
-        s.scope_selection = s.current_scope();
+        s.scope_selection = s
+            .current_scope()
+            .into_iter()
+            .filter(|id| !s.settings.is_linked_category(*id))
+            .collect();
         s.main.set_conversion_relative(relative);
         s.main.set_conversion_open(true);
         s.update_conversion();
@@ -574,9 +611,13 @@ pub(super) fn bind_ui_commands(app: &Rc<RefCell<App>>) {
         let ids: Vec<_> = if id < 0 {
             s.collections
                 .iter()
-                .filter(|c| c.parent_id == Some(-i64::from(id)))
+                .filter(|c| {
+                    c.parent_id == Some(-i64::from(id)) && !s.settings.is_linked_category(c.id)
+                })
                 .map(|c| c.id)
                 .collect()
+        } else if s.settings.is_linked_category(i64::from(id)) {
+            Vec::new()
         } else {
             vec![i64::from(id)]
         };
@@ -593,7 +634,7 @@ pub(super) fn bind_ui_commands(app: &Rc<RefCell<App>>) {
         s.scope_selection = if checked {
             s.collections
                 .iter()
-                .filter(|c| c.parent_id.is_some())
+                .filter(|c| c.parent_id.is_some() && !s.settings.is_linked_category(c.id))
                 .map(|c| c.id)
                 .collect()
         } else {

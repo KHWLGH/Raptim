@@ -76,6 +76,8 @@ pub struct MenuDestination {
     pub parent: i32,
     /// The entry this menu is about already lives here, so moving or copying to it is a no-op.
     pub holds_entry: bool,
+    /// Destination category is a read-only linked folder mirror.
+    pub linked: bool,
 }
 
 /// The project a context menu was opened on. `kind` is `Target::kind_index`: 0 program, 1 file,
@@ -101,6 +103,9 @@ pub struct MenuContext {
     /// the same parent. Moving past either end is a silent no-op in storage, so the menu says no.
     pub can_move_up: bool,
     pub can_move_down: bool,
+    /// True when the targeted category (kind 3 / 4) or item's category (kind 1) is a read-only
+    /// linked folder mirror.
+    pub linked_target: bool,
     pub groups: Vec<MenuNode>,
     pub destinations: Vec<MenuDestination>,
 }
@@ -128,18 +133,21 @@ pub enum Region {
 
 pub fn region(kind: i32, command: u32) -> Option<Region> {
     match kind {
-        0 | 4 => {
+        0 => {
             if command == BATCH_BASE || (VIEW_BASE..VIEW_BASE + 13).contains(&command) {
                 Some(Region::Manage)
-            } else if kind == 0 && (1..=9).contains(&command) {
+            } else if (1..=9).contains(&command) {
                 Some(Region::App)
             } else {
                 None
             }
         }
+        4 => (command == BATCH_BASE || (VIEW_BASE..VIEW_BASE + 15).contains(&command))
+            .then_some(Region::Manage),
         1 => ((1..=4).contains(&command) || (6..=15).contains(&command) || command >= MOVE_BASE)
             .then_some(Region::Item),
-        2 | 3 => (matches!(command, 1..=6) || command >= MOVE_BASE).then_some(Region::Collection),
+        2 => matches!(command, 1..=6).then_some(Region::Collection),
+        3 => (matches!(command, 1..=10) || command >= MOVE_BASE).then_some(Region::Collection),
         _ => None,
     }
 }
@@ -241,17 +249,36 @@ fn tree_for_locale(kind: i32, ctx: &MenuContext, locale: crate::i18n::Locale) ->
         1 => item_menu(ctx, locale),
         2 | 3 => collection_menu(ctx, kind, locale),
         4 => {
-            let mut items = add_items(ctx, locale);
-            items.extend([
-                MenuItem::separator(),
-                MenuItem::action(s("多选整理", "Select Multiple"), BATCH_BASE)
-                    .icon('\u{e73a}')
-                    .disabled(ctx.batch_blocked),
-                MenuItem::action(s("按名称排序", "Sort by Name"), VIEW_BASE + 6).icon('\u{e8cb}'),
-                MenuItem::separator(),
-                view_submenu(ctx, locale),
-            ]);
-            items
+            if ctx.linked_target {
+                let mut items = vec![
+                    MenuItem::action(s("刷新关联文件夹", "Refresh Linked Folder"), VIEW_BASE + 13)
+                        .icon('\u{e72c}'),
+                    MenuItem::action(s("打开关联文件夹", "Open Linked Folder"), VIEW_BASE + 14)
+                        .icon('\u{e8da}'),
+                ];
+                if ctx.hide_category_rail {
+                    items.push(MenuItem::separator());
+                    items.push(
+                        MenuItem::action(s("新建子分类", "New Category"), VIEW_BASE + 10)
+                            .icon('\u{e8f4}'),
+                    );
+                }
+                items.extend([MenuItem::separator(), view_submenu(ctx, locale)]);
+                items
+            } else {
+                let mut items = add_items(ctx, locale);
+                items.extend([
+                    MenuItem::separator(),
+                    MenuItem::action(s("多选整理", "Select Multiple"), BATCH_BASE)
+                        .icon('\u{e73a}')
+                        .disabled(ctx.batch_blocked),
+                    MenuItem::action(s("按名称排序", "Sort by Name"), VIEW_BASE + 6)
+                        .icon('\u{e8cb}'),
+                    MenuItem::separator(),
+                    view_submenu(ctx, locale),
+                ]);
+                items
+            }
         }
         _ => vec![],
     }
@@ -316,28 +343,38 @@ fn item_menu(ctx: &MenuContext, locale: crate::i18n::Locale) -> Vec<MenuItem> {
         items.push(MenuItem::action(copy_label, 3).icon('\u{e8c8}'));
     }
 
-    items.extend([
-        MenuItem::separator(),
-        MenuItem::action(s("编辑…", "Edit…"), 4).icon('\u{e70f}'),
-        cascade(ctx, s("移动到", "Move to"), '\u{e8de}', MOVE_BASE, |d| {
-            d.holds_entry
-        }),
-        cascade(ctx, s("复制到", "Copy to"), '\u{e8c8}', COPY_BASE, |d| {
-            d.holds_entry
-        }),
-        MenuItem::submenu(
-            s("排序", "Reorder"),
-            vec![
-                MenuItem::action(s("前移", "Move Earlier"), 8)
-                    .icon('\u{e70e}')
-                    .disabled(!ctx.can_move_up),
-                MenuItem::action(s("后移", "Move Later"), 9)
-                    .icon('\u{e70d}')
-                    .disabled(!ctx.can_move_down),
-            ],
-        )
-        .icon('\u{e8cb}'),
-    ]);
+    items.push(MenuItem::separator());
+    if ctx.linked_target {
+        items.push(cascade(
+            ctx,
+            s("复制到", "Copy to"),
+            '\u{e8c8}',
+            COPY_BASE,
+            |d| d.holds_entry || d.linked,
+        ));
+    } else {
+        items.extend([
+            MenuItem::action(s("编辑…", "Edit…"), 4).icon('\u{e70f}'),
+            cascade(ctx, s("移动到", "Move to"), '\u{e8de}', MOVE_BASE, |d| {
+                d.holds_entry || d.linked
+            }),
+            cascade(ctx, s("复制到", "Copy to"), '\u{e8c8}', COPY_BASE, |d| {
+                d.holds_entry || d.linked
+            }),
+            MenuItem::submenu(
+                s("排序", "Reorder"),
+                vec![
+                    MenuItem::action(s("前移", "Move Earlier"), 8)
+                        .icon('\u{e70e}')
+                        .disabled(!ctx.can_move_up),
+                    MenuItem::action(s("后移", "Move Later"), 9)
+                        .icon('\u{e70d}')
+                        .disabled(!ctx.can_move_down),
+                ],
+            )
+            .icon('\u{e8cb}'),
+        ]);
+    }
 
     if !virtual_action {
         let mut tools = Vec::new();
@@ -346,13 +383,15 @@ fn item_menu(ctx: &MenuContext, locale: crate::i18n::Locale) -> Vec<MenuItem> {
                 MenuItem::action(s("Windows 原生菜单", "Windows Context Menu"), 13)
                     .icon('\u{e700}'),
             );
-            tools.push(MenuItem::action(s("重新定位…", "Relocate…"), 11).icon('\u{e8b7}'));
+            if !ctx.linked_target {
+                tools.push(MenuItem::action(s("重新定位…", "Relocate…"), 11).icon('\u{e8b7}'));
+            }
         }
         tools.push(
             MenuItem::action(s("创建桌面快捷方式", "Create Desktop Shortcut"), 14).icon('\u{e8a7}'),
         );
         tools.push(MenuItem::action(s("刷新图标缓存", "Refresh Icon"), 15).icon('\u{e72c}'));
-        if file {
+        if file && !ctx.linked_target {
             tools.push(MenuItem::separator());
             tools.push(MenuItem::action(s("转为相对路径", "Make Relative"), 6).icon('\u{e8ab}'));
             tools.push(MenuItem::action(s("转为绝对路径", "Make Absolute"), 7).icon('\u{e8ab}'));
@@ -361,10 +400,12 @@ fn item_menu(ctx: &MenuContext, locale: crate::i18n::Locale) -> Vec<MenuItem> {
         items.push(MenuItem::submenu(s("更多操作", "More Actions"), tools).icon('\u{e712}'));
     }
 
-    items.extend([
-        MenuItem::separator(),
-        MenuItem::action(s("删除…", "Delete…"), 10).icon('\u{e74d}'),
-    ]);
+    if !ctx.linked_target {
+        items.extend([
+            MenuItem::separator(),
+            MenuItem::action(s("删除…", "Delete…"), 10).icon('\u{e74d}'),
+        ]);
+    }
     items
 }
 
@@ -410,6 +451,21 @@ fn collection_menu(ctx: &MenuContext, kind: i32, locale: crate::i18n::Locale) ->
             })
             .collect();
         items.push(MenuItem::submenu(s("移动到分组", "Move to Group"), groups).icon('\u{e8de}'));
+        items.push(MenuItem::separator());
+        if ctx.linked_target {
+            items.push(
+                MenuItem::action(s("刷新关联文件夹", "Refresh Linked Folder"), 8).icon('\u{e72c}'),
+            );
+            items.push(
+                MenuItem::action(s("打开关联文件夹", "Open Linked Folder"), 9).icon('\u{e8da}'),
+            );
+            items.push(
+                MenuItem::action(s("更改关联文件夹…", "Change Linked Folder…"), 7).icon('\u{e8b7}'),
+            );
+            items.push(MenuItem::action(s("取消关联文件夹", "Unlink Folder"), 10).icon('\u{e711}'));
+        } else {
+            items.push(MenuItem::action(s("关联文件夹…", "Link Folder…"), 7).icon('\u{e8b7}'));
+        }
     }
     items.extend([
         MenuItem::separator(),
@@ -451,12 +507,14 @@ mod tests {
                     name: "默认分类".into(),
                     parent: 1,
                     holds_entry: false,
+                    linked: false,
                 },
                 MenuDestination {
                     id: 4,
                     name: "工具".into(),
                     parent: 1,
                     holds_entry: true,
+                    linked: false,
                 },
             ],
             ..Default::default()
@@ -508,6 +566,7 @@ mod tests {
                     parent: 1,
                     name: index.to_string(),
                     holds_entry: false,
+                    linked: false,
                 })
                 .collect(),
             ..Default::default()
@@ -539,7 +598,15 @@ mod tests {
             assert_eq!(region(kind, VIEW_BASE + 9), Some(Region::Manage));
             assert_eq!(region(kind, VIEW_BASE + 10), Some(Region::Manage));
             assert_eq!(region(kind, VIEW_BASE + 12), Some(Region::Manage));
-            assert_eq!(region(kind, VIEW_BASE + 13), None);
+            assert_eq!(
+                region(kind, VIEW_BASE + 13),
+                if kind == 4 {
+                    Some(Region::Manage)
+                } else {
+                    None
+                }
+            );
+            assert_eq!(region(kind, VIEW_BASE + 15), None);
             for (list_view, compact_list, checked) in [
                 (false, false, None),
                 (false, true, None),
@@ -594,6 +661,7 @@ mod tests {
                     name: "Default".into(),
                     parent: 1,
                     holds_entry: false,
+                    linked: false,
                 }],
                 ..Default::default()
             };
@@ -616,6 +684,76 @@ mod tests {
             }
             // Program/Shortcut (0, 4) show Run as Administrator (12); others do not.
             assert_eq!(commands.contains(&12), matches!(entry_kind, 0 | 4));
+        }
+    }
+
+    #[test]
+    fn linked_category_and_item_menus_enforce_readonly_mirror_and_unique_commands() {
+        let ctx = MenuContext {
+            target: Some(MenuEntry { kind: 0 }),
+            linked_target: true,
+            groups: vec![MenuNode {
+                id: 1,
+                name: "Common".into(),
+            }],
+            destinations: vec![
+                MenuDestination {
+                    id: 2,
+                    name: "Normal".into(),
+                    parent: 1,
+                    holds_entry: false,
+                    linked: false,
+                },
+                MenuDestination {
+                    id: 3,
+                    name: "Linked".into(),
+                    parent: 1,
+                    holds_entry: true,
+                    linked: true,
+                },
+            ],
+            ..Default::default()
+        };
+        for kind in [1, 3, 4] {
+            let items = tree_for_locale(kind, &ctx, crate::i18n::Locale::EnUs);
+            let mut commands = Vec::new();
+            walk(&items, &mut |item| {
+                if !item.separator && item.children.is_empty() {
+                    assert!(
+                        region(kind, item.command).is_some(),
+                        "unrouted kind={kind} cmd={}",
+                        item.command
+                    );
+                    commands.push(item.command);
+                }
+            });
+            let total = commands.len();
+            commands.sort_unstable();
+            commands.dedup();
+            assert_eq!(commands.len(), total);
+
+            if kind == 1 {
+                // Linked mirror item omits Edit/Move/Reorder/Relocate/Convert/Delete.
+                for forbidden in [4, 6, 7, 8, 9, 10, 11] {
+                    assert!(!commands.contains(&forbidden));
+                }
+                assert!(commands.contains(&1));
+                assert!(commands.contains(&2));
+                assert!(commands.contains(&13));
+                assert!(commands.contains(&15));
+                assert!(commands.contains(&COPY_BASE));
+                assert!(!commands.contains(&MOVE_BASE));
+            } else if kind == 3 {
+                // Linked subcategory menu offers Change (7), Refresh (8), Open (9), Unlink (10).
+                for expected in [7, 8, 9, 10] {
+                    assert!(commands.contains(&expected));
+                }
+            } else if kind == 4 {
+                assert!(commands.contains(&(VIEW_BASE + 13)));
+                assert!(commands.contains(&(VIEW_BASE + 14)));
+                assert!(!commands.contains(&VIEW_BASE));
+                assert!(!commands.contains(&BATCH_BASE));
+            }
         }
     }
 }

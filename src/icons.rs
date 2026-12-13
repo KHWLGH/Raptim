@@ -72,8 +72,9 @@ pub fn encode(image: image::RgbaImage) -> Result<Vec<u8>> {
     Ok(data.into_inner())
 }
 
-/// Windows `SHIL_JUMBO` often draws legacy 32/48px icons in the top-left corner of a 256px canvas.
-/// Trim that corner box back to its natural standard bucket so downscaling keeps the icon crisp.
+/// Windows `SHIL_JUMBO` often draws legacy 32/48px icons (or DPI-scaled 72/96px icons)
+/// in the top-left corner of a 256px canvas. Trim that corner box back to its natural standard
+/// bucket so downscaling keeps the icon crisp.
 pub fn trim_jumbo_corner_padding(image: image::RgbaImage) -> image::RgbaImage {
     let (width, height) = (image.width(), image.height());
     if width < 128 || height < 128 {
@@ -90,16 +91,129 @@ pub fn trim_jumbo_corner_padding(image: image::RgbaImage) -> image::RgbaImage {
     let Some(max_x) = max_x else {
         return image;
     };
-    if max_x < 64 && max_y < 64 {
+    let corner_limit = (width.min(height) / 2).min(96);
+    if max_x < corner_limit && max_y < corner_limit {
         let extent = (max_x + 1).max(max_y + 1);
-        let side = [32u32, 48, 64]
+        let side = [32u32, 48, 64, 72, 96]
             .into_iter()
             .find(|&bucket| extent <= bucket)
-            .unwrap_or(64)
+            .unwrap_or(corner_limit)
             .min(width.min(height));
         return image::imageops::crop_imm(&image, 0, 0, side, side).to_image();
     }
     image
+}
+
+/// Detects when `IShellItemImageFactory` at 128/256px wrapped a legacy small icon (such as `.vbs`
+/// or 48px system icons) in the center of a large canvas, optionally with Explorer's faint 1px
+/// translucent thumbnail frame around the outer perimeter.
+///
+/// Returns the recommended standard icon side (32..=96) to re-request or crop.
+pub fn legacy_shell_frame_core_side(image: &image::RgbaImage) -> Option<u32> {
+    let (width, height) = (image.width(), image.height());
+    let min_dim = width.min(height);
+    if min_dim < 128 {
+        return None;
+    }
+    let perimeter = 2 * (width + height) - 4;
+    let mut border_low_alpha = 0u32;
+    let mut border_high_alpha = 0u32;
+    for x in 0..width {
+        for y in [0, height - 1] {
+            let a = image.get_pixel(x, y)[3];
+            if a > 96 {
+                border_high_alpha += 1;
+            } else if a > 0 {
+                border_low_alpha += 1;
+            }
+        }
+    }
+    for y in 1..height - 1 {
+        for x in [0, width - 1] {
+            let a = image.get_pixel(x, y)[3];
+            if a > 96 {
+                border_high_alpha += 1;
+            } else if a > 0 {
+                border_low_alpha += 1;
+            }
+        }
+    }
+    let has_faint_frame = border_low_alpha >= perimeter / 2 && border_high_alpha <= perimeter / 16;
+    let empty_border = border_low_alpha == 0 && border_high_alpha == 0;
+    if !has_faint_frame && !empty_border {
+        return None;
+    }
+
+    let inset = 4u32;
+    let mut min_x = width;
+    let mut min_y = height;
+    let mut max_x = 0u32;
+    let mut max_y = 0u32;
+    let mut any_interior = false;
+    for y in inset..height - inset {
+        for x in inset..width - inset {
+            if image.get_pixel(x, y)[3] > 16 {
+                any_interior = true;
+                min_x = min_x.min(x);
+                min_y = min_y.min(y);
+                max_x = max_x.max(x);
+                max_y = max_y.max(y);
+            }
+        }
+    }
+    if !any_interior {
+        return None;
+    }
+    let span = (max_x - min_x + 1).max(max_y - min_y + 1);
+    let max_core = (min_dim * 2) / 5;
+    let margin_x = width / 5;
+    let margin_y = height / 5;
+    if span > max_core
+        || min_x < margin_x
+        || max_x >= width - margin_x
+        || min_y < margin_y
+        || max_y >= height - margin_y
+    {
+        return None;
+    }
+    Some(
+        [32u32, 48, 64, 72, 96]
+            .into_iter()
+            .find(|&bucket| span <= bucket)
+            .unwrap_or(96),
+    )
+}
+
+/// Crops the centered legacy icon out of a framed 256px Shell bitmap as a fallback when re-querying
+/// at native icon size is unavailable.
+pub fn crop_centered_shell_core(image: &image::RgbaImage, side: u32) -> image::RgbaImage {
+    let (width, height) = (image.width(), image.height());
+    let side = side.min(width.min(height)).max(1);
+    let inset = 4u32.min(width / 4).min(height / 4);
+    let mut min_x = width;
+    let mut min_y = height;
+    let mut max_x = 0u32;
+    let mut max_y = 0u32;
+    let mut found = false;
+    for y in inset..height.saturating_sub(inset) {
+        for x in inset..width.saturating_sub(inset) {
+            if image.get_pixel(x, y)[3] > 16 {
+                found = true;
+                min_x = min_x.min(x);
+                min_y = min_y.min(y);
+                max_x = max_x.max(x);
+                max_y = max_y.max(y);
+            }
+        }
+    }
+    let (cx, cy) = if found {
+        ((min_x + max_x).div_ceil(2), (min_y + max_y).div_ceil(2))
+    } else {
+        (width / 2, height / 2)
+    };
+    let x0 = cx.saturating_sub(side / 2).min(width - side);
+    let y0 = cy.saturating_sub(side / 2).min(height - side);
+    image::imageops::crop_imm(image, x0, y0, side, side).to_image()
 }
 
 fn icon_rank(
@@ -327,133 +441,328 @@ fn first_resource_data<R: Read + Seek>(
     None
 }
 
-pub fn extract_pe_icon(path: &Path, icon_index: i32) -> Option<image::RgbaImage> {
-    let mut file = std::fs::File::open(path).ok()?;
-    extract_pe_icon_from_reader(&mut file, icon_index)
+pub fn is_pe_icon_container(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "exe" | "dll" | "icl" | "cpl" | "scr" | "ocx" | "mun"
+            )
+        })
 }
 
+/// On Windows 10 1903+ and Windows 11, system PE binaries (such as `shell32.dll` and
+/// `imageres.dll`) store their language-neutral icon resources in companion `.mun` files under
+/// `%SystemRoot%\SystemResources\`.
+pub fn resolve_pe_mun_fallback(path: &Path) -> Option<std::path::PathBuf> {
+    if path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("mun"))
+    {
+        return None;
+    }
+    let file_name = path.file_name()?.to_os_string();
+    let mut mun_name = file_name;
+    mun_name.push(".mun");
+    if let Some(parent) = path.parent() {
+        let sibling = parent.join(&mun_name);
+        if sibling.is_file() {
+            return Some(sibling);
+        }
+    }
+    let sys_root = std::env::var("SystemRoot").unwrap_or_else(|_| String::from(r"C:\Windows"));
+    let normalized = path.to_string_lossy().replace('/', "\\");
+    let root_norm = sys_root.trim_end_matches(['\\', '/']).replace('/', "\\");
+    let under_sys_root = normalized.len() > root_norm.len()
+        && normalized
+            .get(..root_norm.len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(&root_norm))
+        && normalized.as_bytes().get(root_norm.len()) == Some(&b'\\');
+    if under_sys_root {
+        let candidate = Path::new(&root_norm)
+            .join("SystemResources")
+            .join(&mun_name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+struct PeIconTable<R> {
+    reader: R,
+    sections: Vec<PeSection>,
+    rsrc_rva: u32,
+    groups: Vec<ResourceEntry>,
+    rt_icons: Vec<ResourceEntry>,
+}
+
+impl<R: Read + Seek> PeIconTable<R> {
+    fn open(mut reader: R) -> Option<Self> {
+        let mut dos = [0u8; 64];
+        read_exact_at(&mut reader, 0, &mut dos)?;
+        if &dos[0..2] != b"MZ" {
+            return None;
+        }
+        let e_lfanew = u64::from(u32_le(&dos, 0x3C)?);
+        let mut coff = [0u8; 24];
+        read_exact_at(&mut reader, e_lfanew, &mut coff)?;
+        if &coff[0..4] != b"PE\0\0" {
+            return None;
+        }
+        let section_count = usize::from(u16_le(&coff, 6)?);
+        let opt_size = u16_le(&coff, 20)?;
+        if !(1..=256).contains(&section_count) || !(120..=4096).contains(&opt_size) {
+            return None;
+        }
+        let opt_off = e_lfanew + 24;
+        let mut opt = vec![0u8; usize::from(opt_size)];
+        read_exact_at(&mut reader, opt_off, &mut opt)?;
+        let (rsrc_dir_at, num_dirs_at) = match u16_le(&opt, 0)? {
+            0x010B => (112usize, 92usize),
+            0x020B => (128usize, 108usize),
+            _ => return None,
+        };
+        if u32_le(&opt, num_dirs_at)? <= 2 {
+            return None;
+        }
+        let rsrc_rva = u32_le(&opt, rsrc_dir_at)?;
+        let rsrc_size = u32_le(&opt, rsrc_dir_at + 4)?;
+        if rsrc_rva == 0 || rsrc_size == 0 {
+            return None;
+        }
+
+        let mut raw_sections = vec![0u8; section_count * 40];
+        read_exact_at(
+            &mut reader,
+            opt_off + u64::from(opt_size),
+            &mut raw_sections,
+        )?;
+        let mut sections = Vec::with_capacity(section_count);
+        for chunk in raw_sections.as_chunks::<40>().0 {
+            sections.push(PeSection {
+                virtual_address: u32_le(chunk, 12)?,
+                size_of_raw_data: u32_le(chunk, 16)?,
+                pointer_to_raw_data: u32_le(chunk, 20)?,
+            });
+        }
+
+        let root = read_resource_dir(&mut reader, &sections, rsrc_rva, 0)?;
+        let group_type = root
+            .iter()
+            .find(|e| !e.is_named && e.id == 14 && (e.offset_to_data & 0x8000_0000 != 0))?;
+        let icon_type = root
+            .iter()
+            .find(|e| !e.is_named && e.id == 3 && (e.offset_to_data & 0x8000_0000 != 0))?;
+
+        let groups =
+            read_resource_dir(&mut reader, &sections, rsrc_rva, group_type.offset_to_data)?;
+        let rt_icons =
+            read_resource_dir(&mut reader, &sections, rsrc_rva, icon_type.offset_to_data)?;
+        Some(Self {
+            reader,
+            sections,
+            rsrc_rva,
+            groups,
+            rt_icons,
+        })
+    }
+
+    fn extract_group(
+        &mut self,
+        chosen_group: ResourceEntry,
+        prefer_edge: Option<u32>,
+    ) -> Option<image::RgbaImage> {
+        let (grp_rva, grp_size) = first_resource_data(
+            &mut self.reader,
+            &self.sections,
+            self.rsrc_rva,
+            chosen_group.offset_to_data,
+            1,
+        )?;
+        let grp_bytes = read_rva_bytes(
+            &mut self.reader,
+            &self.sections,
+            grp_rva,
+            grp_size,
+            64 * 1024,
+        )?;
+        if grp_bytes.len() < 6 {
+            return None;
+        }
+        let reserved = u16_le(&grp_bytes, 0)?;
+        let kind = u16_le(&grp_bytes, 2)?;
+        let count = usize::from(u16_le(&grp_bytes, 4)?);
+        if reserved != 0
+            || kind != 1
+            || count == 0
+            || 6usize.checked_add(count.checked_mul(14)?)? > grp_bytes.len()
+        {
+            return None;
+        }
+
+        let mut frames = Vec::with_capacity(count);
+        for chunk in grp_bytes[6..6 + count * 14].as_chunks::<14>().0 {
+            let width = chunk[0];
+            let height = chunk[1];
+            let color_count = chunk[2];
+            let planes = u16_le(chunk, 4)?;
+            let bit_count = u16_le(chunk, 6)?;
+            let bytes_in_res = u32_le(chunk, 8)?;
+            let res_id = u32::from(u16_le(chunk, 12)?);
+            frames.push((
+                icon_rank(width, height, color_count, bit_count, bytes_in_res),
+                width,
+                height,
+                color_count,
+                planes,
+                bit_count,
+                res_id,
+            ));
+        }
+        if let Some(target_edge) = prefer_edge {
+            // For grid preview thumbnails, prefer the smallest frame >= target_edge (with highest
+            // color depth) so decoding hundreds of DLL icons avoids decompressing 256px PNGs when
+            // crisp 48/64px frames already exist; fall back to the largest smaller frame.
+            frames.sort_by_key(|f| {
+                let dim = f.0.0;
+                let covers = dim >= target_edge;
+                let dist = if covers {
+                    dim - target_edge
+                } else {
+                    target_edge - dim
+                };
+                (
+                    !covers,
+                    dist,
+                    std::cmp::Reverse(f.0.2),
+                    std::cmp::Reverse(f.0.3),
+                )
+            });
+        } else {
+            frames.sort_by_key(|f| std::cmp::Reverse(f.0));
+        }
+
+        for frame in frames {
+            let Some(icon_entry) = self
+                .rt_icons
+                .iter()
+                .find(|e| !e.is_named && e.id == frame.6)
+            else {
+                continue;
+            };
+            let Some((data_rva, data_size)) = first_resource_data(
+                &mut self.reader,
+                &self.sections,
+                self.rsrc_rva,
+                icon_entry.offset_to_data,
+                1,
+            ) else {
+                continue;
+            };
+            let Some(raw) = read_rva_bytes(
+                &mut self.reader,
+                &self.sections,
+                data_rva,
+                data_size,
+                4 * 1024 * 1024,
+            ) else {
+                continue;
+            };
+            if let Some(decoded) =
+                decode_icon_frame(&raw, frame.1, frame.2, frame.3, frame.4, frame.5)
+                    .filter(|img| img.pixels().any(|p| p[3] > 0))
+            {
+                return Some(decoded);
+            }
+        }
+        None
+    }
+
+    fn extract_by_index(&mut self, icon_index: i32) -> Option<image::RgbaImage> {
+        let chosen_group = if icon_index < 0 {
+            let target_id = icon_index.unsigned_abs();
+            *self
+                .groups
+                .iter()
+                .find(|e| !e.is_named && e.id == target_id)?
+        } else {
+            *self.groups.get(usize::try_from(icon_index).ok()?)?
+        };
+        self.extract_group(chosen_group, None)
+    }
+}
+
+fn open_pe_icon_table(path: &Path) -> Option<PeIconTable<std::fs::File>> {
+    if let Ok(file) = std::fs::File::open(path)
+        && let Some(table) = PeIconTable::open(file)
+    {
+        return Some(table);
+    }
+    let fallback = resolve_pe_mun_fallback(path)?;
+    let file = std::fs::File::open(fallback).ok()?;
+    PeIconTable::open(file)
+}
+
+pub fn extract_pe_icon(path: &Path, icon_index: i32) -> Option<image::RgbaImage> {
+    let mut table = open_pe_icon_table(path)?;
+    table.extract_by_index(icon_index)
+}
+
+pub fn extract_pe_icon_encoded(path: &Path, icon_index: i32) -> Result<Vec<u8>> {
+    let image = extract_pe_icon(path, icon_index).ok_or_else(|| {
+        Error::Invalid(
+            crate::i18n::t(
+                "无法从该文件提取所选图标",
+                "Failed to extract the selected icon from this file.",
+            )
+            .into(),
+        )
+    })?;
+    encode(image)
+}
+
+#[derive(Clone)]
+pub struct PeIconPreview {
+    pub index: i32,
+    pub pixels: PixelBuffer,
+}
+
+/// Extracts scaled RGBA previews for all icon groups in a PE file (including `.mun` companions).
+pub fn list_pe_icon_previews(
+    path: &Path,
+    preview_edge: u32,
+    max_icons: usize,
+) -> Result<Vec<PeIconPreview>> {
+    let Some(mut table) = open_pe_icon_table(path) else {
+        return Ok(Vec::new());
+    };
+    let edge = preview_edge.clamp(24, STORE_MAX);
+    let count = table.groups.len().min(max_icons);
+    let mut previews = Vec::with_capacity(count);
+    for idx in 0..count {
+        let group = table.groups[idx];
+        let Some(img) = table.extract_group(group, Some(edge)) else {
+            continue;
+        };
+        let resized = downscale_for_display(img, edge);
+        previews.push(PeIconPreview {
+            index: idx as i32,
+            pixels: resized,
+        });
+    }
+    Ok(previews)
+}
+
+#[cfg(test)]
 fn extract_pe_icon_from_reader<R: Read + Seek>(
     reader: &mut R,
     icon_index: i32,
 ) -> Option<image::RgbaImage> {
-    let mut dos = [0u8; 64];
-    read_exact_at(reader, 0, &mut dos)?;
-    if &dos[0..2] != b"MZ" {
-        return None;
-    }
-    let e_lfanew = u64::from(u32_le(&dos, 0x3C)?);
-    let mut coff = [0u8; 24];
-    read_exact_at(reader, e_lfanew, &mut coff)?;
-    if &coff[0..4] != b"PE\0\0" {
-        return None;
-    }
-    let section_count = usize::from(u16_le(&coff, 6)?);
-    let opt_size = u16_le(&coff, 20)?;
-    if !(1..=256).contains(&section_count) || !(120..=4096).contains(&opt_size) {
-        return None;
-    }
-    let opt_off = e_lfanew + 24;
-    let mut opt = vec![0u8; usize::from(opt_size)];
-    read_exact_at(reader, opt_off, &mut opt)?;
-    let (rsrc_dir_at, num_dirs_at) = match u16_le(&opt, 0)? {
-        0x010B => (112usize, 92usize),
-        0x020B => (128usize, 108usize),
-        _ => return None,
-    };
-    if u32_le(&opt, num_dirs_at)? <= 2 {
-        return None;
-    }
-    let rsrc_rva = u32_le(&opt, rsrc_dir_at)?;
-    let rsrc_size = u32_le(&opt, rsrc_dir_at + 4)?;
-    if rsrc_rva == 0 || rsrc_size == 0 {
-        return None;
-    }
-
-    let mut raw_sections = vec![0u8; section_count * 40];
-    read_exact_at(reader, opt_off + u64::from(opt_size), &mut raw_sections)?;
-    let mut sections = Vec::with_capacity(section_count);
-    for chunk in raw_sections.as_chunks::<40>().0 {
-        sections.push(PeSection {
-            virtual_address: u32_le(chunk, 12)?,
-            size_of_raw_data: u32_le(chunk, 16)?,
-            pointer_to_raw_data: u32_le(chunk, 20)?,
-        });
-    }
-
-    let root = read_resource_dir(reader, &sections, rsrc_rva, 0)?;
-    let group_type = root
-        .iter()
-        .find(|e| !e.is_named && e.id == 14 && (e.offset_to_data & 0x8000_0000 != 0))?;
-    let icon_type = root
-        .iter()
-        .find(|e| !e.is_named && e.id == 3 && (e.offset_to_data & 0x8000_0000 != 0))?;
-
-    let groups = read_resource_dir(reader, &sections, rsrc_rva, group_type.offset_to_data)?;
-    let chosen_group = if icon_index < 0 {
-        let target_id = icon_index.unsigned_abs();
-        groups.iter().find(|e| !e.is_named && e.id == target_id)?
-    } else {
-        groups.get(usize::try_from(icon_index).ok()?)?
-    };
-    let (grp_rva, grp_size) =
-        first_resource_data(reader, &sections, rsrc_rva, chosen_group.offset_to_data, 1)?;
-    let grp_bytes = read_rva_bytes(reader, &sections, grp_rva, grp_size, 64 * 1024)?;
-    if grp_bytes.len() < 6 {
-        return None;
-    }
-    let reserved = u16_le(&grp_bytes, 0)?;
-    let kind = u16_le(&grp_bytes, 2)?;
-    let count = usize::from(u16_le(&grp_bytes, 4)?);
-    if reserved != 0
-        || kind != 1
-        || count == 0
-        || 6usize.checked_add(count.checked_mul(14)?)? > grp_bytes.len()
-    {
-        return None;
-    }
-
-    let mut frames = Vec::with_capacity(count);
-    for chunk in grp_bytes[6..6 + count * 14].as_chunks::<14>().0 {
-        let width = chunk[0];
-        let height = chunk[1];
-        let color_count = chunk[2];
-        let planes = u16_le(chunk, 4)?;
-        let bit_count = u16_le(chunk, 6)?;
-        let bytes_in_res = u32_le(chunk, 8)?;
-        let res_id = u32::from(u16_le(chunk, 12)?);
-        frames.push((
-            icon_rank(width, height, color_count, bit_count, bytes_in_res),
-            width,
-            height,
-            color_count,
-            planes,
-            bit_count,
-            res_id,
-        ));
-    }
-    frames.sort_by_key(|f| std::cmp::Reverse(f.0));
-
-    let rt_icons = read_resource_dir(reader, &sections, rsrc_rva, icon_type.offset_to_data)?;
-    for frame in frames {
-        let Some(icon_entry) = rt_icons.iter().find(|e| !e.is_named && e.id == frame.6) else {
-            continue;
-        };
-        let Some((data_rva, data_size)) =
-            first_resource_data(reader, &sections, rsrc_rva, icon_entry.offset_to_data, 1)
-        else {
-            continue;
-        };
-        let Some(raw) = read_rva_bytes(reader, &sections, data_rva, data_size, 4 * 1024 * 1024)
-        else {
-            continue;
-        };
-        if let Some(decoded) = decode_icon_frame(&raw, frame.1, frame.2, frame.3, frame.4, frame.5)
-            .filter(|img| img.pixels().any(|p| p[3] > 0))
-        {
-            return Some(decoded);
-        }
-    }
-    None
+    let mut table = PeIconTable::open(reader)?;
+    table.extract_by_index(icon_index)
 }
 
 pub fn from_file(path: &Path) -> Result<Vec<u8>> {
@@ -1488,5 +1797,58 @@ mod cache_tests {
         }
         let kept = trim_jumbo_corner_padding(full);
         assert_eq!((kept.width(), kept.height()), (256, 256));
+
+        // High-DPI SHIL_JUMBO corner (e.g. 72/96px at 150-200% scaling) trims to 96px.
+        let mut dpi_corner = image::RgbaImage::from_pixel(256, 256, image::Rgba([0, 0, 0, 0]));
+        for y in 0..84 {
+            for x in 0..84 {
+                dpi_corner.put_pixel(x, y, image::Rgba([0, 128, 255, 255]));
+            }
+        }
+        let cropped_dpi = trim_jumbo_corner_padding(dpi_corner);
+        assert_eq!((cropped_dpi.width(), cropped_dpi.height()), (96, 96));
+    }
+
+    #[test]
+    fn legacy_shell_frame_detector_identifies_framed_centered_icon_and_ignores_full_art() {
+        let mut framed = image::RgbaImage::from_pixel(256, 256, image::Rgba([0, 0, 0, 0]));
+        // Explorer's faint 1px translucent outer border around legacy 48px icons (.vbs / WScript).
+        for x in 0..256 {
+            framed.put_pixel(x, 0, image::Rgba([0, 0, 0, 38]));
+            framed.put_pixel(x, 255, image::Rgba([0, 0, 0, 38]));
+        }
+        for y in 0..256 {
+            framed.put_pixel(0, y, image::Rgba([0, 0, 0, 38]));
+            framed.put_pixel(255, y, image::Rgba([0, 0, 0, 38]));
+        }
+        for y in 104..152 {
+            for x in 108..149 {
+                framed.put_pixel(x, y, image::Rgba([0, 128, 128, 255]));
+            }
+        }
+        assert_eq!(legacy_shell_frame_core_side(&framed), Some(48));
+        let cropped = crop_centered_shell_core(&framed, 48);
+        assert_eq!((cropped.width(), cropped.height()), (48, 48));
+        assert!(cropped.pixels().any(|p| p[3] == 255));
+
+        let mut full = image::RgbaImage::from_pixel(256, 256, image::Rgba([0, 0, 0, 0]));
+        for y in 16..240 {
+            for x in 45..212 {
+                full.put_pixel(x, y, image::Rgba([240, 240, 240, 255]));
+            }
+        }
+        assert_eq!(legacy_shell_frame_core_side(&full), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn shell32_pe_icon_extracts_via_mun_fallback() {
+        let shell32 = Path::new(r"C:\Windows\System32\shell32.dll");
+        if shell32.is_file() {
+            let icon = extract_pe_icon(shell32, 0).expect("shell32.dll should resolve via .mun");
+            assert!(icon.width() >= 32 && icon.height() >= 32);
+            let previews = list_pe_icon_previews(shell32, 32, 16).unwrap();
+            assert!(!previews.is_empty());
+        }
     }
 }

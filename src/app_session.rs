@@ -14,6 +14,23 @@ impl App {
             return false;
         }
         let copy = platform::key_modifiers() & 2 != 0;
+        let source_linked = self
+            .icon_index
+            .get(&id)
+            .and_then(|slot| self.entries.get(slot.index))
+            .is_some_and(|e| self.settings.is_linked_category(e.collection_id));
+        if self.settings.is_linked_category(category) || (!copy && source_linked) {
+            self.drop_preview = None;
+            self.main.set_drop_clash(true);
+            self.main.set_drop_hint(
+                raptim::i18n::t(
+                    "关联文件夹分类为只读镜像，不支持拖放修改",
+                    "Linked folder category is a read-only mirror",
+                )
+                .into(),
+            );
+            return false;
+        }
         let key = (id, category, copy);
         if self.drop_preview != Some(key) {
             self.drop_preview = Some(key);
@@ -254,6 +271,13 @@ impl App {
             self.collection
         };
         self.main.set_drop_hover(false);
+        if self.settings.is_linked_category(destination) {
+            self.status(raptim::i18n::t(
+                "关联文件夹分类为只读镜像，请直接将文件放入对应文件夹",
+                "Linked folder category is a read-only mirror; place files directly in the folder",
+            ));
+            return;
+        }
         match drop_data {
             raptim::importing::ExternalDrop::Files(paths) => {
                 if paths.is_empty() {
@@ -571,7 +595,7 @@ impl App {
             .group_categories
             .insert(self.group, self.collection);
     }
-    pub(super) fn restore_view(&self) {
+    pub(super) fn restore_view(&mut self) {
         let view_key = if self.settings.hide_category_rail {
             -self.group
         } else {
@@ -583,7 +607,14 @@ impl App {
             .get(&view_key)
             .copied()
             .unwrap_or_default();
-        self.main.set_grid_scroll(scroll);
+        let viewport_h = self.main.get_grid_viewport_height();
+        let clamped = if viewport_h > 1.0 {
+            self.grid_layout.clamped_scroll_y(scroll, viewport_h)
+        } else {
+            scroll.min(0.0)
+        };
+        self.main.set_grid_scroll(clamped);
+        self.sync_visible_grid_rows(false);
         let id =
             if self.collection_ids.contains(&i64::from(focus)) && self.main.get_keyboard_focus() {
                 focus
@@ -659,7 +690,7 @@ impl App {
         (state, selected)
     }
     pub(super) fn toggle_batch_category(&mut self, category_id: i64) {
-        if !self.main.get_batch_mode() {
+        if !self.main.get_batch_mode() || self.settings.is_linked_category(category_id) {
             return;
         }
         let cat_ids: Vec<i64> = self
@@ -686,29 +717,37 @@ impl App {
                 }
             }
         }
-        let grid_rows = self.main.get_grid_rows();
+        let sections = self.main.get_waterfall_sections();
         let counts = self.selected_counts();
-        for i in 0..grid_rows.row_count() {
-            if let Some(mut row) = grid_rows.row_data(i)
-                && row.is_header
-            {
+        for i in 0..sections.row_count() {
+            if let Some(mut section) = sections.row_data(i) {
                 let (state, selected) = Self::category_selection_stats(
-                    i64::from(row.category_id),
-                    row.total_count,
+                    i64::from(section.category_id),
+                    section.total_count,
                     &counts,
                 );
-                if row.select_state != state || row.selected_count != selected {
-                    row.select_state = state;
-                    row.selected_count = selected;
-                    grid_rows.set_row_data(i, row);
+                if section.select_state != state || section.selected_count != selected {
+                    section.select_state = state;
+                    section.selected_count = selected;
+                    sections.set_row_data(i, section);
                 }
             }
         }
         self.update_selection_count();
     }
     pub(super) fn update_selection_count(&self) {
-        let ids = self.displayed_ids();
-        let visible = ids
+        let selectable: Vec<i64> = self
+            .displayed_ids()
+            .iter()
+            .copied()
+            .filter(|id| {
+                self.icon_index
+                    .get(id)
+                    .and_then(|slot| self.entries.get(slot.index))
+                    .is_some_and(|e| !self.settings.is_linked_category(e.collection_id))
+            })
+            .collect();
+        let visible = selectable
             .iter()
             .filter(|id| self.browsing.selected.contains(id))
             .count();
@@ -717,7 +756,7 @@ impl App {
         self.main
             .set_batch_hidden(self.browsing.selected.len().saturating_sub(visible) as i32);
         self.main
-            .set_batch_all_selected(!ids.is_empty() && visible == ids.len());
+            .set_batch_all_selected(!selectable.is_empty() && visible == selectable.len());
     }
     fn build_destination_nodes(
         &self,
@@ -725,6 +764,16 @@ impl App {
     ) -> Vec<DestinationNode> {
         let mut nodes = Vec::new();
         for group in self.collections.iter().filter(|c| c.parent_id.is_none()) {
+            let children: Vec<_> = self
+                .collections
+                .iter()
+                .filter(|c| {
+                    c.parent_id == Some(group.id) && !self.settings.is_linked_category(c.id)
+                })
+                .collect();
+            if children.is_empty() {
+                continue;
+            }
             let is_expanded = expanded.contains(&group.id);
             nodes.push(DestinationNode {
                 id: group.id as i32,
@@ -733,17 +782,12 @@ impl App {
                 expanded: is_expanded,
             });
             if is_expanded {
-                nodes.extend(
-                    self.collections
-                        .iter()
-                        .filter(|c| c.parent_id == Some(group.id))
-                        .map(|c| DestinationNode {
-                            id: c.id as i32,
-                            parent: group.id as i32,
-                            name: c.name.clone().into(),
-                            expanded: false,
-                        }),
-                );
+                nodes.extend(children.into_iter().map(|c| DestinationNode {
+                    id: c.id as i32,
+                    parent: group.id as i32,
+                    name: c.name.clone().into(),
+                    expanded: false,
+                }));
             }
         }
         nodes

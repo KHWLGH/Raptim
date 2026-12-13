@@ -224,6 +224,8 @@ fn nav(id: i32, name: &str) -> NavItem {
     NavItem {
         id,
         name: name.into(),
+        linked: false,
+        linked_path: "".into(),
     }
 }
 
@@ -248,6 +250,7 @@ fn make_item(
         kind,
         drag_icon: icon.clone(),
         icon,
+        linked: false,
     }
 }
 

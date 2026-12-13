@@ -74,9 +74,32 @@ impl App {
     }
 
     pub(super) fn begin_discover_apps(&mut self) {
-        self.discover_in(self.collection);
+        let target = if !self.settings.is_linked_category(self.collection) {
+            self.collection
+        } else if let Some(fallback) = self
+            .collections
+            .iter()
+            .find(|c| c.parent_id.is_some() && !self.settings.is_linked_category(c.id))
+            .map(|c| c.id)
+        {
+            fallback
+        } else {
+            self.status(raptim::i18n::t(
+                "所有子分类均已关联文件夹，请先新建普通子分类",
+                "All subcategories are linked to folders; create a regular category first",
+            ));
+            return;
+        };
+        self.discover_in(target);
     }
     pub(super) fn discover_in(&mut self, collection_id: i64) {
+        if self.settings.is_linked_category(collection_id) {
+            self.status(raptim::i18n::t(
+                "关联文件夹分类为只读镜像，不能手动导入软件",
+                "Linked folder category is a read-only mirror; cannot import apps into it",
+            ));
+            return;
+        }
         if self.main.get_busy() {
             return;
         }
@@ -261,6 +284,7 @@ impl App {
         let entries: Vec<(i64, String, Target)> = self
             .entries
             .iter()
+            .filter(|e| !self.settings.is_linked_category(e.collection_id))
             .map(|e| (e.id, e.name.clone(), e.target.clone()))
             .collect();
         let data_dir = self.data_dir.clone();

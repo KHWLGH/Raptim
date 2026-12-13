@@ -355,11 +355,24 @@ pub struct GridRowSpec {
     pub y_end: i32,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WaterfallSectionSpec {
+    pub category_id: i64,
+    pub title: String,
+    pub collapsed: bool,
+    pub empty: bool,
+    pub section_count: usize,
+    pub y_start: i32,
+    pub y_end: i32,
+}
+
 pub const EMPTY_SLOT_HEIGHT_PX: i32 = 44;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GridLayout {
     pub rows: Vec<GridRowSpec>,
+    pub sections: Vec<WaterfallSectionSpec>,
+    pub total_height: i32,
     pub total_items: usize,
     pub has_headers: bool,
     pub tail_category_id: i64,
@@ -399,18 +412,21 @@ impl GridLayout {
         let row_h = row_height.max(1);
         let header_h = header_height.max(1);
         let mut rows = Vec::new();
+        let mut section_specs = Vec::new();
         let mut item_row_col = Vec::new();
         let mut cursor = 0usize;
         let mut y = 0i32;
         let tail_category_id = sections.last().map_or(0, |&(id, _, _)| id);
 
         for &(category_id, title, count) in sections {
+            let section_start = y;
             let header_index = show_headers.then_some(rows.len());
+            let is_collapsed = show_headers && collapsed.contains(&category_id);
             if show_headers {
                 rows.push(GridRowSpec {
                     is_header: true,
                     header_index,
-                    collapsed: collapsed.contains(&category_id),
+                    collapsed: is_collapsed,
                     section_count: count,
                     empty_slot: false,
                     spacer: false,
@@ -423,7 +439,16 @@ impl GridLayout {
                     y_end: y + header_h,
                 });
                 y += header_h;
-                if collapsed.contains(&category_id) {
+                if is_collapsed {
+                    section_specs.push(WaterfallSectionSpec {
+                        category_id,
+                        title: title.to_string(),
+                        collapsed: true,
+                        empty: count == 0,
+                        section_count: count,
+                        y_start: section_start,
+                        y_end: y,
+                    });
                     continue;
                 }
                 if count == 0 {
@@ -471,6 +496,17 @@ impl GridLayout {
                 remaining -= take;
                 y += row_h;
             }
+            if show_headers {
+                section_specs.push(WaterfallSectionSpec {
+                    category_id,
+                    title: title.to_string(),
+                    collapsed: false,
+                    empty: count == 0,
+                    section_count: count,
+                    y_start: section_start,
+                    y_end: y,
+                });
+            }
         }
         if batch_spacer && cursor > 0 {
             rows.push(GridRowSpec {
@@ -488,14 +524,73 @@ impl GridLayout {
                 y_start: y,
                 y_end: y + 48,
             });
+            y += 48;
         }
         Self {
             rows,
+            sections: section_specs,
+            total_height: y,
             total_items: cursor,
             has_headers: show_headers && !sections.is_empty(),
             tail_category_id,
             item_row_col,
         }
+    }
+
+    pub fn section_y(&self, category_id: i64) -> Option<i32> {
+        self.sections
+            .iter()
+            .find(|section| section.category_id == category_id)
+            .map(|section| section.y_start)
+    }
+
+    pub fn clamped_scroll_y(&self, scroll_y: f32, viewport_h: f32) -> f32 {
+        let min_y = -((self.total_height as f32) - viewport_h.max(0.0)).max(0.0);
+        scroll_y.clamp(min_y, 0.0)
+    }
+
+    /// Preserves the visual position of a toggled waterfall section header, or pins it to the top
+    /// when it was clicked while sticky, then clamps into the new valid scroll range.
+    pub fn anchored_scroll_y(
+        &self,
+        previous: &Self,
+        anchor_category_id: i64,
+        old_scroll_y: f32,
+        viewport_h: f32,
+    ) -> f32 {
+        let desired = match (
+            previous.section_y(anchor_category_id),
+            self.section_y(anchor_category_id),
+        ) {
+            (Some(old_y), Some(new_y)) => {
+                if (old_y as f32) + old_scroll_y < 0.0 {
+                    -(new_y as f32)
+                } else {
+                    old_scroll_y + (old_y - new_y) as f32
+                }
+            }
+            _ => old_scroll_y,
+        };
+        self.clamped_scroll_y(desired, viewport_h)
+    }
+
+    pub fn visible_row_range(
+        &self,
+        scroll_y: f32,
+        viewport_h: f32,
+        overscan: f32,
+    ) -> (usize, usize) {
+        if self.rows.is_empty() {
+            return (0, 0);
+        }
+        let top = ((-scroll_y) - overscan.max(0.0)).max(0.0);
+        let bottom = ((-scroll_y) + viewport_h.max(1.0) + overscan.max(0.0)).max(top);
+        let first = self.rows.partition_point(|r| (r.y_end as f32) <= top);
+        let end = self.rows.partition_point(|r| (r.y_start as f32) < bottom);
+        (
+            first.min(self.rows.len()),
+            end.max(first).min(self.rows.len()),
+        )
     }
 
     pub fn visible_item_range(
@@ -711,5 +806,48 @@ mod scheduling_tests {
         assert_eq!(layout.category_at_y(225.0), Some(20));
         assert_eq!(layout.category_at_y(260.0), Some(20));
         assert_eq!(layout.category_at_y(320.0), Some(30));
+    }
+
+    #[test]
+    fn waterfall_collapse_clamps_and_anchors_scroll_and_slices_visible_rows() {
+        use super::GridLayout;
+        let mut collapsed = std::collections::HashSet::new();
+        let sections = [
+            (1, "Cat 1", 8),
+            (2, "Cat 2", 8),
+            (3, "Cat 3", 8),
+            (4, "Cat 4", 8),
+        ];
+        // 4 cols, row_h=92, header_h=30 => each expanded section is 30 + 2*92 = 214px; total = 856px.
+        let expanded = GridLayout::build_folded(&sections, 4, 92, 30, true, false, &collapsed);
+        assert_eq!(expanded.total_height, 856);
+        assert_eq!(expanded.sections.len(), 4);
+        assert_eq!(expanded.section_y(4), Some(642));
+
+        // Scrolled near bottom (viewport=400, scroll=-456); collapsing Cat 4 shrinks total to 672px.
+        collapsed.insert(4);
+        let folded_bottom = GridLayout::build_folded(&sections, 4, 92, 30, true, false, &collapsed);
+        assert_eq!(folded_bottom.total_height, 672);
+        let anchored = folded_bottom.anchored_scroll_y(&expanded, 4, -456.0, 400.0);
+        assert_eq!(anchored, -272.0);
+
+        // Collapsing while a section header was sticky (scrolled partway into Cat 3 at scroll=-520)
+        // brings Cat 3's header cleanly to the top instead of leaving it off-screen above.
+        collapsed.insert(3);
+        let folded_sticky = GridLayout::build_folded(&sections, 4, 92, 30, true, false, &collapsed);
+        assert_eq!(folded_sticky.total_height, 488);
+        let sticky_anchored = folded_sticky.anchored_scroll_y(&expanded, 3, -520.0, 400.0);
+        assert_eq!(sticky_anchored, -88.0);
+
+        // Collapsing further until total_height (304px) < viewport (400px) always clamps back to 0.
+        collapsed.insert(2);
+        let shorter = GridLayout::build_folded(&sections, 4, 92, 30, true, false, &collapsed);
+        assert_eq!(shorter.total_height, 304);
+        assert_eq!(shorter.clamped_scroll_y(-456.0, 400.0), 0.0);
+        assert_eq!(shorter.anchored_scroll_y(&expanded, 2, -456.0, 400.0), 0.0);
+
+        // Row windowing slices exact intersecting rows with overscan.
+        let (start, end) = expanded.visible_row_range(-214.0, 214.0, 0.0);
+        assert_eq!((start, end), (3, 6));
     }
 }

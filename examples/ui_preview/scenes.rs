@@ -1,7 +1,7 @@
 use crate::PlatformHandle;
 use crate::demo::PreviewData;
 use raptim::model::SystemAction;
-use raptim::{EditorWindow, GridRow, I18n, Item, MainWindow, SettingsWindow};
+use raptim::{EditorWindow, GridRow, I18n, Item, MainWindow, SettingsWindow, WaterfallSection};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::rc::Rc;
 
@@ -19,25 +19,40 @@ fn set_main_grid_rows(ui: &MainWindow, count: usize, cols: usize, row_height: i3
 
 fn set_layout(ui: &MainWindow, layout: raptim::session::GridLayout) {
     ui.set_has_waterfall_headers(layout.has_headers);
+    ui.set_grid_content_height(layout.total_height as f32);
+    let sections: Vec<WaterfallSection> = layout
+        .sections
+        .into_iter()
+        .map(|s| WaterfallSection {
+            category_id: s.category_id as i32,
+            title: s.title.into(),
+            collapsed: s.collapsed,
+            empty: s.empty,
+            select_state: 0,
+            selected_count: 0,
+            total_count: s.section_count as i32,
+            y_start: s.y_start as f32,
+            y_end: s.y_end as f32,
+            linked: false,
+            linked_path: "".into(),
+        })
+        .collect();
     let rows: Vec<GridRow> = layout
         .rows
         .into_iter()
+        .filter(|r| !r.is_header)
         .map(|r| GridRow {
-            is_header: r.is_header,
-            header_index: r.header_index.map_or(-1, |index| index as i32),
-            collapsed: r.collapsed,
+            y_start: r.y_start as f32,
+            height: (r.y_end - r.y_start) as f32,
             empty_slot: r.empty_slot,
             spacer: r.spacer,
             category_id: r.category_id as i32,
-            title: r.title.into(),
-            empty: r.empty,
             item_start: r.item_start as i32,
             item_count: r.item_count as i32,
-            select_state: 0,
-            selected_count: 0,
-            total_count: r.section_count as i32,
+            linked: false,
         })
         .collect();
+    ui.set_waterfall_sections(Rc::new(VecModel::from(sections)).into());
     ui.set_grid_rows(Rc::new(VecModel::from(rows)).into());
 }
 

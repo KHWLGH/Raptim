@@ -207,7 +207,7 @@ fn extract_direct_resource_icon(path: &Path, icon_index: i32) -> Option<image::R
             let bytes = std::fs::read(path).ok()?;
             crate::icons::decode_best_ico(&bytes)?
         }
-        "exe" | "dll" | "cpl" | "scr" | "ocx" | "mun" => {
+        "exe" | "dll" | "icl" | "cpl" | "scr" | "ocx" | "mun" => {
             crate::icons::extract_pe_icon(path, icon_index)?
         }
         _ => return None,
@@ -321,6 +321,30 @@ unsafe fn shell_item_image(
         if let Ok(bmp) = unsafe { factory.GetImage(size, flag) } {
             let guard = OwnedBitmap(bmp);
             if let Some(image) = unsafe { hbitmap_to_rgba(guard.0) } {
+                if let Some(core_side) = crate::icons::legacy_shell_frame_core_side(&image) {
+                    // Legacy 32/48px icons (such as .vbs / WScript.exe) are centered inside a
+                    // 256px framed thumbnail box; re-query at native icon size to avoid tiny art.
+                    let candidates: &[u32] = if core_side > 48 {
+                        &[core_side, 48]
+                    } else {
+                        &[core_side]
+                    };
+                    for &side in candidates {
+                        let req = SIZE {
+                            cx: side as i32,
+                            cy: side as i32,
+                        };
+                        if let Ok(small_bmp) = unsafe { factory.GetImage(req, SIIGBF_ICONONLY) } {
+                            let small_guard = OwnedBitmap(small_bmp);
+                            if let Some(small_img) = unsafe { hbitmap_to_rgba(small_guard.0) }
+                                && crate::icons::legacy_shell_frame_core_side(&small_img).is_none()
+                            {
+                                return Some(small_img);
+                            }
+                        }
+                    }
+                    return Some(crate::icons::crop_centered_shell_core(&image, core_side));
+                }
                 return Some(image);
             }
         }
@@ -526,6 +550,10 @@ unsafe fn icon_by_index(index: i32) -> Vec<u8> {
         }
         image::RgbaImage::from_raw(size as u32, size as u32, bytes)
             .map(crate::icons::trim_jumbo_corner_padding)
+            .map(|i| match crate::icons::legacy_shell_frame_core_side(&i) {
+                Some(side) => crate::icons::crop_centered_shell_core(&i, side),
+                None => i,
+            })
             .and_then(|i| crate::icons::encode(i).ok())
             .unwrap_or_default()
     }

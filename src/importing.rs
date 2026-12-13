@@ -1,6 +1,138 @@
 //! File classification runs off the event loop. Dropping never executes a target.
 use crate::model::{Entry, Error, Result, ShowMode, Target, normalize_url};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+pub const MAX_LINKED_FOLDER_ITEMS: usize = 500;
+
+#[derive(Clone, Debug)]
+pub struct ScannedFolder {
+    pub entries: Vec<Entry>,
+    pub truncated: bool,
+}
+
+fn is_skipped_linked_item(file_name: &str, metadata: &std::fs::Metadata) -> bool {
+    let lower = file_name.to_ascii_lowercase();
+    if matches!(lower.as_str(), "desktop.ini" | "thumbs.db" | ".ds_store")
+        || lower.starts_with("~$")
+    {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+        const FILE_ATTRIBUTE_SYSTEM: u32 = 0x4;
+        if metadata.file_attributes() & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) != 0 {
+            return true;
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = metadata;
+    false
+}
+
+/// Scans direct children (folders, files, shortcuts, apps) of a linked folder without executing
+/// anything or extracting icons synchronously. Shortcuts keep their own `.lnk`/`.url` path so
+/// differential sync tracks disk additions/removals 1:1 without `dup_key` clashes.
+pub fn scan_linked_folder(
+    dir: &Path,
+    collection_id: i64,
+    relative_base: Option<&Path>,
+) -> Result<ScannedFolder> {
+    let reader = std::fs::read_dir(dir)?;
+    let mut items: Vec<(bool, String, Entry)> = Vec::new();
+    for entry in reader {
+        let Ok(entry) = entry else {
+            continue;
+        };
+        let path = entry.path();
+        let Ok(metadata) = std::fs::metadata(&path) else {
+            continue;
+        };
+        let Some(file_name_os) = path.file_name() else {
+            continue;
+        };
+        let file_name = file_name_os.to_string_lossy();
+        if is_skipped_linked_item(&file_name, &metadata) {
+            continue;
+        }
+        let Some(value) = path.to_str() else {
+            continue;
+        };
+        let is_dir = metadata.is_dir();
+        let extension = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let mut target = if is_dir {
+            Target::Folder {
+                path: value.to_string(),
+            }
+        } else {
+            match extension.as_str() {
+                "exe" | "bat" | "cmd" | "msi" | "com" => Target::Program {
+                    path: value.to_string(),
+                    arguments: String::new(),
+                    working_dir: String::new(),
+                    elevated: false,
+                    show: ShowMode::default(),
+                },
+                "lnk" | "url" => Target::Shortcut {
+                    path: value.to_string(),
+                    show: ShowMode::default(),
+                },
+                _ => Target::File {
+                    path: value.to_string(),
+                },
+            }
+        };
+        if let Some(base) = relative_base
+            && let Ok(converted) = crate::paths::convert_target(&target, base, true)
+        {
+            target = converted;
+        }
+        let strip_ext = !is_dir
+            && matches!(
+                extension.as_str(),
+                "lnk" | "url" | "exe" | "bat" | "cmd" | "msi" | "com"
+            );
+        let raw_name = if strip_ext {
+            path.file_stem()
+                .filter(|stem| !stem.is_empty())
+                .unwrap_or(file_name_os)
+                .to_string_lossy()
+        } else {
+            file_name
+        };
+        let name: String = raw_name.chars().take(200).collect();
+        let model_entry = Entry {
+            icon: Vec::new(),
+            id: 0,
+            collection_id,
+            name: name.clone(),
+            target,
+            aliases: String::new(),
+            notes: String::new(),
+            position: 0,
+        };
+        if model_entry.validate().is_err() {
+            continue;
+        }
+        items.push((is_dir, name.to_lowercase(), model_entry));
+    }
+    items.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| a.2.target.value().cmp(b.2.target.value()))
+    });
+    let truncated = items.len() > MAX_LINKED_FOLDER_ITEMS;
+    items.truncate(MAX_LINKED_FOLDER_ITEMS);
+    Ok(ScannedFolder {
+        entries: items.into_iter().map(|(_, _, entry)| entry).collect(),
+        truncated,
+    })
+}
 
 pub fn file_entries(paths: Vec<(PathBuf, i64)>) -> Result<Vec<Entry>> {
     if paths.len() > 500 {
@@ -138,6 +270,57 @@ mod tests {
         assert_eq!(
             resolved[1].target.value(),
             "C:\\Windows\\System32\\notepad.exe"
+        );
+    }
+
+    #[test]
+    fn scan_linked_folder_loads_subfolders_files_and_preserves_shortcuts_skipping_noise() {
+        let dir = tempfile::tempdir().unwrap();
+        let sub = dir.path().join("Projects");
+        std::fs::create_dir(&sub).unwrap();
+        std::fs::write(dir.path().join("app.exe"), b"stub").unwrap();
+        std::fs::write(dir.path().join("notes.txt"), b"hello").unwrap();
+        std::fs::write(dir.path().join("desktop.ini"), b"[.ShellClassInfo]").unwrap();
+        std::fs::write(dir.path().join("~$temp.docx"), b"lock").unwrap();
+        let lnk = crate::platform::create_shortcut_in(
+            dir.path(),
+            "Notepad Link",
+            &Target::Program {
+                path: r"C:\Windows\System32\notepad.exe".into(),
+                arguments: String::new(),
+                working_dir: String::new(),
+                elevated: false,
+                show: ShowMode::Normal,
+            },
+        )
+        .unwrap();
+
+        let scanned = scan_linked_folder(dir.path(), 9, None).unwrap();
+        assert!(!scanned.truncated);
+        let summary: Vec<(String, i32)> = scanned
+            .entries
+            .iter()
+            .map(|e| (e.name.clone(), e.target.kind_index()))
+            .collect();
+        // Folders come first, then files/programs/shortcuts alphabetically; noise skipped.
+        assert_eq!(
+            summary,
+            vec![
+                ("Projects".into(), 2),
+                ("app".into(), 0),
+                ("Notepad Link".into(), 4),
+                ("notes.txt".into(), 1),
+            ]
+        );
+        // Shortcuts keep their own `.lnk` path rather than resolving to notepad.exe.
+        let lnk_entry = scanned
+            .entries
+            .iter()
+            .find(|e| e.name == "Notepad Link")
+            .unwrap();
+        assert_eq!(
+            lnk_entry.target.value().to_lowercase(),
+            lnk.to_string_lossy().to_lowercase()
         );
     }
 }

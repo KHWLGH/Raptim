@@ -13,6 +13,8 @@ pub(super) struct EditorSession {
     pub(super) original: Entry,
     pub(super) icon: Vec<u8>,
     pub(super) icon_attempted: bool,
+    pub(super) icon_picker_epoch: u64,
+    pub(super) icon_picker_source: Option<PathBuf>,
     pub(super) collections: Vec<i64>,
 }
 
@@ -282,6 +284,14 @@ impl App {
         if self
             .editor
             .as_ref()
+            .is_some_and(|session| session.window.get_icon_picker_open())
+        {
+            self.close_icon_picker();
+            return;
+        }
+        if self
+            .editor
+            .as_ref()
             .is_some_and(|session| session.window.get_picker_open())
         {
             self.close_app_picker();
@@ -322,10 +332,269 @@ impl App {
                     EDITOR_MIN_LOGICAL,
                 );
             }
+            session.window.set_icon_picker_items(ModelRc::default());
             session._drop.take();
             let _ = windowing::close_child(session.window.window(), self.main.window());
             let window = session.window;
             slint::Timer::single_shot(Duration::ZERO, move || drop(window));
+        }
+    }
+
+    pub(super) fn editor_target_pe_path(&self) -> Option<PathBuf> {
+        let session = self.editor.as_ref()?;
+        let kind = session.window.get_kind();
+        if !matches!(kind, 0 | 1 | 4) {
+            return None;
+        }
+        let raw = session
+            .window
+            .get_target()
+            .trim()
+            .trim_matches('"')
+            .to_string();
+        if raw.is_empty() {
+            return None;
+        }
+        let abs = raptim::paths::absolute(&raw, &self.data_dir);
+        if raptim::icons::is_pe_icon_container(&abs) && abs.is_file() {
+            return Some(abs);
+        }
+        if abs
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("lnk"))
+            && let Some(resolved) = platform::resolve_lnk_file(&abs)
+        {
+            let target_abs = raptim::paths::absolute(resolved.value(), &self.data_dir);
+            if raptim::icons::is_pe_icon_container(&target_abs) && target_abs.is_file() {
+                return Some(target_abs);
+            }
+        }
+        None
+    }
+
+    pub(super) fn editor_icon_initial_dir(&self) -> Option<PathBuf> {
+        let session = self.editor.as_ref()?;
+        if let Some(source) = &session.icon_picker_source
+            && let Some(parent) = source.parent()
+            && parent.is_dir()
+        {
+            return Some(parent.to_path_buf());
+        }
+        let kind = session.window.get_kind();
+        if !matches!(kind, 0..=2 | 4) {
+            return None;
+        }
+        let raw = session
+            .window
+            .get_target()
+            .trim()
+            .trim_matches('"')
+            .to_string();
+        if raw.is_empty() {
+            return None;
+        }
+        let abs = raptim::paths::absolute(&raw, &self.data_dir);
+        if abs.is_dir() {
+            Some(abs)
+        } else {
+            abs.parent().filter(|p| p.is_dir()).map(PathBuf::from)
+        }
+    }
+
+    fn system_icon_dll(name: &str) -> PathBuf {
+        let root = std::env::var("SystemRoot").unwrap_or_else(|_| String::from(r"C:\Windows"));
+        std::path::Path::new(&root).join("System32").join(name)
+    }
+
+    pub(super) fn open_icon_picker(&mut self) {
+        let target_pe = self.editor_target_pe_path();
+        let initial = target_pe
+            .clone()
+            .unwrap_or_else(|| Self::system_icon_dll("shell32.dll"));
+        if let Some(session) = &self.editor {
+            session
+                .window
+                .set_icon_picker_has_target(target_pe.is_some());
+        }
+        self.load_pe_icons_in_picker(initial, false);
+    }
+
+    pub(super) fn icon_picker_source_action(&mut self, action: i32) {
+        match action {
+            0 => self.dialog(DialogKind::EditorPeIcon),
+            1 => {
+                if let Some(path) = self.editor_target_pe_path() {
+                    self.load_pe_icons_in_picker(path, false);
+                }
+            }
+            2 => self.load_pe_icons_in_picker(Self::system_icon_dll("shell32.dll"), false),
+            3 => self.load_pe_icons_in_picker(Self::system_icon_dll("imageres.dll"), false),
+            _ => {}
+        }
+    }
+
+    pub(super) fn load_pe_icons_in_picker(&mut self, path: PathBuf, auto_apply_single: bool) {
+        let has_target = self.editor_target_pe_path().is_some();
+        let Some(session) = &mut self.editor else {
+            return;
+        };
+        session.icon_picker_epoch = session.icon_picker_epoch.wrapping_add(1);
+        session.icon_picker_source = Some(path.clone());
+        let epoch = session.icon_picker_epoch;
+        let generation = session.generation;
+        let scale = session.window.window().scale_factor().max(1.0);
+        let preview_edge = raptim::icons::target_physical_edge(32, scale).clamp(32, 64);
+        session.window.set_icon_picker_has_target(has_target);
+        session
+            .window
+            .set_icon_picker_source(path.to_string_lossy().as_ref().into());
+        session.window.set_icon_picker_error("".into());
+        session.window.set_icon_picker_selected(-1);
+        session.window.set_icon_picker_items(ModelRc::default());
+        session.window.set_icon_picker_loading(true);
+        session.window.set_icon_picker_open(true);
+        session.window.invoke_reset_icon_picker_scroll();
+        let sink = self.events.clone();
+        std::thread::spawn(move || {
+            let result = raptim::icons::list_pe_icon_previews(&path, preview_edge, 1024)
+                .map_err(|e| e.to_string());
+            sink.send(AppEvent::EditorPeIconsReady {
+                generation,
+                epoch,
+                source: path,
+                auto_apply_single,
+                result,
+            });
+        });
+    }
+
+    pub(super) fn finish_pe_icons_loaded(
+        &mut self,
+        generation: u64,
+        epoch: u64,
+        source: PathBuf,
+        auto_apply_single: bool,
+        result: std::result::Result<Vec<raptim::icons::PeIconPreview>, String>,
+    ) {
+        let matches = self.editor.as_ref().is_some_and(|s| {
+            s.generation == generation
+                && s.icon_picker_epoch == epoch
+                && s.window.get_icon_picker_open()
+        });
+        if !matches {
+            return;
+        }
+        match result {
+            Ok(previews) => {
+                if auto_apply_single && previews.len() == 1 {
+                    let only_index = previews[0].index;
+                    if let Some(session) = &mut self.editor {
+                        session.icon_picker_source = Some(source);
+                    }
+                    self.apply_pe_icon_from_picker(only_index);
+                    return;
+                }
+                let options: Vec<PeIconOption> = previews
+                    .into_iter()
+                    .map(|p| PeIconOption {
+                        index: p.index,
+                        image: slint::Image::from_rgba8(p.pixels),
+                    })
+                    .collect();
+                let first_selected = options.first().map_or(-1, |o| o.index);
+                if let Some(session) = &mut self.editor {
+                    session.icon_picker_source = Some(source);
+                    session.window.set_icon_picker_loading(false);
+                    session.window.set_icon_picker_error("".into());
+                    session.window.set_icon_picker_selected(first_selected);
+                    session
+                        .window
+                        .set_icon_picker_items(Rc::new(VecModel::from(options)).into());
+                    session.window.invoke_reset_icon_picker_scroll();
+                }
+            }
+            Err(err) => {
+                if let Some(session) = &self.editor {
+                    session.window.set_icon_picker_loading(false);
+                    session.window.set_icon_picker_error(err.into());
+                    session.window.set_icon_picker_items(ModelRc::default());
+                    session.window.set_icon_picker_selected(-1);
+                }
+            }
+        }
+    }
+
+    pub(super) fn apply_pe_icon_from_picker(&mut self, index: i32) {
+        if index < 0 {
+            return;
+        }
+        let Some(session) = &mut self.editor else {
+            return;
+        };
+        let Some(source) = session.icon_picker_source.clone() else {
+            return;
+        };
+        session.icon_picker_epoch = session.icon_picker_epoch.wrapping_add(1);
+        let epoch = session.icon_picker_epoch;
+        let generation = session.generation;
+        session.window.set_icon_picker_loading(true);
+        session.window.set_icon_picker_error("".into());
+        let sink = self.events.clone();
+        std::thread::spawn(move || {
+            let result =
+                raptim::icons::extract_pe_icon_encoded(&source, index).map_err(|e| e.to_string());
+            sink.send(AppEvent::EditorPeIconApplied {
+                generation,
+                epoch,
+                result,
+            });
+        });
+    }
+
+    pub(super) fn finish_pe_icon_applied(
+        &mut self,
+        generation: u64,
+        epoch: u64,
+        result: std::result::Result<Vec<u8>, String>,
+    ) {
+        let matches = self
+            .editor
+            .as_ref()
+            .is_some_and(|s| s.generation == generation && s.icon_picker_epoch == epoch);
+        if !matches {
+            return;
+        }
+        match result {
+            Ok(icon) => {
+                self.icon_epoch += 1;
+                self.icon_pending = false;
+                if let Some(session) = &mut self.editor {
+                    session.window.set_entry_icon(raptim::icons::display(&icon));
+                    session.icon = icon;
+                    session.icon_attempted = true;
+                    session.window.set_error("".into());
+                }
+                self.close_icon_picker();
+            }
+            Err(err) => {
+                if let Some(session) = &self.editor {
+                    session.window.set_icon_picker_loading(false);
+                    session.window.set_icon_picker_error(err.into());
+                }
+            }
+        }
+    }
+
+    pub(super) fn close_icon_picker(&mut self) {
+        if let Some(session) = &mut self.editor {
+            session.icon_picker_epoch = session.icon_picker_epoch.wrapping_add(1);
+            session.window.set_icon_picker_open(false);
+            session.window.set_icon_picker_loading(false);
+            session.window.set_icon_picker_error("".into());
+            session.window.set_icon_picker_selected(-1);
+            session.window.set_icon_picker_items(ModelRc::default());
+            session.window.invoke_focus_name();
         }
     }
 }
@@ -393,13 +662,55 @@ pub(super) fn open_editor_in(app: &Rc<RefCell<App>>, id: i64, destination: Optio
         state.apply_theme();
         return session.original.id == id;
     }
+    if id != 0
+        && state
+            .entries
+            .iter()
+            .find(|e| e.id == id)
+            .is_some_and(|e| state.settings.is_linked_category(e.collection_id))
+    {
+        state.status(raptim::i18n::t(
+            "关联文件夹分类为只读镜像，不支持编辑项目",
+            "Linked folder categories are read-only mirrors; items cannot be edited",
+        ));
+        return false;
+    }
+    let default_category = if id == 0 {
+        let requested = destination.map(|category| state.category_for(category));
+        if let Some(cat) = requested {
+            if state.settings.is_linked_category(cat) {
+                state.status(raptim::i18n::t(
+                    "关联文件夹分类为只读镜像，不能手动添加项目",
+                    "Linked folder categories are read-only mirrors; cannot add items manually",
+                ));
+                return false;
+            }
+            cat
+        } else if !state.settings.is_linked_category(state.collection) {
+            state.collection
+        } else if let Some(fallback) = state
+            .collections
+            .iter()
+            .find(|c| c.parent_id.is_some() && !state.settings.is_linked_category(c.id))
+            .map(|c| c.id)
+        {
+            fallback
+        } else {
+            state.status(raptim::i18n::t(
+                "所有子分类均已关联文件夹，请先新建普通子分类",
+                "All subcategories are linked to folders; create a regular category first",
+            ));
+            return false;
+        }
+    } else {
+        state.collection
+    };
     state.drop_editor();
     let entry = if id == 0 {
         Entry {
             icon: Vec::new(),
             id: 0,
-            collection_id: destination
-                .map_or(state.collection, |category| state.category_for(category)),
+            collection_id: default_category,
             name: String::new(),
             aliases: String::new(),
             notes: String::new(),
@@ -497,7 +808,7 @@ pub(super) fn open_editor_in(app: &Rc<RefCell<App>>, id: i64, destination: Optio
     let collections: Vec<_> = state
         .collections
         .iter()
-        .filter(|c| c.parent_id.is_some())
+        .filter(|c| c.parent_id.is_some() && !state.settings.is_linked_category(c.id))
         .map(|c| c.id)
         .collect();
     ui.set_collection_id(entry.collection_id as i32);
@@ -582,6 +893,24 @@ pub(super) fn open_editor_in(app: &Rc<RefCell<App>>, id: i64, destination: Optio
         .dialog(DialogKind::EditorWorkingDir));
     bind!(on_browse_icon, |s: &mut App| s
         .dialog(DialogKind::EditorIcon));
+    bind!(on_open_icon_picker, |s: &mut App| s.open_icon_picker());
+    {
+        let weak = Rc::downgrade(app);
+        ui.on_icon_picker_source_action(move |action| {
+            if let Some(app) = weak.upgrade() {
+                app.borrow_mut().icon_picker_source_action(action);
+            }
+        });
+    }
+    {
+        let weak = Rc::downgrade(app);
+        ui.on_icon_picker_confirm(move |index| {
+            if let Some(app) = weak.upgrade() {
+                app.borrow_mut().apply_pe_icon_from_picker(index);
+            }
+        });
+    }
+    bind!(on_icon_picker_close, |s: &mut App| s.close_icon_picker());
     bind!(on_reset_icon, |s: &mut App| s.extract_editor_icon());
     let weak = Rc::downgrade(app);
     ui.on_convert_path(move |relative| {
@@ -642,6 +971,7 @@ pub(super) fn open_editor_in(app: &Rc<RefCell<App>>, id: i64, destination: Optio
                 && !ui.get_discard_confirm()
                 && !ui.get_collection_open()
                 && !ui.get_picker_open()
+                && !ui.get_icon_picker_open()
             {
                 ui.invoke_save();
                 true
@@ -689,6 +1019,8 @@ pub(super) fn open_editor_in(app: &Rc<RefCell<App>>, id: i64, destination: Optio
         window: ui.clone_strong(),
         icon: entry.icon.clone(),
         icon_attempted: false,
+        icon_picker_epoch: 0,
+        icon_picker_source: None,
         original: entry,
         collections,
     });

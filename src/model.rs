@@ -822,6 +822,13 @@ pub fn step_ui_scale_percent(current: u16, delta: i32) -> u16 {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct LinkedFolder {
+    pub collection_id: i64,
+    pub path: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
     pub hotkey: String,
@@ -868,6 +875,9 @@ pub struct Settings {
     /// Opt-in local record of protection decisions; those rows can contain local paths.
     pub protection_log: bool,
     pub protected_apps: Vec<String>,
+    /// Subcategories bound to local folders as read-only mirrors (event-driven sync).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub linked_folders: Vec<LinkedFolder>,
 }
 impl Settings {
     pub const SUMMON_POSITION_REMEMBER: u8 = 0;
@@ -887,6 +897,17 @@ impl Settings {
         } else {
             Self::SUMMON_POSITION_REMEMBER
         })
+    }
+
+    pub fn linked_folder(&self, collection_id: i64) -> Option<&str> {
+        self.linked_folders
+            .iter()
+            .find(|link| link.collection_id == collection_id)
+            .map(|link| link.path.as_str())
+    }
+
+    pub fn is_linked_category(&self, collection_id: i64) -> bool {
+        self.linked_folder(collection_id).is_some()
     }
 }
 impl Default for Settings {
@@ -932,6 +953,7 @@ impl Default for Settings {
             fullscreen_protection: true,
             protection_log: false,
             protected_apps: vec![],
+            linked_folders: vec![],
         }
     }
 }

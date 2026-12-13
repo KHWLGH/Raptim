@@ -2393,7 +2393,9 @@ mod tray;
 mod web_icon;
 
 pub use autostart::{autostart_mismatch, set_autostart};
-pub use dialogs::{error_message_box, pick_file, pick_files, pick_folder, save_file};
+pub use dialogs::{
+    error_message_box, pick_file, pick_file_with_filters, pick_files, pick_folder, save_file,
+};
 pub use discovery::{
     DiscoveredApp, discover_installed_entries, icon_for, installed_apps, shell_icon,
 };

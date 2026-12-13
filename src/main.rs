@@ -1,7 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 use raptim::{
     AppOption, BrokenOption, DestinationNode, DiscoverOption, EditorWindow, GridRow, I18n, Item,
-    MainWindow, NavItem, NoticeItem, Palette, ScopeNode, SettingsWindow, Theme,
+    MainWindow, NavItem, NoticeItem, Palette, PeIconOption, ScopeNode, SettingsWindow, Theme,
+    WaterfallSection,
     launch::Failure,
     model::*,
     platform,
@@ -127,6 +128,12 @@ struct App {
     recent: Vec<i64>,
     drop_preview: Option<(i64, i64, bool)>,
     grid_layout: raptim::session::GridLayout,
+    grid_row_window: (usize, usize),
+    grid_linked_snapshot: Vec<LinkedFolder>,
+    fold_anchor: Option<i64>,
+    linked_sync_inflight: HashSet<i64>,
+    linked_sync_last: HashMap<i64, Instant>,
+    pending_link_bind: Option<(i64, String)>,
     result_ids: Vec<i64>,
     icon_bands: Vec<(usize, usize)>,
     /// The on-screen collection's ids. `on_can_drop` fires on every mouse-move of a reorder drag.
@@ -178,6 +185,7 @@ fn strings(values: impl IntoIterator<Item = String>) -> ModelRc<SharedString> {
 type ItemSignature = (
     i32,
     bool,
+    bool,
     SharedString,
     SharedString,
     SharedString,
@@ -192,6 +200,7 @@ fn item_signatures(items: &[Item]) -> Vec<ItemSignature> {
             (
                 i.id,
                 i.checked,
+                i.linked,
                 i.name.clone(),
                 i.detail.clone(),
                 i.tooltip_path.clone(),
@@ -1369,6 +1378,8 @@ impl App {
             .map(|c| NavItem {
                 id: c.id as i32,
                 name: c.name.clone().into(),
+                linked: false,
+                linked_path: "".into(),
             })
             .collect();
         self.main.set_groups(Rc::new(VecModel::from(groups)).into());
@@ -1377,14 +1388,27 @@ impl App {
             .collections
             .iter()
             .filter(|c| c.parent_id == Some(self.group))
-            .map(|c| NavItem {
-                id: c.id as i32,
-                name: c.name.clone().into(),
+            .map(|c| {
+                let linked_path = self.settings.linked_folder(c.id).unwrap_or_default();
+                NavItem {
+                    id: c.id as i32,
+                    name: c.name.clone().into(),
+                    linked: !linked_path.is_empty(),
+                    linked_path: linked_path.into(),
+                }
             })
             .collect();
         self.main
             .set_categories(Rc::new(VecModel::from(categories)).into());
         self.main.set_category_id(self.collection as i32);
+        let current_link = self
+            .settings
+            .linked_folder(self.collection)
+            .unwrap_or_default();
+        self.main
+            .set_current_category_linked(!current_link.is_empty());
+        self.main
+            .set_current_category_linked_path(current_link.into());
         self.render_items();
         if !self.main.get_search_open() {
             self.restore_view();
@@ -1448,42 +1472,126 @@ impl App {
             self.main.get_batch_mode(),
             &self.browsing.collapsed,
         );
-        if next == self.grid_layout {
+        if next == self.grid_layout && self.grid_linked_snapshot == self.settings.linked_folders {
             return false;
         }
+        let old_scroll = self.main.get_grid_scroll();
+        let raw_viewport_h = self.main.get_grid_viewport_height();
+        let next_scroll = if raw_viewport_h > 1.0 {
+            if let Some(anchor) = self.fold_anchor {
+                next.anchored_scroll_y(&self.grid_layout, anchor, old_scroll, raw_viewport_h)
+            } else {
+                next.clamped_scroll_y(old_scroll, raw_viewport_h)
+            }
+        } else {
+            old_scroll.min(0.0)
+        };
         let counts = self.selected_counts();
-        let ui_rows: Vec<GridRow> = next
-            .rows
+        let ui_sections: Vec<WaterfallSection> = next
+            .sections
             .iter()
-            .map(|r| {
-                let total_count = r.section_count as i32;
-                let (select_state, selected_count) = if r.is_header {
-                    Self::category_selection_stats(r.category_id, total_count, &counts)
-                } else {
-                    (0, 0)
-                };
-                GridRow {
-                    is_header: r.is_header,
-                    header_index: r.header_index.map_or(-1, |index| index as i32),
-                    collapsed: r.collapsed,
-                    empty_slot: r.empty_slot,
-                    spacer: r.spacer,
-                    category_id: r.category_id as i32,
-                    title: r.title.clone().into(),
-                    empty: r.empty,
-                    item_start: r.item_start as i32,
-                    item_count: r.item_count as i32,
+            .map(|s| {
+                let total_count = s.section_count as i32;
+                let (select_state, selected_count) =
+                    Self::category_selection_stats(s.category_id, total_count, &counts);
+                let linked_path = self
+                    .settings
+                    .linked_folder(s.category_id)
+                    .unwrap_or_default();
+                WaterfallSection {
+                    category_id: s.category_id as i32,
+                    title: s.title.clone().into(),
+                    collapsed: s.collapsed,
+                    empty: s.empty,
                     select_state,
                     selected_count,
                     total_count,
+                    y_start: s.y_start as f32,
+                    y_end: s.y_end as f32,
+                    linked: !linked_path.is_empty(),
+                    linked_path: linked_path.into(),
                 }
             })
             .collect();
         self.main.set_has_waterfall_headers(next.has_headers);
         self.main.set_tail_category_id(next.tail_category_id as i32);
+        self.main.set_grid_content_height(next.total_height as f32);
+        self.main
+            .set_waterfall_sections(Rc::new(VecModel::from(ui_sections)).into());
+        self.grid_layout = next;
+        self.grid_linked_snapshot = self.settings.linked_folders.clone();
+        if (next_scroll - old_scroll).abs() > 0.5 {
+            self.main.set_grid_scroll(next_scroll);
+        }
+        self.sync_visible_grid_rows(true);
+        true
+    }
+
+    fn sync_visible_grid_rows(&mut self, force: bool) -> bool {
+        let raw_viewport_h = self.main.get_grid_viewport_height();
+        let mut scroll_y = self.main.get_grid_scroll_y();
+        if raw_viewport_h > 1.0 {
+            let clamped = self.grid_layout.clamped_scroll_y(scroll_y, raw_viewport_h);
+            if (clamped - scroll_y).abs() > 0.5 {
+                scroll_y = clamped;
+                self.main.set_grid_scroll(clamped);
+            }
+        }
+        let viewport_h = raw_viewport_h.max(360.0);
+        let total_rows = self.grid_layout.rows.len();
+        if total_rows == 0 {
+            if force || self.grid_row_window != (0, 0) {
+                self.grid_row_window = (0, 0);
+                self.main.set_grid_rows(ModelRc::default());
+                return true;
+            }
+            return false;
+        }
+        let view_top = (-scroll_y).max(0.0);
+        let view_bottom = view_top + viewport_h;
+        if !force {
+            let (cur_start, cur_end) = self.grid_row_window;
+            let margin = 120.0;
+            let top_covered = cur_start == 0
+                || self
+                    .grid_layout
+                    .rows
+                    .get(cur_start)
+                    .is_some_and(|r| (r.y_start as f32) <= view_top - margin);
+            let bottom_covered = cur_end >= total_rows
+                || self
+                    .grid_layout
+                    .rows
+                    .get(cur_end.saturating_sub(1))
+                    .is_some_and(|r| (r.y_end as f32) >= view_bottom + margin);
+            if top_covered && bottom_covered {
+                return false;
+            }
+        }
+        let overscan = (viewport_h * 1.5).max(480.0);
+        let (start, end) = self
+            .grid_layout
+            .visible_row_range(scroll_y, viewport_h, overscan);
+        if !force && (start, end) == self.grid_row_window {
+            return false;
+        }
+        let ui_rows: Vec<GridRow> = self.grid_layout.rows[start..end]
+            .iter()
+            .filter(|r| !r.is_header)
+            .map(|r| GridRow {
+                y_start: r.y_start as f32,
+                height: (r.y_end - r.y_start) as f32,
+                empty_slot: r.empty_slot,
+                spacer: r.spacer,
+                category_id: r.category_id as i32,
+                item_start: r.item_start as i32,
+                item_count: r.item_count as i32,
+                linked: self.settings.is_linked_category(r.category_id),
+            })
+            .collect();
+        self.grid_row_window = (start, end);
         self.main
             .set_grid_rows(Rc::new(VecModel::from(ui_rows)).into());
-        self.grid_layout = next;
         true
     }
 
@@ -1501,7 +1609,9 @@ impl App {
             if let Some((y_start, y_end)) = self.grid_layout.item_y_bounds(next_idx) {
                 self.main.invoke_reveal_grid_y(y_start as f32, y_end as f32);
             }
-            if self.update_visible_icons() {
+            let rows_changed = self.sync_visible_grid_rows(false);
+            let icons_changed = self.update_visible_icons();
+            if rows_changed || icons_changed {
                 self.main.window().request_redraw();
             }
         }
@@ -1555,7 +1665,7 @@ impl App {
             self.visible_icons.clear();
             self.icon_bands.clear();
         }
-        let layout_changed = self.rebuild_grid_rows();
+        let layout_changed = self.rebuild_grid_rows() || self.sync_visible_grid_rows(false);
         if !self
             .collection_ids
             .contains(&i64::from(self.main.get_saved_selection()))
@@ -1594,6 +1704,7 @@ impl App {
         self.main.set_keyboard_focus(false);
         self.browsing.anchor = None;
         self.render_items();
+        self.sync_visible_linked_categories(false);
     }
 
     fn grid_icon_logical_px(&self) -> u32 {
@@ -1649,6 +1760,7 @@ impl App {
                 e.list_detail().as_ref().into()
             },
             kind: e.target.kind_index(),
+            linked: self.settings.is_linked_category(e.collection_id),
         }
     }
 
@@ -2264,6 +2376,7 @@ impl App {
                 match result {
                     Ok(()) => {
                         editor.window.set_picker_open(false);
+                        editor.window.set_icon_picker_open(false);
                         editor.window.set_collection_open(false);
                         editor.window.set_discard_confirm(true);
                         self.quitting = true;
@@ -2303,6 +2416,13 @@ impl App {
             }),
             _ => false,
         };
+        if kind == DialogKind::AddFiles && self.settings.is_linked_category(destination) {
+            self.status(raptim::i18n::t(
+                "关联文件夹分类为只读镜像，请直接将文件放入对应文件夹",
+                "Linked folder category is a read-only mirror; place files directly in the folder",
+            ));
+            return;
+        }
         if kind == DialogKind::RestoreBackup {
             self.restore_generation = self.restore_generation.wrapping_add(1);
             self.pending_import = None;
@@ -2313,6 +2433,9 @@ impl App {
         self.file_dialog_kind = Some(kind);
         self.user_summon_edge();
         self.dialog_collection = destination;
+        let initial_dir = matches!(kind, DialogKind::EditorIcon | DialogKind::EditorPeIcon)
+            .then(|| self.editor_icon_initial_dir())
+            .flatten();
         let sink = self.events.clone();
         std::thread::spawn(move || {
             if kind == DialogKind::AddFiles {
@@ -2324,10 +2447,33 @@ impl App {
                     platform::pick_folder()
                 }
                 DialogKind::EditorTarget | DialogKind::RelocateTarget => platform::pick_file(None),
-                DialogKind::EditorIcon => platform::pick_file(Some((
-                    raptim::i18n::t("图标", "Images"),
-                    &["png", "jpg", "jpeg", "ico"],
-                ))),
+                DialogKind::EditorIcon => platform::pick_file_with_filters(
+                    initial_dir.as_deref(),
+                    &[
+                        (
+                            raptim::i18n::t("图标与程序", "Icons & Programs"),
+                            &[
+                                "png", "jpg", "jpeg", "ico", "exe", "dll", "icl", "cpl", "scr",
+                                "ocx", "mun",
+                            ],
+                        ),
+                        (
+                            raptim::i18n::t("图片与图标", "Images & Icons"),
+                            &["png", "jpg", "jpeg", "ico"],
+                        ),
+                        (
+                            raptim::i18n::t("程序与图标库", "Programs & Icon Libraries"),
+                            &["exe", "dll", "icl", "cpl", "scr", "ocx", "mun"],
+                        ),
+                    ],
+                ),
+                DialogKind::EditorPeIcon => platform::pick_file_with_filters(
+                    initial_dir.as_deref(),
+                    &[(
+                        raptim::i18n::t("程序与图标库", "Programs & Icon Libraries"),
+                        &["exe", "dll", "icl", "cpl", "scr", "ocx", "mun", "ico"],
+                    )],
+                ),
                 DialogKind::ProtectedApp => {
                     platform::pick_file(Some((raptim::i18n::t("程序", "Programs"), &["exe"])))
                 }
@@ -2335,7 +2481,7 @@ impl App {
                     Some((raptim::i18n::t("Raptim 备份", "Raptim backup"), &["db"])),
                     "raptim-backup.db",
                 ),
-                DialogKind::EditorWorkingDir => platform::pick_folder(),
+                DialogKind::EditorWorkingDir | DialogKind::LinkFolder => platform::pick_folder(),
                 DialogKind::RestoreBackup => platform::pick_file(Some((
                     raptim::i18n::t("Raptim 备份", "Raptim backup"),
                     &["db", "json"],
@@ -2358,14 +2504,25 @@ impl App {
         }
         let path = PathBuf::from(&value);
         match kind {
-            DialogKind::EditorIcon => {
+            DialogKind::EditorIcon | DialogKind::EditorPeIcon => {
+                if raptim::icons::is_pe_icon_container(&path) {
+                    let auto_apply_single = kind == DialogKind::EditorIcon
+                        && self
+                            .editor
+                            .as_ref()
+                            .is_none_or(|s| !s.window.get_icon_picker_open());
+                    self.load_pe_icons_in_picker(path, auto_apply_single);
+                    return Ok(());
+                }
                 let icon = raptim::icons::from_file(&path)?;
                 self.icon_epoch += 1;
                 self.icon_pending = false;
                 if let Some(session) = &mut self.editor {
                     session.window.set_entry_icon(raptim::icons::display(&icon));
                     session.icon = icon;
+                    session.icon_attempted = true;
                 }
+                self.close_icon_picker();
             }
             DialogKind::AddFiles => unreachable!(),
             DialogKind::EditorTarget => {
@@ -2409,6 +2566,50 @@ impl App {
             DialogKind::EditorWorkingDir => {
                 if let Some(session) = &self.editor {
                     session.window.set_working_dir(value.into());
+                }
+            }
+            DialogKind::LinkFolder => {
+                let category_id = self.dialog_collection;
+                if !self
+                    .collections
+                    .iter()
+                    .any(|c| c.id == category_id && c.parent_id.is_some())
+                {
+                    return Ok(());
+                }
+                let mut stored = value;
+                if self.settings.relative_paths
+                    && let Ok(Target::Folder { path: rel }) = raptim::paths::convert_target(
+                        &Target::Folder {
+                            path: stored.clone(),
+                        },
+                        &self.data_dir,
+                        true,
+                    )
+                {
+                    stored = rel;
+                }
+                let already_linked = self.settings.is_linked_category(category_id);
+                let existing_count = self
+                    .entries
+                    .iter()
+                    .filter(|e| e.collection_id == category_id)
+                    .count();
+                if already_linked || existing_count == 0 {
+                    let changed = self.settings.linked_folder(category_id) != Some(stored.as_str());
+                    self.apply_linked_folder(category_id, stored, already_linked && changed);
+                } else {
+                    let cat_name = self
+                        .collections
+                        .iter()
+                        .find(|c| c.id == category_id)
+                        .map(|c| c.name.clone())
+                        .unwrap_or_default();
+                    self.pending_link_bind = Some((category_id, stored.clone()));
+                    self.main.set_confirm_link_name(cat_name.into());
+                    self.main.set_confirm_link_path(stored.into());
+                    self.main.set_confirm_link_count(existing_count as i32);
+                    self.main.set_confirm_link_open(true);
                 }
             }
             DialogKind::ProtectedApp => {
@@ -2567,6 +2768,10 @@ impl App {
         self.apply_theme();
         self.refresh()?;
         self.pending_import = None;
+        self.pending_link_bind = None;
+        self.linked_sync_inflight.clear();
+        self.linked_sync_last.clear();
+        self.sync_all_linked_categories();
         if let Some(ui) = self.settings_ui.as_ref() {
             ui.set_restore_confirm(false);
             ui.set_status(raptim::i18n::t("已恢复", "Restored").into());
@@ -2691,6 +2896,7 @@ impl App {
         if let Err(e) = self.rebuild_navigation() {
             self.status(e);
         }
+        self.sync_visible_linked_categories(false);
     }
 
     fn step_category(&mut self, step: i32) {
@@ -2728,6 +2934,259 @@ impl App {
         self.main.set_keyboard_focus(false);
         if let Err(e) = self.rebuild_navigation() {
             self.status(e);
+        }
+        self.sync_visible_linked_categories(false);
+    }
+
+    fn handle_linked_folder_action(&mut self, cat_id: i64, action: i32) {
+        if !self
+            .collections
+            .iter()
+            .any(|c| c.id == cat_id && c.parent_id.is_some())
+        {
+            return;
+        }
+        match action {
+            0 => {
+                if self.editor.is_some() {
+                    self.status(raptim::i18n::t(
+                        "请先完成项目编辑",
+                        "Finish editing the item first",
+                    ));
+                    return;
+                }
+                self.dialog_in(DialogKind::LinkFolder, cat_id);
+            }
+            1 => {
+                self.sync_linked_category(cat_id, true);
+            }
+            2 => {
+                let Some(raw) = self.settings.linked_folder(cat_id) else {
+                    return;
+                };
+                let abs = raptim::paths::absolute(raw, &self.data_dir);
+                let sink = self.events.clone();
+                std::thread::spawn(move || {
+                    if let Err(e) = platform::launch(&Target::Folder {
+                        path: abs.to_string_lossy().into_owned(),
+                    }) {
+                        sink.send(AppEvent::Native(
+                            platform::NativeSignal::StatusMessage(e.message()),
+                            0,
+                        ));
+                    }
+                });
+            }
+            3 => {
+                if !self.settings.is_linked_category(cat_id) {
+                    return;
+                }
+                match self.store.set_linked_folder(cat_id, None, false) {
+                    Ok(settings) => {
+                        self.settings = settings;
+                        self.linked_sync_inflight.remove(&cat_id);
+                        self.linked_sync_last.remove(&cat_id);
+                        self.report_refresh();
+                        self.status(raptim::i18n::t(
+                            "已取消文件夹关联，现有项目已保留为普通项目",
+                            "Folder link removed; existing items are kept as regular items",
+                        ));
+                    }
+                    Err(e) => self.status(e),
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn apply_linked_folder(&mut self, cat_id: i64, path: String, clear_existing: bool) {
+        match self
+            .store
+            .set_linked_folder(cat_id, Some(path), clear_existing)
+        {
+            Ok(settings) => {
+                self.settings = settings;
+                self.discard_undo();
+                self.browsing.selected.retain(|id| {
+                    self.icon_index
+                        .get(id)
+                        .and_then(|slot| self.entries.get(slot.index))
+                        .is_some_and(|e| e.collection_id != cat_id)
+                });
+                self.report_refresh();
+                self.sync_linked_category(cat_id, true);
+            }
+            Err(e) => self.status(e),
+        }
+    }
+
+    fn sync_linked_category(&mut self, collection_id: i64, manual: bool) {
+        const COOLDOWN: Duration = Duration::from_millis(1500);
+        let Some(raw_path) = self
+            .settings
+            .linked_folder(collection_id)
+            .map(str::to_owned)
+        else {
+            return;
+        };
+        if self.linked_sync_inflight.contains(&collection_id) {
+            return;
+        }
+        let now = Instant::now();
+        if !manual
+            && self
+                .linked_sync_last
+                .get(&collection_id)
+                .is_some_and(|prev| now.duration_since(*prev) < COOLDOWN)
+        {
+            return;
+        }
+        self.linked_sync_inflight.insert(collection_id);
+        self.linked_sync_last.insert(collection_id, now);
+        let abs_dir = raptim::paths::absolute(&raw_path, &self.data_dir);
+        let relative_base = self.settings.relative_paths.then(|| self.data_dir.clone());
+        let sink = self.events.clone();
+        std::thread::spawn(move || {
+            let result = raptim::importing::scan_linked_folder(
+                &abs_dir,
+                collection_id,
+                relative_base.as_deref(),
+            )
+            .map_err(|e| e.to_string());
+            sink.send(AppEvent::LinkedFolderScanned {
+                collection_id,
+                path: raw_path,
+                manual,
+                result,
+            });
+        });
+    }
+
+    fn sync_visible_linked_categories(&mut self, manual: bool) {
+        if self.settings.linked_folders.is_empty() {
+            return;
+        }
+        if self.settings.hide_category_rail {
+            let targets: Vec<i64> = self
+                .collections
+                .iter()
+                .filter(|c| {
+                    c.parent_id == Some(self.group)
+                        && self.settings.is_linked_category(c.id)
+                        && !self.browsing.collapsed.contains(&c.id)
+                })
+                .map(|c| c.id)
+                .collect();
+            for id in targets {
+                self.sync_linked_category(id, manual);
+            }
+        } else if self.settings.is_linked_category(self.collection) {
+            self.sync_linked_category(self.collection, manual);
+        }
+    }
+
+    fn sync_all_linked_categories(&mut self) {
+        if self.settings.linked_folders.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        let mut jobs = Vec::new();
+        for link in &self.settings.linked_folders {
+            if self.linked_sync_inflight.insert(link.collection_id) {
+                self.linked_sync_last.insert(link.collection_id, now);
+                jobs.push((
+                    link.collection_id,
+                    link.path.clone(),
+                    raptim::paths::absolute(&link.path, &self.data_dir),
+                ));
+            }
+        }
+        if jobs.is_empty() {
+            return;
+        }
+        let relative_base = self.settings.relative_paths.then(|| self.data_dir.clone());
+        let sink = self.events.clone();
+        std::thread::spawn(move || {
+            for (collection_id, raw_path, abs_dir) in jobs {
+                let result = raptim::importing::scan_linked_folder(
+                    &abs_dir,
+                    collection_id,
+                    relative_base.as_deref(),
+                )
+                .map_err(|e| e.to_string());
+                sink.send(AppEvent::LinkedFolderScanned {
+                    collection_id,
+                    path: raw_path,
+                    manual: false,
+                    result,
+                });
+            }
+        });
+    }
+
+    fn finish_linked_folder_scan(
+        &mut self,
+        collection_id: i64,
+        path: String,
+        manual: bool,
+        result: std::result::Result<raptim::importing::ScannedFolder, String>,
+    ) {
+        self.linked_sync_inflight.remove(&collection_id);
+        if self.settings.linked_folder(collection_id) != Some(path.as_str()) {
+            return;
+        }
+        let viewing = if self.settings.hide_category_rail {
+            self.collections
+                .iter()
+                .any(|c| c.id == collection_id && c.parent_id == Some(self.group))
+        } else {
+            self.collection == collection_id
+        };
+        match result {
+            Ok(scanned) => match self
+                .store
+                .sync_linked_folder_entries(collection_id, &scanned.entries)
+            {
+                Ok(report) => {
+                    let added_count = report.added.len();
+                    let removed_count = report.removed;
+                    let changed = added_count > 0 || removed_count > 0 || report.reordered;
+                    if changed {
+                        self.report_refresh();
+                        if !report.added.is_empty() {
+                            self.fill_icons(report.added);
+                        }
+                    }
+                    if scanned.truncated && (manual || viewing) {
+                        self.status(raptim::i18n::t(
+                            "关联文件夹项目超过 500 项，仅同步前 500 项",
+                            "Linked folder exceeds 500 items; only the first 500 are synced",
+                        ));
+                    } else if manual {
+                        self.status(if added_count == 0 && removed_count == 0 {
+                            raptim::i18n::t("关联文件夹已是最新", "Linked folder is up to date")
+                                .to_string()
+                        } else if raptim::i18n::is_en() {
+                            format!("Folder synced: +{added_count} added, -{removed_count} removed")
+                        } else {
+                            format!("已同步文件夹：新增 {added_count} 项，移除 {removed_count} 项")
+                        });
+                    }
+                }
+                Err(e) => {
+                    if manual || viewing {
+                        self.status(e);
+                    }
+                }
+            },
+            Err(err) => {
+                if manual || viewing {
+                    self.status(format!(
+                        "{}{err}",
+                        raptim::i18n::t("无法读取关联文件夹：", "Cannot read linked folder: ")
+                    ));
+                }
+            }
         }
     }
 }
@@ -2969,6 +3428,12 @@ fn run_at_with_mode(
         results_signature: Default::default(),
         grid_ids: Default::default(),
         grid_layout: Default::default(),
+        grid_row_window: (0, 0),
+        grid_linked_snapshot: Vec::new(),
+        fold_anchor: None,
+        linked_sync_inflight: HashSet::new(),
+        linked_sync_last: HashMap::new(),
+        pending_link_bind: None,
         result_ids: Default::default(),
         icon_bands: Default::default(),
         collection_ids: Default::default(),
@@ -3150,10 +3615,16 @@ fn run_at_with_mode(
         if !s.grid_layout.has_headers || s.main.get_batch_mode() {
             return;
         }
-        if !s.browsing.collapsed.remove(&id) {
+        let expanded = s.browsing.collapsed.remove(&id);
+        if !expanded {
             s.browsing.collapsed.insert(id);
         }
+        s.fold_anchor = Some(id);
         s.render_items();
+        s.fold_anchor = None;
+        if expanded && s.settings.is_linked_category(id) {
+            s.sync_linked_category(id, false);
+        }
     });
     {
         let weak = Rc::downgrade(&app);
@@ -3209,6 +3680,7 @@ fn run_at_with_mode(
         if let Err(e) = s.rebuild_navigation() {
             s.status(e);
         }
+        s.sync_visible_linked_categories(false);
     });
     bind!(main, on_choose_category, |s, id| {
         if !s.finish_inline() {
@@ -3220,6 +3692,7 @@ fn run_at_with_mode(
         if let Err(e) = s.rebuild_navigation() {
             s.status(e);
         }
+        s.sync_visible_linked_categories(false);
     });
     {
         let weak = Rc::downgrade(&app);
@@ -3234,6 +3707,16 @@ fn run_at_with_mode(
             let modifiers = platform::key_modifiers();
             let multi = modifiers & 6 != 0;
             if multi && !ui.get_batch_mode() {
+                let is_linked = {
+                    let s = app.borrow();
+                    s.icon_index
+                        .get(&i64::from(id))
+                        .and_then(|slot| s.entries.get(slot.index))
+                        .is_some_and(|e| s.settings.is_linked_category(e.collection_id))
+                };
+                if is_linked {
+                    return;
+                }
                 ui.invoke_batch_start();
                 if !ui.get_batch_mode() {
                     return;
@@ -3259,19 +3742,30 @@ fn run_at_with_mode(
             return;
         }
         if s.main.get_batch_mode() {
-            let App {
-                main,
-                result_ids,
-                grid_ids,
-                browsing,
-                ..
-            } = &mut *s;
-            let ids = if main.get_search_open() {
-                result_ids.as_slice()
-            } else {
-                grid_ids.as_slice()
-            };
-            browsing.toggle(i64::from(id), platform::key_modifiers() & 4 != 0, ids);
+            let entry_linked = s
+                .icon_index
+                .get(&i64::from(id))
+                .and_then(|slot| s.entries.get(slot.index))
+                .is_some_and(|e| s.settings.is_linked_category(e.collection_id));
+            if entry_linked {
+                return;
+            }
+            let selectable: Vec<i64> = s
+                .displayed_ids()
+                .iter()
+                .copied()
+                .filter(|eid| {
+                    s.icon_index
+                        .get(eid)
+                        .and_then(|slot| s.entries.get(slot.index))
+                        .is_some_and(|e| !s.settings.is_linked_category(e.collection_id))
+                })
+                .collect();
+            s.browsing.toggle(
+                i64::from(id),
+                platform::key_modifiers() & 4 != 0,
+                &selectable,
+            );
             s.refresh_review();
             s.update_selection();
         } else {
@@ -3425,7 +3919,11 @@ fn run_at_with_mode(
             if let Some(app) = weak.upgrade()
                 && let Ok(mut s) = app.try_borrow_mut()
             {
-                s.update_visible_icons();
+                let rows_changed = s.sync_visible_grid_rows(false);
+                let icons_changed = s.update_visible_icons();
+                if rows_changed || icons_changed {
+                    s.main.window().request_redraw();
+                }
             } else {
                 sink.send(AppEvent::ViewportChanged);
             }
@@ -3447,6 +3945,13 @@ fn run_at_with_mode(
         if s.editor.is_some() || s.importing || s.file_dialog_open() {
             return;
         }
+        if !s.settings.hide_category_rail && s.settings.is_linked_category(s.collection) {
+            s.status(raptim::i18n::t(
+                "关联文件夹分类为只读镜像，不支持多选整理",
+                "Linked folder category is a read-only mirror; batch editing is disabled",
+            ));
+            return;
+        }
         s.main.set_batch_mode(true);
         s.rebuild_grid_rows();
         s.update_selection();
@@ -3455,13 +3960,18 @@ fn run_at_with_mode(
         if !s.main.get_batch_mode() {
             return;
         }
-        let state = &mut *s;
-        let ids = if state.main.get_search_open() {
-            &state.result_ids
-        } else {
-            &state.grid_ids
-        };
-        state.browsing.toggle_visible(ids);
+        let selectable: Vec<i64> = s
+            .displayed_ids()
+            .iter()
+            .copied()
+            .filter(|eid| {
+                s.icon_index
+                    .get(eid)
+                    .and_then(|slot| s.entries.get(slot.index))
+                    .is_some_and(|e| !s.settings.is_linked_category(e.collection_id))
+            })
+            .collect();
+        s.browsing.toggle_visible(&selectable);
         s.refresh_review();
         s.update_selection();
     });
@@ -3531,12 +4041,29 @@ fn run_at_with_mode(
             s.launch_entry(id, false, true);
         }
     });
+    bind!(main, on_linked_folder_action, |s, cat_id, action| {
+        s.handle_linked_folder_action(i64::from(cat_id), action);
+    });
+    bind!(main, on_confirm_link_execute, |s| {
+        if let Some((cat_id, path)) = s.pending_link_bind.take() {
+            s.apply_linked_folder(cat_id, path, true);
+        }
+        s.main.invoke_focus_browser();
+    });
+    bind!(main, on_confirm_link_cancel, |s| {
+        s.pending_link_bind = None;
+        s.main.invoke_focus_browser();
+    });
     bind!(main, on_escape, |s| {
         if s.main.get_discover_open() {
             s.main.set_discover_open(false);
             s.main.invoke_focus_browser();
         } else if s.main.get_broken_open() {
             s.main.set_broken_open(false);
+            s.main.invoke_focus_browser();
+        } else if s.main.get_confirm_link_open() {
+            s.main.set_confirm_link_open(false);
+            s.pending_link_bind = None;
             s.main.invoke_focus_browser();
         } else if s.main.get_confirm_action_open() {
             s.main.set_confirm_action_open(false);
@@ -3697,6 +4224,7 @@ fn run_at_with_mode(
             .collect();
         s.fill_icons(wanted);
     }
+    app.borrow_mut().sync_all_linked_categories();
 
     app.borrow().sync_poll_timer();
     slint::run_event_loop_until_quit()?;

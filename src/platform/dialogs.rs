@@ -105,24 +105,43 @@ type Filter<'a> = (&'a str, &'a [&'a str]);
 fn configure(
     dialog: &IFileDialog,
     options: FILEOPENDIALOGOPTIONS,
-    filter: Option<Filter<'_>>,
+    filters: &[Filter<'_>],
+    initial_dir: Option<&Path>,
 ) -> windows::core::Result<()> {
     // Preserve the open/save dialog's default options alongside the requested flags.
     unsafe {
         dialog
             .SetOptions(dialog.GetOptions()? | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR | options)?;
-        if let Some((label, extensions)) = filter.filter(|(_, extensions)| !extensions.is_empty()) {
-            let name = wide(label);
-            let pattern = extensions
+        let specs: Vec<(Vec<u16>, Vec<u16>)> = filters
+            .iter()
+            .filter(|(_, extensions)| !extensions.is_empty())
+            .map(|(label, extensions)| {
+                let name = wide(label);
+                let pattern = extensions
+                    .iter()
+                    .map(|extension| format!("*.{extension}"))
+                    .collect::<Vec<_>>()
+                    .join(";");
+                (name, wide(&pattern))
+            })
+            .collect();
+        if !specs.is_empty() {
+            let com_specs: Vec<COMDLG_FILTERSPEC> = specs
                 .iter()
-                .map(|extension| format!("*.{extension}"))
-                .collect::<Vec<_>>()
-                .join(";");
-            let pattern = wide(&pattern);
-            dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
-                pszName: PCWSTR(name.as_ptr()),
-                pszSpec: PCWSTR(pattern.as_ptr()),
-            }])?;
+                .map(|(name, pattern)| COMDLG_FILTERSPEC {
+                    pszName: PCWSTR(name.as_ptr()),
+                    pszSpec: PCWSTR(pattern.as_ptr()),
+                })
+                .collect();
+            dialog.SetFileTypes(&com_specs)?;
+        }
+        if let Some(dir) = initial_dir.filter(|p| p.is_dir()) {
+            let wide_dir = wide_os(dir.as_os_str());
+            if let Ok(folder) =
+                SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(wide_dir.as_ptr()), None)
+            {
+                let _ = dialog.SetFolder(&folder);
+            }
         }
     }
     Ok(())
@@ -145,11 +164,15 @@ fn filesystem_path(item: &IShellItem) -> Option<PathBuf> {
     }
 }
 
-fn pick_one(options: FILEOPENDIALOGOPTIONS, filter: Option<Filter<'_>>) -> Option<PathBuf> {
+fn pick_one(
+    options: FILEOPENDIALOGOPTIONS,
+    filters: &[Filter<'_>],
+    initial_dir: Option<&Path>,
+) -> Option<PathBuf> {
     let _com = ComGuard::new().ok()?;
     let dialog: IFileOpenDialog =
         unsafe { CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER) }.ok()?;
-    configure(&dialog, options, filter).ok()?;
+    configure(&dialog, options, filters, initial_dir).ok()?;
     if !show(&dialog).ok()? {
         return None;
     }
@@ -157,7 +180,15 @@ fn pick_one(options: FILEOPENDIALOGOPTIONS, filter: Option<Filter<'_>>) -> Optio
 }
 
 pub fn pick_file(filter: Option<(&str, &[&str])>) -> Option<PathBuf> {
-    pick_one(FILEOPENDIALOGOPTIONS::default(), filter)
+    let list: Vec<Filter<'_>> = filter.into_iter().collect();
+    pick_one(FILEOPENDIALOGOPTIONS::default(), &list, None)
+}
+
+pub fn pick_file_with_filters(
+    initial_dir: Option<&Path>,
+    filters: &[(&str, &[&str])],
+) -> Option<PathBuf> {
+    pick_one(FILEOPENDIALOGOPTIONS::default(), filters, initial_dir)
 }
 
 pub fn pick_files() -> Vec<PathBuf> {
@@ -165,7 +196,7 @@ pub fn pick_files() -> Vec<PathBuf> {
         let _com = ComGuard::new().ok()?;
         let dialog: IFileOpenDialog =
             unsafe { CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER) }.ok()?;
-        configure(&dialog, FOS_ALLOWMULTISELECT, None).ok()?;
+        configure(&dialog, FOS_ALLOWMULTISELECT, &[], None).ok()?;
         if !show(&dialog).ok()? {
             return None;
         }
@@ -181,14 +212,15 @@ pub fn pick_files() -> Vec<PathBuf> {
 }
 
 pub fn pick_folder() -> Option<PathBuf> {
-    pick_one(FOS_PICKFOLDERS, None)
+    pick_one(FOS_PICKFOLDERS, &[], None)
 }
 
 pub fn save_file(filter: Option<(&str, &[&str])>, default_name: &str) -> Option<PathBuf> {
     let _com = ComGuard::new().ok()?;
     let dialog: IFileSaveDialog =
         unsafe { CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER) }.ok()?;
-    configure(&dialog, FOS_OVERWRITEPROMPT, filter).ok()?;
+    let list: Vec<Filter<'_>> = filter.into_iter().collect();
+    configure(&dialog, FOS_OVERWRITEPROMPT, &list, None).ok()?;
     unsafe {
         if let Some(extension) = filter.and_then(|(_, extensions)| extensions.first()) {
             let extension = wide(extension);

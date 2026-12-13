@@ -9,8 +9,10 @@ pub(super) enum DialogKind {
     RestoreBackup,
     AddFiles,
     EditorIcon,
+    EditorPeIcon,
     RelocateTarget,
     EditorWorkingDir,
+    LinkFolder,
 }
 
 pub(super) enum AppEvent {
@@ -37,6 +39,24 @@ pub(super) enum AppEvent {
         epoch: u64,
         requested_target: String,
         icon: Vec<u8>,
+    },
+    EditorPeIconsReady {
+        generation: u64,
+        epoch: u64,
+        source: PathBuf,
+        auto_apply_single: bool,
+        result: std::result::Result<Vec<raptim::icons::PeIconPreview>, String>,
+    },
+    EditorPeIconApplied {
+        generation: u64,
+        epoch: u64,
+        result: std::result::Result<Vec<u8>, String>,
+    },
+    LinkedFolderScanned {
+        collection_id: i64,
+        path: String,
+        manual: bool,
+        result: std::result::Result<raptim::importing::ScannedFolder, String>,
     },
     BatchIconsReady {
         epoch: u64,
@@ -189,7 +209,11 @@ impl App {
                 }
             }
             AppEvent::ViewportChanged => {
-                self.update_visible_icons();
+                let rows_changed = self.sync_visible_grid_rows(false);
+                let icons_changed = self.update_visible_icons();
+                if rows_changed || icons_changed {
+                    self.main.window().request_redraw();
+                }
             }
             AppEvent::GridColumnsChanged => {
                 if self.rebuild_grid_rows() {
@@ -322,6 +346,30 @@ impl App {
                     self.saving_editor = false;
                     self.save_editor();
                 }
+            }
+            AppEvent::EditorPeIconsReady {
+                generation,
+                epoch,
+                source,
+                auto_apply_single,
+                result,
+            } => {
+                self.finish_pe_icons_loaded(generation, epoch, source, auto_apply_single, result);
+            }
+            AppEvent::EditorPeIconApplied {
+                generation,
+                epoch,
+                result,
+            } => {
+                self.finish_pe_icon_applied(generation, epoch, result);
+            }
+            AppEvent::LinkedFolderScanned {
+                collection_id,
+                path,
+                manual,
+                result,
+            } => {
+                self.finish_linked_folder_scan(collection_id, path, manual, result);
             }
             AppEvent::BatchIconsReady { epoch, icons } => {
                 if epoch != self.data_epoch {

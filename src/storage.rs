@@ -15,6 +15,13 @@ pub struct InitialState {
     pub settings: Settings,
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct FolderSyncReport {
+    pub added: Vec<(i64, Target)>,
+    pub removed: usize,
+    pub reordered: bool,
+}
+
 pub struct Store {
     conn: Connection,
     base: std::path::PathBuf,
@@ -253,6 +260,17 @@ impl Store {
             selected.push(row);
         }
         drop(stmt);
+        let linked = Self::linked_set_in(&tx)?;
+        if let Some(dest) = destination
+            && linked.contains(&dest)
+        {
+            return Err(Self::linked_readonly_error());
+        }
+        if (destination.is_none() || !copy)
+            && selected.iter().any(|e| linked.contains(&e.collection_id))
+        {
+            return Err(Self::linked_readonly_error());
+        }
         if let Some(dest) = destination {
             if !self
                 .collections()?
@@ -793,6 +811,236 @@ impl Store {
         settings.legacy_corner_enabled = false;
         Ok(settings)
     }
+    fn linked_readonly_error() -> Error {
+        Error::Invalid(
+            crate::i18n::t(
+                "关联文件夹分类为只读镜像，不支持手动编辑或修改",
+                "Linked folder categories are read-only mirrors and cannot be edited manually.",
+            )
+            .into(),
+        )
+    }
+    fn linked_set_in(conn: &Connection) -> Result<HashSet<i64>> {
+        let settings = Self::settings_in(conn)?;
+        Ok(settings
+            .linked_folders
+            .into_iter()
+            .map(|link| link.collection_id)
+            .collect())
+    }
+    fn prune_linked_folders_in(conn: &Connection, removed_ids: &[i64]) -> Result<()> {
+        if removed_ids.is_empty() {
+            return Ok(());
+        }
+        let mut settings = Self::settings_in(conn)?;
+        let before = settings.linked_folders.len();
+        settings
+            .linked_folders
+            .retain(|link| !removed_ids.contains(&link.collection_id));
+        if settings.linked_folders.len() != before {
+            conn.execute(
+                "UPDATE settings SET payload=?1 WHERE id=1",
+                [serde_json::to_string(&settings)?],
+            )?;
+        }
+        Ok(())
+    }
+    pub fn set_linked_folder(
+        &mut self,
+        collection_id: i64,
+        path: Option<String>,
+        clear_existing: bool,
+    ) -> Result<Settings> {
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        let collections = Self::collections_in(&tx)?;
+        if !collections
+            .iter()
+            .any(|c| c.id == collection_id && c.parent_id.is_some())
+        {
+            return Err(Error::Invalid(
+                crate::i18n::t(
+                    "只能为子分类关联文件夹",
+                    "Only subcategories can link to a folder.",
+                )
+                .into(),
+            ));
+        }
+        let mut settings = Self::settings_in(&tx)?;
+        match path {
+            Some(path) => {
+                Target::Folder { path: path.clone() }.validate()?;
+                if clear_existing {
+                    tx.execute(
+                        "DELETE FROM entries WHERE collection_id=?1",
+                        [collection_id],
+                    )?;
+                }
+                if let Some(existing) = settings
+                    .linked_folders
+                    .iter_mut()
+                    .find(|link| link.collection_id == collection_id)
+                {
+                    existing.path = path;
+                } else {
+                    settings.linked_folders.push(LinkedFolder {
+                        collection_id,
+                        path,
+                    });
+                }
+            }
+            None => {
+                settings
+                    .linked_folders
+                    .retain(|link| link.collection_id != collection_id);
+            }
+        }
+        validate_settings(&settings)?;
+        tx.execute(
+            "UPDATE settings SET payload=?1 WHERE id=1",
+            [serde_json::to_string(&settings)?],
+        )?;
+        tx.commit()?;
+        Ok(settings)
+    }
+    /// Atomically diffs a linked category's entries against a fresh folder scan.
+    /// Existing unchanged items retain their ID and cached icon BLOB; vanished items are removed
+    /// without touching the user's undo slot; added items are returned for async icon backfill.
+    pub fn sync_linked_folder_entries(
+        &mut self,
+        collection_id: i64,
+        scanned: &[Entry],
+    ) -> Result<FolderSyncReport> {
+        let mut desired: Vec<(Entry, String)> = Vec::with_capacity(scanned.len());
+        let mut seen_keys = HashSet::with_capacity(scanned.len());
+        for raw in scanned {
+            let mut entry = raw.clone();
+            entry.collection_id = collection_id;
+            entry.validate()?;
+            let key = self.dup_key(&entry);
+            if seen_keys.insert(key.clone()) {
+                desired.push((entry, key));
+            }
+        }
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        let settings = Self::settings_in(&tx)?;
+        if !settings.is_linked_category(collection_id) {
+            return Ok(FolderSyncReport::default());
+        }
+        let existing: Vec<(i64, String, i64, Entry)> = {
+            let mut stmt = tx.prepare(
+                "SELECT id,dup_key,position,payload FROM entries WHERE collection_id=?1 ORDER BY position,id",
+            )?;
+            let rows = stmt.query_map([collection_id], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                    json_from_row::<Entry>(r, 3)?,
+                ))
+            })?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        let mut existing_by_key: HashMap<String, (i64, i64, Entry)> =
+            HashMap::with_capacity(existing.len());
+        let mut to_remove: Vec<i64> = Vec::new();
+        for (id, key, pos, entry) in &existing {
+            if !seen_keys.contains(key) || existing_by_key.contains_key(key) {
+                to_remove.push(*id);
+            } else {
+                existing_by_key.insert(key.clone(), (*id, *pos, entry.clone()));
+            }
+        }
+        let mut to_add_indices = Vec::new();
+        for (idx, (_, key)) in desired.iter().enumerate() {
+            if !existing_by_key.contains_key(key) {
+                to_add_indices.push(idx);
+            }
+        }
+        let mut name_updates: Vec<(i64, Entry)> = Vec::new();
+        let mut desired_order_ids: Vec<Option<i64>> = Vec::with_capacity(desired.len());
+        for (entry, key) in &desired {
+            if let Some((id, _, old)) = existing_by_key.get(key) {
+                if old.name != entry.name || old.target != entry.target {
+                    let mut updated = old.clone();
+                    updated.name.clone_from(&entry.name);
+                    updated.target = entry.target.clone();
+                    name_updates.push((*id, updated));
+                }
+                desired_order_ids.push(Some(*id));
+            } else {
+                desired_order_ids.push(None);
+            }
+        }
+        let order_matches = to_remove.is_empty()
+            && to_add_indices.is_empty()
+            && existing.len() == desired_order_ids.len()
+            && existing
+                .iter()
+                .zip(&desired_order_ids)
+                .all(|((eid, _, _, _), want)| *want == Some(*eid));
+        if to_remove.is_empty()
+            && to_add_indices.is_empty()
+            && name_updates.is_empty()
+            && order_matches
+        {
+            return Ok(FolderSyncReport::default());
+        }
+        {
+            let mut del = tx.prepare_cached("DELETE FROM entries WHERE id=?1")?;
+            for id in &to_remove {
+                del.execute([id])?;
+            }
+        }
+        let new_ids = allocate_ids(&tx, "entries", to_add_indices.len())?;
+        let mut new_id_iter = new_ids.into_iter();
+        let mut added = Vec::with_capacity(to_add_indices.len());
+        {
+            let mut insert = tx.prepare_cached(
+                "INSERT INTO entries(id,collection_id,payload,position,icon,dup_key) VALUES(?1,?2,?3,?4,?5,?6)",
+            )?;
+            let mut update_pos = tx.prepare_cached("UPDATE entries SET position=?1 WHERE id=?2")?;
+            let mut update_payload =
+                tx.prepare_cached("UPDATE entries SET payload=?1,position=?2 WHERE id=?3")?;
+            let updated_map: HashMap<i64, Entry> = name_updates.into_iter().collect();
+            for (pos, ((entry, key), slot)) in desired.iter().zip(desired_order_ids).enumerate() {
+                let pos = pos as i64;
+                if let Some(existing_id) = slot {
+                    if let Some(updated) = updated_map.get(&existing_id) {
+                        let payload = Self::payload_of(updated)?;
+                        update_payload.execute(params![payload, pos, existing_id])?;
+                    } else if !order_matches {
+                        update_pos.execute(params![pos, existing_id])?;
+                    }
+                } else {
+                    let id = new_id_iter.next().unwrap();
+                    let payload = Self::payload_of(entry)?;
+                    insert.execute(params![
+                        id,
+                        collection_id,
+                        payload,
+                        pos,
+                        entry.icon.as_slice(),
+                        key
+                    ])?;
+                    added.push((id, entry.target.clone()));
+                }
+            }
+        }
+        let total: usize = tx.query_row("SELECT count(*) FROM entries", [], |r| r.get(0))?;
+        tx.commit()?;
+        self.last_entry_count = total;
+        Ok(FolderSyncReport {
+            added,
+            removed: to_remove.len(),
+            reordered: !order_matches,
+        })
+    }
     pub fn save_settings(&mut self, settings: &Settings) -> Result<()> {
         validate_settings(settings)?;
         self.conn.execute(
@@ -834,6 +1082,12 @@ impl Store {
         let tx = self
             .conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let linked = Self::linked_set_in(&tx)?;
+        if updates.iter().any(|e| linked.contains(&e.collection_id))
+            || originals.iter().any(|e| linked.contains(&e.collection_id))
+        {
+            return Err(Self::linked_readonly_error());
+        }
         let rewritten: Vec<i64> = updates.iter().map(|e| e.id).collect();
         let mut taken = Self::slots_of(&tx, &rewritten)?;
         if let Some(name) = Self::first_clash(
@@ -1008,6 +1262,7 @@ impl Store {
         }
         let tx = self.conn.transaction()?;
         tx.execute("DELETE FROM collections WHERE id=?1", [id])?;
+        Self::prune_linked_folders_in(&tx, &[id])?;
         normalize_categories(&tx)?;
         tx.commit()?;
         Ok(())
@@ -1031,11 +1286,12 @@ impl Store {
             .map(|c| c.id)
             .collect();
         let tx = self.conn.transaction()?;
-        for child in ids {
+        for child in &ids {
             tx.execute("DELETE FROM entries WHERE collection_id=?1", [child])?;
         }
         tx.execute("DELETE FROM collections WHERE parent_id=?1", [id])?;
         tx.execute("DELETE FROM collections WHERE id=?1", [id])?;
+        Self::prune_linked_folders_in(&tx, &ids)?;
         normalize_categories(&tx)?;
         tx.commit()?;
         Ok(())
@@ -1048,6 +1304,22 @@ impl Store {
             &self.conn,
             rusqlite::TransactionBehavior::Immediate,
         )?;
+        let linked = Self::linked_set_in(&tx)?;
+        if linked.contains(&entry.collection_id) {
+            return Err(Self::linked_readonly_error());
+        }
+        if entry.id != 0 {
+            let existing_collection: Option<i64> = tx
+                .query_row(
+                    "SELECT collection_id FROM entries WHERE id=?1",
+                    [entry.id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if existing_collection.is_some_and(|cid| linked.contains(&cid)) {
+                return Err(Self::linked_readonly_error());
+            }
+        }
         let clash: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM entries WHERE collection_id=?1 AND dup_key=?2 AND id<>?3)",
             params![entry.collection_id, dup_key, entry.id],
@@ -1113,6 +1385,16 @@ impl Store {
         self.dirty_icons.remove(&id);
     }
     pub fn delete_entry(&mut self, id: i64) -> Result<()> {
+        let linked = Self::linked_set_in(&self.conn)?;
+        let existing: Option<i64> = self
+            .conn
+            .query_row("SELECT collection_id FROM entries WHERE id=?1", [id], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        if existing.is_some_and(|cid| linked.contains(&cid)) {
+            return Err(Self::linked_readonly_error());
+        }
         self.conn.execute("DELETE FROM entries WHERE id=?1", [id])?;
         Ok(())
     }
@@ -1128,6 +1410,19 @@ impl Store {
         let tx = self
             .conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let linked = Self::linked_set_in(&tx)?;
+        if !linked.is_empty() {
+            let mut check = tx.prepare("SELECT collection_id FROM entries WHERE id=?1")?;
+            for id in ids {
+                if check
+                    .query_row([id], |r| r.get::<_, i64>(0))
+                    .optional()?
+                    .is_some_and(|cid| linked.contains(&cid))
+                {
+                    return Err(Self::linked_readonly_error());
+                }
+            }
+        }
         tx.execute_batch("DROP TABLE IF EXISTS temp.removed_entries;
             CREATE TEMP TABLE removed_entries(id INTEGER PRIMARY KEY,collection_id INTEGER,payload TEXT,position INTEGER,icon BLOB);")?;
         {
@@ -1155,6 +1450,7 @@ impl Store {
             &self.conn,
             rusqlite::TransactionBehavior::Immediate,
         )?;
+        let linked = Self::linked_set_in(&tx)?;
         let mut taken = Self::slots_of(&tx, &[])?;
         let mut rows = Vec::new();
         {
@@ -1173,6 +1469,9 @@ impl Store {
                 let mut entry: Entry = json_from_row(row, 2)?;
                 entry.id = row.get(0)?;
                 entry.collection_id = row.get(1)?;
+                if linked.contains(&entry.collection_id) {
+                    return Err(Self::linked_readonly_error());
+                }
                 let key = self.dup_key(&entry);
                 rows.push((entry, key));
             }
@@ -1251,6 +1550,10 @@ impl Store {
             &self.conn,
             rusqlite::TransactionBehavior::Immediate,
         )?;
+        let linked = Self::linked_set_in(&tx)?;
+        if entries.iter().any(|e| linked.contains(&e.collection_id)) {
+            return Err(Self::linked_readonly_error());
+        }
         let mut keys = Self::slots_of(&tx, &[])?;
         keys.reserve(entries.len());
         let mut rows = Vec::with_capacity(entries.len());
@@ -1289,10 +1592,14 @@ impl Store {
         Ok((ids, entries.len() - accepted))
     }
     pub fn move_at(&mut self, id: i64, before: i64, after: bool) -> Result<()> {
+        let linked = Self::linked_set_in(&self.conn)?;
         let all = self.entry_positions()?;
         let &(_, source_collection) = all.iter().find(|(eid, _)| *eid == id).ok_or_else(|| {
             Error::Invalid(crate::i18n::t("项目已不存在", "Item no longer exists.").into())
         })?;
+        if linked.contains(&source_collection) {
+            return Err(Self::linked_readonly_error());
+        }
         if !all
             .iter()
             .any(|(eid, cid)| *eid == before && *cid == source_collection)
@@ -1345,6 +1652,10 @@ impl Store {
                 crate::i18n::t("目标位置已不存在", "Destination item no longer exists.").into(),
             ));
         };
+        let linked = Self::linked_set_in(&self.conn)?;
+        if linked.contains(&dest_collection) || (!copy && linked.contains(&source_collection)) {
+            return Err(Self::linked_readonly_error());
+        }
         if source_collection == dest_collection && !copy {
             return self.move_at(id, before, after).map(|_| id);
         }
@@ -1418,12 +1729,16 @@ impl Store {
     /// Appends `id` to the end of `destination`, reordering within the same category or moving
     /// across categories atomically after duplicate validation.
     pub fn move_to_category_end(&mut self, id: i64, destination: i64) -> Result<()> {
+        let linked = Self::linked_set_in(&self.conn)?;
         let all = self.entry_positions()?;
         let Some(&(_, source_collection)) = all.iter().find(|(eid, _)| *eid == id) else {
             return Err(Error::Invalid(
                 crate::i18n::t("项目已不存在", "Item no longer exists.").into(),
             ));
         };
+        if linked.contains(&source_collection) || linked.contains(&destination) {
+            return Err(Self::linked_readonly_error());
+        }
         if source_collection != destination {
             return self.move_to_collection(id, destination);
         }
@@ -1444,12 +1759,16 @@ impl Store {
         Ok(())
     }
     pub fn move_entry(&mut self, id: i64, direction: i32) -> Result<()> {
+        let linked = Self::linked_set_in(&self.conn)?;
         let all = self.entry_positions()?;
         let Some(&(_, collection_id)) = all.iter().find(|(eid, _)| *eid == id) else {
             return Err(Error::Invalid(
                 crate::i18n::t("项目已不存在", "Item no longer exists.").into(),
             ));
         };
+        if linked.contains(&collection_id) {
+            return Err(Self::linked_readonly_error());
+        }
         let mut siblings: Vec<_> = all
             .into_iter()
             .filter(|(_, cid)| *cid == collection_id)
@@ -1627,6 +1946,10 @@ impl Store {
         if current_collection == destination {
             return Ok(());
         }
+        let linked = Self::linked_set_in(&tx)?;
+        if linked.contains(&current_collection) || linked.contains(&destination) {
+            return Err(Self::linked_readonly_error());
+        }
         if !self
             .collections()?
             .iter()
@@ -1689,6 +2012,10 @@ impl Store {
             return Err(Error::Invalid(
                 crate::i18n::t("迁移目标无效", "Invalid migration target.").into(),
             ));
+        }
+        let linked = Self::linked_set_in(&tx)?;
+        if linked.contains(&destination) {
+            return Err(Self::linked_readonly_error());
         }
         let mut stmt = tx.prepare(
             "SELECT id,payload,dup_key FROM entries WHERE collection_id=?1 ORDER BY position,id",
@@ -1763,6 +2090,7 @@ impl Store {
             if crate::i18n::is_default_category_name(&c.name)
                 && taken.contains(&c.name.trim().to_lowercase())
                 && !has_entries
+                && !linked.contains(&c.id)
             {
                 dropped.push(c.id);
                 continue;
@@ -1784,10 +2112,14 @@ impl Store {
             )?;
             moved += 1;
         }
+        let mut removed_ids = Vec::with_capacity(dropped.len() + 1);
         for dropped_id in dropped {
             tx.execute("DELETE FROM collections WHERE id=?1", [dropped_id])?;
+            removed_ids.push(dropped_id);
         }
         tx.execute("DELETE FROM collections WHERE id=?1", [id])?;
+        removed_ids.push(id);
+        Self::prune_linked_folders_in(&tx, &removed_ids)?;
         normalize_categories(&tx)?;
         tx.commit()?;
         Ok(())
@@ -1800,6 +2132,7 @@ impl Store {
             &self.conn,
             rusqlite::TransactionBehavior::Immediate,
         )?;
+        let linked = Self::linked_set_in(&tx)?;
         let mut stmt =
             tx.prepare("SELECT id,collection_id,payload FROM entries ORDER BY position,id")?;
         let mut entries: Vec<(i64, String)> = stmt
@@ -1808,7 +2141,9 @@ impl Store {
                 Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, entry))
             })?
             .filter_map(|row| match row {
-                Ok((id, collection_id, entry)) if selected.contains(&collection_id) => {
+                Ok((id, collection_id, entry))
+                    if selected.contains(&collection_id) && !linked.contains(&collection_id) =>
+                {
                     Some(Ok((id, entry.name.to_lowercase())))
                 }
                 Ok(_) => None,
@@ -2033,6 +2368,30 @@ pub fn validate_settings(settings: &Settings) -> Result<()> {
     for path in &settings.protected_apps {
         Target::File { path: path.clone() }.validate()?;
     }
+    if settings.linked_folders.len() > MAX_COLLECTIONS {
+        return Err(Error::Invalid(
+            crate::i18n::t("关联文件夹数量超出限制", "Too many linked folders.").into(),
+        ));
+    }
+    let mut linked_ids = HashSet::with_capacity(settings.linked_folders.len());
+    for link in &settings.linked_folders {
+        if link.collection_id <= 0
+            || link.collection_id > i32::MAX as i64
+            || !linked_ids.insert(link.collection_id)
+        {
+            return Err(Error::Invalid(
+                crate::i18n::t(
+                    "关联文件夹配置包含重复或无效的分类编号",
+                    "Linked folder configuration has duplicate or invalid category IDs.",
+                )
+                .into(),
+            ));
+        }
+        Target::Folder {
+            path: link.path.clone(),
+        }
+        .validate()?;
+    }
     Ok(())
 }
 pub fn validate_export(data: &Export) -> Result<()> {
@@ -2133,6 +2492,22 @@ fn validate_library(
                 crate::i18n::t(
                     "项目编号重复或分类不存在",
                     "Duplicate item ID or missing category.",
+                )
+                .into(),
+            ));
+        }
+    }
+    let subcategory_ids: HashSet<i64> = collections
+        .iter()
+        .filter(|collection| collection.parent_id.is_some())
+        .map(|collection| collection.id)
+        .collect();
+    for link in &settings.linked_folders {
+        if !subcategory_ids.contains(&link.collection_id) {
+            return Err(Error::Invalid(
+                crate::i18n::t(
+                    "关联文件夹引用了不存在的子分类",
+                    "Linked folder references a missing subcategory.",
                 )
                 .into(),
             ));
@@ -3157,5 +3532,125 @@ mod tests {
         };
         assert_eq!(ids_in(cat_a), vec![a2, copied, b1]);
         assert_eq!(ids_in(cat_b), vec![a1, b2]);
+    }
+
+    #[test]
+    fn linked_folder_sync_preserves_icons_enforces_readonly_mirror_and_cleans_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("raptim.db");
+        let mut store = Store::open(&db).unwrap();
+        let normal_cat = store.save_collection(None, Some(1), "普通").unwrap();
+        let linked_cat = store.save_collection(None, Some(1), "镜像").unwrap();
+
+        // Top-level group cannot be linked.
+        assert!(
+            store
+                .set_linked_folder(1, Some(r"C:\Apps".into()), false)
+                .is_err()
+        );
+
+        let settings = store
+            .set_linked_folder(linked_cat, Some(r"C:\Apps".into()), false)
+            .unwrap();
+        assert_eq!(settings.linked_folder(linked_cat), Some(r"C:\Apps"));
+
+        let mk = |name: &str, target: Target| Entry {
+            icon: vec![],
+            id: 0,
+            collection_id: linked_cat,
+            name: name.into(),
+            aliases: String::new(),
+            notes: String::new(),
+            target,
+            position: 0,
+        };
+        let initial = vec![
+            mk(
+                "Subfolder",
+                Target::Folder {
+                    path: r"C:\Apps\Subfolder".into(),
+                },
+            ),
+            mk(
+                "Alpha",
+                Target::File {
+                    path: r"C:\Apps\Alpha.txt".into(),
+                },
+            ),
+            mk(
+                "Beta",
+                Target::File {
+                    path: r"C:\Apps\Beta.txt".into(),
+                },
+            ),
+        ];
+        let report1 = store
+            .sync_linked_folder_entries(linked_cat, &initial)
+            .unwrap();
+        assert_eq!(report1.added.len(), 3);
+        assert_eq!(report1.removed, 0);
+
+        let alpha_id = report1.added[1].0;
+        let fake_icon = vec![0x89, b'P', b'N', b'G', 1, 2, 3, 4];
+        store.save_icon(alpha_id, &fake_icon).unwrap();
+
+        // Identical rescan is a pure no-op.
+        let noop = store
+            .sync_linked_folder_entries(linked_cat, &initial)
+            .unwrap();
+        assert!(noop.added.is_empty() && noop.removed == 0 && !noop.reordered);
+
+        // Remove Beta, add Gamma: Alpha must preserve its ID and cached icon BLOB.
+        let updated = vec![
+            initial[0].clone(),
+            initial[1].clone(),
+            mk(
+                "Gamma",
+                Target::File {
+                    path: r"C:\Apps\Gamma.txt".into(),
+                },
+            ),
+        ];
+        let report2 = store
+            .sync_linked_folder_entries(linked_cat, &updated)
+            .unwrap();
+        assert_eq!(report2.added.len(), 1);
+        assert_eq!(report2.removed, 1);
+        assert_eq!(store.icon_bytes(alpha_id).unwrap(), fake_icon);
+
+        // Read-only mirror write guards reject all manual edits/deletes/reorders/moves.
+        let mut manual = entry();
+        manual.collection_id = linked_cat;
+        assert!(store.save_entry(&manual).is_err());
+        assert!(store.add_entries(&[manual]).is_err());
+        assert!(store.delete_entry(alpha_id).is_err());
+        assert!(store.remove_with_undo(&[alpha_id]).is_err());
+        assert!(store.move_entry(alpha_id, 1).is_err());
+        assert!(store.move_to_collection(alpha_id, normal_cat).is_err());
+        assert!(store.move_to_category_end(alpha_id, linked_cat).is_err());
+        assert!(store.batch_entries(&[alpha_id], None, false).is_err());
+        assert!(
+            store
+                .batch_entries(&[alpha_id], Some(normal_cat), false)
+                .is_err()
+        );
+
+        // Copying FROM linked TO a regular category is allowed; copying INTO linked is rejected.
+        let copied_id = store.copy_to_collection(alpha_id, normal_cat).unwrap();
+        assert!(store.copy_to_collection(copied_id, linked_cat).is_err());
+
+        // Export & restore preserve linked_folders under format_version = 2.
+        let exported = store.export().unwrap();
+        assert_eq!(exported.format_version, 2);
+        assert_eq!(exported.settings.linked_folders.len(), 1);
+        store.restore(&exported).unwrap();
+        assert_eq!(
+            store.settings().unwrap().linked_folder(linked_cat),
+            Some(r"C:\Apps")
+        );
+
+        // Deleting a linked category cleans up its linked_folders record automatically.
+        store.delete_collection_with_contents(linked_cat).unwrap();
+        assert!(store.settings().unwrap().linked_folders.is_empty());
     }
 }
