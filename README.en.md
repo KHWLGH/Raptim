@@ -56,9 +56,9 @@ Built natively with **Rust**, **Slint**, and embedded **SQLite**, Raptim require
 <table>
   <tr>
     <td width="50%" valign="top">
-      <strong>🗂️ Groups &amp; Flexible Views</strong><br />
-      <sub><code>GRID · LIST · COMPACT</code></sub><br /><br />
-      Organize items in groups and categories with drag-and-drop reordering and cross-group moves. Choose from three grid sizes, a standard list or a compact list. In waterfall view, the current category heading and item count stay at the top of the item area as you scroll.
+      <strong>🗂️ Groups, Linked Folders &amp; Flexible Views</strong><br />
+      <sub><code>GRID · LIST · LINKED FOLDER</code></sub><br /><br />
+      Organize items in groups and categories with drag-and-drop reordering, cross-group moves, and read-only folder-linked subcategories (event-driven sync loading subfolders and files). Choose three grid sizes, standard/compact list, or collapsible waterfall view.
     </td>
     <td width="50%" valign="top">
       <strong>🔍 Instant Search &amp; Full Keyboard Flow</strong><br />
@@ -97,112 +97,74 @@ Built natively with **Rust**, **Slint**, and embedded **SQLite**, Raptim require
 <table>
   <tr>
     <td width="50%" align="center">
-      <strong>Main Window · Grid View</strong><br />
-      <sub>Top group tabs, category sidebar, and multi-column icon grid</sub><br /><br />
+      <strong>Waterfall View</strong><br />
+      <sub>Hide the sidebar to browse, collapse, and organize multiple categories on one page</sub><br /><br />
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/previews/en/dark/main-grid.png" />
-        <source media="(prefers-color-scheme: light)" srcset="docs/previews/en/light/main-grid.png" />
-        <img src="docs/previews/en/light/main-grid.png" alt="Main window grid view" width="320" />
+        <source media="(prefers-color-scheme: dark)" srcset="docs/previews/en/dark/main-waterfall.png" />
+        <source media="(prefers-color-scheme: light)" srcset="docs/previews/en/light/main-waterfall.png" />
+        <img src="docs/previews/en/light/main-waterfall.png" alt="Waterfall view" width="320" />
       </picture>
     </td>
     <td width="50%" align="center">
-      <strong>Main Window · Live Search</strong><br />
-      <sub>All / Group / Category scopes with multi-keyword and Pinyin matching</sub><br /><br />
+      <strong>Folder-Linked Subcategories</strong><br />
+      <sub>Read-only mirror automatically loading direct subfolders, files, and shortcuts</sub><br /><br />
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/previews/en/dark/main-search.png" />
-        <source media="(prefers-color-scheme: light)" srcset="docs/previews/en/light/main-search.png" />
-        <img src="docs/previews/en/light/main-search.png" alt="Main window live search" width="320" />
-      </picture>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" align="center">
-      <strong>Scan &amp; Import Installed Apps</strong><br />
-      <sub>Background scan of Start Menu and Store/UWP apps with batch import</sub><br /><br />
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/previews/en/dark/main-discover.png" />
-        <source media="(prefers-color-scheme: light)" srcset="docs/previews/en/light/main-discover.png" />
-        <img src="docs/previews/en/light/main-discover.png" alt="Scan and import installed apps" width="320" />
-      </picture>
-    </td>
-    <td width="50%" align="center">
-      <strong>Add &amp; Edit Items</strong><br />
-      <sub>Target and launch fields adapt to the item type. Aliases and notes stay expanded.</sub><br /><br />
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/previews/en/dark/editor-program.png" />
-        <source media="(prefers-color-scheme: light)" srcset="docs/previews/en/light/editor-program.png" />
-        <img src="docs/previews/en/light/editor-program.png" alt="Item editor window" width="360" />
+        <source media="(prefers-color-scheme: dark)" srcset="docs/previews/en/dark/main-linked-folder.png" />
+        <source media="(prefers-color-scheme: light)" srcset="docs/previews/en/light/main-linked-folder.png" />
+        <img src="docs/previews/en/light/main-linked-folder.png" alt="Folder-linked subcategory" width="320" />
       </picture>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center">
-      <strong>Settings · Window</strong><br />
-      <sub>Global hotkey, middle-click gestures, and summon position</sub><br /><br />
+      <strong>EXE / DLL Icon Library</strong><br />
+      <sub>Pick icon resources from the current target, shell32.dll, imageres.dll, or custom binaries</sub><br /><br />
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/previews/en/dark/settings-summon.png" />
-        <source media="(prefers-color-scheme: light)" srcset="docs/previews/en/light/settings-summon.png" />
-        <img src="docs/previews/en/light/settings-summon.png" alt="Summon settings" width="420" />
+        <source media="(prefers-color-scheme: dark)" srcset="docs/previews/en/dark/editor-icon-picker.png" />
+        <source media="(prefers-color-scheme: light)" srcset="docs/previews/en/light/editor-icon-picker.png" />
+        <img src="docs/previews/en/light/editor-icon-picker.png" alt="EXE / DLL icon resource picker" width="360" />
       </picture>
     </td>
     <td width="50%" align="center">
-      <strong>Settings · DND</strong><br />
-      <sub>Fullscreen protection, session bypass, and strict protected app list</sub><br /><br />
+      <strong>Game Do Not Disturb</strong><br />
+      <sub>Fullscreen detection, session bypass, and strict protected app list to block accidental popups</sub><br /><br />
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/previews/en/dark/settings-protection.png" />
         <source media="(prefers-color-scheme: light)" srcset="docs/previews/en/light/settings-protection.png" />
-        <img src="docs/previews/en/light/settings-protection.png" alt="Settings Game DND" width="420" />
+        <img src="docs/previews/en/light/settings-protection.png" alt="Game DND settings" width="420" />
       </picture>
     </td>
   </tr>
 </table>
 
 <details>
-<summary>View More UI Screenshots (System Actions, Keystrokes, Lists, Waterfall View, Batch Actions &amp; Settings)</summary>
+<summary>View More UI Screenshots (System Actions, Keystrokes, Batch Actions &amp; Summon Settings)</summary>
 
 <table>
   <tr>
     <td width="50%" align="center">
-      <strong>System Action · Built-in Icons</strong><br />
-      <sub>Use the selected action's icon or choose a custom one</sub><br /><br />
+      <strong>System Actions · Built-in Icons</strong><br />
+      <sub>42 Windows actions with distinct vector icons and per-item custom icon support</sub><br /><br />
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/previews/en/dark/editor-system-action.png" />
+        <source media="(prefers-color-scheme: light)" srcset="docs/previews/en/light/editor-system-action.png" />
         <img src="docs/previews/en/light/editor-system-action.png" alt="System Action editor" width="360" />
       </picture>
     </td>
     <td width="50%" align="center">
-      <strong>Keystroke · Modifiers and Key</strong><br />
-      <sub>Select Win alone, or enter D for Win+D</sub><br /><br />
+      <strong>Keystrokes · Modifiers and Key</strong><br />
+      <sub>Toggle modifiers and type a key without triggering live system shortcuts</sub><br /><br />
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/previews/en/dark/editor-keystroke.png" />
-        <img src="docs/previews/en/light/editor-keystroke.png" alt="Win selected with D as the primary key" width="360" />
-      </picture>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" align="center">
-      <strong>Main Window · Standard List</strong><br />
-      <sub>Two-line list showing remarks first, falling back to target path when notes are empty</sub><br /><br />
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/previews/en/dark/main-list.png" />
-        <source media="(prefers-color-scheme: light)" srcset="docs/previews/en/light/main-list.png" />
-        <img src="docs/previews/en/light/main-list.png" alt="Main window standard list view" width="320" />
-      </picture>
-    </td>
-    <td width="50%" align="center">
-      <strong>Main Window · Compact List</strong><br />
-      <sub>Tight single-line list showing icon and name for high density</sub><br /><br />
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/previews/en/dark/main-list-compact.png" />
-        <source media="(prefers-color-scheme: light)" srcset="docs/previews/en/light/main-list-compact.png" />
-        <img src="docs/previews/en/light/main-list-compact.png" alt="Main window compact list view" width="320" />
+        <source media="(prefers-color-scheme: light)" srcset="docs/previews/en/light/editor-keystroke.png" />
+        <img src="docs/previews/en/light/editor-keystroke.png" alt="Keystroke editor" width="360" />
       </picture>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center">
       <strong>Batch Multi-Select</strong><br />
-      <sub>Select multiple items to move, copy, or delete from the floating action bar</sub><br /><br />
+      <sub>Ctrl / Shift select across categories to move, copy, or remove from the floating bar</sub><br /><br />
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/previews/en/dark/main-batch.png" />
         <source media="(prefers-color-scheme: light)" srcset="docs/previews/en/light/main-batch.png" />
@@ -210,52 +172,12 @@ Built natively with **Rust**, **Slint**, and embedded **SQLite**, Raptim require
       </picture>
     </td>
     <td width="50%" align="center">
-      <strong>Broken Item Check</strong><br />
-      <sub>Offline scan for missing files, folders, and uninstalled apps with quick relocate or remove</sub><br /><br />
+      <strong>Settings · Summon &amp; Edge Auto-Hide</strong><br />
+      <sub>Global hotkey, middle-click gestures, summon position, and edge/corner docking</sub><br /><br />
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/previews/en/dark/main-broken.png" />
-        <source media="(prefers-color-scheme: light)" srcset="docs/previews/en/light/main-broken.png" />
-        <img src="docs/previews/en/light/main-broken.png" alt="Broken item check" width="320" />
-      </picture>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" align="center">
-      <strong>Settings · General</strong><br />
-      <sub>Theme, bilingual language, UI size scaling, autostart, click mode, and hover-to-switch</sub><br /><br />
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/previews/en/dark/settings-general.png" />
-        <source media="(prefers-color-scheme: light)" srcset="docs/previews/en/light/settings-general.png" />
-        <img src="docs/previews/en/light/settings-general.png" alt="Settings General" width="420" />
-      </picture>
-    </td>
-    <td width="50%" align="center">
-      <strong>Settings · Data &amp; About</strong><br />
-      <sub>Data folder, SQLite backup and restore, version, update checks and licensing</sub><br /><br />
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/previews/en/dark/settings-about.png" />
-        <source media="(prefers-color-scheme: light)" srcset="docs/previews/en/light/settings-about.png" />
-        <img src="docs/previews/en/light/settings-about.png" alt="Data &amp; About settings" width="420" />
-      </picture>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" align="center">
-      <strong>Settings · Edge Auto-Hide</strong><br />
-      <sub>Edge strip width, reveal and collapse delays, and window behavior</sub><br /><br />
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/previews/en/dark/settings-edge.png" />
-        <source media="(prefers-color-scheme: light)" srcset="docs/previews/en/light/settings-edge.png" />
-        <img src="docs/previews/en/light/settings-edge.png" alt="Edge auto-hide settings" width="420" />
-      </picture>
-    </td>
-    <td width="50%" align="center">
-      <strong>Main Window · Waterfall View</strong><br />
-      <sub>Hide the sidebar to browse, collapse and organize categories on one page</sub><br /><br />
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/previews/en/dark/main-waterfall.png" />
-        <source media="(prefers-color-scheme: light)" srcset="docs/previews/en/light/main-waterfall.png" />
-        <img src="docs/previews/en/light/main-waterfall.png" alt="Waterfall view" width="320" />
+        <source media="(prefers-color-scheme: dark)" srcset="docs/previews/en/dark/settings-summon.png" />
+        <source media="(prefers-color-scheme: light)" srcset="docs/previews/en/light/settings-summon.png" />
+        <img src="docs/previews/en/light/settings-summon.png" alt="Summon and window settings" width="420" />
       </picture>
     </td>
   </tr>
@@ -264,16 +186,16 @@ Built natively with **Rust**, **Slint**, and embedded **SQLite**, Raptim require
 </details>
 
 > [!TIP]
-> To render all 26 UI scenes locally, including waterfall sections, system actions, adding and editing keystrokes and the compact settings pages, run `powershell -File scripts/preview.ps1 -Preset all -Lang en`. See [Headless UI Preview Generator](docs/en/DEVELOPMENT.md#headless-ui-preview-generator).
+> To render all 28 UI scenes locally (including list views, installed-app scan, broken-item audit, and all settings tabs), run `powershell -File scripts/preview.ps1 -Preset all -Lang en`. See [Headless UI Preview Generator](docs/en/DEVELOPMENT.md#headless-ui-preview-generator).
 
 ## Performance & Lightweight Benchmarks
 
-Binary size is measured from the `0.2.0` Windows x64 release build. Startup, memory and search figures are from earlier measurements on a **300-item** dataset and were not remeasured for this release.
+Binary size is measured from the `0.2.1` Windows x64 release build. Startup, memory and search figures are from earlier measurements on a **300-item** dataset and were not remeasured for this release.
 
 <table width="100%">
   <tr>
     <td width="25%" align="center">
-      <h3>12.46 MiB</h3>
+      <h3>12.70 MiB</h3>
       <sub>Single EXE · Zero WebView</sub>
     </td>
     <td width="25%" align="center">
@@ -293,7 +215,7 @@ Binary size is measured from the `0.2.0` Windows x64 release build. Startup, mem
 
 | Metric | Measured Baseline | Key Mechanism |
 | --- | ---: | --- |
-| Release binary size | **12.46 MiB** | `opt-level = "z"` + `lto = "fat"` + `strip = true` + Slint component deduplication & SQLite trimming |
+| Release binary size | **12.70 MiB** | `opt-level = "z"` + `lto = "fat"` + `strip = true` + Slint component deduplication & SQLite trimming |
 | Cold start to first frame | **138.8 ms** | Metadata-only startup; decodes visible viewport icons only (300 items / 2.98 MB real icons) |
 | Idle Private memory | **17.2 MB** | CPU software renderer (zero resident GPU textures) + hidden cache shrink (~5.8 MiB on 300-item `--silent`) |
 | Refresh all 300 entries | **0.27 ms** | `PRAGMA data_version` covering-index fast path; skips icon BLOBs and diffs item signatures |
@@ -345,7 +267,7 @@ For module layout, threading model, and Win32/DWM boundaries, see [Architecture]
 
 ### Download Pre-built Binary
 
-Download `Raptim-0.2.0-windows-x64.zip` and `SHA256SUMS.txt` from the same [GitHub release](https://github.com/KHWLGH/Raptim/releases). Run `Get-FileHash .\Raptim-0.2.0-windows-x64.zip -Algorithm SHA256` in the download folder. Compare the hash with the entry for that filename, ignoring case. If they match, extract the ZIP and run `raptim.exe`. By default, Raptim stores its data in `raptim.db` next to the executable.
+Download `Raptim-0.2.1-windows-x64.zip` and `SHA256SUMS.txt` from the same [GitHub release](https://github.com/KHWLGH/Raptim/releases). Run `Get-FileHash .\Raptim-0.2.1-windows-x64.zip -Algorithm SHA256` in the download folder. Compare the hash with the entry for that filename, ignoring case. If they match, extract the ZIP and run `raptim.exe`. By default, Raptim stores its data in `raptim.db` next to the executable.
 
 Before upgrading from 0.1.6, back up your database and exit Raptim before replacing `raptim.exe`. Older builds do not recognize the new item types and settings fields. Use the pre-upgrade backup to roll back.
 
@@ -381,7 +303,7 @@ The compiled executable is placed at `target/release/raptim.exe`. Supported laun
 | [Architecture](docs/en/ARCHITECTURE.md) | Module layout, threading & events, SQLite schema, `dup_key` deduplication, policy state machine, and Win32/DWM boundaries |
 | [Development & Build](docs/en/DEVELOPMENT.md) | Environment setup, Cargo/SQLite build config, headless verification gate, preview generator, tests, and changelog workflow |
 | [Performance & Boundaries](docs/en/PERFORMANCE.md) | Storage and startup benchmarks, icon cache budget, edge frame-write findings, and rejected optimizations |
-| [Changelog](CHANGELOG.md) | Release index (`zh-CN` & `en-US`; latest [0.2.0](changelog/0.2.0/en-US.md)) |
+| [Changelog](CHANGELOG.md) | Release index (`zh-CN` & `en-US`; latest [0.2.1](changelog/0.2.1/en-US.md)) |
 | [License (GPL-3.0-only)](LICENSE) · [Third-Party Notices](THIRD_PARTY_NOTICES.md) | Full GNU GPLv3 text, direct dependency license review, and asset attribution |
 
 <details>

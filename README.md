@@ -56,9 +56,9 @@ Raptim 可以集中管理常用的程序、文件、文件夹、网址和系统�
 <table>
   <tr>
     <td width="50%" valign="top">
-      <strong>🗂️ 分组组织与多视图浏览</strong><br />
-      <sub><code>GRID · LIST · COMPACT</code></sub><br /><br />
-      支持一级分组与二级分类、拖拽排序和跨组移动。提供三档图标网格、常规列表与紧凑列表。滚动瀑布流时，当前分类的标题和项目数保留在项目区顶部。
+      <strong>🗂️ 分组组织、关联目录与多视图浏览</strong><br />
+      <sub><code>GRID · LIST · LINKED FOLDER</code></sub><br /><br />
+      支持一级分组与二级分类、拖拽排序和跨组移动，并可将子分类关联到本地文件夹作为只读镜像（事件驱动差异同步，自动加载子文件夹与文件）。提供三档图标网格、常规列表、紧凑列表与可折叠瀑布流。
     </td>
     <td width="50%" valign="top">
       <strong>🔍 即时检索与全键盘流</strong><br />
@@ -97,112 +97,74 @@ Raptim 可以集中管理常用的程序、文件、文件夹、网址和系统�
 <table>
   <tr>
     <td width="50%" align="center">
-      <strong>主窗口 · 网格视图</strong><br />
-      <sub>一级分组栏、二级分类导航与多列项目网格</sub><br /><br />
+      <strong>分类瀑布流</strong><br />
+      <sub>隐藏侧栏，在同一页浏览、折叠与整理多个分类</sub><br /><br />
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/previews/dark/main-grid.png" />
-        <source media="(prefers-color-scheme: light)" srcset="docs/previews/light/main-grid.png" />
-        <img src="docs/previews/light/main-grid.png" alt="主窗口网格视图" width="320" />
+        <source media="(prefers-color-scheme: dark)" srcset="docs/previews/dark/main-waterfall.png" />
+        <source media="(prefers-color-scheme: light)" srcset="docs/previews/light/main-waterfall.png" />
+        <img src="docs/previews/light/main-waterfall.png" alt="分类瀑布流" width="320" />
       </picture>
     </td>
     <td width="50%" align="center">
-      <strong>主窗口 · 快速搜索</strong><br />
-      <sub>支持全部 / 分组 / 分类范围与中文全拼、首字母检索</sub><br /><br />
+      <strong>子分类关联本地文件夹</strong><br />
+      <sub>只读镜像自动加载目录中的子文件夹、文件与快捷方式</sub><br /><br />
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/previews/dark/main-search.png" />
-        <source media="(prefers-color-scheme: light)" srcset="docs/previews/light/main-search.png" />
-        <img src="docs/previews/light/main-search.png" alt="主窗口搜索浮层" width="320" />
-      </picture>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" align="center">
-      <strong>扫描导入已安装软件</strong><br />
-      <sub>自动识别开始菜单与系统应用，支持关键字筛选批量导入</sub><br /><br />
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/previews/dark/main-discover.png" />
-        <source media="(prefers-color-scheme: light)" srcset="docs/previews/light/main-discover.png" />
-        <img src="docs/previews/light/main-discover.png" alt="扫描导入已安装软件" width="320" />
-      </picture>
-    </td>
-    <td width="50%" align="center">
-      <strong>添加与编辑项目</strong><br />
-      <sub>按类型显示目标与启动选项，别名和备注无需展开</sub><br /><br />
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/previews/dark/editor-program.png" />
-        <source media="(prefers-color-scheme: light)" srcset="docs/previews/light/editor-program.png" />
-        <img src="docs/previews/light/editor-program.png" alt="项目编辑窗口" width="360" />
+        <source media="(prefers-color-scheme: dark)" srcset="docs/previews/dark/main-linked-folder.png" />
+        <source media="(prefers-color-scheme: light)" srcset="docs/previews/light/main-linked-folder.png" />
+        <img src="docs/previews/light/main-linked-folder.png" alt="子分类关联本地文件夹" width="320" />
       </picture>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center">
-      <strong>设置 · 呼出与窗口</strong><br />
-      <sub>全局热键、鼠标中键触发方式与呼出位置</sub><br /><br />
+      <strong>EXE / DLL 图标库</strong><br />
+      <sub>直接从目标程序、shell32.dll、imageres.dll 或自定义文件挑选图标</sub><br /><br />
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/previews/dark/settings-summon.png" />
-        <source media="(prefers-color-scheme: light)" srcset="docs/previews/light/settings-summon.png" />
-        <img src="docs/previews/light/settings-summon.png" alt="呼出方式设置页" width="420" />
+        <source media="(prefers-color-scheme: dark)" srcset="docs/previews/dark/editor-icon-picker.png" />
+        <source media="(prefers-color-scheme: light)" srcset="docs/previews/light/editor-icon-picker.png" />
+        <img src="docs/previews/light/editor-icon-picker.png" alt="EXE / DLL 图标库选择浮层" width="360" />
       </picture>
     </td>
     <td width="50%" align="center">
-      <strong>设置 · 勿扰</strong><br />
-      <sub>全屏自动免打扰、临时旁路开关与严格保护程序列表</sub><br /><br />
+      <strong>全屏游戏勿扰</strong><br />
+      <sub>自动检测全屏与严格保护程序列表，游戏期间拦截误触呼出</sub><br /><br />
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/previews/dark/settings-protection.png" />
         <source media="(prefers-color-scheme: light)" srcset="docs/previews/light/settings-protection.png" />
-        <img src="docs/previews/light/settings-protection.png" alt="设置游戏勿扰页" width="420" />
+        <img src="docs/previews/light/settings-protection.png" alt="游戏勿扰设置页" width="420" />
       </picture>
     </td>
   </tr>
 </table>
 
 <details>
-<summary>查看更多界面截图（系统功能、快捷键、列表、瀑布流、批量整理与设置页）</summary>
+<summary>查看更多界面截图（系统功能、快捷键、批量整理与呼出设置）</summary>
 
 <table>
   <tr>
     <td width="50%" align="center">
       <strong>系统功能 · 内置图标</strong><br />
-      <sub>图标随所选功能变化，也可单独指定</sub><br /><br />
+      <sub>42 项常用 Windows 系统功能，内置矢量图标并支持自定义</sub><br /><br />
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/previews/dark/editor-system-action.png" />
+        <source media="(prefers-color-scheme: light)" srcset="docs/previews/light/editor-system-action.png" />
         <img src="docs/previews/light/editor-system-action.png" alt="系统功能编辑器" width="360" />
       </picture>
     </td>
     <td width="50%" align="center">
       <strong>快捷键 · 修饰键与主键</strong><br />
-      <sub>点选 Win，主键留空表示单键，输入 D 表示 Win+D</sub><br /><br />
+      <sub>点选修饰键并输入主键，无需实际触发热键即可配置组合键</sub><br /><br />
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/previews/dark/editor-keystroke.png" />
-        <img src="docs/previews/light/editor-keystroke.png" alt="选中 Win 并输入主键 D" width="360" />
-      </picture>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" align="center">
-      <strong>主窗口 · 常规列表</strong><br />
-      <sub>双行列表优先展示备注，无备注时回退显示目标路径</sub><br /><br />
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/previews/dark/main-list.png" />
-        <source media="(prefers-color-scheme: light)" srcset="docs/previews/light/main-list.png" />
-        <img src="docs/previews/light/main-list.png" alt="主窗口常规列表视图" width="320" />
-      </picture>
-    </td>
-    <td width="50%" align="center">
-      <strong>主窗口 · 紧凑列表</strong><br />
-      <sub>小间距单行列表，同屏容纳更多项目</sub><br /><br />
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/previews/dark/main-list-compact.png" />
-        <source media="(prefers-color-scheme: light)" srcset="docs/previews/light/main-list-compact.png" />
-        <img src="docs/previews/light/main-list-compact.png" alt="主窗口紧凑列表视图" width="320" />
+        <source media="(prefers-color-scheme: light)" srcset="docs/previews/light/editor-keystroke.png" />
+        <img src="docs/previews/light/editor-keystroke.png" alt="快捷键编辑器" width="360" />
       </picture>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center">
       <strong>批量多选整理</strong><br />
-      <sub>勾选多个条目并通过底部悬浮栏一键移动、复制或删除</sub><br /><br />
+      <sub>Ctrl / Shift 跨分类多选，通过底部悬浮栏一键移动、复制或移除</sub><br /><br />
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/previews/dark/main-batch.png" />
         <source media="(prefers-color-scheme: light)" srcset="docs/previews/light/main-batch.png" />
@@ -210,52 +172,12 @@ Raptim 可以集中管理常用的程序、文件、文件夹、网址和系统�
       </picture>
     </td>
     <td width="50%" align="center">
-      <strong>失效项目检查</strong><br />
-      <sub>离线检测缺失文件、文件夹与已卸载应用，支持快速重定位或移除</sub><br /><br />
+      <strong>设置 · 呼出与贴边收纳</strong><br />
+      <sub>全局热键、鼠标中键呼出、呼出位置与贴边/四角收纳</sub><br /><br />
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/previews/dark/main-broken.png" />
-        <source media="(prefers-color-scheme: light)" srcset="docs/previews/light/main-broken.png" />
-        <img src="docs/previews/light/main-broken.png" alt="失效项目检查" width="320" />
-      </picture>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" align="center">
-      <strong>设置 · 常规</strong><br />
-      <sub>外观主题、双语界面、界面大小缩放、开机启动、单双击与悬停切换</sub><br /><br />
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/previews/dark/settings-general.png" />
-        <source media="(prefers-color-scheme: light)" srcset="docs/previews/light/settings-general.png" />
-        <img src="docs/previews/light/settings-general.png" alt="设置常规页" width="420" />
-      </picture>
-    </td>
-    <td width="50%" align="center">
-      <strong>设置 · 数据与关于</strong><br />
-      <sub>数据目录、SQLite 备份与恢复、版本号、更新检查和许可声明</sub><br /><br />
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/previews/dark/settings-about.png" />
-        <source media="(prefers-color-scheme: light)" srcset="docs/previews/light/settings-about.png" />
-        <img src="docs/previews/light/settings-about.png" alt="数据与关于设置页" width="420" />
-      </picture>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" align="center">
-      <strong>设置 · 贴边收纳</strong><br />
-      <sub>露边宽度、悬停呼出与收起延迟、窗口行为</sub><br /><br />
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/previews/dark/settings-edge.png" />
-        <source media="(prefers-color-scheme: light)" srcset="docs/previews/light/settings-edge.png" />
-        <img src="docs/previews/light/settings-edge.png" alt="贴边收纳设置" width="420" />
-      </picture>
-    </td>
-    <td width="50%" align="center">
-      <strong>主窗口 · 分类瀑布流</strong><br />
-      <sub>隐藏侧栏，在同一页浏览、折叠和整理多个分类</sub><br /><br />
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/previews/dark/main-waterfall.png" />
-        <source media="(prefers-color-scheme: light)" srcset="docs/previews/light/main-waterfall.png" />
-        <img src="docs/previews/light/main-waterfall.png" alt="分类瀑布流" width="320" />
+        <source media="(prefers-color-scheme: dark)" srcset="docs/previews/dark/settings-summon.png" />
+        <source media="(prefers-color-scheme: light)" srcset="docs/previews/light/settings-summon.png" />
+        <img src="docs/previews/light/settings-summon.png" alt="呼出与窗口设置页" width="420" />
       </picture>
     </td>
   </tr>
@@ -264,16 +186,16 @@ Raptim 可以集中管理常用的程序、文件、文件夹、网址和系统�
 </details>
 
 > [!TIP]
-> 运行 `powershell -File scripts/preview.ps1 -Preset all` 可在本地生成全部 26 个场景，包含分类瀑布流、系统功能、快捷键添加与编辑及精简设置页。详见[界面预览生成工具](docs/DEVELOPMENT.md#界面预览生成工具)。
+> 运行 `powershell -File scripts/preview.ps1 -Preset all` 可在本地生成全部 28 个离屏预览场景（含列表视图、扫描导入、失效检查与全部设置页）。详见[界面预览生成工具](docs/DEVELOPMENT.md#界面预览生成工具)。
 
 ## 性能与轻量化实测
 
-单文件体积来自 `0.2.0` Windows x64 发布构建。启动、内存与搜索数据沿用此前 **300 条项目** 的实测基准，本次发版未重新测量。
+单文件体积来自 `0.2.1` Windows x64 发布构建。启动、内存与搜索数据沿用此前 **300 条项目** 的实测基准，本次发版未重新测量。
 
 <table width="100%">
   <tr>
     <td width="25%" align="center">
-      <h3>12.46 MiB</h3>
+      <h3>12.70 MiB</h3>
       <sub>单文件发布体积 · 无 WebView</sub>
     </td>
     <td width="25%" align="center">
@@ -293,7 +215,7 @@ Raptim 可以集中管理常用的程序、文件、文件夹、网址和系统�
 
 | 指标 | 实测基线 | 关键机制 |
 | --- | ---: | --- |
-| Release 单文件体积 | **12.46 MiB** | `opt-level = "z"` + `lto = "fat"` + `strip = true` + Slint 组件去重与 SQLite 模块裁剪 |
+| Release 单文件体积 | **12.70 MiB** | `opt-level = "z"` + `lto = "fat"` + `strip = true` + Slint 组件去重与 SQLite 模块裁剪 |
 | 冷启动到首帧呈现 | **138.8 ms** | 元数据懒加载，仅读取视口可见图标（300 条 / 2.98 MB 真实图标样本） |
 | 空闲状态 Private 内存 | **17.2 MB** | CPU 软件渲染器（无 GPU 显存常驻）+ 隐藏态缓存收缩（300 项 `--silent` 约 5.8 MiB） |
 | 刷新全部 300 条元数据 | **0.27 ms** | `PRAGMA data_version` 覆盖索引快路径，不加载图标 BLOB，比对差异后再更新 Slint 模型 |
@@ -345,7 +267,7 @@ flowchart LR
 
 ### 下载使用
 
-前往 [GitHub Releases](https://github.com/KHWLGH/Raptim/releases) 下载 `Raptim-0.2.0-windows-x64.zip` 和同版本的 `SHA256SUMS.txt`。在下载目录运行 `Get-FileHash .\Raptim-0.2.0-windows-x64.zip -Algorithm SHA256`，将结果与清单中同名文件的哈希对照（忽略大小写）。一致后解压并运行 `raptim.exe`。数据默认保存在同级目录的 `raptim.db` 中。
+前往 [GitHub Releases](https://github.com/KHWLGH/Raptim/releases) 下载 `Raptim-0.2.1-windows-x64.zip` 和同版本的 `SHA256SUMS.txt`。在下载目录运行 `Get-FileHash .\Raptim-0.2.1-windows-x64.zip -Algorithm SHA256`，将结果与清单中同名文件的哈希对照（忽略大小写）。一致后解压并运行 `raptim.exe`。数据默认保存在同级目录的 `raptim.db` 中。
 
 从 0.1.6 升级前，请先备份数据库，退出程序后再替换 `raptim.exe`。旧版不识别新增的项目类型和设置字段，回退时请使用升级前的备份。
 
@@ -381,7 +303,7 @@ cargo run --release --locked
 | [技术架构](docs/ARCHITECTURE.md) | 模块划分、事件模型、SQLite 存储结构、防打扰状态机与窗口边界 |
 | [开发与构建](docs/DEVELOPMENT.md) | 环境要求、编译配置、无头验证脚本、测试边界与更新日志流程 |
 | [性能基准与边界](docs/PERFORMANCE.md) | 存储与启动实测数据、图标缓存策略及 DWM 合成器已知边界 |
-| [更新日志](CHANGELOG.md) | 版本发布索引与各版本变更记录（最新 [0.2.0](changelog/0.2.0/zh-CN.md) · [English](changelog/0.2.0/en-US.md)） |
+| [更新日志](CHANGELOG.md) | 版本发布索引与各版本变更记录（最新 [0.2.1](changelog/0.2.1/zh-CN.md) · [English](changelog/0.2.1/en-US.md)） |
 | [许可证 (GPL-3.0-only)](LICENSE) · [第三方组件](THIRD_PARTY_NOTICES.md) | GNU GPLv3 协议全文、直接依赖许可核查与内置资产归属 |
 
 <details>

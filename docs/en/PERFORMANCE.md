@@ -40,7 +40,7 @@ Measured on the same machine on a **300-entry / 7.34 MiB synthetic icon fixture*
 
 Binary & asset footprint (`x86_64-pc-windows-msvc` release, after Slint 1.18 out-of-line component deduplication, lossless asset compression, removing direct `rfd`/`tray-icon`/`arboard` and redundant `backend-winit`, `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, and MSVC `/OPT:REF` `/OPT:ICF` `/DEBUG:NONE`):
 
-For the `0.2.0` release build (Rust 1.98.1), `raptim.exe` measures **13,063,168 B (12.46 MiB)**, the generated Slint `app.rs` is 13,142,290 B (123,736 lines), and the 68 bilingual documentation screenshots total 6,879,689 B (6.56 MiB). The table preserves the earlier optimization measurements.
+For the `0.2.1` release build (Rust 1.98.1), `raptim.exe` measures **13,320,192 B (12.70 MiB)**, the generated Slint `app.rs` is 14,017,069 B (131,760 lines), and the 36 bilingual documentation screenshots total 3,715,473 B (3.54 MiB). The table preserves the earlier optimization measurements.
 
 | Artifact | Earlier baseline | Historical result | Change |
 | --- | ---: | ---: | --- |

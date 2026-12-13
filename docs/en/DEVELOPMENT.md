@@ -89,7 +89,7 @@ The gate prints Cargo output as it arrives and stops at the first failure, keepi
 Run from the repository root. `-TargetDir` selects the Cargo build directory. `-OutDir` selects the preview output directory. Use separate outputs so one language does not overwrite the other.
 
 ```powershell
-$build = 'target/verify-0.2.0'
+$build = 'target/verify-0.2.1'
 if (Test-Path -LiteralPath $build) { throw 'Choose a new build directory' }
 powershell -NoProfile -File scripts/verify.ps1 -Release -TargetDir $build
 if ($LASTEXITCODE) { throw 'Release verification failed' }
@@ -99,11 +99,11 @@ foreach ($lang in 'zh', 'en') {
 }
 ```
 
-1. Compare screenshots against `docs/previews/` and `docs/previews/en/`. Each language produces 26 scenes in two themes plus two overviews, or 54 images. Keep only the subset used by the READMEs. Check documentation links, version numbers and `git diff --check`.
+1. Compare screenshots against `docs/previews/` and `docs/previews/en/`. Each language produces 28 scenes in two themes plus two overviews, or 58 images. Keep only the subset used by the READMEs (36 images total). Check documentation links, version numbers and `git diff --check`.
 2. Prepare packages outside the build directory in `target/dist/<version>/`. The Windows x64 ZIP contains only the freshly built `$build/release/raptim.exe`, `LICENSE` and `THIRD_PARTY_NOTICES.md` at the root. The source ZIP uses a `Raptim-<version>/` prefix and includes the matching source, assets, `Cargo.lock`, `.cargo/config.toml` and bilingual docs. Exclude build outputs, runtime data and logs.
 3. Reopen both ZIPs and compare their file lists and contents, especially the executable hash. Generate `SHA256SUMS.txt` for the two ZIPs and verify it. Keep the packages and any executable you need outside `$build`. Check its absolute path and contents before reclaiming that build with `cargo clean --locked --target-dir $build`. The verification script does not package, commit or publish anything.
 
-**0.2.0 clean build (2026-12-12)**: Rust 1.98.1, Windows x64 MSVC. Formatting, Clippy and the release build passed, as did all 168 tests (156 library, 3 binary, 9 preview tool). Of the 108 regenerated bilingual previews, all 68 referenced by the READMEs matched their repository files byte for byte. This was a headless run; the [manual regression checks](#testing--regression-boundaries) were not performed.
+**0.2.1 release verification (2026-12-13)**: Rust 1.98.1, Windows x64 MSVC. Formatting, Clippy (`-D warnings`), release unit tests and the release build passed, with all 176 tests passing (164 library, 3 binary, 9 preview tool) and `raptim.exe` measuring `13,320,192 B` (`12.70 MiB`). Of the 116 regenerated bilingual previews, all 36 referenced by the READMEs are synced in the repository. This was a headless run; the [manual regression checks](#testing--regression-boundaries) were not performed.
 
 ### Targeted Unit Tests
 
@@ -139,7 +139,7 @@ powershell -File scripts/verify.ps1 -TargetDir C:\Temp\raptim-target -Jobs 1
 # Render showcase scenes (zh default, Light + Dark, 2x DPI, Windows corners + shadows) + HTML gallery
 powershell -File scripts/preview.ps1
 
-# Render all 26 scenes in English across both themes, including adding and editing Keystroke items
+# Render all 28 scenes in English across both themes, including linked folders, the EXE/DLL icon picker, and Keystroke items
 powershell -File scripts/preview.ps1 -Preset all -Lang en -Theme both
 
 # Use backdrop card framing or select specific scenes

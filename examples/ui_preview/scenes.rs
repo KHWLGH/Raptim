@@ -1,7 +1,9 @@
 use crate::PlatformHandle;
 use crate::demo::PreviewData;
 use raptim::model::SystemAction;
-use raptim::{EditorWindow, GridRow, I18n, Item, MainWindow, SettingsWindow, WaterfallSection};
+use raptim::{
+    EditorWindow, GridRow, I18n, Item, MainWindow, PeIconOption, SettingsWindow, WaterfallSection,
+};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::rc::Rc;
 
@@ -100,6 +102,18 @@ pub const SCENES: &[SceneSpec] = &[
         in_showcase: false,
         width: 396.,
         height: 540.,
+    },
+    SceneSpec {
+        id: "main-linked-folder",
+        group: "主窗口",
+        group_en: "Main Window",
+        title: "主窗口 · 关联本地文件夹",
+        title_en: "Main Window · Folder-Linked Subcategory",
+        description: "子分类关联本地文件夹作为只读镜像，自动加载其中的子文件夹、文件与快捷方式。",
+        description_en: "Read-only folder-linked subcategory automatically loading direct subfolders, files, and shortcuts.",
+        in_showcase: false,
+        width: 396.0,
+        height: 540.0,
     },
     SceneSpec {
         id: "main-grid",
@@ -254,6 +268,18 @@ pub const SCENES: &[SceneSpec] = &[
         description: "支持配置程序路径、启动参数、工作目录、管理员提权、打开方式、别名与备注。",
         description_en: "Configure executable path, arguments, working directory, elevation, run mode, aliases, and notes.",
         in_showcase: true,
+        width: 400.0,
+        height: 448.0,
+    },
+    SceneSpec {
+        id: "editor-icon-picker",
+        group: "编辑窗口",
+        group_en: "Editor",
+        title: "编辑项目 · EXE / DLL 图标库",
+        title_en: "Editor · EXE / DLL Icon Library",
+        description: "窗内 Fluent 图标网格浮层，支持一键切换当前目标、shell32.dll、imageres.dll 或浏览自定义图标库。",
+        description_en: "In-window Fluent icon grid overlay with quick switches for the current target, shell32.dll, imageres.dll, or browsing another binary.",
+        in_showcase: false,
         width: 400.0,
         height: 448.0,
     },
@@ -492,6 +518,129 @@ pub fn render_scene(
             );
             platform.render_component(&ui, dark, scale, scene.width, scene.height)
         }
+        "main-linked-folder" => {
+            let ui = MainWindow::new().map_err(|e| e.to_string())?;
+            configure_main(&ui, data, false, en);
+            let linked_path = r"D:\Workspace\Tools";
+            let mut categories = data.categories.clone();
+            if let Some(second) = categories.get_mut(1) {
+                second.name = if en { "Tools Dir" } else { "工具目录" }.into();
+                second.linked = true;
+                second.linked_path = linked_path.into();
+            }
+            let active_linked = categories.get(1).map_or(data.active_category, |c| c.id);
+            ui.set_categories(model(categories));
+            ui.set_category_id(active_linked);
+            ui.set_current_category_linked(true);
+            ui.set_current_category_linked_path(linked_path.into());
+
+            let mk_item = |id: i32, name: &str, path: &str, kind: i32, icon: slint::Image| Item {
+                checked: false,
+                id,
+                name: name.into(),
+                detail: path.into(),
+                tooltip_path: path.into(),
+                tooltip_notes: "".into(),
+                kind,
+                icon: icon.clone(),
+                drag_icon: icon,
+                linked: true,
+            };
+            let pick_icon = |idx: usize| {
+                data.grid_items
+                    .get(idx)
+                    .map(|i| i.icon.clone())
+                    .unwrap_or_default()
+            };
+            let mirrored = vec![
+                mk_item(
+                    201,
+                    if en { "Scripts" } else { "脚本目录" },
+                    r"D:\Workspace\Tools\Scripts",
+                    2,
+                    slint::Image::default(),
+                ),
+                mk_item(
+                    202,
+                    if en { "Configs" } else { "配置备份" },
+                    r"D:\Workspace\Tools\Configs",
+                    2,
+                    slint::Image::default(),
+                ),
+                mk_item(
+                    203,
+                    if en { "Releases" } else { "发布产物" },
+                    r"D:\Workspace\Tools\Releases",
+                    2,
+                    slint::Image::default(),
+                ),
+                mk_item(
+                    204,
+                    "Terminal",
+                    r"D:\Workspace\Tools\Terminal.lnk",
+                    4,
+                    pick_icon(1),
+                ),
+                mk_item(
+                    205,
+                    "Everything",
+                    r"D:\Workspace\Tools\Everything.exe",
+                    0,
+                    pick_icon(2),
+                ),
+                mk_item(
+                    206,
+                    "Notes.md",
+                    r"D:\Workspace\Tools\Notes.md",
+                    1,
+                    pick_icon(6),
+                ),
+                mk_item(
+                    207,
+                    "sync-env.vbs",
+                    r"D:\Workspace\Tools\sync-env.vbs",
+                    1,
+                    pick_icon(0),
+                ),
+                mk_item(
+                    208,
+                    if en { "Palette" } else { "取色工具" },
+                    r"D:\Workspace\Tools\Palette.exe",
+                    0,
+                    pick_icon(10),
+                ),
+            ];
+            let count = mirrored.len();
+            ui.set_items(model(mirrored));
+            let layout = raptim::session::GridLayout::build(
+                &[(i64::from(active_linked), "", count)],
+                4,
+                92,
+                30,
+                false,
+                false,
+            );
+            let rows: Vec<GridRow> = layout
+                .rows
+                .into_iter()
+                .filter(|r| !r.is_header)
+                .map(|r| GridRow {
+                    y_start: r.y_start as f32,
+                    height: (r.y_end - r.y_start) as f32,
+                    empty_slot: r.empty_slot,
+                    spacer: r.spacer,
+                    category_id: r.category_id as i32,
+                    item_start: r.item_start as i32,
+                    item_count: r.item_count as i32,
+                    linked: true,
+                })
+                .collect();
+            ui.set_has_waterfall_headers(false);
+            ui.set_grid_content_height(layout.total_height as f32);
+            ui.set_waterfall_sections(ModelRc::default());
+            ui.set_grid_rows(model(rows));
+            platform.render_component(&ui, dark, scale, scene.width, scene.height)
+        }
         "main-grid" => {
             let ui = MainWindow::new().map_err(|e| e.to_string())?;
             configure_main(&ui, data, false, en);
@@ -709,6 +858,41 @@ pub fn render_scene(
                 }
                 .into(),
             );
+            platform.render_component(&ui, dark, scale, scene.width, scene.height)
+        }
+        "editor-icon-picker" => {
+            let ui = EditorWindow::new().map_err(|e| e.to_string())?;
+            ui.global::<I18n>().set_en(en);
+            ui.set_editing(true);
+            ui.set_kind(0);
+            ui.set_entry_name("VS Code".into());
+            ui.set_entry_icon(data.editor_program_icon.clone());
+            ui.set_collection_id(data.active_category);
+            ui.set_collection_name(
+                if en {
+                    "Common / Daily Apps"
+                } else {
+                    "常用 / 日常应用"
+                }
+                .into(),
+            );
+            ui.set_target(r"C:\Program Files\Microsoft VS Code\Code.exe".into());
+            let icons: Vec<PeIconOption> = data
+                .grid_items
+                .iter()
+                .take(12)
+                .enumerate()
+                .map(|(idx, item)| PeIconOption {
+                    index: idx as i32,
+                    image: item.icon.clone(),
+                })
+                .collect();
+            ui.set_icon_picker_items(model(icons));
+            ui.set_icon_picker_source(r"C:\Windows\System32\shell32.dll".into());
+            ui.set_icon_picker_has_target(true);
+            ui.set_icon_picker_loading(false);
+            ui.set_icon_picker_selected(1);
+            ui.set_icon_picker_open(true);
             platform.render_component(&ui, dark, scale, scene.width, scene.height)
         }
         "editor-system-action" | "editor-keystroke" | "editor-keystroke-add" => {

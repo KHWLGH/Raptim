@@ -224,8 +224,9 @@ component NavNode inherits Rectangle {
     callback drop-data(data-transfer, bool) -> bool;
     property <bool> insert-after;
     property <int> drop-mode;
+    property <bool> show-linked-tag: !root.group && root.node.linked;
     preferred-width: max(52px, nav-label.preferred-width + 16px);
-    preferred-height: max(28px, nav-label.preferred-height + 8px);
+    preferred-height: root.show-linked-tag ? max(38px, nav-label.preferred-height + 20px) : max(28px, nav-label.preferred-height + 8px);
     accessible-role: button; accessible-label: nav-label.text; accessible-action-default => { root.select(); }
     forward-focus: nav-focus;
     Rectangle {
@@ -238,7 +239,7 @@ component NavNode inherits Rectangle {
         border-color: Palette.accent-background;
         background: root.active || root.external-inside || (drop.has-drag && root.drop-mode >= 2) ? Theme.selection : hit.has-hover ? Theme.hover : transparent;
         animate background, border-color { duration: 120ms; easing: ease-out; }
-        if root.active: Rectangle { x: root.group ? 8px : 0px; y: root.group ? parent.height - 2.5px : 6px; width: root.group ? parent.width - 16px : 3px; height: root.group ? 2.5px : 16px; border-radius: 2px; background: Palette.accent-background; }
+        if root.active: Rectangle { x: root.group ? 8px : 0px; y: root.group ? parent.height - 2.5px : (parent.height - 16px) / 2; width: root.group ? parent.width - 16px : 3px; height: root.group ? 2.5px : 16px; border-radius: 2px; background: Palette.accent-background; }
         drop := DropArea {
         can-drop(event) => {
             root.insert-after = root.group ? event.position.x > self.width / 2 : event.position.y > self.height / 2;
@@ -253,8 +254,15 @@ component NavNode inherits Rectangle {
         DragArea { enabled: root.node.id > 0; allow-move: true; data: root.drag-data();
             Rectangle {
 
-                nav-label := Text { x: 6px; y: 4px; width: parent.width - (!root.group && root.node.linked ? 22px : 12px); height: parent.height - 8px; text: root.node.name; color: root.active ? Palette.accent-background : Palette.foreground; font-size: 13px; horizontal-alignment: root.group ? center : left; vertical-alignment: center; wrap: root.group ? no-wrap : word-wrap; }
-                if !root.group && root.node.linked: Image { x: parent.width - 15px; y: (parent.height - 11px) / 2; width: 11px; height: 11px; source: @image-url("icons/folder.svg"); colorize: root.active ? Palette.accent-background : Theme.muted; accessible-role: none; }
+                nav-label := Text { x: 6px; y: 4px; width: parent.width - 12px; height: root.show-linked-tag ? parent.height - 20px : parent.height - 8px; text: root.node.name; color: root.active ? Palette.accent-background : Palette.foreground; font-size: 13px; horizontal-alignment: root.group ? center : left; vertical-alignment: root.show-linked-tag ? top : center; wrap: root.group ? no-wrap : word-wrap; }
+                if root.show-linked-tag: Rectangle {
+                    x: 6px;
+                    y: parent.height - 15px;
+                    width: parent.width - 12px;
+                    height: 11px;
+                    Image { x: 0px; y: 1px; width: 9px; height: 9px; source: @image-url("icons/folder.svg"); colorize: root.active ? Palette.accent-background : Theme.muted; accessible-role: none; }
+                    Text { x: 12px; y: 0px; width: parent.width - 12px; height: parent.height; text: I18n.en ? "Link" : "镜像"; color: root.active ? Palette.accent-background.with-alpha(0.85) : Theme.muted; font-size: 9.5px; vertical-alignment: center; overflow: elide; }
+                }
                 nav-focus := FocusScope { key-pressed(event) => { if event.text == Key.Return { root.select(); return accept; } if event.text == Key.F2 && root.node.id > 0 { root.action(2, 0); return accept; } return reject; } }
                 hit := TouchArea {
                     clicked => { nav-focus.focus(); root.select(); }

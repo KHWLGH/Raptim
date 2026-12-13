@@ -40,7 +40,7 @@
 
 二进制与资源体积对比（`x86_64-pc-windows-msvc` release，结合无损资源压缩、Slint 1.18 根属性拆离与非 `@children` 组件去重、移除 `rfd`/`tray-icon`/`arboard` 与冗余 `backend-winit` 特性、`lto = "fat"`、`codegen-units = 1`、`panic = "abort"` 与 MSVC `/OPT:REF` `/OPT:ICF` `/DEBUG:NONE`）：
 
-`0.2.0` 发布构建（Rust 1.98.1）实测：`raptim.exe` 为 **13,063,168 B（12.46 MiB）**，Slint 生成的 `app.rs` 为 13,142,290 B（123,736 行），68 张双语文档截图共 6,879,689 B（6.56 MiB）。下表保留早期优化前后的对照数据。
+`0.2.1` 发布构建（Rust 1.98.1）实测：`raptim.exe` 为 **13,320,192 B（12.70 MiB）**，Slint 生成的 `app.rs` 为 14,017,069 B（131,760 行），36 张双语文档截图共 3,715,473 B（3.54 MiB）。下表保留早期优化前后的对照数据。
 
 | 产物 | 早期基线 | 历史优化结果 | 变化 |
 | --- | ---: | ---: | --- |

@@ -2,7 +2,7 @@
 
 # Usage Guide
 
-This guide covers Raptim 0.2.0, including its CLI flags, daily interactions, keyboard shortcuts, settings, and database backup and restore. For internal design details see [Architecture](ARCHITECTURE.md); for build and verify instructions see [Development & Build](DEVELOPMENT.md).
+This guide covers Raptim 0.2.1, including its CLI flags, daily interactions, keyboard shortcuts, settings, and database backup and restore. For internal design details see [Architecture](ARCHITECTURE.md); for build and verify instructions see [Development & Build](DEVELOPMENT.md).
 
 - [Getting Started and CLI Flags](#getting-started-and-cli-flags)
 - [Window Layout & Browsing](#window-layout--browsing)
@@ -177,7 +177,7 @@ Settings uses a compact single-header, grouped-card layout (`472 × 492` default
 
 ## Backups, Export/Restore, and Troubleshooting
 
-- **Upgrades and rollback**: Before upgrading from 0.1.6, back up the database in the old version and exit Raptim before replacing `raptim.exe`. The database format marker remains v2, but older builds do not recognize the new item types and settings fields. To roll back, use the pre-upgrade backup in a separate data folder instead of opening a database written by 0.2.0 with an older build.
+- **Upgrades and rollback**: Before upgrading from 0.1.6, back up the database in the old version and exit Raptim before replacing `raptim.exe`. The database format marker remains v2, but older builds do not recognize the new item types and settings fields. To roll back, use the pre-upgrade backup in a separate data folder instead of opening a database written by 0.2.x with an older build.
 - **Full folder backup**: Exit Raptim completely before copying your data folder (`raptim.db` + `raptim.db-wal` + `raptim.db-shm`) so WAL frames are preserved.
 - **Back up** in **Settings → Data & About** saves a standalone `.db` snapshot while Raptim is running. It includes committed WAL changes, original icon bytes and host state. The completed temporary file replaces the selected destination. SQLite backups can exceed 32 MiB.
 - **Restore** checks the database and duplicate targets relative to the current data folder, then displays collection and item counts. Confirm to replace collections, entries, icons and settings in one transaction. Window position, dock edge and always-on-top settings stay local. A write failure rolls back. Create a backup first if you want to keep the previous library.
