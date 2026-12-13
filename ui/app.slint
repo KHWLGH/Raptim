@@ -274,6 +274,75 @@ component NavNode inherits Rectangle {
 
 }
 
+component GroupScrollBar inherits Rectangle {
+    in property <length> visible-width;
+    in property <length> content-width;
+    in-out property <length> content-x;
+    property <length> max-scroll: max(0px, root.content-width - root.visible-width);
+    property <bool> overflowing: root.max-scroll > 0.5px;
+    property <length> thumb-width: root.overflowing && root.content-width > 0px
+        ? min(root.width, max(min(28px, root.width), root.width * (root.visible-width / root.content-width)))
+        : root.width;
+    property <length> travel: max(0px, root.width - root.thumb-width);
+    property <length> thumb-x: root.overflowing && root.travel > 0px
+        ? clamp((-root.content-x / root.max-scroll) * root.travel, 0px, root.travel)
+        : 0px;
+    property <bool> active: bar-touch.has-hover || bar-touch.pressed;
+    height: 8px;
+    border-radius: 4px;
+    background: root.active ? Theme.hover : transparent;
+    animate background { duration: 120ms; easing: ease-out; }
+    Rectangle {
+        x: root.thumb-x;
+        y: (parent.height - self.height) / 2;
+        width: root.thumb-width;
+        height: root.active ? 5px : 3px;
+        border-radius: self.height / 2;
+        background: bar-touch.pressed
+            ? Palette.background.mix(Palette.foreground, 0.30)
+            : bar-touch.has-hover
+                ? Palette.background.mix(Palette.foreground, 0.48)
+                : Palette.background.mix(Palette.foreground, 0.68);
+        animate height, background { duration: 120ms; easing: ease-out; }
+    }
+    bar-touch := TouchArea {
+        property <length> drag-start-x;
+        property <length> drag-start-scroll;
+        width: parent.width;
+        height: parent.height;
+        pointer-event(event) => {
+            if event.button == PointerEventButton.left && event.kind == PointerEventKind.down && root.overflowing && root.travel > 0px {
+                if self.mouse-x < root.thumb-x || self.mouse-x > root.thumb-x + root.thumb-width {
+                    let target-thumb = clamp(self.mouse-x - root.thumb-width / 2, 0px, root.travel);
+                    root.content-x = -(target-thumb / root.travel) * root.max-scroll;
+                }
+                self.drag-start-x = self.mouse-x;
+                self.drag-start-scroll = -root.content-x;
+            }
+        }
+        moved => {
+            if self.pressed && root.overflowing && root.travel > 0px {
+                let next-scroll = clamp(
+                    self.drag-start-scroll + (self.mouse-x - self.drag-start-x) * (root.max-scroll / root.travel),
+                    0px,
+                    root.max-scroll,
+                );
+                root.content-x = -next-scroll;
+            }
+        }
+        scroll-event(event) => {
+            if root.overflowing {
+                let delta = event.delta-x != 0px ? event.delta-x : event.delta-y;
+                if delta != 0px {
+                    root.content-x = clamp(root.content-x + delta, -root.max-scroll, 0px);
+                    return accept;
+                }
+            }
+            reject
+        }
+    }
+}
+
 component WaterfallHeader inherits Rectangle {
     background: Theme.surface;
     in property <bool> collapsed;
@@ -630,6 +699,7 @@ export component MainWindow inherits AppWindow {
 
     in property <int> group-id;
     in property <int> category-id;
+    out property <bool> group-bar-overflow: group-tabs.content-width > group-tabs.visible-width + 0.5px;
     in property <bool> current-category-linked;
     in property <string> current-category-linked-path;
     in-out property <int> selected-id;
@@ -747,6 +817,13 @@ export component MainWindow inherits AppWindow {
             content.content-y = min(0px, content.visible-height - y-end);
         }
     }
+    public function scroll-groups-by(delta: length) {
+        let min-x = min(0px, group-tabs.visible-width - group-tabs.content-width);
+        group-tabs.content-x = clamp(group-tabs.content-x + delta, min-x, 0px);
+    }
+    public function scroll-groups-to-end() {
+        group-tabs.content-x = min(0px, group-tabs.visible-width - group-tabs.content-width);
+    }
     public function restore-grid-focus() { root.selected-id = root.saved-selection; grid-focus.focus(); }
     public function focus-browser() { if root.search-open { search-input.focus(); } else { grid-focus.focus(); } }
     public function focus-discover-filter() { discover-filter-input.focus(); discover-filter-input.select-all(); }
@@ -801,8 +878,8 @@ export component MainWindow inherits AppWindow {
             }
         }
         // Groups share the title surface; categories occupy the vertical rail.
-        Rectangle { height: 34px; background: Theme.canvas;
-            HorizontalLayout { padding-left: 8px; padding-right: 6px; padding-bottom: 4px; spacing: 4px;
+        Rectangle { height: root.group-bar-overflow ? 40px : 34px; background: Theme.canvas;
+            HorizontalLayout { y: 0px; width: parent.width; height: 28px; padding-left: 8px; padding-right: 6px; spacing: 4px;
                 group-tabs := ScrollView {
                     height: 28px;
                     vertical-scrollbar-policy: ScrollBarPolicy.always-off;
@@ -833,6 +910,14 @@ export component MainWindow inherits AppWindow {
                     }
                 }
                 IconButton { icon: @image-url("icons/add-group.svg"); label: I18n.en ? "New group" : "新建分组"; clicked => { root.collection-action(0,0,0); } }
+            }
+            if root.group-bar-overflow: GroupScrollBar {
+                x: 8px;
+                y: 30px;
+                width: group-tabs.width;
+                visible-width: group-tabs.visible-width;
+                content-width: group-tabs.content-width;
+                content-x <=> group-tabs.content-x;
             }
         }
         Rectangle { height: Theme.hairline; background: Theme.stroke; }

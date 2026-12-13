@@ -260,72 +260,106 @@ pub(super) fn install_keys(
                 }
                 WindowEvent::MouseWheel { delta, .. } => {
                     if let Some(ui) = drag_guard.as_ref().and_then(|w| w.upgrade())
-                        && (ui.get_wheel_switch_tabs() || modifiers.control_key())
                         && !ui.get_interacting()
                         && ui.get_inline_kind() == 0
                         && !windowing::has_popup(window)
                     {
                         use slint::winit_030::winit::event::MouseScrollDelta;
-                        let step = match delta {
-                            MouseScrollDelta::LineDelta(_, y) => {
-                                wheel_accum = 0.0;
-                                if *y > 0.0 {
-                                    -1
-                                } else if *y < 0.0 {
-                                    1
-                                } else {
-                                    0
-                                }
-                            }
-                            MouseScrollDelta::PixelDelta(pos) => {
-                                wheel_accum += pos.y;
-                                if wheel_accum >= 32.0 {
-                                    wheel_accum = 0.0;
-                                    -1
-                                } else if wheel_accum <= -32.0 {
-                                    wheel_accum = 0.0;
-                                    1
-                                } else {
-                                    0
-                                }
-                            }
+                        let inset_top = if ui.get_dock_top() {
+                            f64::from(ui.get_dock_overhang())
+                        } else {
+                            0.0
                         };
-                        if step != 0 {
-                            let inset_top = if ui.get_dock_top() {
-                                f64::from(ui.get_dock_overhang())
+                        let inset_left = if ui.get_dock_left() {
+                            f64::from(ui.get_dock_overhang())
+                        } else {
+                            0.0
+                        };
+                        let group_bottom = inset_top
+                            + if ui.get_group_bar_overflow() {
+                                75.0
                             } else {
-                                0.0
+                                69.0
                             };
-                            let inset_left = if ui.get_dock_left() {
-                                f64::from(ui.get_dock_overhang())
-                            } else {
-                                0.0
+                        let over_groups = pointer.1 >= inset_top + 34.0 && pointer.1 < group_bottom;
+                        // When wheel tab-switching is off, scrolling over an overflowing group bar
+                        // pans the horizontal group strip directly instead of dropping the wheel event.
+                        if over_groups
+                            && !modifiers.control_key()
+                            && !ui.get_wheel_switch_tabs()
+                            && ui.get_group_bar_overflow()
+                        {
+                            let px = match delta {
+                                MouseScrollDelta::LineDelta(x, y) => {
+                                    raptim::session::horizontal_wheel_delta(*x, *y, 48.0)
+                                }
+                                MouseScrollDelta::PixelDelta(pos) => {
+                                    let sf = window.scale_factor().max(0.5);
+                                    raptim::session::horizontal_wheel_delta(
+                                        pos.x as f32 / sf,
+                                        pos.y as f32 / sf,
+                                        1.0,
+                                    )
+                                }
                             };
-                            if modifiers.control_key() {
-                                if !ui.get_list_view()
-                                    && pointer.1 >= inset_top + 69.0
-                                    && (ui.get_hide_category_rail()
-                                        || pointer.0 >= inset_left + 76.0)
-                                {
-                                    let size = (ui.get_icon_size() - step).clamp(0, 2);
-                                    if size != ui.get_icon_size() {
-                                        ui.invoke_view_change(size);
+                            if px.abs() > 0.01 {
+                                ui.invoke_scroll_groups_by(px);
+                                return EventResult::PreventDefault;
+                            }
+                            return EventResult::Propagate;
+                        }
+                        if ui.get_wheel_switch_tabs() || modifiers.control_key() {
+                            let step = match delta {
+                                MouseScrollDelta::LineDelta(_, y) => {
+                                    wheel_accum = 0.0;
+                                    if *y > 0.0 {
+                                        -1
+                                    } else if *y < 0.0 {
+                                        1
+                                    } else {
+                                        0
                                     }
+                                }
+                                MouseScrollDelta::PixelDelta(pos) => {
+                                    wheel_accum += pos.y;
+                                    if wheel_accum >= 32.0 {
+                                        wheel_accum = 0.0;
+                                        -1
+                                    } else if wheel_accum <= -32.0 {
+                                        wheel_accum = 0.0;
+                                        1
+                                    } else {
+                                        0
+                                    }
+                                }
+                            };
+                            if step != 0 {
+                                if modifiers.control_key() {
+                                    if !ui.get_list_view()
+                                        && pointer.1 >= group_bottom
+                                        && (ui.get_hide_category_rail()
+                                            || pointer.0 >= inset_left + 76.0)
+                                    {
+                                        let size = (ui.get_icon_size() - step).clamp(0, 2);
+                                        if size != ui.get_icon_size() {
+                                            ui.invoke_view_change(size);
+                                        }
+                                        return EventResult::PreventDefault;
+                                    }
+                                    return EventResult::Propagate;
+                                }
+                                if over_groups {
+                                    events.send(AppEvent::StepGroup(step));
                                     return EventResult::PreventDefault;
                                 }
-                                return EventResult::Propagate;
-                            }
-                            if pointer.1 >= inset_top + 34.0 && pointer.1 < inset_top + 69.0 {
-                                events.send(AppEvent::StepGroup(step));
-                                return EventResult::PreventDefault;
-                            }
-                            if !ui.get_hide_category_rail()
-                                && pointer.1 >= inset_top + 69.0
-                                && pointer.0 >= inset_left
-                                && pointer.0 < inset_left + 76.0
-                            {
-                                events.send(AppEvent::StepCategory(step));
-                                return EventResult::PreventDefault;
+                                if !ui.get_hide_category_rail()
+                                    && pointer.1 >= group_bottom
+                                    && pointer.0 >= inset_left
+                                    && pointer.0 < inset_left + 76.0
+                                {
+                                    events.send(AppEvent::StepCategory(step));
+                                    return EventResult::PreventDefault;
+                                }
                             }
                         }
                     }

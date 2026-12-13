@@ -59,6 +59,14 @@ impl App {
                 }
                 self.cancel_inline();
                 self.report_refresh();
+                if kind == 3 {
+                    let ui = self.main.as_weak();
+                    slint::Timer::single_shot(Duration::ZERO, move || {
+                        if let Some(ui) = ui.upgrade() {
+                            ui.invoke_scroll_groups_to_end();
+                        }
+                    });
+                }
                 true
             }
             Err(e) => {

@@ -728,6 +728,17 @@ pub fn reveal_tab_scroll_x(
     }
 }
 
+/// Converts a 2D mouse-wheel delta into a horizontal group-bar scroll offset in logical pixels.
+/// Prefers explicit horizontal tilt/trackpad deltas when dominant, otherwise maps vertical wheel
+/// ticks so wheel-down (`dy < 0`) pans right (`content_x` more negative).
+pub fn horizontal_wheel_delta(dx: f32, dy: f32, step_px: f32) -> f32 {
+    if !dx.is_finite() || !dy.is_finite() || !step_px.is_finite() {
+        return 0.0;
+    }
+    let primary = if dx.abs() > dy.abs() { dx } else { dy };
+    primary * step_px
+}
+
 #[cfg(test)]
 mod scheduling_tests {
     #[test]
@@ -966,5 +977,11 @@ mod scheduling_tests {
         );
         // Non-overflowing bar never scrolls.
         assert_eq!(reveal_tab_scroll_x(0.0, 300.0, 240.0, 120.0, 60.0), 0.0);
+
+        // Horizontal wheel helper prefers dominant horizontal axis and maps vertical wheel-down to negative (pan right).
+        assert_eq!(super::horizontal_wheel_delta(0.0, -1.0, 48.0), -48.0);
+        assert_eq!(super::horizontal_wheel_delta(0.0, 1.0, 48.0), 48.0);
+        assert_eq!(super::horizontal_wheel_delta(-2.0, 0.5, 48.0), -96.0);
+        assert_eq!(super::horizontal_wheel_delta(f32::NAN, 1.0, 48.0), 0.0);
     }
 }
