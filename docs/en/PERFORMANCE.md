@@ -40,7 +40,7 @@ Measured on the same machine on a **300-entry / 7.34 MiB synthetic icon fixture*
 
 Binary & asset footprint (`x86_64-pc-windows-msvc` release, after Slint 1.18 out-of-line component deduplication, lossless asset compression, removing direct `rfd`/`tray-icon`/`arboard` and redundant `backend-winit`, `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, and MSVC `/OPT:REF` `/OPT:ICF` `/DEBUG:NONE`):
 
-For the `0.2.1` release build (Rust 1.98.1), `raptim.exe` measures **13,320,192 B (12.70 MiB)**, the generated Slint `app.rs` is 14,017,069 B (131,760 lines), and the 36 bilingual documentation screenshots total 3,715,473 B (3.54 MiB). The table preserves the earlier optimization measurements.
+For the `0.2.2` release build (Rust 1.98.1), `raptim.exe` measures **13,331,968 B (12.71 MiB)**, the generated Slint `app.rs` is 14,063,336 B (132,264 lines), and the 36 bilingual documentation screenshots total 3,714,383 B (3.54 MiB). The table preserves the earlier optimization measurements.
 
 | Artifact | Earlier baseline | Historical result | Change |
 | --- | ---: | ---: | --- |
@@ -87,7 +87,7 @@ Measured via the built-in headless benchmark `cargo run --release --locked --exa
 - **Lightweight background threads & syscall caching**: `system_dark_mode()` is cached in an `AtomicU8` invalidated on `WM_SETTINGCHANGE` (`SystemThemeChanged`) to avoid repeated Registry reads; `enable_custom_frame` guards `SetWindowSubclass` with a window property; `classify_foreground` checks own PID before `GetClassNameW`; `FrameClock` lazily creates its OS handles and worker thread on the first edge animation; pure wait threads (`FrameClock`, hotkey, single-instance listener) use compact **128 KiB** stacks, while the foreground watcher and icon decode workers use **256 KiB** stacks.
 - **Adaptive wakeups & zero-polling idle**:
   - When Main, Editor, and Settings windows are hidden and protection state is `Normal`, 500 ms periodic checks and interaction timers stop completely (`should_poll_tick` returns `false`), leaving second-instance wakeups to wait on an OS named event with zero polling.
-  - While edge-hidden, pointer polling runs at **32 ms** outside the 96 px approach zone and tightens to **16 ms** near the reveal strip. Un-docked focus-loss fade ticks at **8 ms**. Edge slide motion is paced by `FrameClock` aligned to DWM VBlank composition timing and stops as soon as the slide settles.
+  - While edge-hidden with **Hover reveal** enabled, pointer polling runs at **32 ms** outside the 96 px approach zone and tightens to **16 ms** near the reveal strip; when **Hover reveal** is off, high-rate pointer polling stops while collapsed until a manual summon occurs. Un-docked focus-loss fade ticks at **8 ms**. Edge slide motion is paced by `FrameClock` aligned to DWM VBlank composition timing and stops as soon as the slide settles.
 
 ## Edge Frame Writes & Compositor Boundaries
 

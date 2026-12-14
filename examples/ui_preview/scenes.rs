@@ -128,6 +128,18 @@ pub const SCENES: &[SceneSpec] = &[
         height: 540.0,
     },
     SceneSpec {
+        id: "main-icon-only",
+        group: "主窗口",
+        group_en: "Main Window",
+        title: "主窗口 · 纯图标网格",
+        title_en: "Main Window · Icon-Only Grid",
+        description: "图标模式下隐藏名称，紧凑网格自动增加每行列数并保留悬停 Tooltip。",
+        description_en: "Hiding labels in icon mode compacts rows and fits more columns while keeping hover tooltips.",
+        in_showcase: false,
+        width: 396.0,
+        height: 540.0,
+    },
+    SceneSpec {
         id: "main-list",
         group: "主窗口",
         group_en: "Main Window",
@@ -650,6 +662,17 @@ pub fn render_scene(
             }
             platform.render_component(&ui, dark, scale, scene.width, scene.height)
         }
+        "main-icon-only" => {
+            let ui = MainWindow::new().map_err(|e| e.to_string())?;
+            configure_main(&ui, data, false, en);
+            ui.set_show_icon_labels(false);
+            set_main_grid_rows(&ui, data.grid_items.len(), 5, 54, false);
+            if let Some(first) = data.grid_items.first() {
+                ui.set_selected_id(first.id);
+                ui.set_keyboard_focus(true);
+            }
+            platform.render_component(&ui, dark, scale, scene.width, scene.height)
+        }
         "main-list" | "main-list-compact" => {
             let ui = MainWindow::new().map_err(|e| e.to_string())?;
             configure_main(&ui, data, false, en);
@@ -1048,6 +1071,7 @@ pub fn render_scene(
             ui.set_edge_hide(true);
             ui.set_edge_strip_visible(true);
             ui.set_edge_strip_width(3);
+            ui.set_edge_hover_reveal(false);
             ui.set_edge_reveal_delay(120);
             ui.set_edge_collapse_delay(250);
             ui.set_keep_topmost(false);
