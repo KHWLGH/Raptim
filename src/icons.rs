@@ -104,8 +104,94 @@ pub fn trim_jumbo_corner_padding(image: image::RgbaImage) -> image::RgbaImage {
     image
 }
 
+fn shell_ring_stats(image: &image::RgbaImage, d: u32) -> (u32, u32, u32, u32) {
+    let (width, height) = (image.width(), image.height());
+    let mut total = 0u32;
+    let mut opaque = 0u32;
+    let mut translucent = 0u32;
+    let mut visible = 0u32;
+    let mut sample = |a: u8| {
+        total += 1;
+        if a > 128 {
+            opaque += 1;
+            visible += 1;
+        } else if a > 0 {
+            translucent += 1;
+            if a > 16 {
+                visible += 1;
+            }
+        }
+    };
+    let y_top = d;
+    let y_bottom = height - 1 - d;
+    for x in d..width - d {
+        sample(image.get_pixel(x, y_top)[3]);
+        if y_bottom != y_top {
+            sample(image.get_pixel(x, y_bottom)[3]);
+        }
+    }
+    let x_left = d;
+    let x_right = width - 1 - d;
+    for y in d + 1..y_bottom {
+        sample(image.get_pixel(x_left, y)[3]);
+        if x_right != x_left {
+            sample(image.get_pixel(x_right, y)[3]);
+        }
+    }
+    (total, opaque, translucent, visible)
+}
+
+/// Scans inward from the outer perimeter to measure Explorer's translucent thumbnail frame
+/// (which is 5px+ thick on Windows 10/11 and thicker at high DPI) up to the transparent moat
+/// separating the frame from the centered icon.
+///
+/// Returns `Some((inset, has_translucent_frame))` when the border is either completely empty
+/// (`inset == 0, has_translucent_frame == false`) or consists solely of a translucent frame
+/// bounded on the inside by a transparent moat (`inset > 0, has_translucent_frame == true`).
+fn shell_frame_inset(image: &image::RgbaImage) -> Option<(u32, bool)> {
+    let min_dim = image.width().min(image.height());
+    if min_dim < 16 {
+        return None;
+    }
+    let max_frame = (min_dim / 8).clamp(4, 24);
+    let mut saw_frame_ring = false;
+    for d in 0..=max_frame {
+        let (total, opaque, translucent, visible) = shell_ring_stats(image, d);
+        if opaque > total / 16 {
+            return None;
+        }
+        if d == 0 && opaque == 0 && translucent == 0 {
+            return Some((0, false));
+        }
+        if d > 0 && visible == 0 {
+            return saw_frame_ring.then_some((d, true));
+        }
+        if translucent >= total / 2 {
+            saw_frame_ring = true;
+        }
+    }
+    None
+}
+
+/// Returns true when a re-queried Shell bitmap (e.g. 64px) still carries Explorer's translucent
+/// thumbnail frame separated from the icon body by a transparent moat.
+pub fn has_translucent_shell_frame(image: &image::RgbaImage) -> bool {
+    let Some((inset, true)) = shell_frame_inset(image) else {
+        return false;
+    };
+    let (width, height) = (image.width(), image.height());
+    for y in inset..height.saturating_sub(inset) {
+        for x in inset..width.saturating_sub(inset) {
+            if image.get_pixel(x, y)[3] > 16 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Detects when `IShellItemImageFactory` at 128/256px wrapped a legacy small icon (such as `.vbs`
-/// or 48px system icons) in the center of a large canvas, optionally with Explorer's faint 1px
+/// or 48px system icons) in the center of a large canvas, optionally with Explorer's multi-pixel
 /// translucent thumbnail frame around the outer perimeter.
 ///
 /// Returns the recommended standard icon side (32..=96) to re-request or crop.
@@ -115,36 +201,8 @@ pub fn legacy_shell_frame_core_side(image: &image::RgbaImage) -> Option<u32> {
     if min_dim < 128 {
         return None;
     }
-    let perimeter = 2 * (width + height) - 4;
-    let mut border_low_alpha = 0u32;
-    let mut border_high_alpha = 0u32;
-    for x in 0..width {
-        for y in [0, height - 1] {
-            let a = image.get_pixel(x, y)[3];
-            if a > 96 {
-                border_high_alpha += 1;
-            } else if a > 0 {
-                border_low_alpha += 1;
-            }
-        }
-    }
-    for y in 1..height - 1 {
-        for x in [0, width - 1] {
-            let a = image.get_pixel(x, y)[3];
-            if a > 96 {
-                border_high_alpha += 1;
-            } else if a > 0 {
-                border_low_alpha += 1;
-            }
-        }
-    }
-    let has_faint_frame = border_low_alpha >= perimeter / 2 && border_high_alpha <= perimeter / 16;
-    let empty_border = border_low_alpha == 0 && border_high_alpha == 0;
-    if !has_faint_frame && !empty_border {
-        return None;
-    }
+    let (inset, _) = shell_frame_inset(image)?;
 
-    let inset = 4u32;
     let mut min_x = width;
     let mut min_y = height;
     let mut max_x = 0u32;
@@ -189,7 +247,11 @@ pub fn legacy_shell_frame_core_side(image: &image::RgbaImage) -> Option<u32> {
 pub fn crop_centered_shell_core(image: &image::RgbaImage, side: u32) -> image::RgbaImage {
     let (width, height) = (image.width(), image.height());
     let side = side.min(width.min(height)).max(1);
-    let inset = 4u32.min(width / 4).min(height / 4);
+    let inset = shell_frame_inset(image)
+        .map(|(d, _)| d)
+        .unwrap_or(4)
+        .min(width / 4)
+        .min(height / 4);
     let mut min_x = width;
     let mut min_y = height;
     let mut max_x = 0u32;
@@ -1812,14 +1874,17 @@ mod cache_tests {
     #[test]
     fn legacy_shell_frame_detector_identifies_framed_centered_icon_and_ignores_full_art() {
         let mut framed = image::RgbaImage::from_pixel(256, 256, image::Rgba([0, 0, 0, 0]));
-        // Explorer's faint 1px translucent outer border around legacy 48px icons (.vbs / WScript).
-        for x in 0..256 {
-            framed.put_pixel(x, 0, image::Rgba([0, 0, 0, 38]));
-            framed.put_pixel(x, 255, image::Rgba([0, 0, 0, 38]));
-        }
-        for y in 0..256 {
-            framed.put_pixel(0, y, image::Rgba([0, 0, 0, 38]));
-            framed.put_pixel(255, y, image::Rgba([0, 0, 0, 38]));
+        // Real Windows 10/11 Explorer 5px translucent outer border around legacy 48px icons (.vbs).
+        for (d, alpha) in [38u8, 38, 77, 51, 26].into_iter().enumerate() {
+            let d = d as u32;
+            for x in d..256 - d {
+                framed.put_pixel(x, d, image::Rgba([0, 0, 0, alpha]));
+                framed.put_pixel(x, 255 - d, image::Rgba([0, 0, 0, alpha]));
+            }
+            for y in d..256 - d {
+                framed.put_pixel(d, y, image::Rgba([0, 0, 0, alpha]));
+                framed.put_pixel(255 - d, y, image::Rgba([0, 0, 0, alpha]));
+            }
         }
         for y in 104..152 {
             for x in 108..149 {
@@ -1827,9 +1892,59 @@ mod cache_tests {
             }
         }
         assert_eq!(legacy_shell_frame_core_side(&framed), Some(48));
+        assert!(has_translucent_shell_frame(&framed));
         let cropped = crop_centered_shell_core(&framed, 48);
         assert_eq!((cropped.width(), cropped.height()), (48, 48));
         assert!(cropped.pixels().any(|p| p[3] == 255));
+
+        // 64px re-query that still wraps a 48px icon in a translucent Explorer border is rejected.
+        let mut framed_64 = image::RgbaImage::from_pixel(64, 64, image::Rgba([0, 0, 0, 0]));
+        for (d, alpha) in [51u8, 40, 24].into_iter().enumerate() {
+            let d = d as u32;
+            for x in d..64 - d {
+                framed_64.put_pixel(x, d, image::Rgba([0, 0, 0, alpha]));
+                framed_64.put_pixel(x, 63 - d, image::Rgba([0, 0, 0, alpha]));
+            }
+            for y in d..64 - d {
+                framed_64.put_pixel(d, y, image::Rgba([0, 0, 0, alpha]));
+                framed_64.put_pixel(63 - d, y, image::Rgba([0, 0, 0, alpha]));
+            }
+        }
+        for y in 8..56 {
+            for x in 12..52 {
+                framed_64.put_pixel(x, y, image::Rgba([0, 128, 128, 255]));
+            }
+        }
+        assert!(has_translucent_shell_frame(&framed_64));
+
+        // Native unframed 48px icon touching top/bottom edges is accepted.
+        let mut native_48 = image::RgbaImage::from_pixel(48, 48, image::Rgba([0, 0, 0, 0]));
+        for y in 0..48 {
+            for x in 4..44 {
+                native_48.put_pixel(x, y, image::Rgba([0, 128, 128, 255]));
+            }
+        }
+        assert!(!has_translucent_shell_frame(&native_48));
+
+        // High-DPI (e.g. 200%) 10px outer frame around a 72px centered core still detects cleanly.
+        let mut hidpi_framed = image::RgbaImage::from_pixel(256, 256, image::Rgba([0, 0, 0, 0]));
+        for d in 0..10u32 {
+            let alpha = 72u8.saturating_sub((d as u8) * 5);
+            for x in d..256 - d {
+                hidpi_framed.put_pixel(x, d, image::Rgba([0, 0, 0, alpha]));
+                hidpi_framed.put_pixel(x, 255 - d, image::Rgba([0, 0, 0, alpha]));
+            }
+            for y in d..256 - d {
+                hidpi_framed.put_pixel(d, y, image::Rgba([0, 0, 0, alpha]));
+                hidpi_framed.put_pixel(255 - d, y, image::Rgba([0, 0, 0, alpha]));
+            }
+        }
+        for y in 92..164 {
+            for x in 92..164 {
+                hidpi_framed.put_pixel(x, y, image::Rgba([40, 140, 220, 255]));
+            }
+        }
+        assert_eq!(legacy_shell_frame_core_side(&hidpi_framed), Some(72));
 
         let mut full = image::RgbaImage::from_pixel(256, 256, image::Rgba([0, 0, 0, 0]));
         for y in 16..240 {
@@ -1838,6 +1953,7 @@ mod cache_tests {
             }
         }
         assert_eq!(legacy_shell_frame_core_side(&full), None);
+        assert!(!has_translucent_shell_frame(&full));
     }
 
     #[cfg(windows)]

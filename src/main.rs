@@ -736,7 +736,7 @@ impl App {
     }
 
     fn reveal_hovered_edge(&mut self) {
-        if !self.allowed(ShowSource::EdgeHover) {
+        if !self.settings.edge_hover_reveal || !self.allowed(ShowSource::EdgeHover) {
             return;
         }
         if !platform::is_native_visible(self.main.window())
@@ -954,26 +954,31 @@ impl App {
                 self.edge_since = now;
             } else if self.edge_hidden {
                 self.edge_hold.clear();
-                let in_zone = raptim::docking::contains(band, cursor)
-                    || (self.edge_motion.is_some()
-                        && geometry.is_some_and(|(actual, _)| {
-                            raptim::docking::contains(actual, cursor)
-                                && self
-                                    .dock_work
-                                    .is_some_and(|work| raptim::docking::contains(work, cursor))
-                        }));
-                let button_down = platform::any_mouse_button_down();
-                let drag_hover = self.main.get_drop_hover();
-                if !in_zone || (button_down && !drag_hover) {
+                if !self.settings.edge_hover_reveal {
                     self.edge_since = now;
-                } else if raptim::docking::should_reveal_edge(
-                    in_zone,
-                    button_down,
-                    drag_hover,
-                    self.edge_since.elapsed().as_millis() as u64,
-                    self.settings.edge_reveal_delay_ms,
-                ) {
-                    self.reveal_hovered_edge();
+                } else {
+                    let in_zone = raptim::docking::contains(band, cursor)
+                        || (self.edge_motion.is_some()
+                            && geometry.is_some_and(|(actual, _)| {
+                                raptim::docking::contains(actual, cursor)
+                                    && self
+                                        .dock_work
+                                        .is_some_and(|work| raptim::docking::contains(work, cursor))
+                            }));
+                    let button_down = platform::any_mouse_button_down();
+                    let drag_hover = self.main.get_drop_hover();
+                    if !in_zone || (button_down && !drag_hover) {
+                        self.edge_since = now;
+                    } else if raptim::docking::should_reveal_edge(
+                        self.settings.edge_hover_reveal,
+                        in_zone,
+                        button_down,
+                        drag_hover,
+                        self.edge_since.elapsed().as_millis() as u64,
+                        self.settings.edge_reveal_delay_ms,
+                    ) {
+                        self.reveal_hovered_edge();
+                    }
                 }
             } else {
                 let os_scale = platform::os_scale_factor(self.main.window());
@@ -1201,6 +1206,10 @@ impl App {
             self.edge_since = now;
             return false;
         }
+        if !self.settings.edge_hover_reveal {
+            self.edge_since = now;
+            return true;
+        }
         let strip = self.edge_strip_px();
         let cursor = platform::cursor();
         let in_zone =
@@ -1216,6 +1225,7 @@ impl App {
                 self.collapsed_far = !raptim::docking::contains(approach, cursor);
             }
         } else if raptim::docking::should_reveal_edge(
+            self.settings.edge_hover_reveal,
             in_zone,
             button_down,
             drag_hover,
@@ -1446,11 +1456,17 @@ impl App {
     fn grid_row_height_px(&self) -> i32 {
         if self.main.get_list_view() {
             if self.main.get_compact_list() { 30 } else { 48 }
-        } else {
+        } else if self.settings.show_icon_labels {
             match self.settings.icon_size {
                 0 => 78,
                 1 => 92,
                 _ => 106,
+            }
+        } else {
+            match self.settings.icon_size {
+                0 => 44,
+                1 => 54,
+                _ => 66,
             }
         }
     }
@@ -3868,6 +3884,9 @@ fn run_at_with_mode(
             5 => {
                 settings.hide_category_rail = !settings.hide_category_rail;
                 rail_toggled = true;
+            }
+            8 => {
+                settings.show_icon_labels = !settings.show_icon_labels;
             }
             _ => return,
         }

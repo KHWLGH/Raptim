@@ -338,6 +338,7 @@ unsafe fn shell_item_image(
                             let small_guard = OwnedBitmap(small_bmp);
                             if let Some(small_img) = unsafe { hbitmap_to_rgba(small_guard.0) }
                                 && crate::icons::legacy_shell_frame_core_side(&small_img).is_none()
+                                && !crate::icons::has_translucent_shell_frame(&small_img)
                             {
                                 return Some(small_img);
                             }
@@ -736,6 +737,42 @@ mod tests {
             "expected >=48px icon, got {}x{}",
             decoded.width(),
             decoded.height()
+        );
+    }
+
+    #[test]
+    fn shell_icon_extracts_unframed_vbs_icon() {
+        let temp =
+            std::env::temp_dir().join(format!("raptim_vbs_icon_test_{}.vbs", std::process::id()));
+        if std::fs::write(&temp, "' test\r\n").is_err() {
+            return;
+        }
+        let png = shell_icon(&temp);
+        let _ = std::fs::remove_file(&temp);
+        assert!(!png.is_empty(), "vbs icon should not be empty");
+        let rgba = image::load_from_memory(&png).unwrap().to_rgba8();
+        assert!(
+            !crate::icons::has_translucent_shell_frame(&rgba),
+            "vbs icon should not carry Explorer's translucent thumbnail frame"
+        );
+        assert!(
+            crate::icons::legacy_shell_frame_core_side(&rgba).is_none(),
+            "vbs icon should not stay shrunken inside a large canvas"
+        );
+        let (mut min_y, mut max_y) = (rgba.height(), 0u32);
+        for (x, y, px) in rgba.enumerate_pixels() {
+            let _ = x;
+            if px[3] > 64 {
+                min_y = min_y.min(y);
+                max_y = max_y.max(y);
+            }
+        }
+        let height_fill = (max_y.saturating_sub(min_y) + 1) as f32 / rgba.height().max(1) as f32;
+        assert!(
+            height_fill >= 0.7,
+            "vbs icon should fill its canvas instead of rendering tiny (fill={height_fill:.2}, size={}x{})",
+            rgba.width(),
+            rgba.height()
         );
     }
 }

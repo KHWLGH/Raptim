@@ -74,6 +74,7 @@ component Tile inherits Rectangle {
     in property <bool> double-click;
     in property <bool> list-mode;
     in property <bool> compact-list;
+    in property <bool> show-icon-labels: true;
     in property <length> icon-size: 36px;
     in property <bool> search-result;
     in property <bool> middle-reveal;
@@ -121,7 +122,7 @@ component Tile inherits Rectangle {
             Rectangle {
 
                 if !root.list-mode: VerticalLayout {
-                    padding: 4px; spacing: 3px; alignment: center;
+                    padding: 4px; spacing: root.show-icon-labels ? 3px : 0px; alignment: center;
                     HorizontalLayout { alignment: center;
                         Rectangle { width: root.icon-size; height: root.icon-size; border-radius: Theme.radius-md;
                             background: item.icon.width > 0 ? transparent : Theme.surface.mix(root.kind-tint, 0.87);
@@ -130,7 +131,7 @@ component Tile inherits Rectangle {
                             }
                         }
                     }
-                    Text { text: item.name; color: Palette.foreground; font-size: 12px; horizontal-alignment: center; vertical-alignment: top; wrap: word-wrap; max-lines: 2; overflow: elide; height: 35px; }
+                    if root.show-icon-labels: Text { text: item.name; color: Palette.foreground; font-size: 12px; horizontal-alignment: center; vertical-alignment: top; wrap: word-wrap; max-lines: 2; overflow: elide; height: 35px; }
                 }
                 if root.list-mode && !root.compact-list: HorizontalLayout {
                     padding-top: 5px; padding-bottom: 5px; padding-right: 8px; padding-left: root.batch-mode && !root.item.linked ? 30px : 8px; spacing: 8px;
@@ -621,6 +622,7 @@ export component MainWindow inherits AppWindow {
     in property <bool> middle-reveal;
     in property <bool> double-click-add;
     in property <int> icon-size: 1;
+    in property <bool> show-icon-labels: true;
     in property <bool> list-view;
     in property <bool> compact-list;
     in property <bool> hide-category-rail;
@@ -969,10 +971,10 @@ export component MainWindow inherits AppWindow {
                             content := ScrollView {
                                 content-width: self.visible-width;
                                 content-height: root.grid-content-height;
-                                property <int> columns: root.list-view ? 1 : max(2, floor(self.visible-width / (root.icon-size == 0 ? 52px : root.icon-size == 2 ? 84px : 66px)));
+                                property <int> columns: root.list-view ? 1 : max(2, floor(self.visible-width / (root.show-icon-labels ? (root.icon-size == 0 ? 52px : root.icon-size == 2 ? 84px : 66px) : (root.icon-size == 0 ? 42px : root.icon-size == 2 ? 64px : 52px))));
                                 property <length> col-gap: root.list-view ? 0px : 4px;
                                 property <length> cell-width: max(0px, (self.visible-width - self.col-gap * (self.columns - 1)) / self.columns);
-                                property <length> row-height: root.list-view ? (root.compact-list ? 30px : 48px) : root.icon-size == 0 ? 78px : root.icon-size == 2 ? 106px : 92px;
+                                property <length> row-height: root.list-view ? (root.compact-list ? 30px : 48px) : root.show-icon-labels ? (root.icon-size == 0 ? 78px : root.icon-size == 2 ? 106px : 92px) : (root.icon-size == 0 ? 44px : root.icon-size == 2 ? 66px : 54px);
                                 property <length> header-height: 30px;
                                 for row in root.grid-rows: Rectangle {
                                     x: 0px;
@@ -1021,7 +1023,7 @@ export component MainWindow inherits AppWindow {
                                     for col in row.item-count: Tile {
                                         property <int> item-index: row.item-start + col;
                                         property <Item> entry: root.items[self.item-index];
-                                        item: self.entry; batch-mode: root.batch-mode; list-mode: root.list-view; compact-list: root.compact-list; icon-size: root.icon-size == 0 ? 26px : root.icon-size == 2 ? 44px : 34px; double-click: root.double-click;
+                                        item: self.entry; batch-mode: root.batch-mode; list-mode: root.list-view; compact-list: root.compact-list; show-icon-labels: root.show-icon-labels; icon-size: root.icon-size == 0 ? 26px : root.icon-size == 2 ? 44px : 34px; double-click: root.double-click;
                                         selected: root.selected-id == self.entry.id; keyboard-focused: root.keyboard-focus; sortable: !root.busy && !root.batch-mode && root.inline-kind == 0;
                                         x: col * (content.cell-width + content.col-gap);
                                         y: 0px;
@@ -2118,9 +2120,11 @@ export component SettingsWindow inherits AppWindow {
     changed middle-click-long-press => { root.middle-click-trigger-index = root.middle-click-long-press ? 0 : 1; }
     in-out property <int> middle-click-scope: 0;
     in-out property <int> summon-position: 0;
+    in-out property <bool> edge-hover-reveal: true;
     in-out property <int> edge-reveal-delay: 120;
-    property <int> edge-reveal-delay-index: root.edge-reveal-delay <= 24 ? 0 : root.edge-reveal-delay <= 150 ? 1 : root.edge-reveal-delay <= 300 ? 2 : 3;
-    changed edge-reveal-delay => { root.edge-reveal-delay-index = root.edge-reveal-delay <= 24 ? 0 : root.edge-reveal-delay <= 150 ? 1 : root.edge-reveal-delay <= 300 ? 2 : 3; }
+    property <int> edge-reveal-delay-index: !root.edge-hover-reveal ? 4 : root.edge-reveal-delay <= 24 ? 0 : root.edge-reveal-delay <= 150 ? 1 : root.edge-reveal-delay <= 300 ? 2 : 3;
+    changed edge-hover-reveal => { root.edge-reveal-delay-index = !root.edge-hover-reveal ? 4 : root.edge-reveal-delay <= 24 ? 0 : root.edge-reveal-delay <= 150 ? 1 : root.edge-reveal-delay <= 300 ? 2 : 3; }
+    changed edge-reveal-delay => { root.edge-reveal-delay-index = !root.edge-hover-reveal ? 4 : root.edge-reveal-delay <= 24 ? 0 : root.edge-reveal-delay <= 150 ? 1 : root.edge-reveal-delay <= 300 ? 2 : 3; }
     in-out property <bool> recording-hotkey;
     in-out property <string> hotkey-error;
     callback record-hotkey; callback reset-hotkey; callback captured-hotkey(string);
@@ -2131,6 +2135,7 @@ export component SettingsWindow inherits AppWindow {
     callback record-pin-shortcut; callback reset-pin-shortcut; callback captured-pin-shortcut(string);
     in-out property <bool> wheel-switch-tabs;
     in-out property <bool> hide-category-rail;
+    in-out property <bool> show-icon-labels: true;
     in-out property <int> page;
     in-out property <int> theme-mode: 0;
     in-out property <int> language-mode: 0;
@@ -2359,6 +2364,7 @@ export component SettingsWindow inherits AppWindow {
                                         }
                                     }
                                 }
+                                SwitchRow { label: I18n.en ? "Show icon labels (grid view)" : "显示图标名称（图标模式）"; divider: true; checked <=> root.show-icon-labels; toggled => { root.change(0); } }
                                 SwitchRow { label: I18n.en ? "Waterfall view (hide sidebar)" : "瀑布流显示（隐藏左侧分类栏）"; divider: false; checked <=> root.hide-category-rail; toggled => { root.change(0); } }
                             }
                             SettingsCard { title: I18n.en ? "Launch & system" : "启动与系统";
@@ -2458,7 +2464,9 @@ export component SettingsWindow inherits AppWindow {
                                 if root.edge-hide: SwitchRow { label: I18n.en ? "Show edge strip" : "显示露边"; divider: true; checked <=> root.edge-strip-visible; toggled => { root.change(0); } }
                                 if root.edge-hide: SettingRow {
                                     label: I18n.en ? "Edge strip width" : "露边宽度";
-                                    description: I18n.en ? "Physical px; hover still expands when off" : "物理像素；关闭后悬停边缘仍可展开";
+                                    description: root.edge-hover-reveal
+                                        ? (I18n.en ? "Physical px; hover still expands when off" : "物理像素；关闭后悬停边缘仍可展开")
+                                        : (I18n.en ? "Physical px; dock indicator only when hover reveal is off" : "物理像素；关闭悬停呼出时仅作停靠提示");
                                     enabled: root.edge-strip-visible;
                                     divider: true;
                                     StripWidthSlider { enabled: root.edge-strip-visible; width: 96px; height: 28px; width-value <=> root.edge-strip-width; edited => { root.change(0); } }
@@ -2469,12 +2477,22 @@ export component SettingsWindow inherits AppWindow {
                                     }
                                 }
                                 if root.edge-hide: SelectRow {
-                                    label: I18n.en ? "Reveal delay" : "呼出延迟";
+                                    label: I18n.en ? "Hover reveal" : "悬停呼出";
                                     divider: true;
                                     viewport-height: root.height;
-                                    model: I18n.en ? ["24 ms (Fast)", "120 ms (Default)", "240 ms (Medium)", "400 ms (Slow)"] : ["24 ms（灵敏）", "120 ms（默认）", "240 ms（防误触）", "400 ms（保守）"];
+                                    model: I18n.en
+                                        ? ["24 ms (Fast)", "120 ms (Default)", "240 ms (Medium)", "400 ms (Slow)", "Off (Manual only)"]
+                                        : ["24 ms（灵敏）", "120 ms（默认）", "240 ms（防误触）", "400 ms（保守）", "关闭（仅主动呼出）"];
                                     current-index <=> root.edge-reveal-delay-index;
-                                    selected(_) => { root.edge-reveal-delay = root.edge-reveal-delay-index == 0 ? 24 : root.edge-reveal-delay-index == 1 ? 120 : root.edge-reveal-delay-index == 2 ? 240 : 400; root.change(0); }
+                                    selected(_) => {
+                                        if root.edge-reveal-delay-index == 4 {
+                                            root.edge-hover-reveal = false;
+                                        } else {
+                                            root.edge-hover-reveal = true;
+                                            root.edge-reveal-delay = root.edge-reveal-delay-index == 0 ? 24 : root.edge-reveal-delay-index == 1 ? 120 : root.edge-reveal-delay-index == 2 ? 240 : 400;
+                                        }
+                                        root.change(0);
+                                    }
                                 }
                                 if root.edge-hide: SegmentedRow {
                                     label: I18n.en ? "Collapse delay" : "收起延迟";

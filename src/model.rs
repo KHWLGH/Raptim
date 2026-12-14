@@ -850,10 +850,12 @@ pub struct Settings {
     pub middle_reveal: bool,
     pub double_click_add: bool,
     pub icon_size: u8,
+    pub show_icon_labels: bool,
     pub list_view: bool,
     pub compact_list: bool,
     pub hide_category_rail: bool,
     pub edge_hide: bool,
+    pub edge_hover_reveal: bool,
     pub edge_strip_visible: bool,
     pub edge_strip_width_px: u32,
     pub edge_reveal_delay_ms: u32,
@@ -932,10 +934,12 @@ impl Default for Settings {
             middle_reveal: false,
             double_click_add: false,
             icon_size: 1,
+            show_icon_labels: true,
             list_view: false,
             compact_list: false,
             hide_category_rail: false,
             edge_hide: true,
+            edge_hover_reveal: true,
             edge_strip_visible: true,
             edge_strip_width_px: 1,
             edge_reveal_delay_ms: Self::DEFAULT_EDGE_REVEAL_DELAY_MS,
@@ -1049,6 +1053,8 @@ mod tests {
         let settings: Settings = serde_json::from_str(r#"{"list_view":true}"#).unwrap();
         assert!(settings.list_view);
         assert!(!settings.compact_list);
+        assert!(settings.show_icon_labels);
+        assert!(settings.edge_hover_reveal);
         assert!(!settings.summon_at_cursor);
         assert!(!settings.launch_on_cursor_screen);
         assert_eq!(settings.ui_scale_percent, DEFAULT_UI_SCALE_PERCENT);
@@ -1076,6 +1082,8 @@ mod tests {
             Settings::MIDDLE_CLICK_SCOPE_GLOBAL
         );
         assert_eq!(defaults.edge_reveal_delay_ms, 120);
+        assert!(defaults.edge_hover_reveal);
+        assert!(defaults.show_icon_labels);
         assert!(!defaults.launch_on_cursor_screen);
 
         let none_remember = Settings {

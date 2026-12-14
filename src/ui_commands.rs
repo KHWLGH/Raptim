@@ -160,6 +160,7 @@ impl App {
             target,
             list_view: self.main.get_list_view(),
             compact_list: self.main.get_compact_list(),
+            show_icon_labels: self.settings.show_icon_labels,
             hide_category_rail: self.settings.hide_category_rail,
             icon_size: self.main.get_icon_size(),
             batch_blocked: self.editor.is_some() || self.importing || self.file_dialog_open(),
@@ -397,6 +398,7 @@ fn dispatch_manage(ui: &MainWindow, command: u32) {
         49 => ui.invoke_view_change(5),
         50 => ui.invoke_collection_action(0, 1, 0),
         51 | 52 => ui.invoke_view_change(command as i32 - 45),
+        55 => ui.invoke_view_change(8),
         _ => {}
     }
 }

@@ -3292,6 +3292,8 @@ mod tests {
         settings.middle_click_long_press = false;
         settings.middle_click_scope = Settings::MIDDLE_CLICK_SCOPE_DESKTOP_TASKBAR;
         settings.edge_reveal_delay_ms = 450;
+        settings.edge_hover_reveal = false;
+        settings.show_icon_labels = false;
         settings.launch_on_cursor_screen = true;
         store.save_settings(&settings).unwrap();
 
@@ -3308,6 +3310,8 @@ mod tests {
             Settings::MIDDLE_CLICK_SCOPE_DESKTOP_TASKBAR
         );
         assert_eq!(loaded.edge_reveal_delay_ms, 450);
+        assert!(!loaded.edge_hover_reveal);
+        assert!(!loaded.show_icon_labels);
         assert!(loaded.launch_on_cursor_screen);
 
         let exported = serde_json::to_vec(&store.export().unwrap()).unwrap();
@@ -3328,6 +3332,8 @@ mod tests {
             Settings::MIDDLE_CLICK_SCOPE_DESKTOP_TASKBAR
         );
         assert_eq!(restored.edge_reveal_delay_ms, 450);
+        assert!(!restored.edge_hover_reveal);
+        assert!(!restored.show_icon_labels);
         assert!(restored.launch_on_cursor_screen);
 
         settings.middle_click_long_press = true;
@@ -3354,6 +3360,8 @@ mod tests {
                 Settings::MIDDLE_CLICK_SCOPE_GLOBAL
             );
             assert_eq!(legacy.edge_reveal_delay_ms, 120);
+            assert!(legacy.edge_hover_reveal);
+            assert!(legacy.show_icon_labels);
             assert!(!legacy.launch_on_cursor_screen);
             assert_eq!(legacy.effective_summon_position(), expected_pos);
             assert!(validate_settings(&legacy).is_ok());

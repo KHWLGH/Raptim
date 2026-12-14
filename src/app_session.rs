@@ -474,12 +474,17 @@ impl App {
             self.interaction_timer.stop();
             return;
         }
+        let edge_watch = raptim::docking::needs_edge_watch(
+            self.dock.is_some(),
+            self.edge_hidden,
+            self.settings.edge_hover_reveal,
+        );
         let Some(delay) = raptim::session::interaction_interval(
             self.main.window().is_visible(),
             // The focus fade only runs in the undocked branch of tick_window, so a docked
             // launcher must not ask for the animation rate just because it lacks focus.
             self.dock.is_none() && self.focus_hide_active(),
-            self.dock.is_some()
+            edge_watch
                 || self.dragging
                 || self.was_sizing
                 || platform::is_sizing(self.main.window()),

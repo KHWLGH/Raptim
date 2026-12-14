@@ -284,13 +284,23 @@ pub fn effective_collapse_delay_ms(base_delay_ms: u32, near_edge: bool) -> u64 {
 }
 
 pub fn should_reveal_edge(
+    hover_reveal_enabled: bool,
     in_trigger_zone: bool,
     mouse_button_down: bool,
     drag_hover: bool,
     elapsed_ms: u64,
     delay_ms: u32,
 ) -> bool {
-    in_trigger_zone && (!mouse_button_down || drag_hover) && elapsed_ms >= u64::from(delay_ms)
+    hover_reveal_enabled
+        && in_trigger_zone
+        && (!mouse_button_down || drag_hover)
+        && elapsed_ms >= u64::from(delay_ms)
+}
+
+/// Returns whether the high-rate interaction timer needs to poll for edge state transitions.
+/// A collapsed docked window with hover reveal disabled waits passively for manual summon.
+pub fn needs_edge_watch(docked: bool, edge_hidden: bool, hover_reveal_enabled: bool) -> bool {
+    docked && (!edge_hidden || hover_reveal_enabled)
 }
 
 /// Clip only pixels that would actually be visible outside the chosen work area.
@@ -799,14 +809,28 @@ mod tests {
 
     #[test]
     fn should_reveal_edge_gates_dwell_mouse_button_and_drag_hover() {
-        assert!(!should_reveal_edge(false, false, false, 500, 120));
-        assert!(!should_reveal_edge(true, false, false, 119, 120));
-        assert!(should_reveal_edge(true, false, false, 120, 120));
-        assert!(should_reveal_edge(true, false, false, 0, 0));
+        assert!(!should_reveal_edge(true, false, false, false, 500, 120));
+        assert!(!should_reveal_edge(true, true, false, false, 119, 120));
+        assert!(should_reveal_edge(true, true, false, false, 120, 120));
+        assert!(should_reveal_edge(true, true, false, false, 0, 0));
 
         // Held mouse buttons suppress accidental edge reveal unless an OLE drag hover is active.
-        assert!(!should_reveal_edge(true, true, false, 500, 120));
-        assert!(should_reveal_edge(true, true, true, 120, 120));
-        assert!(!should_reveal_edge(true, true, true, 119, 120));
+        assert!(!should_reveal_edge(true, true, true, false, 500, 120));
+        assert!(should_reveal_edge(true, true, true, true, 120, 120));
+        assert!(!should_reveal_edge(true, true, true, true, 119, 120));
+
+        // Disabling hover reveal blocks both plain pointer hover and OLE drag hover.
+        assert!(!should_reveal_edge(false, true, false, false, 500, 120));
+        assert!(!should_reveal_edge(false, true, true, true, 500, 0));
+    }
+
+    #[test]
+    fn needs_edge_watch_stops_polling_when_collapsed_without_hover_reveal() {
+        assert!(!needs_edge_watch(false, false, true));
+        assert!(!needs_edge_watch(false, true, true));
+        assert!(needs_edge_watch(true, false, true));
+        assert!(needs_edge_watch(true, false, false));
+        assert!(needs_edge_watch(true, true, true));
+        assert!(!needs_edge_watch(true, true, false));
     }
 }

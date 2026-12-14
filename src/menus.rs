@@ -94,6 +94,7 @@ pub struct MenuContext {
     pub target: Option<MenuEntry>,
     pub list_view: bool,
     pub compact_list: bool,
+    pub show_icon_labels: bool,
     pub hide_category_rail: bool,
     pub icon_size: i32,
     /// An editor session, an import or a file dialog is open, so batch mode cannot start.
@@ -134,7 +135,10 @@ pub enum Region {
 pub fn region(kind: i32, command: u32) -> Option<Region> {
     match kind {
         0 => {
-            if command == BATCH_BASE || (VIEW_BASE..VIEW_BASE + 13).contains(&command) {
+            if command == BATCH_BASE
+                || (VIEW_BASE..VIEW_BASE + 13).contains(&command)
+                || command == VIEW_BASE + 15
+            {
                 Some(Region::Manage)
             } else if (1..=9).contains(&command) {
                 Some(Region::App)
@@ -142,7 +146,7 @@ pub fn region(kind: i32, command: u32) -> Option<Region> {
                 None
             }
         }
-        4 => (command == BATCH_BASE || (VIEW_BASE..VIEW_BASE + 15).contains(&command))
+        4 => (command == BATCH_BASE || (VIEW_BASE..VIEW_BASE + 16).contains(&command))
             .then_some(Region::Manage),
         1 => ((1..=4).contains(&command) || (6..=15).contains(&command) || command >= MOVE_BASE)
             .then_some(Region::Item),
@@ -169,6 +173,9 @@ fn view_submenu(ctx: &MenuContext, locale: crate::i18n::Locale) -> MenuItem {
             .icon(check(grid && ctx.icon_size == 1, '\u{e80a}')),
         MenuItem::action(s("大图标", "Large Icons"), VIEW_BASE + 4)
             .icon(check(grid && ctx.icon_size == 2, '\u{e80a}')),
+        MenuItem::action(s("显示图标名称", "Show Icon Labels"), VIEW_BASE + 15)
+            .icon(check(ctx.show_icon_labels, '\u{e8d2}'))
+            .disabled(ctx.list_view),
         MenuItem::separator(),
         MenuItem::action(
             s("常规列表 · 双行", "Standard List · 2 Lines"),
@@ -606,16 +613,18 @@ mod tests {
                     None
                 }
             );
-            assert_eq!(region(kind, VIEW_BASE + 15), None);
-            for (list_view, compact_list, checked) in [
-                (false, false, None),
-                (false, true, None),
-                (true, false, Some(VIEW_BASE + 5)),
-                (true, true, Some(VIEW_BASE + 8)),
+            assert_eq!(region(kind, VIEW_BASE + 15), Some(Region::Manage));
+            assert_eq!(region(kind, VIEW_BASE + 16), None);
+            for (list_view, compact_list, show_icon_labels, checked) in [
+                (false, false, true, None),
+                (false, true, false, None),
+                (true, false, true, Some(VIEW_BASE + 5)),
+                (true, true, false, Some(VIEW_BASE + 8)),
             ] {
                 let ctx = MenuContext {
                     list_view,
                     compact_list,
+                    show_icon_labels,
                     ..Default::default()
                 };
                 let items = tree_for_locale(kind, &ctx, crate::i18n::Locale::EnUs);
@@ -628,6 +637,19 @@ mod tests {
                     })
                     .unwrap()
                     .children;
+                let labels_item = view_children
+                    .iter()
+                    .find(|child| child.command == VIEW_BASE + 15)
+                    .unwrap();
+                assert_eq!(labels_item.enabled, !list_view);
+                assert_eq!(
+                    labels_item.icon,
+                    if show_icon_labels {
+                        '\u{e73e}'
+                    } else {
+                        '\u{e8d2}'
+                    }
+                );
                 let list_modes: Vec<_> = view_children
                     .iter()
                     .filter(|child| matches!(child.command, c if c == VIEW_BASE + 5 || c == VIEW_BASE + 8))

@@ -255,6 +255,8 @@ impl App {
             .set_double_click_add(self.settings.double_click_add);
         self.main.set_type_to_search(self.settings.type_to_search);
         self.main.set_icon_size(i32::from(self.settings.icon_size));
+        self.main
+            .set_show_icon_labels(self.settings.show_icon_labels);
         self.main.set_list_view(self.settings.list_view);
         self.main.set_compact_list(self.settings.compact_list);
         self.main
@@ -291,10 +293,12 @@ impl App {
         ui.set_pin_shortcut_error("".into());
         ui.set_wheel_switch_tabs(self.settings.wheel_switch_tabs);
         ui.set_hide_category_rail(self.settings.hide_category_rail);
+        ui.set_show_icon_labels(self.settings.show_icon_labels);
         ui.set_middle_click_summon(self.settings.middle_click_summon);
         ui.set_middle_click_long_press(self.settings.middle_click_long_press);
         ui.set_middle_click_scope(i32::from(self.settings.middle_click_scope));
         ui.set_summon_position(i32::from(self.settings.effective_summon_position()));
+        ui.set_edge_hover_reveal(self.settings.edge_hover_reveal);
         ui.set_edge_reveal_delay(self.settings.edge_reveal_delay_ms as i32);
         ui.set_protected_error("".into());
         ui.set_theme_mode(i32::from(self.settings.theme_mode));
@@ -338,6 +342,7 @@ impl App {
         draft.pin_shortcut = ui.get_pin_shortcut_text().to_string();
         draft.wheel_switch_tabs = ui.get_wheel_switch_tabs();
         draft.hide_category_rail = ui.get_hide_category_rail();
+        draft.show_icon_labels = ui.get_show_icon_labels();
         draft.middle_click_summon = ui.get_middle_click_summon();
         draft.middle_click_long_press = ui.get_middle_click_long_press();
         draft.middle_click_scope = ui.get_middle_click_scope().clamp(0, 1) as u8;
@@ -363,6 +368,7 @@ impl App {
         draft.legacy_corner_enabled = false;
         draft.edge_strip_visible = ui.get_edge_strip_visible();
         draft.edge_strip_width_px = ui.get_edge_strip_width() as u32;
+        draft.edge_hover_reveal = ui.get_edge_hover_reveal();
         draft.edge_reveal_delay_ms = ui.get_edge_reveal_delay().max(0) as u32;
         draft.edge_collapse_delay_ms = ui.get_edge_collapse_delay() as u32;
         draft.hide_on_focus_loss = ui.get_hide_on_focus_loss();
@@ -530,6 +536,7 @@ impl App {
                 let lang_changed = draft.language != self.settings.language;
                 let scale_changed = draft.ui_scale_percent != self.settings.ui_scale_percent;
                 let rail_changed = draft.hide_category_rail != self.settings.hide_category_rail;
+                let labels_changed = draft.show_icon_labels != self.settings.show_icon_labels;
                 self.settings = draft;
                 if !self.settings.recent_items && !self.recent.is_empty() {
                     self.clear_recent();
@@ -559,6 +566,12 @@ impl App {
                 self.sync_main_settings();
                 if rail_changed {
                     self.change_rail();
+                } else if labels_changed {
+                    let layout_changed = self.rebuild_grid_rows();
+                    let icons_changed = self.update_visible_icons();
+                    if layout_changed || icons_changed {
+                        self.main.window().request_redraw();
+                    }
                 }
                 self.apply_theme();
                 self.evaluate();
