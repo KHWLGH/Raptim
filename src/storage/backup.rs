@@ -30,7 +30,9 @@ impl PreparedRestore {
                     .into(),
                 ));
             }
-            let data = serde_json::from_slice(&bytes)?;
+            let mut data: Export = serde_json::from_slice(&bytes)?;
+            data.settings.edge_hide = data.settings.effective_edge_hide();
+            data.settings.legacy_corner_enabled = false;
             Store::restore_keys(&base, &data)?;
             return Ok(Self { data, source: None });
         }

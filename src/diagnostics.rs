@@ -151,26 +151,65 @@ fn replace_path(text: &str, path: &str, replacement: &str) -> String {
     output
 }
 
+fn push_path_variants(
+    rules: &mut Vec<(String, &'static str)>,
+    path: &Path,
+    replacement: &'static str,
+) {
+    let mut push_unique = |candidate: String| {
+        if !candidate.is_empty()
+            && !rules
+                .iter()
+                .any(|(existing, _)| existing.as_str() == candidate.as_str())
+        {
+            rules.push((candidate, replacement));
+        }
+    };
+    push_unique(path.to_string_lossy().into_owned());
+    let normal = crate::paths::normal_path(path)
+        .to_string_lossy()
+        .into_owned();
+    if let Some(unc) = normal.strip_prefix(r"\\")
+        && !normal.starts_with(r"\\?\")
+    {
+        push_unique(format!(r"\\?\UNC\{unc}"));
+    } else {
+        let bytes = normal.as_bytes();
+        if bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && matches!(bytes[2], b'\\' | b'/')
+        {
+            push_unique(format!(r"\\?\{normal}"));
+        }
+    }
+    push_unique(normal);
+}
+
+fn redact_with(text: &str, data_dir: Option<&Path>, home: Option<&Path>) -> String {
+    let mut rules: Vec<(String, &'static str)> = Vec::with_capacity(6);
+    if let Some(dir) = data_dir {
+        push_path_variants(&mut rules, dir, "<数据目录>");
+    }
+    if let Some(home) = home {
+        push_path_variants(&mut rules, home, "<用户>");
+    }
+    // Apply longest/most-specific prefixes first so an ancestor DATA_DIR never consumes part of
+    // USERPROFILE and leaves the username exposed. Stable sort keeps DATA_DIR ahead on ties.
+    rules.sort_by_key(|(pattern, _)| std::cmp::Reverse(pattern.chars().count()));
+    let mut out = text.to_string();
+    for (pattern, replacement) in rules {
+        out = replace_path(&out, &pattern, replacement);
+    }
+    out
+}
+
 /// Diagnostic files are the one thing a user is asked to share, so drop the home directory and
 /// the launcher's own data directory from every line before it is written or previewed.
 pub fn redact(text: &str) -> String {
-    let mut out = text.to_string();
-    if let Some(dir) = DATA_DIR.get() {
-        let raw = dir.to_string_lossy();
-        let normal = crate::paths::normal_path(dir);
-        let normal_str = normal.to_string_lossy();
-        out = replace_path(&out, &raw, "<数据目录>");
-        if normal_str != raw {
-            out = replace_path(&out, &normal_str, "<数据目录>");
-        }
-    }
-    if let Some(home) = std::env::var_os("USERPROFILE") {
-        let home = home.to_string_lossy();
-        if !home.is_empty() {
-            out = replace_path(&out, &home, "<用户>");
-        }
-    }
-    out
+    let data_dir = DATA_DIR.get().map(PathBuf::as_path);
+    let home = std::env::var_os("USERPROFILE").map(PathBuf::from);
+    redact_with(text, data_dir, home.as_deref())
 }
 
 #[cfg(test)]
@@ -270,6 +309,49 @@ mod tests {
         );
         assert!(redacted.contains("tool.exe"), "paths survive as names");
     }
+    #[test]
+    fn redact_applies_longest_prefix_first_when_data_dir_is_ancestor_of_home() {
+        let home = Path::new(r"C:\Users\Alice");
+        for data_dir in [
+            Path::new(r"\\?\C:\"),
+            Path::new(r"C:\"),
+            Path::new(r"C:\Users"),
+        ] {
+            let plain = redact_with(
+                r"failed at C:\Users\Alice\Desktop\app.exe",
+                Some(data_dir),
+                Some(home),
+            );
+            assert_eq!(plain, r"failed at <用户>\Desktop\app.exe", "{data_dir:?}");
+            assert!(!plain.contains("Alice"), "{plain}");
+
+            let verbatim = redact_with(
+                r"failed at \\?\C:\Users\Alice\Desktop\app.exe",
+                Some(data_dir),
+                Some(home),
+            );
+            assert_eq!(
+                verbatim, r"failed at <用户>\Desktop\app.exe",
+                "{data_dir:?}"
+            );
+            assert!(!verbatim.contains("Alice"), "{verbatim}");
+        }
+        // Short username under verbatim ancestor DATA_DIR must still match USERPROFILE first.
+        let short_user = redact_with(
+            r"failed at \\?\C:\Users\A\Desktop\app.exe",
+            Some(Path::new(r"\\?\C:\Users")),
+            Some(Path::new(r"C:\Users\A")),
+        );
+        assert_eq!(short_user, r"failed at <用户>\Desktop\app.exe");
+        // When DATA_DIR is nested under USERPROFILE, DATA_DIR is longer and matches first.
+        let nested = redact_with(
+            r"db C:\Users\Alice\Raptim\raptim.db and \\?\C:\Users\Alice\app.exe",
+            Some(Path::new(r"\\?\C:\Users\Alice\Raptim")),
+            Some(home),
+        );
+        assert_eq!(nested, r"db <数据目录>\raptim.db and <用户>\app.exe");
+    }
+
     #[test]
     fn truncation_drops_oldest_half_on_line_boundary_without_stalling() {
         let mut buf = Vec::new();

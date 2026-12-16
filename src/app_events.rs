@@ -36,6 +36,7 @@ pub(super) enum AppEvent {
     ScaleChanged,
     DockDpiChanged(raptim::docking::Edge, u32, u32, f32),
     DockMonitorSync,
+    EvaluateProtection,
     EditorIconReady {
         epoch: u64,
         requested_target: String,
@@ -54,6 +55,8 @@ pub(super) enum AppEvent {
         result: std::result::Result<Vec<u8>, String>,
     },
     LinkedFolderScanned {
+        epoch: u64,
+        generation: u64,
         collection_id: i64,
         path: String,
         manual: bool,
@@ -320,6 +323,9 @@ impl App {
             AppEvent::DockMonitorSync => {
                 self.reconcile_dock_monitor_scale();
             }
+            AppEvent::EvaluateProtection => {
+                self.evaluate_suggested();
+            }
             AppEvent::ScaleChanged => {
                 self.sync_dock_overhang();
                 self.sync_edge_ui();
@@ -379,12 +385,21 @@ impl App {
                 self.finish_pe_icon_applied(generation, epoch, result);
             }
             AppEvent::LinkedFolderScanned {
+                epoch,
+                generation,
                 collection_id,
                 path,
                 manual,
                 result,
             } => {
-                self.finish_linked_folder_scan(collection_id, path, manual, result);
+                self.finish_linked_folder_scan(
+                    epoch,
+                    generation,
+                    collection_id,
+                    path,
+                    manual,
+                    result,
+                );
             }
             AppEvent::BatchIconsReady { epoch, icons } => {
                 if epoch != self.data_epoch {
@@ -473,6 +488,7 @@ impl App {
             }
             AppEvent::FilesPicked(paths) => {
                 self.file_dialog_kind = None;
+                self.restore_topmost_after_dialog();
                 self.focus_hide.reset();
                 self.edge_since = Instant::now();
                 if !paths.is_empty()
@@ -509,10 +525,22 @@ impl App {
                 }
             }
             AppEvent::LaunchFinished(id, failure) => {
+                let restore_anchor = self.restore_dock_after_launch.take();
                 self.main.set_busy(false);
                 self.evaluate();
                 match failure {
                     None => {
+                        if let Some(anchor) = restore_anchor
+                            && matches!(self.phase, raptim::session::MainWindowPhase::Hidden { .. })
+                            && !self.main.window().is_visible()
+                            && self.settings.effective_edge_hide()
+                            && !self.main.get_pinned()
+                            && self
+                                .policy
+                                .allows(ShowSource::Restore, self.policy.ticket())
+                        {
+                            self.restore_dock_collapsed(Some(anchor), false);
+                        }
                         if self.settings.recent_items && self.icon_index.contains_key(&id) {
                             self.recent.retain(|item| *item != id);
                             self.recent.insert(0, id);

@@ -89,7 +89,7 @@ The gate prints Cargo output as it arrives and stops at the first failure, keepi
 Run from the repository root. `-TargetDir` selects the Cargo build directory. `-OutDir` selects the preview output directory. Use separate outputs so one language does not overwrite the other.
 
 ```powershell
-$build = 'target/verify-0.2.2'
+$build = 'target/verify-0.2.3'
 if (Test-Path -LiteralPath $build) { throw 'Choose a new build directory' }
 powershell -NoProfile -File scripts/verify.ps1 -Release -TargetDir $build
 if ($LASTEXITCODE) { throw 'Release verification failed' }
@@ -103,7 +103,7 @@ foreach ($lang in 'zh', 'en') {
 2. Prepare packages outside the build directory in `target/dist/<version>/`. The Windows x64 ZIP contains only the freshly built `$build/release/raptim.exe`, `LICENSE` and `THIRD_PARTY_NOTICES.md` at the root. The source ZIP uses a `Raptim-<version>/` prefix and includes the matching source, assets, `Cargo.lock`, `.cargo/config.toml` and bilingual docs. Exclude build outputs, runtime data and logs.
 3. Reopen both ZIPs and compare their file lists and contents, especially the executable hash. Generate `SHA256SUMS.txt` for the two ZIPs and verify it. Keep the packages and any executable you need outside `$build`. Check its absolute path and contents before reclaiming that build with `cargo clean --locked --target-dir $build`. The verification script does not package, commit or publish anything.
 
-**0.2.2 release verification (2026-12-14)**: Rust 1.98.1, Windows x64 MSVC. Formatting, Clippy (`-D warnings`), release unit tests and the release build passed, with all 178 tests passing (166 library, 3 binary, 9 preview tool) and `raptim.exe` measuring `13,331,968 B` (`12.71 MiB`). Of the 120 regenerated bilingual previews, all 36 referenced by the READMEs are synced in the repository. This was a headless run; the [manual regression checks](#testing--regression-boundaries) were not performed.
+**0.2.3 release verification (2026-12-16)**: Rust 1.98.1, Windows x64 MSVC. Formatting, Clippy (`-D warnings`), release unit tests and the release build passed, with all 199 tests passing (184 library, 6 binary, 9 preview tool) and `raptim.exe` measuring `13,393,920 B` (`12.77 MiB`). All 60+60 full-scene bilingual previews were re-rendered headlessly and the 36 README-referenced preview images were refreshed (20 updated across the editor dialog, batch action bar, and overviews after UI layout fixes; the other 16 are byte-identical to baseline). This was a headless run; the [manual regression checks](#testing--regression-boundaries) were not performed.
 
 ### Targeted Unit Tests
 
@@ -165,17 +165,18 @@ cargo run --release --locked --example ui_preview -- --help
 Automated tests focus on **core pure logic and data invariants**, avoiding fragile UI pixel, coordinate, or static copy snapshots:
 
 - **Covered by automated unit tests**:
-  - `model` / `paths` / `storage`: target validation, URL completion, UI scale preset stepping & `ui_scale_percent` validation, relative/absolute path roundtrips, unified `dup_key` checking, opening legacy duplicate DBs safely, online SQLite backups over 32 MiB, transactional restore, legacy JSON compatibility, and settings validation.
-  - `search`: target-path exclusion, Pinyin/initials/camelCase/multi-word ranking, incremental index sync.
+  - `model` / `paths` / `storage`: target validation, URL completion & unsafe-char rejection, UI scale preset stepping & `ui_scale_percent` validation, relative/absolute path roundtrips, unified `dup_key` checking, opening legacy duplicate DBs safely, authoritative `linked_folders` preservation & promotion pruning, `FolderSyncReport::updated` metadata sync, online SQLite backups over 32 MiB, transactional restore, legacy JSON compatibility (including `hot_corner_enabled` folding), and settings validation.
+  - `search` / `importing`: target-path exclusion, Pinyin/initials/camelCase/multi-word ranking, incremental index sync, file classification, and `BrowserUrl` preservation of dotted/`#`-prefixed titles.
   - `i18n` / `menus`: BCP-47 locale tag parsing, lock-free locale resolution (tests never mutate global `ACTIVE_LOCALE`), menu command uniqueness & bidirectional `region()` routing across Chinese and English trees.
   - `docking` / `windowing` / `policy` / `session`: edge overhang geometry, critically damped motion, focus-loss fade, physical-to-logical dirty rect conversion & UI scale clamping/recentering math, protection rule precedence, polling intervals, and `NoticeQueue` coalescing.
-  - `gestures` / `diagnostics` / `platform` / `main` / `examples/ui_preview`: 180 ms / 12 DIP drag guard, IME composition guard, log redaction and half-log line-boundary truncation, app discovery/icon extraction & protection checks, `.lnk`/`.url` roundtrip, `<link>` favicon tag parsing and HTTP status check, launch failure classification, printable character filtering, and headless preview CLI/frame composition.
+  - `gestures` / `diagnostics` / `platform` / `main` / `examples/ui_preview`: 180 ms / 12 DIP drag guard, IME composition guard, longest-prefix-first log redaction and half-log line-boundary truncation, app discovery/icon extraction, `IDropTarget` effect negotiation & `text/x-moz-url` parsing, Fluent menu `MFT_SEPARATOR` flags, protection checks & `SPI_SETWORKAREA` → `DisplayChanged` routing, `.lnk` `%VAR%` working-dir expansion & `.url` shortcut export, `<link>` favicon tag parsing and HTTP status check, pre-`ShellExecuteExW` URL sanitization, `save_window` phase guard, 120 ms trailing protection-evaluation throttle & linked-sync epoch/generation guard, printable character filtering, and headless preview CLI/frame composition.
 - **Requires manual testing on real hardware**:
-  - In a Keystroke item, select `Win` alone, select `Win` and type `D`, paste `Ctrl+Shift+S`, and toggle off a modifier. Check that editing triggers no system actions, reopening restores the buttons and key, and launching the item sends the keys. Test recording and cancellation separately for the summon hotkey and pin shortcut in Settings.
-  - Browser OLE drag-and-drop (Edge / Chrome / Firefox) and URL clipboard flavors.
-  - Multi-monitor hotplug, mixed-DPI dragging, and DWM compositor visual behavior during edge slides.
-  - Windows Narrator and High Contrast themes.
-  - Fullscreen Game DND trigger and release across exclusive fullscreen / borderless games (such as `osu!lazer`).
+  - Keystroke & focus-releasing SystemAction items: select `Win` alone, select `Win` and type `D`, paste `Ctrl+Shift+S`, and toggle off a modifier (confirming editing triggers no system actions and reopening restores the buttons/key); while docked and unpinned, launch Keystroke/Screenshot/Clipboard History items to verify Win32 foreground transfer, non-activating collapsed strip restore, and UAC/UIPI elevation behavior. Test recording and cancellation separately for the summon hotkey and pin shortcut in Settings.
+  - Topmost native file/folder pickers: with **Always on top** or **Pin** enabled, open Backup/Restore/Browse pickers from Settings, Editor, and MainWindow and verify dialogs open in front of Raptim and topmost restores on close/cancel.
+  - Browser OLE drag-and-drop (Edge / Chrome / Firefox), including link-only (`DROPEFFECT_LINK`) sources and `text/x-moz-url` tabs with dotted or `#`-prefixed titles.
+  - Multi-monitor interior-edge `HRGN` clipping, mixed-DPI monitor hotplug/unplug while collapsed, taskbar auto-hide/resize/edge-move realignment, and dock persistence across hide/protection/quit.
+  - Windows Narrator, High Contrast themes, Fluent context menu keyboard traversal over separators, and Settings GPL-3.0 license horizontal scrolling.
+  - Fullscreen Game DND trigger and release across exclusive fullscreen / borderless games (such as `osu!lazer`), including rapid `< 120 ms` Alt+Tab / launcher-to-game transitions while hidden to tray and `WH_MOUSE_LL` unhooking under anti-cheat games.
 
 ## Commits & Delivery Checklist
 

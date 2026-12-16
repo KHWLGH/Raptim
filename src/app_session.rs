@@ -286,29 +286,37 @@ impl App {
                 }
             }
             raptim::importing::ExternalDrop::Text(text) => {
-                match raptim::importing::url_entries(&text, destination)
-                    .and_then(|entries| self.store.add_entries_with_ids(&entries))
-                {
-                    Ok((ids, duplicates)) => {
-                        let added = ids.len();
-                        self.status(if raptim::i18n::is_en() {
-                            format!("Added {added} item(s), skipped {duplicates} duplicate(s)")
-                        } else {
-                            format!("已添加 {added} 项，跳过 {duplicates} 项重复目标")
-                        });
-                        self.report_refresh();
-                        let wanted = ids
-                            .into_iter()
-                            .filter_map(|id| {
-                                let entry = self.entries.get(self.icon_index.get(&id)?.index)?;
-                                Some((id, entry.target.clone()))
-                            })
-                            .collect();
-                        self.fill_icons(wanted);
-                    }
-                    Err(e) => self.status(e),
-                }
+                self.add_dropped_url_entries(raptim::importing::url_entries(&text, destination));
             }
+            raptim::importing::ExternalDrop::BrowserUrl { url, title } => {
+                self.add_dropped_url_entries(
+                    raptim::importing::browser_url_entry(&url, &title, destination)
+                        .map(|entry| vec![entry]),
+                );
+            }
+        }
+    }
+
+    fn add_dropped_url_entries(&mut self, parsed: Result<Vec<Entry>>) {
+        match parsed.and_then(|entries| self.store.add_entries_with_ids(&entries)) {
+            Ok((ids, duplicates)) => {
+                let added = ids.len();
+                self.status(if raptim::i18n::is_en() {
+                    format!("Added {added} item(s), skipped {duplicates} duplicate(s)")
+                } else {
+                    format!("已添加 {added} 项，跳过 {duplicates} 项重复目标")
+                });
+                self.report_refresh();
+                let wanted = ids
+                    .into_iter()
+                    .filter_map(|id| {
+                        let entry = self.entries.get(self.icon_index.get(&id)?.index)?;
+                        Some((id, entry.target.clone()))
+                    })
+                    .collect();
+                self.fill_icons(wanted);
+            }
+            Err(e) => self.status(e),
         }
     }
 
@@ -515,8 +523,9 @@ impl App {
             && !self.auto_hide_guard().blocks_focus_loss_hide()
     }
     pub(super) fn save_window(&mut self, force: bool) {
-        // Never overwrite persisted dock/position state before initial native restoration completes.
-        if !self.position_restored {
+        // Never overwrite persisted dock/position state before initial native restoration completes,
+        // or after the window has already transitioned to Hidden / ProtectedSuspended.
+        if !self.position_restored || !can_save_window_phase(&self.phase) {
             return;
         }
         if (!force
@@ -1096,6 +1105,14 @@ impl App {
             Err(e) => self.main.set_batch_error(e.to_string().into()),
         }
     }
+}
+
+pub(super) fn can_save_window_phase(phase: &raptim::session::MainWindowPhase) -> bool {
+    !matches!(
+        phase,
+        raptim::session::MainWindowPhase::Hidden { .. }
+            | raptim::session::MainWindowPhase::ProtectedSuspended { .. }
+    )
 }
 
 enum TreeKeyStep {

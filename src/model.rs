@@ -353,6 +353,11 @@ pub enum Target {
         keys: String,
     },
 }
+fn has_unsafe_url_char(text: &str) -> bool {
+    text.chars()
+        .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '"' | '<' | '>' | '\\'))
+}
+
 /// Accept the shapes a person actually types or drags in: "example.com", "www.example.com/a?b=1"
 /// and "localhost:8080" are all web addresses, and https is the scheme a browser tries first. Text
 /// that cannot name a host stays None so the caller reports a format error instead of launching a
@@ -360,11 +365,7 @@ pub enum Target {
 /// value through `Url::to_string` would add a trailing slash and punycode non-ASCII hosts.
 pub fn normalize_url(input: &str) -> Option<String> {
     let text = input.trim().trim_matches('"').trim();
-    if text.is_empty()
-        || text.len() > 2040
-        || text.contains('\\')
-        || text.chars().any(|c| c.is_whitespace() || c == '\0')
-    {
+    if text.is_empty() || text.len() > 2040 || has_unsafe_url_char(text) {
         return None;
     }
     let scheme_pos = text.find("://");
@@ -439,6 +440,15 @@ impl Target {
         }
         match self {
             Self::Url { url } => {
+                if has_unsafe_url_char(url) {
+                    return Err(Error::Invalid(
+                        crate::i18n::t(
+                            "网址不能包含空白、控制字符、引号、尖括号或反斜杠",
+                            "URLs cannot contain whitespace, control characters, quotes, angle brackets, or backslashes.",
+                        )
+                        .into(),
+                    ));
+                }
                 let parsed = url::Url::parse(url).map_err(|_| {
                     Error::Invalid(
                         crate::i18n::t(
@@ -1183,6 +1193,15 @@ mod tests {
             "ftp://example.com",
             "example.com:port",
             "javascript:alert(1)",
+            "https://example.com/my file.html",
+            "https://example.com/a\"b",
+            "https://example.com/?q=\" --proxy-server=http://127.0.0.1",
+            "https://example.com/a\r\nb",
+            "https://example.com/a\tb",
+            "https://example.com/a\x07b",
+            "https://example.com/<tag>",
+            "https://example.com/a>b",
+            "https://example.com\\path",
         ] {
             assert_eq!(
                 normalize_url(rejected),
@@ -1190,6 +1209,38 @@ mod tests {
                 "{rejected} is not an address"
             );
         }
+    }
+
+    #[test]
+    fn url_validation_rejects_unsafe_raw_characters() {
+        for unsafe_url in [
+            "https://example.com/my file.html",
+            " https://example.com ",
+            "https://example.com/a\r\nb",
+            "https://example.com/a\tb",
+            "https://example.com/a\x07b",
+            "https://example.com/a\"b",
+            "https://example.com/?q=\" --proxy-server=http://127.0.0.1",
+            "https://example.com/<script>",
+            "https://example.com/a>b",
+            "https://example.com\\path",
+        ] {
+            assert!(
+                Target::Url {
+                    url: unsafe_url.into()
+                }
+                .validate()
+                .is_err(),
+                "{unsafe_url:?} must be rejected"
+            );
+        }
+        assert!(
+            Target::Url {
+                url: "https://example.com/路径?a=1&b=2#frag".into()
+            }
+            .validate()
+            .is_ok()
+        );
     }
     #[test]
     fn url_paths_remain_case_sensitive() {

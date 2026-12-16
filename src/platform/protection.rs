@@ -293,6 +293,17 @@ unsafe extern "system" fn foreground_event_proc(
     }
 }
 
+fn display_signal(message: u32, wparam: WPARAM) -> Option<NativeSignal> {
+    match message {
+        WM_DISPLAYCHANGE => Some(NativeSignal::DisplayChanged),
+        WM_SETTINGCHANGE if wparam.0 == SPI_SETWORKAREA.0 as usize => {
+            Some(NativeSignal::DisplayChanged)
+        }
+        WM_SETTINGCHANGE | WM_THEMECHANGED => Some(NativeSignal::SystemThemeChanged),
+        _ => None,
+    }
+}
+
 /// Resolution and mode changes reach `HWND_BROADCAST`, which a message-only window never
 /// receives, so this watches from an ordinary hidden top-level window on the pump thread.
 unsafe extern "system" fn display_proc(
@@ -301,17 +312,10 @@ unsafe extern "system" fn display_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    if matches!(
-        message,
-        WM_DISPLAYCHANGE | WM_SETTINGCHANGE | WM_THEMECHANGED
-    ) {
+    if let Some(signal) = display_signal(message, wparam) {
         FOREGROUND_NOTIFY.with(|slot| {
             if let Some(notify) = slot.borrow().as_ref() {
-                notify(if message == WM_DISPLAYCHANGE {
-                    NativeSignal::DisplayChanged
-                } else {
-                    NativeSignal::SystemThemeChanged
-                });
+                notify(signal);
             }
         });
         return LRESULT(0);
@@ -435,5 +439,26 @@ mod tests {
             classify_window_bounds(screen, screen, screen, 8, false),
             Foreground::Fullscreen
         );
+    }
+
+    #[test]
+    fn display_signal_routes_workarea_setting_change_to_display_changed() {
+        assert_eq!(
+            display_signal(WM_DISPLAYCHANGE, WPARAM(0)),
+            Some(NativeSignal::DisplayChanged)
+        );
+        assert_eq!(
+            display_signal(WM_SETTINGCHANGE, WPARAM(SPI_SETWORKAREA.0 as usize)),
+            Some(NativeSignal::DisplayChanged)
+        );
+        assert_eq!(
+            display_signal(WM_SETTINGCHANGE, WPARAM(0)),
+            Some(NativeSignal::SystemThemeChanged)
+        );
+        assert_eq!(
+            display_signal(WM_THEMECHANGED, WPARAM(0)),
+            Some(NativeSignal::SystemThemeChanged)
+        );
+        assert_eq!(display_signal(WM_NULL, WPARAM(0)), None);
     }
 }

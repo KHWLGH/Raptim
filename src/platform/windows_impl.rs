@@ -297,18 +297,55 @@ fn show_cmd(mode: ShowMode) -> SHOW_WINDOW_CMD {
     }
 }
 
-/// When a program entry leaves `working_dir` empty, default to its own parent directory (if it
-/// exists) rather than letting `ShellExecuteExW` inherit Raptim's current working directory.
+/// When a program entry leaves `working_dir` empty (or points to a non-existent path after
+/// expanding `%VAR%` placeholders), fall back to its own parent directory (if it exists) rather
+/// than letting `ShellExecuteExW` drop the working directory to `C:\` or inherit Raptim's CWD.
 fn effective_working_dir(path: &str, working_dir: &str) -> String {
-    let trimmed = working_dir.trim();
+    let trimmed = working_dir.trim().trim_matches('"').trim();
     if !trimmed.is_empty() {
-        return trimmed.to_string();
+        let expanded = shell_actions::expand_env_vars(trimmed);
+        let candidate = expanded.trim();
+        if !candidate.is_empty() && Path::new(candidate).is_dir() {
+            return candidate.to_string();
+        }
+        // Recover legacy DB entries where an unexpanded `%VAR%` working_dir was previously
+        // resolved as relative against `data_dir` (e.g. `<data_dir>\%HOMEDRIVE%%HOMEPATH%`).
+        if let Some(pos) = trimmed.find("\\%").or_else(|| trimmed.find("/%")) {
+            let recovered = shell_actions::expand_env_vars(&trimmed[pos + 1..]);
+            let recovered = recovered.trim();
+            if !recovered.is_empty() && Path::new(recovered).is_dir() {
+                return recovered.to_string();
+            }
+        }
     }
     Path::new(path)
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty() && parent.is_dir())
         .map(|parent| parent.to_string_lossy().into_owned())
         .unwrap_or_default()
+}
+
+fn sanitized_url_for_shell(raw: &str) -> Result<String, LaunchError> {
+    if raw
+        .chars()
+        .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '"' | '<' | '>' | '\\'))
+    {
+        return Err(LaunchError::Invalid(
+            crate::i18n::t("网址格式无效", "Invalid URL.").into(),
+        ));
+    }
+    let parsed = url::Url::parse(raw)
+        .map_err(|_| LaunchError::Invalid(crate::i18n::t("网址格式无效", "Invalid URL.").into()))?;
+    if !matches!(parsed.scheme(), "http" | "https") || !parsed.has_host() {
+        return Err(LaunchError::Invalid(
+            crate::i18n::t(
+                "网址仅支持 http:// 或 https://",
+                "URL must use http:// or https://.",
+            )
+            .into(),
+        ));
+    }
+    Ok(parsed.into())
 }
 
 /// Run on a worker thread: Shell extensions and unavailable network paths must not block UI.
@@ -424,14 +461,24 @@ fn send_keystroke_target(keys: &str, check_uipi: bool) -> Result<(), LaunchError
     wait_for_focus_and_keys_release();
     let is_global_shell_or_media =
         (shortcut.modifiers & 8 != 0) || matches!(shortcut.key, 0x5b | 0x2c | 0xad..=0xb3);
-    if check_uipi && !is_global_shell_or_media {
+    if !is_global_shell_or_media {
         let fg = unsafe { GetForegroundWindow() };
         if !fg.0.is_null() {
             let mut fg_pid = 0u32;
             unsafe {
                 GetWindowThreadProcessId(fg, Some(&mut fg_pid));
             }
-            if fg_pid != 0 && mouse_hook::is_target_elevated_for_uipi(fg_pid) {
+            let my_pid = unsafe { GetCurrentProcessId() };
+            if fg_pid != 0 && fg_pid == my_pid {
+                return Err(LaunchError::Other(
+                    crate::i18n::t(
+                        "当前焦点仍停留在 Raptim 窗口，已取消发送快捷键",
+                        "Raptim still has foreground focus; simulated keystroke was cancelled.",
+                    )
+                    .into(),
+                ));
+            }
+            if check_uipi && fg_pid != 0 && mouse_hook::is_target_elevated_for_uipi(fg_pid) {
                 return Err(LaunchError::Other(
                     crate::i18n::t(
                         "目标窗口以管理员身份运行，受 Windows 权限隔离限制无法发送快捷键",
@@ -699,7 +746,11 @@ pub fn launch_with_cursor_screen(
             }
             return Ok(());
         }
-        let target_string = wide(target.value());
+        let target_string = if let Target::Url { url } = target {
+            wide(&sanitized_url_for_shell(url)?)
+        } else {
+            wide(target.value())
+        };
         let (arguments, directory, elevated, shown) = match target {
             Target::Program {
                 path,
@@ -1560,15 +1611,25 @@ unsafe extern "system" fn frame_proc(
 /// window is sliding is the corner-and-shadow pop this used to show. Every one of them is now
 /// guarded by the state already applied to this HWND.
 pub fn decorate(window: &slint::Window) {
+    decorate_inner(window, false);
+}
+
+fn decorate_inner(window: &slint::Window, preserve_edge_clip: bool) {
     let Some(hwnd) = native_handle(window) else {
         return;
     };
     use slint::winit_030::{WinitWindowAccessor, winit::window::WindowButtons};
     unsafe {
         // Read before the remove: a work-area clip leaves DONOTROUND and a region behind, and
-        // 2 is the only marker that says so.
-        let undoing_clip = prop_value(hwnd, w!("Raptim.EdgeClip")) == 2;
-        let _ = RemovePropW(hwnd, w!("Raptim.EdgeClip"));
+        // 2 is the only marker that says so. Non-undock refresh paths (`launcher_window`,
+        // `refresh_geometry`) preserve an active edge clip instead of tearing down its HRGN.
+        let edge_clip = prop_value(hwnd, w!("Raptim.EdgeClip"));
+        let keep_edge_clip = preserve_edge_clip && edge_clip != 0;
+        let preserve_work_clip = preserve_edge_clip && edge_clip == 2;
+        let undoing_clip = !keep_edge_clip && edge_clip == 2;
+        if !keep_edge_clip && edge_clip != 0 {
+            let _ = RemovePropW(hwnd, w!("Raptim.EdgeClip"));
+        }
         enable_custom_frame(hwnd);
         let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
         let tool = (ex & !(WS_EX_APPWINDOW.0 as isize)) | WS_EX_TOOLWINDOW.0 as isize;
@@ -1603,7 +1664,7 @@ pub fn decorate(window: &slint::Window) {
         }
         // 1: the compositor rounds this window. 2: it cannot, so our own region does.
         let frame = prop_value(hwnd, w!("Raptim.Frame"));
-        if frame == 0 || undoing_clip || frame == 2 {
+        if !preserve_work_clip && (frame == 0 || undoing_clip || frame == 2) {
             let corner = DWMWCP_ROUND;
             let rounded = DwmSetWindowAttribute(
                 hwnd,
@@ -1676,9 +1737,10 @@ pub fn skip_taskbar(window: &slint::Window) {
     }
     window.with_winit_window(|w| w.set_skip_taskbar(true));
 }
-/// Re-apply the decoration after a resize, a scale-factor change or a theme change.
+/// Re-apply the decoration after a resize, a scale-factor change or a theme change
+/// while preserving any active docked work-area clip.
 pub fn refresh_geometry(window: &slint::Window) {
-    decorate(window);
+    decorate_inner(window, true);
 }
 unsafe fn enable_custom_frame(hwnd: HWND) {
     unsafe {
@@ -2192,7 +2254,7 @@ pub fn launcher_window(window: &slint::Window) {
         }
     }
     skip_taskbar(window);
-    decorate(window);
+    decorate_inner(window, true);
 }
 /// Idempotent: safe on the first native event, and after a recreated HWND.
 fn ensure_launcher(window: &slint::Window) {
@@ -2647,14 +2709,39 @@ mod tests {
     fn working_dir_fallback_and_fullscreen_rect_matching() {
         let dir = tempfile::tempdir().unwrap();
         let exe = dir.path().join("tool.exe");
+        let custom = dir.path().join("custom");
         std::fs::write(&exe, b"").unwrap();
+        std::fs::create_dir(&custom).unwrap();
         assert_eq!(
             effective_working_dir(&exe.to_string_lossy(), ""),
             dir.path().to_string_lossy()
         );
         assert_eq!(
-            effective_working_dir(&exe.to_string_lossy(), "  C:\\Custom  "),
-            "C:\\Custom"
+            effective_working_dir(
+                &exe.to_string_lossy(),
+                &format!("  {}  ", custom.to_string_lossy()),
+            ),
+            custom.to_string_lossy()
+        );
+        let sys_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+        assert_eq!(
+            effective_working_dir(&exe.to_string_lossy(), "%SystemRoot%").to_lowercase(),
+            sys_root.to_lowercase()
+        );
+        assert_eq!(
+            effective_working_dir(
+                &exe.to_string_lossy(),
+                &format!(r"{}\%SystemRoot%", dir.path().display()),
+            )
+            .to_lowercase(),
+            sys_root.to_lowercase()
+        );
+        assert_eq!(
+            effective_working_dir(
+                &exe.to_string_lossy(),
+                &format!(r"{}\%RAPTIM_MISSING_DIR_VAR%", dir.path().display()),
+            ),
+            dir.path().to_string_lossy()
         );
 
         let screen = rect(0, 0, 2560, 1440);
@@ -2662,6 +2749,19 @@ mod tests {
         assert!(fullscreen_rect(rect(-4, 3, 2564, 1436), screen, 8));
         assert!(!fullscreen_rect(rect(0, 40, 2560, 1440), screen, 24));
         assert!(!fullscreen_rect(rect(0, 0, 1280, 720), screen, 8));
+    }
+
+    #[test]
+    fn sanitizes_urls_before_shell_execute() {
+        assert_eq!(
+            sanitized_url_for_shell("https://example.com/a?b=1").unwrap(),
+            "https://example.com/a?b=1"
+        );
+        assert!(sanitized_url_for_shell("https://example.com/a b").is_err());
+        assert!(sanitized_url_for_shell("https://example.com/\"q\"").is_err());
+        assert!(sanitized_url_for_shell("https://example.com/a\\b").is_err());
+        assert!(sanitized_url_for_shell("https://example.com/\n").is_err());
+        assert!(sanitized_url_for_shell("file:///C:/Windows/cmd.exe").is_err());
     }
 
     #[test]

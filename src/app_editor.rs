@@ -15,7 +15,6 @@ pub(super) struct EditorSession {
     pub(super) icon_attempted: bool,
     pub(super) icon_picker_epoch: u64,
     pub(super) icon_picker_source: Option<PathBuf>,
-    pub(super) collections: Vec<i64>,
 }
 
 pub(super) fn system_action_labels() -> ModelRc<SharedString> {
@@ -62,13 +61,24 @@ impl App {
         session.icon_attempted = true;
         let requested_target = session.window.get_target().to_string();
         // The lookup only ever needs the target string, so the path kinds share one variant here.
-        let value = requested_target.trim().trim_matches('"').to_string();
         let target = match kind {
-            3 => Target::Url {
-                url: normalize_url(&value).unwrap_or(value),
+            3 => {
+                let raw = requested_target.trim();
+                let Some(url) = normalize_url(raw) else {
+                    session.icon_attempted = false;
+                    session.window.set_error(
+                        raptim::i18n::t("请输入有效的网页地址", "Enter a valid web address").into(),
+                    );
+                    return;
+                };
+                Target::Url { url }
+            }
+            5 => Target::App {
+                aumid: requested_target.trim().trim_matches('"').to_string(),
             },
-            5 => Target::App { aumid: value },
-            _ => Target::File { path: value },
+            _ => Target::File {
+                path: requested_target.trim().trim_matches('"').to_string(),
+            },
         };
         self.icon_epoch += 1;
         self.icon_pending = true;
@@ -88,7 +98,8 @@ impl App {
     pub(super) fn editor_draft(&self) -> Option<Entry> {
         let session = self.editor.as_ref()?;
         let ui = &session.window;
-        let value = ui.get_target().trim().trim_matches('"').to_string();
+        let raw_target = ui.get_target();
+        let value = raw_target.trim().trim_matches('"').to_string();
         let target = match ui.get_kind() {
             0 => Target::Program {
                 path: value,
@@ -99,9 +110,12 @@ impl App {
             },
             1 => Target::File { path: value },
             2 => Target::Folder { path: value },
-            3 => Target::Url {
-                url: normalize_url(&value).unwrap_or(value),
-            },
+            3 => {
+                let raw_url = raw_target.trim();
+                Target::Url {
+                    url: normalize_url(raw_url).unwrap_or_else(|| raw_url.to_string()),
+                }
+            }
             4 => Target::Shortcut {
                 path: value,
                 show: ShowMode::from_index(ui.get_show_mode()),
@@ -114,14 +128,19 @@ impl App {
                 keys: keystroke_fields(ui).keys(),
             },
         };
+        let collection_id = i64::from(ui.get_collection_id());
+        if !self.collections.iter().any(|c| {
+            c.id == collection_id
+                && c.parent_id.is_some()
+                && !self.settings.is_linked_category(c.id)
+        }) {
+            return None;
+        }
         Some(Entry {
             icon: session.icon.clone(),
             id: session.original.id,
             position: session.original.position,
-            collection_id: *session
-                .collections
-                .iter()
-                .find(|id| **id == i64::from(ui.get_collection_id()))?,
+            collection_id,
             name: ui.get_entry_name().trim().into(),
             aliases: ui.get_aliases().to_string(),
             notes: ui.get_notes().to_string(),
@@ -136,11 +155,12 @@ impl App {
     }
 
     pub(super) fn save_editor(&mut self) {
-        if self
-            .editor
-            .as_ref()
-            .is_some_and(|e| e.window.get_discard_confirm())
-        {
+        if self.editor.as_ref().is_some_and(|e| {
+            e.window.get_discard_confirm()
+                || e.window.get_icon_picker_open()
+                || e.window.get_picker_open()
+                || e.window.get_collection_open()
+        }) {
             return;
         }
         if self.icon_pending {
@@ -457,6 +477,7 @@ impl App {
         session.window.set_icon_picker_loading(true);
         session.window.set_icon_picker_open(true);
         session.window.invoke_reset_icon_picker_scroll();
+        session.window.invoke_focus_icon_picker();
         let sink = self.events.clone();
         std::thread::spawn(move || {
             let result = raptim::icons::list_pe_icon_previews(&path, preview_edge, 1024)
@@ -807,12 +828,6 @@ pub(super) fn open_editor_in(app: &Rc<RefCell<App>>, id: i64, destination: Optio
             }
         }
     });
-    let collections: Vec<_> = state
-        .collections
-        .iter()
-        .filter(|c| c.parent_id.is_some() && !state.settings.is_linked_category(c.id))
-        .map(|c| c.id)
-        .collect();
     ui.set_collection_id(entry.collection_id as i32);
     ui.set_collection_name(state.collection_name(entry.collection_id));
     ui.set_collection_open(false);
@@ -1024,7 +1039,6 @@ pub(super) fn open_editor_in(app: &Rc<RefCell<App>>, id: i64, destination: Optio
         icon_picker_epoch: 0,
         icon_picker_source: None,
         original: entry,
-        collections,
     });
     if let Err(e) = state.show_child_window(
         ui.window(),

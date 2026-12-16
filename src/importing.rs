@@ -325,10 +325,49 @@ mod tests {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ExternalDrop {
     Files(Vec<PathBuf>),
     Text(String),
+    BrowserUrl { url: String, title: String },
+}
+
+pub fn browser_url_entry(url: &str, title: &str, collection_id: i64) -> Result<Entry> {
+    if url.len() > 1024 * 1024 || title.len() > 1024 * 1024 {
+        return Err(Error::Invalid(
+            crate::i18n::t("拖入文本过长", "Dropped text is too large.").into(),
+        ));
+    }
+    let Some(normalized) = normalize_url(url) else {
+        return Err(Error::Invalid(
+            crate::i18n::t(
+                "请拖入网址，可省略 https:// 直接写 example.com",
+                "Drop a URL (you can omit https://, e.g. example.com).",
+            )
+            .into(),
+        ));
+    };
+    let target = Target::Url { url: normalized };
+    target.validate()?;
+    let cleaned_title: String = title.chars().filter(|c| !c.is_control()).collect();
+    let trimmed_title = cleaned_title.trim();
+    let name: String = if trimmed_title.is_empty() {
+        target.value().chars().take(200).collect()
+    } else {
+        trimmed_title.chars().take(200).collect()
+    };
+    let entry = Entry {
+        id: 0,
+        collection_id,
+        target,
+        name,
+        aliases: String::new(),
+        notes: String::new(),
+        icon: vec![],
+        position: 0,
+    };
+    entry.validate()?;
+    Ok(entry)
 }
 
 pub fn url_entries(text: &str, collection_id: i64) -> Result<Vec<Entry>> {
@@ -431,6 +470,54 @@ mod url_tests {
             "file:///c:/test",
         ] {
             assert!(url_entries(invalid, 2).is_err());
+        }
+    }
+
+    #[test]
+    fn browser_url_entry_preserves_dotted_and_hash_prefixed_titles() {
+        for (url, title, expected_url, expected_name) in [
+            (
+                "https://nodejs.org/en",
+                "Node.js",
+                "https://nodejs.org/en",
+                "Node.js",
+            ),
+            (
+                "https://vuejs.org",
+                "  Vue.js\r\n",
+                "https://vuejs.org",
+                "Vue.js",
+            ),
+            (
+                "https://github.com/org/repo/blob/main/README.md",
+                "README.md",
+                "https://github.com/org/repo/blob/main/README.md",
+                "README.md",
+            ),
+            (
+                "https://github.com/org/repo/issues/42",
+                "#42 Fix crash",
+                "https://github.com/org/repo/issues/42",
+                "#42 Fix crash",
+            ),
+            (
+                "example.com/docs",
+                "   \t\r\n",
+                "https://example.com/docs",
+                "https://example.com/docs",
+            ),
+        ] {
+            let entry = browser_url_entry(url, title, 5).unwrap();
+            assert_eq!(entry.collection_id, 5);
+            assert_eq!(entry.target.value(), expected_url);
+            assert_eq!(entry.name, expected_name);
+        }
+        for invalid in [
+            "javascript:alert(1)",
+            "https://example.com/?q=\"bad",
+            "not a url",
+        ] {
+            assert!(browser_url_entry(invalid, "Node.js", 5).is_err());
         }
     }
 }

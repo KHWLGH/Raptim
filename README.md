@@ -190,12 +190,12 @@ Raptim 可以集中管理常用的程序、文件、文件夹、网址和系统�
 
 ## 性能与轻量化实测
 
-单文件体积来自 `0.2.2` Windows x64 发布构建。启动、内存与搜索数据沿用此前 **300 条项目** 的实测基准，本次发版未重新测量。
+单文件体积来自 `0.2.3` Windows x64 发布构建。启动、内存与搜索数据沿用此前 **300 条项目** 的实测基准，本次发版未重新测量。
 
 <table width="100%">
   <tr>
     <td width="25%" align="center">
-      <h3>12.71 MiB</h3>
+      <h3>12.77 MiB</h3>
       <sub>单文件发布体积 · 无 WebView</sub>
     </td>
     <td width="25%" align="center">
@@ -215,7 +215,7 @@ Raptim 可以集中管理常用的程序、文件、文件夹、网址和系统�
 
 | 指标 | 实测基线 | 关键机制 |
 | --- | ---: | --- |
-| Release 单文件体积 | **12.71 MiB** | `opt-level = "z"` + `lto = "fat"` + `strip = true` + Slint 组件去重与 SQLite 模块裁剪 |
+| Release 单文件体积 | **12.77 MiB** | `opt-level = "z"` + `lto = "fat"` + `strip = true` + Slint 组件去重与 SQLite 模块裁剪 |
 | 冷启动到首帧呈现 | **138.8 ms** | 元数据懒加载，仅读取视口可见图标（300 条 / 2.98 MB 真实图标样本） |
 | 空闲状态 Private 内存 | **17.2 MB** | CPU 软件渲染器（无 GPU 显存常驻）+ 隐藏态缓存收缩（300 项 `--silent` 约 5.8 MiB） |
 | 刷新全部 300 条元数据 | **0.27 ms** | `PRAGMA data_version` 覆盖索引快路径，不加载图标 BLOB，比对差异后再更新 Slint 模型 |
@@ -267,7 +267,7 @@ flowchart LR
 
 ### 下载使用
 
-前往 [GitHub Releases](https://github.com/KHWLGH/Raptim/releases) 下载 `Raptim-0.2.2-windows-x64.zip` 和同版本的 `SHA256SUMS.txt`。在下载目录运行 `Get-FileHash .\Raptim-0.2.2-windows-x64.zip -Algorithm SHA256`，将结果与清单中同名文件的哈希对照（忽略大小写）。一致后解压并运行 `raptim.exe`。数据默认保存在同级目录的 `raptim.db` 中。
+前往 [GitHub Releases](https://github.com/KHWLGH/Raptim/releases) 下载 `Raptim-0.2.3-windows-x64.zip` 和同版本的 `SHA256SUMS.txt`。在下载目录运行 `Get-FileHash .\Raptim-0.2.3-windows-x64.zip -Algorithm SHA256`，将结果与清单中同名文件的哈希对照（忽略大小写）。一致后解压并运行 `raptim.exe`。数据默认保存在同级目录的 `raptim.db` 中。
 
 从 0.1.6 升级前，请先备份数据库，退出程序后再替换 `raptim.exe`。旧版不识别新增的项目类型和设置字段，回退时请使用升级前的备份。
 
@@ -303,7 +303,7 @@ cargo run --release --locked
 | [技术架构](docs/ARCHITECTURE.md) | 模块划分、事件模型、SQLite 存储结构、防打扰状态机与窗口边界 |
 | [开发与构建](docs/DEVELOPMENT.md) | 环境要求、编译配置、无头验证脚本、测试边界与更新日志流程 |
 | [性能基准与边界](docs/PERFORMANCE.md) | 存储与启动实测数据、图标缓存策略及 DWM 合成器已知边界 |
-| [更新日志](CHANGELOG.md) | 版本发布索引与各版本变更记录（最新 [0.2.2](changelog/0.2.2/zh-CN.md) · [English](changelog/0.2.2/en-US.md)） |
+| [更新日志](CHANGELOG.md) | 版本发布索引与各版本变更记录（最新 [0.2.3](changelog/0.2.3/zh-CN.md) · [English](changelog/0.2.3/en-US.md)） |
 | [许可证 (GPL-3.0-only)](LICENSE) · [第三方组件](THIRD_PARTY_NOTICES.md) | GNU GPLv3 协议全文、直接依赖许可核查与内置资产归属 |
 
 <details>

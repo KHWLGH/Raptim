@@ -80,6 +80,7 @@ struct App {
     weak_self: std::rc::Weak<RefCell<App>>,
     interaction_timer: slint::Timer,
     poll_timer: slint::Timer,
+    eval_debounce_timer: slint::Timer,
     frame_clock: platform::FrameClock,
     position_restored: bool,
     store: Store,
@@ -120,6 +121,7 @@ struct App {
     was_sizing: bool,
     resize_grace_until: Option<Instant>,
     dock_overhang: Option<(raptim::docking::Edge, i32)>,
+    restore_dock_after_launch: Option<raptim::docking::DockAnchor>,
     /// Set by `collapsed_probe` when the pointer is outside the approach margin, so the next
     /// interaction tick can run at half rate.
     collapsed_far: bool,
@@ -156,6 +158,8 @@ struct App {
     fold_anchor: Option<i64>,
     linked_sync_inflight: HashSet<i64>,
     linked_sync_last: HashMap<i64, Instant>,
+    linked_sync_gen: HashMap<i64, u64>,
+    linked_sync_seq: u64,
     pending_link_bind: Option<(i64, String)>,
     result_ids: Vec<i64>,
     icon_bands: Vec<(usize, usize)>,
@@ -240,31 +244,46 @@ impl App {
     }
 
     fn wants_topmost(&self) -> bool {
-        self.policy.protection() == Protection::Normal
+        !self.file_dialog_open()
+            && self.policy.protection() == Protection::Normal
             && (self.saved_window.always_on_top || self.main.get_pinned())
     }
 
     fn child_topmost(&self) -> bool {
-        platform::is_topmost(self.main.window()) || self.wants_topmost()
+        !self.file_dialog_open()
+            && (platform::is_topmost(self.main.window()) || self.wants_topmost())
     }
 
     fn apply_main_topmost(&self, enabled: bool) {
+        let enabled = enabled && !self.file_dialog_open();
         platform::topmost(self.main.window(), enabled);
         self.sync_child_layering();
     }
 
+    fn restore_topmost_after_dialog(&self) {
+        if !self.main.window().is_visible() {
+            return;
+        }
+        let want = self.edge_motion.is_some()
+            || self.wants_topmost()
+            || (self.policy.protection() == Protection::Normal && self.phase.is_collapsed());
+        self.apply_main_topmost(want);
+    }
+
     fn sync_child_layering(&self) {
-        let main_topmost = platform::is_topmost(self.main.window());
+        let main_topmost = !self.file_dialog_open() && platform::is_topmost(self.main.window());
         if let Some(ui) = self.settings_ui.as_ref()
             && ui.window().is_visible()
         {
             ui.set_topmost_window(main_topmost);
+            platform::topmost(ui.window(), main_topmost);
             platform::set_owner(ui.window(), self.main.window());
         }
         if let Some(editor) = &self.editor
             && editor.window.window().is_visible()
         {
             editor.window.set_topmost_window(main_topmost);
+            platform::topmost(editor.window.window(), main_topmost);
             platform::set_owner(editor.window.window(), self.main.window());
         }
     }
@@ -703,6 +722,7 @@ impl App {
         if displaced && let Some(anchor) = self.phase.dock_anchor().cloned() {
             let pad = self.dock_overhang_for(anchor.edge);
             let hwnd = anchor.hwnd_rect(pad);
+            platform::decorate(self.main.window());
             if pad > 0 {
                 platform::move_clipped(self.main.window(), (hwnd.x, hwnd.y), anchor.work);
                 platform::finish_edge_motion(self.main.window());
@@ -711,7 +731,6 @@ impl App {
                     .window()
                     .set_position(slint::PhysicalPosition::new(hwnd.x, hwnd.y));
             }
-            platform::decorate(self.main.window());
             windowing::invalidate(self.main.window());
             self.apply_theme();
             self.apply_main_topmost(self.wants_topmost());
@@ -930,9 +949,20 @@ impl App {
         };
         let collapsed = self.phase.is_collapsed();
         let waiting = self.phase.is_waiting_hover_after_protection();
+        let eff_scale = if std::env::var_os("SLINT_SCALE_FACTOR").is_some() {
+            self.main.window().scale_factor().max(0.5)
+        } else {
+            windowing::effective_scale_factor_for_work(
+                os_scale,
+                self.settings.ui_scale_percent,
+                Some(work),
+            )
+        };
         let dpi_changed = (os_scale - anchor.os_scale).abs() > 0.001;
+        let scale_drifted = std::env::var_os("SLINT_SCALE_FACTOR").is_none()
+            && (self.main.window().scale_factor() - eff_scale).abs() > 0.001;
         let work_changed = work != anchor.work;
-        if !dpi_changed && !work_changed {
+        if !dpi_changed && !scale_drifted && !work_changed {
             // Bogus WM_DPICHANGED triggered by the collapsed HWND protruding onto an adjacent
             // monitor: keep the anchored geometry and clipping untouched.
             if collapsed && self.edge_motion.is_none() {
@@ -945,18 +975,7 @@ impl App {
             }
             return;
         }
-        let eff_scale = if std::env::var_os("SLINT_SCALE_FACTOR").is_some() {
-            self.main.window().scale_factor().max(0.5)
-        } else {
-            windowing::effective_scale_factor_for_work(
-                os_scale,
-                self.settings.ui_scale_percent,
-                Some(work),
-            )
-        };
-        if std::env::var_os("SLINT_SCALE_FACTOR").is_none()
-            && (self.main.window().scale_factor() - eff_scale).abs() > 0.001
-        {
+        if scale_drifted {
             self.main
                 .window()
                 .dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged {
@@ -1416,8 +1435,9 @@ impl App {
         if platform::is_sizing(self.main.window()) || self.drag.is_engaged() {
             return;
         }
-        let Some((work, os_scale, monitor)) = self
-            .resolve_monitor_for_anchor(&anchor)
+        let resolved_anchor = self.resolve_monitor_for_anchor(&anchor);
+        let Some((work, os_scale, monitor)) = resolved_anchor
+            .clone()
             .or_else(|| live_geom.map(|(_, w)| (w, anchor.os_scale, anchor.monitor.clone())))
         else {
             return;
@@ -1432,6 +1452,17 @@ impl App {
         } else {
             0
         };
+        let eff_scale = if std::env::var_os("SLINT_SCALE_FACTOR").is_some() {
+            self.main.window().scale_factor().max(0.5)
+        } else {
+            windowing::effective_scale_factor_for_work(
+                os_scale,
+                self.settings.ui_scale_percent,
+                Some(work),
+            )
+        };
+        let scale_drifted = std::env::var_os("SLINT_SCALE_FACTOR").is_none()
+            && (self.main.window().scale_factor() - eff_scale).abs() > 0.001;
         let expected = anchor.hwnd_rect(applied_pad);
         let collapsed = self.phase.is_collapsed();
         let (live_x, live_y, live_w, live_h) = live_geom
@@ -1440,8 +1471,9 @@ impl App {
         let expanded_pos_drifted = !collapsed
             && self.edge_motion.is_none()
             && (live_x != expected.x || live_y != expected.y);
-        if work == anchor.work
-            && (os_scale - anchor.os_scale).abs() <= 0.001
+        let monitor_or_scale_changed =
+            work != anchor.work || (os_scale - anchor.os_scale).abs() > 0.001 || scale_drifted;
+        if !monitor_or_scale_changed
             && live_w == expected.width
             && live_h == expected.height
             && applied_pad == wanted_pad
@@ -1452,6 +1484,10 @@ impl App {
         let stay_hidden = self.phase.is_waiting_hover_after_protection() || collapsed;
         if !stay_hidden && self.edge_motion.is_some() {
             self.reveal_edge();
+        }
+        if resolved_anchor.is_some() && monitor_or_scale_changed {
+            self.reconcile_dock_monitor_scale();
+            return;
         }
         let next_anchor = anchor.realigned(work, os_scale, Some(monitor));
         let waiting = self.phase.is_waiting_hover_after_protection();
@@ -1478,6 +1514,7 @@ impl App {
             );
             self.sync_edge_appearance();
         } else {
+            platform::decorate(self.main.window());
             platform::set_bounds(self.main.window(), hwnd);
             windowing::sync_logical_size(
                 self.main.window(),
@@ -1486,7 +1523,6 @@ impl App {
                 self.main.window().scale_factor(),
             );
             platform::move_clipped(self.main.window(), (hwnd.x, hwnd.y), next_anchor.work);
-            platform::decorate(self.main.window());
         }
     }
 
@@ -1952,6 +1988,9 @@ impl App {
         if let Some(next_idx) = self.grid_layout.navigate(current, dir)
             && let Some(&next_id) = self.grid_ids.get(next_idx)
         {
+            if self.main.get_non_grid_control_focused() {
+                self.main.invoke_focus_browser();
+            }
             self.main.set_keyboard_focus(true);
             self.main.set_selected_id(next_id as i32);
             if let Some((y_start, y_end)) = self.grid_layout.item_y_bounds(next_idx) {
@@ -2224,6 +2263,7 @@ impl App {
     }
 
     fn evaluate(&mut self) {
+        self.eval_debounce_timer.stop();
         let mut signals = platform::collect_signals(&self.settings, &mut self.protection_cache);
         signals.auxiliary_open = self.auto_hide_guard().auxiliary_open();
         signals.bypass = self.policy.bypass();
@@ -2233,7 +2273,18 @@ impl App {
     }
 
     fn evaluate_suggested(&mut self) {
-        if self.last_evaluated.elapsed() < Duration::from_millis(120) {
+        const COOLDOWN: Duration = Duration::from_millis(120);
+        if let Some(remaining) = eval_throttle_remaining(self.last_evaluated.elapsed(), COOLDOWN) {
+            if !self.eval_debounce_timer.running() {
+                let sink = self.events.clone();
+                self.eval_debounce_timer.start(
+                    slint::TimerMode::SingleShot,
+                    remaining,
+                    move || {
+                        sink.send(AppEvent::EvaluateProtection);
+                    },
+                );
+            }
             return;
         }
         self.evaluate();
@@ -2275,6 +2326,7 @@ impl App {
             .store(self.policy.ticket(), Ordering::SeqCst);
         self.sync_summon_inputs();
         if changed && self.policy.protection() != Protection::Normal {
+            self.restore_dock_after_launch = None;
             if previous == Protection::Normal {
                 self.save_window(true);
                 self.phase.enter_protection(
@@ -2355,7 +2407,6 @@ impl App {
         }
         self.sync_summon_inputs();
         let was_visible = self.main.window().is_visible();
-        self.save_window(true);
         self.edge_hold.clear();
         self.interaction_timer.stop();
         self.frame_clock.set_active(false);
@@ -2407,6 +2458,7 @@ impl App {
                 (320.0, 360.0),
             ));
         }
+        self.restore_dock_after_launch = None;
         self.edge_motion = None;
         self.edge_progress = 0.;
         self.edge_hold.clear();
@@ -2565,12 +2617,14 @@ impl App {
                 return;
             }
         }
+        self.restore_dock_after_launch = None;
         self.initialize_native_state();
         if reposition && !positioned {
             self.detach_dock_for_reposition(false);
             self.position_main_for_summon(at_cursor);
             self.phase.float_window();
         }
+        platform::launcher_window(self.main.window());
         if reposition {
             self.edge_since = Instant::now();
             self.sync_edge_appearance();
@@ -2584,7 +2638,6 @@ impl App {
             self.sync_dock_geometry();
             windowing::invalidate(self.main.window());
         }
-        platform::launcher_window(self.main.window());
         self.apply_main_topmost(self.edge_motion.is_some() || self.wants_topmost());
         platform::focus(self.main.window());
         self.focus_hide.reset();
@@ -2640,7 +2693,10 @@ impl App {
     }
 
     fn launch_entry(&mut self, id: i64, elevated: bool, confirmed_destructive: bool) {
-        if self.main.get_busy() || !self.allowed(ShowSource::Hotkey) {
+        if self.main.get_busy()
+            || self.main.get_browser_blocked()
+            || !self.allowed(ShowSource::Hotkey)
+        {
             return;
         }
         let Some(entry) = self.entries.iter().find(|e| e.id == id) else {
@@ -2695,10 +2751,11 @@ impl App {
                 && self.settings.effective_edge_hide()
                 && !self.main.get_pinned()
             {
-                self.collapse_docked_edge();
+                self.restore_dock_after_launch = self.phase.dock_anchor().cloned();
             } else {
-                self.hide_all();
+                self.restore_dock_after_launch = None;
             }
+            self.hide_all();
         } else if self.settings.hide_after_launch && !self.auto_hide_guard().blocks_launch_hide() {
             self.hide_after_launch_action();
         }
@@ -2738,8 +2795,6 @@ impl App {
     }
 
     fn request_quit(&mut self) {
-        self.save_window(true);
-        self.phase.hide_to_tray();
         if self.importing || !self.pending_files.is_empty() {
             self.status(raptim::i18n::t(
                 "正在收录文件，请完成后再退出",
@@ -2781,6 +2836,8 @@ impl App {
             }
             return;
         }
+        self.save_window(true);
+        self.phase.hide_to_tray();
         let _ = slint::quit_event_loop();
     }
 
@@ -2827,6 +2884,7 @@ impl App {
         }
         self.file_dialog_kind = Some(kind);
         self.user_summon_edge();
+        self.apply_main_topmost(self.wants_topmost());
         self.dialog_collection = destination;
         let initial_dir = matches!(kind, DialogKind::EditorIcon | DialogKind::EditorPeIcon)
             .then(|| self.editor_icon_initial_dir())
@@ -2892,6 +2950,7 @@ impl App {
 
     fn file_selected(&mut self, kind: DialogKind, value: String) -> Result<()> {
         self.file_dialog_kind = None;
+        self.restore_topmost_after_dialog();
         self.focus_hide.reset();
         self.edge_since = Instant::now();
         if value.is_empty() {
@@ -3136,6 +3195,8 @@ impl App {
         self.discover_generation = self.discover_generation.wrapping_add(1);
         self.main.set_confirm_delete(false);
         self.main.set_collection_delete(false);
+        self.main.set_confirm_action_open(false);
+        self.main.set_confirm_link_open(false);
         self.main.set_conversion_open(false);
         self.main.set_discover_open(false);
         self.main.set_broken_open(false);
@@ -3149,6 +3210,8 @@ impl App {
         self.delete_destinations.clear();
         self.inline_id = 0;
         self.relocate_pending = 0;
+        self.pending_action_entry = 0;
+        self.restore_dock_after_launch = None;
         self.conversion_preview = None;
         self.scope_selection.clear();
         self.clear_batch();
@@ -3157,6 +3220,7 @@ impl App {
         let previous_settings = self.settings.clone();
         self.settings = self.store.settings()?;
         raptim::paths::resolve_protected_apps(&mut self.settings, &self.data_dir);
+        self.sync_main_settings();
         self.refresh()?;
         self.reconcile_settings(&previous_settings);
         self.sync_settings_ui();
@@ -3166,6 +3230,7 @@ impl App {
         self.pending_link_bind = None;
         self.linked_sync_inflight.clear();
         self.linked_sync_last.clear();
+        self.linked_sync_gen.clear();
         self.sync_all_linked_categories();
         if let Some(ui) = self.settings_ui.as_ref() {
             ui.set_restore_confirm(false);
@@ -3373,6 +3438,13 @@ impl App {
                 });
             }
             3 => {
+                if self.editor.is_some() {
+                    self.status(raptim::i18n::t(
+                        "请先完成项目编辑",
+                        "Finish editing the item first",
+                    ));
+                    return;
+                }
                 if !self.settings.is_linked_category(cat_id) {
                     return;
                 }
@@ -3380,8 +3452,7 @@ impl App {
                     Ok(mut settings) => {
                         raptim::paths::resolve_protected_apps(&mut settings, &self.data_dir);
                         self.settings = settings;
-                        self.linked_sync_inflight.remove(&cat_id);
-                        self.linked_sync_last.remove(&cat_id);
+                        self.invalidate_linked_sync(cat_id);
                         self.discard_undo();
                         self.sync_settings_ui();
                         self.report_refresh();
@@ -3397,6 +3468,38 @@ impl App {
         }
     }
 
+    fn next_linked_sync_gen(&mut self, collection_id: i64) -> u64 {
+        self.linked_sync_seq = self.linked_sync_seq.wrapping_add(1);
+        let generation = self.linked_sync_seq;
+        self.linked_sync_gen.insert(collection_id, generation);
+        generation
+    }
+
+    fn invalidate_linked_sync(&mut self, collection_id: i64) {
+        self.linked_sync_seq = self.linked_sync_seq.wrapping_add(1);
+        self.linked_sync_gen.remove(&collection_id);
+        self.linked_sync_inflight.remove(&collection_id);
+        self.linked_sync_last.remove(&collection_id);
+    }
+
+    fn prune_linked_sync_state(&mut self) {
+        self.linked_sync_inflight
+            .retain(|id| self.settings.is_linked_category(*id));
+        self.linked_sync_last
+            .retain(|id, _| self.settings.is_linked_category(*id));
+        self.linked_sync_gen
+            .retain(|id, _| self.settings.is_linked_category(*id));
+        if let Some((cat_id, _)) = &self.pending_link_bind
+            && !self
+                .collections
+                .iter()
+                .any(|c| c.id == *cat_id && c.parent_id.is_some())
+        {
+            self.pending_link_bind = None;
+            self.main.set_confirm_link_open(false);
+        }
+    }
+
     fn apply_linked_folder(&mut self, cat_id: i64, path: String, clear_existing: bool) {
         match self
             .store
@@ -3405,6 +3508,7 @@ impl App {
             Ok(mut settings) => {
                 raptim::paths::resolve_protected_apps(&mut settings, &self.data_dir);
                 self.settings = settings;
+                self.invalidate_linked_sync(cat_id);
                 self.discard_undo();
                 self.browsing.selected.retain(|id| {
                     self.icon_index
@@ -3441,6 +3545,8 @@ impl App {
         {
             return;
         }
+        let epoch = self.data_epoch;
+        let generation = self.next_linked_sync_gen(collection_id);
         self.linked_sync_inflight.insert(collection_id);
         self.linked_sync_last.insert(collection_id, now);
         let abs_dir = raptim::paths::absolute(&raw_path, &self.data_dir);
@@ -3454,6 +3560,8 @@ impl App {
             )
             .map_err(|e| e.to_string());
             sink.send(AppEvent::LinkedFolderScanned {
+                epoch,
+                generation,
                 collection_id,
                 path: raw_path,
                 manual,
@@ -3490,11 +3598,15 @@ impl App {
             return;
         }
         let now = Instant::now();
+        let epoch = self.data_epoch;
+        let links = self.settings.linked_folders.clone();
         let mut jobs = Vec::new();
-        for link in &self.settings.linked_folders {
+        for link in links {
             if self.linked_sync_inflight.insert(link.collection_id) {
+                let generation = self.next_linked_sync_gen(link.collection_id);
                 self.linked_sync_last.insert(link.collection_id, now);
                 jobs.push((
+                    generation,
                     link.collection_id,
                     link.path.clone(),
                     raptim::paths::absolute(&link.path, &self.data_dir),
@@ -3507,7 +3619,7 @@ impl App {
         let relative_base = self.settings.relative_paths.then(|| self.data_dir.clone());
         let sink = self.events.clone();
         std::thread::spawn(move || {
-            for (collection_id, raw_path, abs_dir) in jobs {
+            for (generation, collection_id, raw_path, abs_dir) in jobs {
                 let result = raptim::importing::scan_linked_folder(
                     &abs_dir,
                     collection_id,
@@ -3515,6 +3627,8 @@ impl App {
                 )
                 .map_err(|e| e.to_string());
                 sink.send(AppEvent::LinkedFolderScanned {
+                    epoch,
+                    generation,
                     collection_id,
                     path: raw_path,
                     manual: false,
@@ -3526,11 +3640,21 @@ impl App {
 
     fn finish_linked_folder_scan(
         &mut self,
+        epoch: u64,
+        generation: u64,
         collection_id: i64,
         path: String,
         manual: bool,
         result: std::result::Result<raptim::importing::ScannedFolder, String>,
     ) {
+        if !linked_sync_matches(
+            self.data_epoch,
+            epoch,
+            self.linked_sync_gen.get(&collection_id).copied(),
+            generation,
+        ) {
+            return;
+        }
         self.linked_sync_inflight.remove(&collection_id);
         if self.settings.linked_folder(collection_id) != Some(path.as_str()) {
             return;
@@ -3550,7 +3674,11 @@ impl App {
                 Ok(report) => {
                     let added_count = report.added.len();
                     let removed_count = report.removed;
-                    let changed = added_count > 0 || removed_count > 0 || report.reordered;
+                    let updated_count = report.updated;
+                    let changed = added_count > 0
+                        || removed_count > 0
+                        || updated_count > 0
+                        || report.reordered;
                     if changed {
                         self.report_refresh();
                         if !report.added.is_empty() {
@@ -3563,9 +3691,28 @@ impl App {
                             "Linked folder exceeds 500 items; only the first 500 are synced",
                         ));
                     } else if manual {
-                        self.status(if added_count == 0 && removed_count == 0 {
+                        self.status(if added_count == 0
+                            && removed_count == 0
+                            && updated_count == 0
+                        {
                             raptim::i18n::t("关联文件夹已是最新", "Linked folder is up to date")
                                 .to_string()
+                        } else if added_count == 0 && removed_count == 0 {
+                            if raptim::i18n::is_en() {
+                                format!("Folder synced: {updated_count} updated")
+                            } else {
+                                format!("已同步文件夹：更新 {updated_count} 项")
+                            }
+                        } else if updated_count > 0 {
+                            if raptim::i18n::is_en() {
+                                format!(
+                                    "Folder synced: +{added_count} added, -{removed_count} removed, {updated_count} updated"
+                                )
+                            } else {
+                                format!(
+                                    "已同步文件夹：新增 {added_count} 项，移除 {removed_count} 项，更新 {updated_count} 项"
+                                )
+                            }
                         } else if raptim::i18n::is_en() {
                             format!("Folder synced: +{added_count} added, -{removed_count} removed")
                         } else {
@@ -3761,6 +3908,7 @@ fn run_at_with_mode(
         weak_self: Default::default(),
         interaction_timer: Default::default(),
         poll_timer: Default::default(),
+        eval_debounce_timer: Default::default(),
         frame_clock,
         position_restored: false,
         store,
@@ -3809,6 +3957,7 @@ fn run_at_with_mode(
         was_sizing: false,
         resize_grace_until: None,
         dock_overhang: None,
+        restore_dock_after_launch: None,
         collapsed_far: false,
         dock_had_focus: false,
         edge_progress: 0.,
@@ -3838,6 +3987,8 @@ fn run_at_with_mode(
         fold_anchor: None,
         linked_sync_inflight: HashSet::new(),
         linked_sync_last: HashMap::new(),
+        linked_sync_gen: HashMap::new(),
+        linked_sync_seq: 0,
         pending_link_bind: None,
         result_ids: Default::default(),
         icon_bands: Default::default(),
@@ -4566,13 +4717,17 @@ fn run_at_with_mode(
     });
     let weak = Rc::downgrade(&app);
     main.on_add(move || {
-        if let Some(app) = weak.upgrade() {
+        if let Some(app) = weak.upgrade()
+            && !app.borrow().main.get_browser_blocked()
+        {
             open_editor(&app, 0);
         }
     });
     let weak = Rc::downgrade(&app);
     main.on_edit(move |id| {
-        if let Some(app) = weak.upgrade() {
+        if let Some(app) = weak.upgrade()
+            && !app.borrow().main.get_browser_blocked()
+        {
             open_editor(&app, i64::from(id));
         }
     });
@@ -4687,6 +4842,27 @@ fn main() {
     }
 }
 
+fn eval_throttle_remaining(elapsed: Duration, cooldown: Duration) -> Option<Duration> {
+    if elapsed < cooldown {
+        Some(
+            cooldown
+                .saturating_sub(elapsed)
+                .max(Duration::from_millis(1)),
+        )
+    } else {
+        None
+    }
+}
+
+fn linked_sync_matches(
+    current_epoch: u64,
+    reply_epoch: u64,
+    active_gen: Option<u64>,
+    reply_gen: u64,
+) -> bool {
+    current_epoch == reply_epoch && active_gen == Some(reply_gen)
+}
+
 #[cfg(test)]
 mod unit_tests {
     use super::*;
@@ -4754,5 +4930,69 @@ mod unit_tests {
         assert!(is_permission_error("attempt to write a readonly database"));
         assert!(is_permission_error("拒绝访问"));
         assert!(!is_permission_error("invalid input"));
+    }
+
+    #[test]
+    fn save_window_phase_skips_hidden_and_protected_states() {
+        use raptim::docking::{DockAnchor, Edge};
+        use raptim::session::MainWindowPhase;
+
+        let rect = windowing::Rect {
+            x: 0,
+            y: 0,
+            width: 400,
+            height: 540,
+        };
+        let work = windowing::Rect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1040,
+        };
+        let anchor = DockAnchor::new(Edge::Right, rect, work, 1.0, String::from("DISPLAY1"));
+
+        let mut phase = MainWindowPhase::hidden(Some(Edge::Right));
+        assert!(!app_session::can_save_window_phase(&phase));
+
+        phase.dock_at(anchor, false, false);
+        assert!(app_session::can_save_window_phase(&phase));
+
+        phase.enter_protection(true, true, false, None);
+        assert!(!app_session::can_save_window_phase(&phase));
+
+        phase.float_window();
+        assert!(app_session::can_save_window_phase(&phase));
+
+        phase.hide_to_tray();
+        assert!(!app_session::can_save_window_phase(&phase));
+    }
+
+    #[test]
+    fn eval_throttle_returns_remaining_cooldown_until_elapsed() {
+        let cooldown = Duration::from_millis(120);
+        assert_eq!(
+            eval_throttle_remaining(Duration::from_millis(0), cooldown),
+            Some(Duration::from_millis(120))
+        );
+        assert_eq!(
+            eval_throttle_remaining(Duration::from_millis(45), cooldown),
+            Some(Duration::from_millis(75))
+        );
+        assert_eq!(
+            eval_throttle_remaining(Duration::from_millis(120), cooldown),
+            None
+        );
+        assert_eq!(
+            eval_throttle_remaining(Duration::from_millis(250), cooldown),
+            None
+        );
+    }
+
+    #[test]
+    fn linked_sync_rejects_stale_epoch_and_generation() {
+        assert!(linked_sync_matches(2, 2, Some(5), 5));
+        assert!(!linked_sync_matches(3, 2, Some(5), 5));
+        assert!(!linked_sync_matches(2, 2, Some(6), 5));
+        assert!(!linked_sync_matches(2, 2, None, 5));
     }
 }

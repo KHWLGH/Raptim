@@ -691,11 +691,14 @@ pub(super) fn bind_main_input(main: &MainWindow, events: EventSink) {
             if ui.get_inline_kind() != 0 {
                 return false;
             }
+            let non_grid = ui.get_non_grid_control_focused();
             if ui.get_search_open() {
-                if matches!(
-                    key.logical,
-                    Key::Named(NamedKey::ArrowUp | NamedKey::ArrowDown)
-                ) {
+                if !non_grid
+                    && matches!(
+                        key.logical,
+                        Key::Named(NamedKey::ArrowUp | NamedKey::ArrowDown)
+                    )
+                {
                     let items = ui.get_results();
                     let count = items.row_count();
                     if count == 0 {
@@ -718,7 +721,8 @@ pub(super) fn bind_main_input(main: &MainWindow, events: EventSink) {
                     return true;
                 }
                 if ui.get_batch_mode() {
-                    if !ui.get_search_focused()
+                    if !non_grid
+                        && !ui.get_search_focused()
                         && !control
                         && !alt
                         && !shift
@@ -731,7 +735,10 @@ pub(super) fn bind_main_input(main: &MainWindow, events: EventSink) {
                     }
                     return false;
                 }
-                if key.logical == &Key::Named(NamedKey::Enter) && ui.get_selected_id() != 0 {
+                if !non_grid
+                    && key.logical == &Key::Named(NamedKey::Enter)
+                    && ui.get_selected_id() != 0
+                {
                     if shift && !control && !alt {
                         ui.invoke_item_action(ui.get_selected_id(), 3);
                         return true;
@@ -745,7 +752,8 @@ pub(super) fn bind_main_input(main: &MainWindow, events: EventSink) {
                         return true;
                     }
                 }
-                if !control
+                if !non_grid
+                    && !control
                     && !alt
                     && !shift
                     && key.logical == &Key::Named(NamedKey::F2)
@@ -786,7 +794,8 @@ pub(super) fn bind_main_input(main: &MainWindow, events: EventSink) {
             }
 
             if ui.get_batch_mode() {
-                if matches!(key.logical, Key::Named(NamedKey::Space | NamedKey::Enter))
+                if !non_grid
+                    && matches!(key.logical, Key::Named(NamedKey::Space | NamedKey::Enter))
                     && !control
                     && !alt
                     && ui.get_selected_id() != 0
@@ -797,7 +806,7 @@ pub(super) fn bind_main_input(main: &MainWindow, events: EventSink) {
                 return false;
             }
 
-            if ui.get_selected_id() != 0 {
+            if !non_grid && ui.get_selected_id() != 0 {
                 if key.logical == &Key::Named(NamedKey::Enter) {
                     if shift && !control && !alt {
                         ui.invoke_item_action(ui.get_selected_id(), 3);
@@ -818,19 +827,19 @@ pub(super) fn bind_main_input(main: &MainWindow, events: EventSink) {
                 }
                 if key.logical == &Key::Named(NamedKey::Delete) && !control && !alt && !shift {
                     let items = ui.get_items();
-                    let name = (0..items.row_count())
-                        .find_map(|i| {
-                            items
-                                .row_data(i)
-                                .filter(|item| item.id == ui.get_selected_id())
-                                .map(|item| item.name)
-                        })
-                        .unwrap_or_default();
-                    if name.is_empty() {
+                    let found = (0..items.row_count()).find_map(|i| {
+                        items
+                            .row_data(i)
+                            .filter(|item| item.id == ui.get_selected_id())
+                    });
+                    let Some(item) = found else {
+                        return true;
+                    };
+                    if item.linked || item.name.is_empty() {
                         return true;
                     }
                     ui.set_delete_item_id(ui.get_selected_id());
-                    ui.set_delete_name(name);
+                    ui.set_delete_name(item.name);
                     ui.set_inline_error("".into());
                     ui.set_confirm_delete(true);
                     return true;
@@ -839,6 +848,7 @@ pub(super) fn bind_main_input(main: &MainWindow, events: EventSink) {
 
             if ui.get_pin_shortcut_enabled()
                 && !ui.get_more_open()
+                && (!non_grid || control || alt || super_key)
                 && let slint::winit_030::winit::keyboard::PhysicalKey::Code(code) = key.physical
                 && let Some(key_name) =
                     raptim::hotkey::physical_key_name(&format!("{code:?}"), false)

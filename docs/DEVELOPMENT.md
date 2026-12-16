@@ -89,7 +89,7 @@ powershell -File scripts/verify.ps1 -Prune
 在仓库根目录执行。`-TargetDir` 指定 Cargo 构建目录，`-OutDir` 指定预览输出目录。两种语言分开生成，避免相互覆盖。
 
 ```powershell
-$build = 'target/verify-0.2.2'
+$build = 'target/verify-0.2.3'
 if (Test-Path -LiteralPath $build) { throw '请选择尚不存在的构建目录' }
 powershell -NoProfile -File scripts/verify.ps1 -Release -TargetDir $build
 if ($LASTEXITCODE) { throw 'Release 验证失败' }
@@ -103,7 +103,7 @@ foreach ($lang in 'zh', 'en') {
 2. 在构建目录之外的 `target/dist/<version>/` 准备发布包。Windows x64 ZIP 根目录只放本次生成的 `$build/release/raptim.exe`、`LICENSE` 和 `THIRD_PARTY_NOTICES.md`。源码 ZIP 使用 `Raptim-<version>/` 前缀，包含本次构建对应的源码、资源、`Cargo.lock`、`.cargo/config.toml` 和双语文档。排除构建目录、运行数据和日志。
 3. 重新打开两份 ZIP，比对文件清单和各项内容，尤其是程序哈希。将两份 ZIP 的 SHA-256 写入 `SHA256SUMS.txt` 并复核。确认发布包和需保留的程序已放在 `$build` 之外，检查 `$build` 的绝对路径及内容后，才可用 `cargo clean --locked --target-dir $build` 回收该次构建。验证脚本不会自动打包、提交或发布。
 
-**0.2.2 发布构建核对（2026-12-14）**：Rust 1.98.1、Windows x64 MSVC。格式检查、Clippy（`-D warnings`）、Release 单元测试与 Release 构建全部通过，共 178 项测试通过（库 166、主程序 3、预览工具 9），`raptim.exe` 体积 `13,331,968 B`（`12.71 MiB`）。重新生成的 120 张双语预览中，README 引用的 36 张已同步至仓库。本次仅做无头验证，未执行[真机回归项目](#测试与回归边界)。
+**0.2.3 发布构建核对（2026-12-16）**：Rust 1.98.1、Windows x64 MSVC。格式检查、Clippy（`-D warnings`）、Release 单元测试与 Release 构建全部通过，共 199 项测试通过（库 184、主程序 6、预览工具 9），`raptim.exe` 体积 `13,393,920 B`（`12.77 MiB`）。已重新无头生成双语 60+60 张全场景预览并刷新 README 引用的 36 张双语预览截图（其中编辑弹窗、批量选择栏与双语总览共 20 张随界面布局修复更新，其余 16 张与基线逐字节一致）。本次仅做无头验证，未执行[真机回归项目](#测试与回归边界)。
 
 ### 定向单元测试与本地调试
 
@@ -169,17 +169,18 @@ cargo run --release --locked --example ui_preview -- --help
 当前自动化测试聚焦于**核心纯逻辑与关键数据不变量**，不在 CI/常规提交中维护脆弱的界面坐标、像素色值或静态文案断言：
 
 - **自动化单元测试覆盖范围**：
-  - `model` / `paths` / `storage`：目标校验、网址补全、界面缩放档位步进与 `ui_scale_percent` 校验、相对路径往返、`dup_key` 统一查重、已含撞车库兼容打开、超过 32 MiB 的 SQLite 在线备份、事务恢复与旧 JSON 兼容与设置校验。
-  - `search`：排除文件路径、全拼/首字母/驼峰/多词匹配与增量更新。
+  - `model` / `paths` / `storage`：目标校验、网址补全与非法字符拦截、界面缩放档位步进与 `ui_scale_percent` 校验、相对路径往返、`dup_key` 统一查重、已含撞车库兼容打开、权威 `linked_folders` 过滤与升格分组清理、`FolderSyncReport::updated` 元数据同步、超过 32 MiB 的 SQLite 在线备份、事务恢复与旧 JSON 兼容（含 `hot_corner_enabled` 折叠）及设置校验。
+  - `search` / `importing`：排除文件路径、全拼/首字母/驼峰/多词匹配与增量更新；拖拽文件分类及 `BrowserUrl` 保留含点号/`#` 前缀标题。
   - `docking` / `windowing` / `policy` / `session`：停靠过伸几何、阻尼动画与失焦淡出曲线、物理更新矩形转换与界面缩放尺寸限幅/居中计算、保护决策优先级、轮询间隔与 `NoticeQueue` 合并规则。
   - `menus` / `i18n`：五类双语菜单树命令号唯一性及与 `region()` 双向路由一致性；BCP-47 语言标签解析与无全局状态副作用的语言解析测试。
-  - `gestures` / `diagnostics` / `platform` / `main` / `examples/ui_preview`：180 ms/12 DIP 拖拽防误触、IME 组合保护、日志脱敏与按行半段截断、软件发现/图标提取与保护判定、`.lnk`/`.url` 读写、网页图标标签解析与状态校验、`AppOption`/等待结果分类、字符搜索按键过滤及无头预览 CLI/画框合成。
+  - `gestures` / `diagnostics` / `platform` / `main` / `examples/ui_preview`：180 ms/12 DIP 拖拽防误触、IME 组合保护、最长前缀优先日志脱敏与按行半段截断、软件发现/图标提取、`IDropTarget` 效果协商与 `text/x-moz-url` 解析、Fluent 菜单 `MFT_SEPARATOR` 标记、保护判定与 `SPI_SETWORKAREA` → `DisplayChanged` 路由、`.lnk` `%VAR%` 工作目录展开与 `.url` 快捷方式导出、网页图标标签解析与状态校验、`ShellExecuteExW` 前网址净化、`save_window` 相位守卫、120 ms 保护评估尾部节流与关联同步代际校验、字符搜索按键过滤及无头预览 CLI/画框合成。
 - **需人工真机验收的边界**：
-  - 快捷键项目：点选 `Win` 并留空主键，再分别试选 `Win` 输入 `D`、粘贴 `Ctrl+Shift+S`、取消已选修饰键。确认配置时不触发系统动作，保存重开后按钮和主键回填正确，启动项目才发送按键。另在设置页验证呼出热键与临时固定快捷键的录制和取消。
-  - 真实浏览器（Edge / Chrome / Firefox 等）OLE 拖入交互与各种 URL 剪贴板格式。
-  - 多显示器热插拔、混合 DPI 跨屏移动以及贴边滑出时的合成器视觉观感。
-  - Windows Narrator（讲述人）与系统高对比度主题兼容性。
-  - 各类全屏游戏（如 `osu!lazer`、独占全屏与无边框全屏）下游戏勿扰保护的实机触发与解除恢复。
+  - 快捷键项目与聚焦释放类系统动作：点选 `Win` 并留空主键，再分别试选 `Win` 输入 `D`、粘贴 `Ctrl+Shift+S`、取消已选修饰键，确认配置时不触发系统动作、保存重开回填正确；在贴边未固定状态下启动快捷键/截图/剪贴板历史等项目，验证 Win32 前台焦点正确交还、动作完成后无焦点恢复贴边收纳条，以及 UAC/UIPI 提权目标拦截表现。另在设置页验证呼出热键与临时固定快捷键的录制和取消。
+  - 置顶状态下的原生文件/文件夹选择框：开启「始终置顶」或图钉固定后，从设置/编辑/主界面打开备份、恢复、浏览等原生选择器，验证对话框稳定位于 Raptim 窗口前方且关闭后正确恢复置顶层级。
+  - 真实浏览器（Edge / Chrome / Firefox 等）OLE 拖入交互、仅允许 `DROPEFFECT_LINK` 的拖源以及含点号/`#` 标题的 `text/x-moz-url` 标签页拖入。
+  - 多显示器共享边贴边 `HRGN` 裁切、收起态混合 DPI 显示器热插拔、任务栏自动隐藏/改高/移边后的工作区重对齐，以及隐藏到托盘/进入保护/退出重启后的停靠态持久化。
+  - Windows Narrator（讲述人）、系统高对比度主题、Fluent 右键菜单方向键跨越分隔线导航及设置页 GPL-3.0 许可正文横向滚动。
+  - 各类全屏游戏（如 `osu!lazer`、独占全屏与无边框全屏）下游戏勿扰保护的实机触发与解除恢复（含隐藏到托盘后 120 ms 内快速 Alt+Tab 或启动器切入游戏的严格保护与 `WH_MOUSE_LL` 卸载）。
 
 ## 提交与协作规范
 

@@ -595,7 +595,16 @@ pub(super) fn bind_ui_commands(app: &Rc<RefCell<App>>) {
             Ok(()) => {
                 s.main.set_collection_delete(false);
                 s.discard_undo();
+                match s.store.settings() {
+                    Ok(mut settings) => {
+                        raptim::paths::resolve_protected_apps(&mut settings, &s.data_dir);
+                        s.settings = settings;
+                        s.sync_settings_ui();
+                    }
+                    Err(e) => s.status(e),
+                }
                 s.report_refresh();
+                s.prune_linked_sync_state();
             }
             Err(e) => s.main.set_inline_error(e.to_string().into()),
         }

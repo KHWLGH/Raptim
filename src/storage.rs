@@ -19,6 +19,7 @@ pub struct InitialState {
 pub struct FolderSyncReport {
     pub added: Vec<(i64, Target)>,
     pub removed: usize,
+    pub updated: usize,
     pub reordered: bool,
 }
 
@@ -1035,6 +1036,7 @@ impl Store {
         let new_ids = allocate_ids(&tx, "entries", to_add_indices.len())?;
         let mut new_id_iter = new_ids.into_iter();
         let mut added = Vec::with_capacity(to_add_indices.len());
+        let updated = name_updates.len();
         {
             let mut insert = tx.prepare_cached(
                 "INSERT INTO entries(id,collection_id,payload,position,icon,dup_key) VALUES(?1,?2,?3,?4,?5,?6)",
@@ -1073,15 +1075,35 @@ impl Store {
         Ok(FolderSyncReport {
             added,
             removed: to_remove.len(),
+            updated,
             reordered: !order_matches,
         })
     }
     pub fn save_settings(&mut self, settings: &Settings) -> Result<()> {
         validate_settings(settings)?;
-        self.conn.execute(
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let subcategory_ids: HashSet<i64> = Self::collections_in(&tx)?
+            .into_iter()
+            .filter(|c| c.parent_id.is_some())
+            .map(|c| c.id)
+            .collect();
+        // `linked_folders` is owned by `set_linked_folder` / collection cleanup; preserve the
+        // DB-authoritative links and filter against live subcategories so stale in-memory settings
+        // can never write dangling IDs or hijack a reused category ID.
+        let mut authoritative = Self::settings_in(&tx)?.linked_folders;
+        authoritative.retain(|link| subcategory_ids.contains(&link.collection_id));
+        let mut to_save = settings.clone();
+        to_save.linked_folders = authoritative;
+        to_save.edge_hide = to_save.effective_edge_hide();
+        to_save.legacy_corner_enabled = false;
+        validate_settings(&to_save)?;
+        tx.execute(
             "UPDATE settings SET payload=?1 WHERE id=1",
-            [serde_json::to_string(settings)?],
+            [serde_json::to_string(&to_save)?],
         )?;
+        tx.commit()?;
         Ok(())
     }
     pub fn update_targets_checked(&mut self, updates: &[Entry], originals: &[Entry]) -> Result<()> {
@@ -1254,6 +1276,9 @@ impl Store {
                 return Err(Error::Invalid(
                     crate::i18n::t("分组已不存在", "Group no longer exists.").into(),
                 ));
+            }
+            if parent_id.is_none() {
+                Self::prune_linked_folders_in(&tx, &[id])?;
             }
             normalize_categories(&tx)?;
             tx.commit()?;
@@ -1902,9 +1927,12 @@ impl Store {
             ])?;
         }
         drop(insert);
+        let mut normalized_settings = data.settings.clone();
+        normalized_settings.edge_hide = normalized_settings.effective_edge_hide();
+        normalized_settings.legacy_corner_enabled = false;
         tx.execute(
             "UPDATE settings SET payload=?1 WHERE id=1",
-            [serde_json::to_string(&data.settings)?],
+            [serde_json::to_string(&normalized_settings)?],
         )?;
         normalize_categories(&tx)?;
         tx.commit()?;
@@ -3673,7 +3701,40 @@ mod tests {
         let noop = store
             .sync_linked_folder_entries(linked_cat, &initial)
             .unwrap();
-        assert!(noop.added.is_empty() && noop.removed == 0 && !noop.reordered);
+        assert!(noop.added.is_empty());
+        assert_eq!(noop.removed, 0);
+        assert_eq!(noop.updated, 0);
+        assert!(!noop.reordered);
+
+        // Case-only rename or target spelling change (same dup_key) reports `updated == 1`.
+        let mut case_renamed = initial.clone();
+        case_renamed[1].name = "ALPHA".into();
+        case_renamed[1].target = Target::File {
+            path: r"C:\Apps\ALPHA.txt".into(),
+        };
+        let rename_report = store
+            .sync_linked_folder_entries(linked_cat, &case_renamed)
+            .unwrap();
+        assert!(rename_report.added.is_empty());
+        assert_eq!(rename_report.removed, 0);
+        assert_eq!(rename_report.updated, 1);
+        assert!(!rename_report.reordered);
+        assert_eq!(store.icon_bytes(alpha_id).unwrap(), fake_icon);
+        assert_eq!(
+            store
+                .entries()
+                .unwrap()
+                .iter()
+                .find(|e| e.id == alpha_id)
+                .unwrap()
+                .name,
+            "ALPHA"
+        );
+        // Restore original casing before the next diff step.
+        let restore_case = store
+            .sync_linked_folder_entries(linked_cat, &initial)
+            .unwrap();
+        assert_eq!(restore_case.updated, 1);
 
         // Remove Beta, add Gamma: Alpha must preserve its ID and cached icon BLOB.
         let updated = vec![
@@ -3788,5 +3849,73 @@ mod tests {
         assert_eq!(group_ids(&store), vec![g4, g1, g2, g3]);
         store.reorder_collection(g2, g1).unwrap();
         assert_eq!(group_ids(&store), vec![g4, g2, g1, g3]);
+    }
+
+    #[test]
+    fn stale_save_settings_and_promotion_cannot_leave_dangling_or_hijacked_linked_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("raptim.db");
+        let mut store = Store::open(&db).unwrap();
+        let linked_cat = store.save_collection(None, Some(1), "镜像").unwrap();
+        let stale_settings = store
+            .set_linked_folder(linked_cat, Some(r"C:\Apps".into()), false)
+            .unwrap();
+        assert!(stale_settings.is_linked_category(linked_cat));
+
+        // Deleting the linked category prunes SQLite; saving stale settings must not re-introduce it.
+        store.delete_collection_with_contents(linked_cat).unwrap();
+        let mut modified = stale_settings.clone();
+        modified.list_view = true;
+        store.save_settings(&modified).unwrap();
+        assert!(store.settings().unwrap().linked_folders.is_empty());
+        assert!(store.settings().unwrap().list_view);
+
+        // Reopening must succeed (never bricked by a dangling linked_folders entry).
+        drop(store);
+        let mut store = Store::open(&db).unwrap();
+        assert!(store.settings().unwrap().linked_folders.is_empty());
+
+        // Even if a newly created subcategory reuses the deleted ID, stale settings must not
+        // hijack it as a linked folder.
+        let reused_id = store.save_collection(None, Some(1), "新普通分类").unwrap();
+        assert_eq!(reused_id, linked_cat);
+        store.save_settings(&stale_settings).unwrap();
+        assert!(!store.settings().unwrap().is_linked_category(reused_id));
+
+        // Promoting a linked subcategory to a top-level group prunes its linked folder record so
+        // reopening still passes `validate_library`.
+        store
+            .set_linked_folder(reused_id, Some(r"C:\Apps".into()), false)
+            .unwrap();
+        store
+            .save_collection(Some(reused_id), None, "提升为分组")
+            .unwrap();
+        assert!(store.settings().unwrap().linked_folders.is_empty());
+        drop(store);
+        let reopened = Store::open(&db).unwrap();
+        assert!(reopened.settings().unwrap().linked_folders.is_empty());
+    }
+
+    #[test]
+    fn legacy_json_restore_folds_hot_corner_enabled_into_edge_hide() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("raptim.db");
+        let json_path = dir.path().join("legacy-corner.json");
+        let mut store = Store::open(&db).unwrap();
+        let mut raw_export = serde_json::to_value(store.export().unwrap()).unwrap();
+        let settings_obj = raw_export["settings"].as_object_mut().unwrap();
+        settings_obj.insert("edge_hide".into(), serde_json::Value::Bool(false));
+        settings_obj.insert("hot_corner_enabled".into(), serde_json::Value::Bool(true));
+        std::fs::write(&json_path, serde_json::to_vec(&raw_export).unwrap()).unwrap();
+
+        let prepared = PreparedRestore::open(&json_path, dir.path()).unwrap();
+        assert!(prepared.settings().edge_hide);
+        assert!(!prepared.settings().legacy_corner_enabled);
+        prepared.apply(&mut store).unwrap();
+        assert!(store.settings().unwrap().edge_hide);
+
+        drop(store);
+        let reopened = Store::open(&db).unwrap();
+        assert!(reopened.settings().unwrap().edge_hide);
     }
 }

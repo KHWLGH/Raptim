@@ -63,6 +63,29 @@ impl Drop for Medium {
         }
     }
 }
+fn parse_moz_url(text: &str) -> Option<ExternalDrop> {
+    let mut lines = text.lines().map(str::trim);
+    let url = lines.find(|line| !line.is_empty())?;
+    let title = lines.next().unwrap_or_default();
+    Some(ExternalDrop::BrowserUrl {
+        url: url.to_string(),
+        title: title.to_string(),
+    })
+}
+
+fn negotiated_effect(accepted: bool, allowed: DROPEFFECT) -> DROPEFFECT {
+    if !accepted {
+        return DROPEFFECT_NONE;
+    }
+    if (allowed & DROPEFFECT_COPY) != DROPEFFECT_NONE {
+        DROPEFFECT_COPY
+    } else if (allowed & DROPEFFECT_LINK) != DROPEFFECT_NONE {
+        DROPEFFECT_LINK
+    } else {
+        DROPEFFECT_NONE
+    }
+}
+
 fn read(data: &IDataObject) -> Option<ExternalDrop> {
     for (index, &id) in formats().iter().enumerate() {
         if id == 0 {
@@ -123,7 +146,11 @@ fn read(data: &IDataObject) -> Option<ExternalDrop> {
         unsafe {
             let _ = GlobalUnlock(handle);
         }
-        if !text.trim().is_empty() {
+        if index == 1 {
+            if let Some(drop) = parse_moz_url(&text) {
+                return Some(drop);
+            }
+        } else if !text.trim().is_empty() {
             return Some(ExternalDrop::Text(text));
         }
     }
@@ -138,15 +165,20 @@ impl IDropTarget_Impl for Target_Impl {
         point: &POINTL,
         effect: *mut DROPEFFECT,
     ) -> windows::core::Result<()> {
-        self.accepted.set(data.as_ref().is_some_and(accepts));
-        unsafe {
-            *effect = if self.accepted.get() {
-                DROPEFFECT_COPY
-            } else {
-                DROPEFFECT_NONE
-            };
+        let accepted = data.as_ref().is_some_and(accepts);
+        self.accepted.set(accepted);
+        let allowed = if effect.is_null() {
+            DROPEFFECT_NONE
+        } else {
+            unsafe { *effect }
+        };
+        let chosen = negotiated_effect(accepted, allowed);
+        if !effect.is_null() {
+            unsafe {
+                *effect = chosen;
+            }
         }
-        if self.accepted.get() {
+        if chosen != DROPEFFECT_NONE {
             (self.listener)(DropEvent::Hover(point.x, point.y));
         }
         Ok(())
@@ -157,15 +189,21 @@ impl IDropTarget_Impl for Target_Impl {
         point: &POINTL,
         effect: *mut DROPEFFECT,
     ) -> windows::core::Result<()> {
-        unsafe {
-            *effect = if self.accepted.get() {
-                DROPEFFECT_COPY
-            } else {
-                DROPEFFECT_NONE
-            };
+        let allowed = if effect.is_null() {
+            DROPEFFECT_NONE
+        } else {
+            unsafe { *effect }
+        };
+        let chosen = negotiated_effect(self.accepted.get(), allowed);
+        if !effect.is_null() {
+            unsafe {
+                *effect = chosen;
+            }
         }
-        if self.accepted.get() {
+        if chosen != DROPEFFECT_NONE {
             (self.listener)(DropEvent::Hover(point.x, point.y));
+        } else {
+            (self.listener)(DropEvent::Leave);
         }
         Ok(())
     }
@@ -181,15 +219,25 @@ impl IDropTarget_Impl for Target_Impl {
         point: &POINTL,
         effect: *mut DROPEFFECT,
     ) -> windows::core::Result<()> {
-        unsafe {
-            *effect = DROPEFFECT_NONE;
+        let allowed = if effect.is_null() {
+            DROPEFFECT_NONE
+        } else {
+            unsafe { *effect }
+        };
+        let chosen = negotiated_effect(self.accepted.get(), allowed);
+        if !effect.is_null() {
+            unsafe {
+                *effect = DROPEFFECT_NONE;
+            }
         }
-        if self.accepted.get()
+        if chosen != DROPEFFECT_NONE
             && let Some(value) = data.as_ref().and_then(read)
         {
             (self.listener)(DropEvent::Data(value, point.x, point.y));
-            unsafe {
-                *effect = DROPEFFECT_COPY;
+            if !effect.is_null() {
+                unsafe {
+                    *effect = chosen;
+                }
             }
         } else {
             (self.listener)(DropEvent::Leave);
@@ -326,13 +374,19 @@ mod tests {
             )])
             .into();
             assert!(accepts(&data));
-            let Some(ExternalDrop::Text(text)) = read(&data) else {
-                panic!("missing Unicode URL")
-            };
-            assert_eq!(
-                crate::importing::url_entries(&text, 2).unwrap()[0].name,
-                "标题"
-            );
+            match read(&data) {
+                Some(ExternalDrop::BrowserUrl { url, title }) => {
+                    assert_eq!(url, "https://example.com/中文");
+                    assert_eq!(title, "标题");
+                }
+                Some(ExternalDrop::Text(text)) => {
+                    assert_eq!(
+                        crate::importing::url_entries(&text, 2).unwrap()[0].name,
+                        "标题"
+                    );
+                }
+                _ => panic!("missing Unicode URL"),
+            }
             let imported = Rc::new(Cell::new(0));
             let count = imported.clone();
             let target: IDropTarget = Target {
@@ -394,11 +448,131 @@ mod tests {
             ),
         ])
         .into();
-        let Some(ExternalDrop::Text(text)) = read(&data) else {
+        let Some(ExternalDrop::BrowserUrl { url, title }) = read(&data) else {
             panic!("missing browser URL")
         };
-        let entries = crate::importing::url_entries(&text, 2).unwrap();
-        assert_eq!(entries[0].name, "网页标题");
-        assert_eq!(entries[0].target.value(), "https://example.com/path");
+        assert_eq!(url, "https://example.com/path");
+        assert_eq!(title, "网页标题");
+
+        let bare: IDataObject = TestData(vec![(
+            registered("text/x-moz-url"),
+            "https://nodejs.org/en\0".encode_utf16().collect(),
+        )])
+        .into();
+        assert!(matches!(
+            read(&bare),
+            Some(ExternalDrop::BrowserUrl { url, title })
+                if url == "https://nodejs.org/en" && title.is_empty()
+        ));
+
+        let dotted: IDataObject = TestData(vec![(
+            registered("text/x-moz-url"),
+            "https://nodejs.org/en\r\nNode.js\0"
+                .encode_utf16()
+                .collect(),
+        )])
+        .into();
+        assert!(matches!(
+            read(&dotted),
+            Some(ExternalDrop::BrowserUrl { url, title })
+                if url == "https://nodejs.org/en" && title == "Node.js"
+        ));
+
+        let hash_title: IDataObject = TestData(vec![(
+            registered("text/x-moz-url"),
+            "https://github.com/org/repo/issues/42\n#42 Fix crash\0"
+                .encode_utf16()
+                .collect(),
+        )])
+        .into();
+        assert!(matches!(
+            read(&hash_title),
+            Some(ExternalDrop::BrowserUrl { url, title })
+                if url == "https://github.com/org/repo/issues/42" && title == "#42 Fix crash"
+        ));
+    }
+
+    #[test]
+    fn negotiates_drop_effect_without_requesting_move() {
+        assert_eq!(
+            negotiated_effect(true, DROPEFFECT_COPY | DROPEFFECT_LINK),
+            DROPEFFECT_COPY
+        );
+        assert_eq!(negotiated_effect(true, DROPEFFECT_LINK), DROPEFFECT_LINK);
+        assert_eq!(
+            negotiated_effect(true, DROPEFFECT_MOVE | DROPEFFECT_LINK),
+            DROPEFFECT_LINK
+        );
+        assert_eq!(negotiated_effect(true, DROPEFFECT_MOVE), DROPEFFECT_NONE);
+        assert_eq!(negotiated_effect(false, DROPEFFECT_COPY), DROPEFFECT_NONE);
+
+        let data: IDataObject = TestData(vec![(
+            registered("text/x-moz-url"),
+            "https://example.com/link\nLink Only\0"
+                .encode_utf16()
+                .collect(),
+        )])
+        .into();
+        let dropped = Rc::new(Cell::new(0));
+        let count = dropped.clone();
+        let target: IDropTarget = Target {
+            listener: Rc::new(move |e| {
+                if matches!(e, DropEvent::Data(..)) {
+                    count.set(count.get() + 1);
+                }
+            }),
+            accepted: Cell::new(false),
+        }
+        .into();
+        let mut effect = DROPEFFECT_LINK;
+        unsafe {
+            target
+                .DragEnter(
+                    &data,
+                    MODIFIERKEYS_FLAGS(0),
+                    POINTL { x: 10, y: 10 },
+                    &mut effect,
+                )
+                .unwrap();
+            assert_eq!(effect, DROPEFFECT_LINK);
+            target
+                .DragOver(MODIFIERKEYS_FLAGS(0), POINTL { x: 12, y: 12 }, &mut effect)
+                .unwrap();
+            assert_eq!(effect, DROPEFFECT_LINK);
+            target
+                .Drop(
+                    &data,
+                    MODIFIERKEYS_FLAGS(0),
+                    POINTL { x: 12, y: 12 },
+                    &mut effect,
+                )
+                .unwrap();
+            assert_eq!(effect, DROPEFFECT_LINK);
+        }
+        assert_eq!(dropped.get(), 1);
+
+        let mut move_only = DROPEFFECT_MOVE;
+        unsafe {
+            target
+                .DragEnter(
+                    &data,
+                    MODIFIERKEYS_FLAGS(0),
+                    POINTL { x: 10, y: 10 },
+                    &mut move_only,
+                )
+                .unwrap();
+            assert_eq!(move_only, DROPEFFECT_NONE);
+            let mut move_drop = DROPEFFECT_MOVE;
+            target
+                .Drop(
+                    &data,
+                    MODIFIERKEYS_FLAGS(0),
+                    POINTL { x: 10, y: 10 },
+                    &mut move_drop,
+                )
+                .unwrap();
+            assert_eq!(move_drop, DROPEFFECT_NONE);
+        }
+        assert_eq!(dropped.get(), 1);
     }
 }

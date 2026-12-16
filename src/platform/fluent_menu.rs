@@ -491,26 +491,41 @@ unsafe fn build(items: &[MenuItem], paint: &Paint) -> windows::core::Result<HMEN
                 } else {
                     build(&item.children, paint)?
                 };
-                let mut label = wide(&item.label.replace('&', "&&"));
-                let info = MENUITEMINFOW {
-                    cbSize: size_of::<MENUITEMINFOW>() as u32,
-                    fMask: MIIM_FTYPE
-                        | MIIM_STRING
-                        | MIIM_ID
-                        | MIIM_STATE
-                        | MIIM_DATA
-                        | MIIM_SUBMENU,
-                    fType: MFT_OWNERDRAW,
-                    fState: if item.enabled {
-                        MFS_ENABLED
-                    } else {
-                        MFS_DISABLED
-                    },
-                    wID: item.command,
-                    hSubMenu: child,
-                    dwItemData: item as *const MenuItem as usize,
-                    dwTypeData: PWSTR(label.as_mut_ptr()),
-                    ..Default::default()
+                let mut label = if item.separator {
+                    Vec::new()
+                } else {
+                    wide(&item.label.replace('&', "&&"))
+                };
+                let info = if item.separator {
+                    MENUITEMINFOW {
+                        cbSize: size_of::<MENUITEMINFOW>() as u32,
+                        fMask: MIIM_FTYPE | MIIM_STATE | MIIM_DATA,
+                        fType: MFT_OWNERDRAW | MFT_SEPARATOR,
+                        fState: MFS_DISABLED,
+                        dwItemData: item as *const MenuItem as usize,
+                        ..Default::default()
+                    }
+                } else {
+                    MENUITEMINFOW {
+                        cbSize: size_of::<MENUITEMINFOW>() as u32,
+                        fMask: MIIM_FTYPE
+                            | MIIM_STRING
+                            | MIIM_ID
+                            | MIIM_STATE
+                            | MIIM_DATA
+                            | MIIM_SUBMENU,
+                        fType: MFT_OWNERDRAW,
+                        fState: if item.enabled {
+                            MFS_ENABLED
+                        } else {
+                            MFS_DISABLED
+                        },
+                        wID: item.command,
+                        hSubMenu: child,
+                        dwItemData: item as *const MenuItem as usize,
+                        dwTypeData: PWSTR(label.as_mut_ptr()),
+                        ..Default::default()
+                    }
                 };
                 if let Err(e) = InsertMenuItemW(menu, index as u32, true, &info) {
                     if !child.is_invalid() {
@@ -582,5 +597,42 @@ pub fn show(window: &slint::Window, items: &[MenuItem], background: slint::Color
         let _ = DestroyMenu(menu);
         ACTIVE_PAINT.with(|p| p.set(std::ptr::null()));
         (command != 0).then_some(command)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn menu_separators_keep_ownerdraw_and_mft_separator_flags() {
+        let items = [
+            MenuItem::action("Open", 1),
+            MenuItem::separator(),
+            MenuItem::action("Close", 2),
+        ];
+        let paint = new_paint(1.0, 1.0, false);
+        unsafe {
+            let menu = build(&items, &paint).unwrap();
+            let mut sep = MENUITEMINFOW {
+                cbSize: size_of::<MENUITEMINFOW>() as u32,
+                fMask: MIIM_FTYPE | MIIM_STATE,
+                ..Default::default()
+            };
+            GetMenuItemInfoW(menu, 1, true, &mut sep).unwrap();
+            assert_eq!(sep.fType & MFT_OWNERDRAW, MFT_OWNERDRAW);
+            assert_eq!(sep.fType & MFT_SEPARATOR, MFT_SEPARATOR);
+            assert_ne!(sep.fState.0 & MFS_DISABLED.0, 0);
+
+            let mut action = MENUITEMINFOW {
+                cbSize: size_of::<MENUITEMINFOW>() as u32,
+                fMask: MIIM_FTYPE,
+                ..Default::default()
+            };
+            GetMenuItemInfoW(menu, 0, true, &mut action).unwrap();
+            assert_eq!(action.fType & MFT_OWNERDRAW, MFT_OWNERDRAW);
+            assert_eq!(action.fType & MFT_SEPARATOR, MENU_ITEM_TYPE(0));
+            let _ = DestroyMenu(menu);
+        }
     }
 }

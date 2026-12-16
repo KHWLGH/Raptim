@@ -23,6 +23,51 @@ fn decode_wide(buf: &[u16]) -> String {
     String::from_utf16_lossy(&buf[..end])
 }
 
+/// Expand `%VAR%` environment placeholders commonly stored in `.lnk` working directories
+/// and target paths (e.g. `%HOMEDRIVE%%HOMEPATH%`, `%windir%\system32`).
+pub(super) fn expand_env_vars(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(start) = rest.find('%') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        let Some(end) = after.find('%') else {
+            out.push('%');
+            out.push_str(after);
+            return out;
+        };
+        let name = &after[..end];
+        if name.is_empty() || name.contains(['\\', '/']) {
+            out.push('%');
+            rest = after;
+            continue;
+        }
+        if let Ok(val) = std::env::var(name) {
+            out.push_str(&val);
+        } else {
+            out.push('%');
+            out.push_str(name);
+            out.push('%');
+        }
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn is_url_shortcut_target(target: &Target) -> Option<&Path> {
+    if let Target::Shortcut { path, .. } = target {
+        let p = Path::new(path);
+        if p.extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("url"))
+        {
+            return Some(p);
+        }
+    }
+    None
+}
+
 /// Read an `.url` Internet Shortcut file without executing anything.
 pub fn resolve_url_file(path: &Path) -> Option<String> {
     let meta = std::fs::metadata(path).ok()?;
@@ -90,7 +135,9 @@ pub fn resolve_lnk_file(path: &Path) -> Option<Target> {
         {
             return None;
         }
-        let target_path = decode_wide(&target_buf).trim().to_string();
+        let target_path = expand_env_vars(decode_wide(&target_buf).trim())
+            .trim()
+            .to_string();
         if target_path.is_empty() {
             return None;
         }
@@ -102,7 +149,9 @@ pub fn resolve_lnk_file(path: &Path) -> Option<Target> {
         };
         let mut dir_buf = [0u16; 4096];
         let working_dir = if link.GetWorkingDirectory(&mut dir_buf).is_ok() {
-            decode_wide(&dir_buf).trim().to_string()
+            expand_env_vars(decode_wide(&dir_buf).trim().trim_matches('"').trim())
+                .trim()
+                .to_string()
         } else {
             String::new()
         };
@@ -176,7 +225,8 @@ pub fn create_shortcut_in(
     {
         safe.insert(0, '_');
     }
-    let ext = if matches!(target, Target::Url { .. }) {
+    let url_shortcut_src = is_url_shortcut_target(target);
+    let ext = if matches!(target, Target::Url { .. }) || url_shortcut_src.is_some() {
         "url"
     } else {
         "lnk"
@@ -207,6 +257,20 @@ pub fn create_shortcut_in(
             let url = url::Url::parse(url).map_err(|e| e.to_string())?;
             let mut file = file;
             write!(file, "[InternetShortcut]\r\nURL={url}\r\n").map_err(|e| e.to_string())?;
+            file.sync_all().map_err(|e| e.to_string())?;
+        } else if let Some(src) = url_shortcut_src {
+            use std::io::Write;
+            let meta = std::fs::metadata(src).map_err(|e| e.to_string())?;
+            if !meta.is_file() || meta.len() > 256 * 1024 {
+                return Err(crate::i18n::t(
+                    "无法读取快捷方式文件",
+                    "Cannot read internet shortcut file.",
+                )
+                .into());
+            }
+            let bytes = std::fs::read(src).map_err(|e| e.to_string())?;
+            let mut file = file;
+            file.write_all(&bytes).map_err(|e| e.to_string())?;
             file.sync_all().map_err(|e| e.to_string())?;
         } else {
             drop(file);
@@ -419,5 +483,60 @@ mod tests {
             resolve_url_file(&url).as_deref(),
             Some("https://example.com/a?q=1")
         );
+    }
+
+    #[test]
+    fn expands_env_vars_in_lnk_working_dir() {
+        let sys_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+        assert_eq!(
+            expand_env_vars(r"%SystemRoot%\System32"),
+            format!(r"{sys_root}\System32")
+        );
+        assert_eq!(
+            expand_env_vars(r"C:\Tools\%RAPTIM_MISSING_ENV_VAR%\app"),
+            r"C:\Tools\%RAPTIM_MISSING_ENV_VAR%\app"
+        );
+        assert_eq!(
+            expand_env_vars(r"%100\%SystemRoot%"),
+            format!(r"%100\{sys_root}")
+        );
+        assert_eq!(expand_env_vars("plain%unclosed"), "plain%unclosed");
+
+        let dir = tempfile::tempdir().unwrap();
+        let lnk = create_shortcut_in(
+            dir.path(),
+            "EnvCmd",
+            &Target::Program {
+                path: r"C:\Windows\System32\cmd.exe".into(),
+                arguments: String::new(),
+                working_dir: "%SystemRoot%".into(),
+                elevated: false,
+                show: ShowMode::Normal,
+            },
+        )
+        .unwrap();
+        let Some(Target::Program { working_dir, .. }) = resolve_lnk_file(&lnk) else {
+            panic!("expected Program target");
+        };
+        assert_eq!(working_dir.to_lowercase(), sys_root.to_lowercase());
+        assert!(Path::new(&working_dir).is_dir());
+    }
+
+    #[test]
+    fn exports_url_shortcut_target_without_shell_link_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("SteamGame.url");
+        let content = "[InternetShortcut]\r\nURL=steam://rungameid/730\r\nIconIndex=0\r\n";
+        std::fs::write(&src, content).unwrap();
+        let out_dir = dir.path().join("desktop");
+        std::fs::create_dir(&out_dir).unwrap();
+
+        let target = Target::Shortcut {
+            path: src.to_string_lossy().into_owned(),
+            show: ShowMode::Normal,
+        };
+        let exported = create_shortcut_in(&out_dir, "Steam Game", &target).unwrap();
+        assert_eq!(exported.extension().and_then(|e| e.to_str()), Some("url"));
+        assert_eq!(std::fs::read_to_string(&exported).unwrap(), content);
     }
 }

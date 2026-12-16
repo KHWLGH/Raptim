@@ -710,7 +710,11 @@ impl App {
         self.sync_main_settings();
         if self.settings.hide_category_rail != previous.hide_category_rail {
             self.change_rail();
-        } else if self.settings.show_icon_labels != previous.show_icon_labels {
+        } else if self.settings.show_icon_labels != previous.show_icon_labels
+            || self.settings.list_view != previous.list_view
+            || self.settings.compact_list != previous.compact_list
+            || self.settings.icon_size != previous.icon_size
+        {
             let layout_changed = self.rebuild_grid_rows();
             let icons_changed = self.update_visible_icons();
             if layout_changed || icons_changed {
