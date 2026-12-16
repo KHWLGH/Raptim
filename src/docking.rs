@@ -1,5 +1,104 @@
 use crate::windowing::Rect;
 pub const CORNER_TIP_PX: i32 = 12;
+pub const DRAG_THRESHOLD_DIP: f32 = 6.0;
+const SIDE_HOTZONE_MIN_DIP: f32 = 4.0;
+const CORNER_HOTZONE_MIN_DIP: f32 = 14.0;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct DockAnchor {
+    pub edge: Edge,
+    pub visible: Rect,
+    pub work: Rect,
+    pub os_scale: f32,
+    pub monitor: String,
+}
+
+fn normalized_scale(os_scale: f32) -> f32 {
+    if os_scale.is_finite() && os_scale > 0. {
+        os_scale
+    } else {
+        1.0
+    }
+}
+
+impl DockAnchor {
+    pub fn new(edge: Edge, rect: Rect, work: Rect, os_scale: f32, monitor: String) -> Self {
+        Self {
+            edge,
+            visible: align_to_edge(edge, rect, work),
+            work,
+            os_scale: normalized_scale(os_scale),
+            monitor,
+        }
+    }
+
+    pub fn realigned(&self, work: Rect, os_scale: f32, monitor: Option<String>) -> Self {
+        Self {
+            edge: self.edge,
+            visible: align_to_edge(self.edge, self.visible, work),
+            work,
+            os_scale: normalized_scale(os_scale),
+            monitor: monitor
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| self.monitor.clone()),
+        }
+    }
+
+    pub fn with_visible(
+        &self,
+        visible: Rect,
+        work: Rect,
+        os_scale: f32,
+        monitor: Option<String>,
+    ) -> Self {
+        Self {
+            edge: self.edge,
+            visible: align_to_edge(self.edge, visible, work),
+            work,
+            os_scale: normalized_scale(os_scale),
+            monitor: monitor
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| self.monitor.clone()),
+        }
+    }
+
+    pub fn overhang(&self) -> i32 {
+        overhang_px(self.os_scale)
+    }
+
+    pub fn hwnd_rect(&self, overhang: i32) -> Rect {
+        docked_hwnd_rect(self.edge, self.visible, overhang)
+    }
+
+    pub fn hidden_position(&self, strip: i32, overhang: i32) -> (i32, i32) {
+        hidden_hwnd_position(self.edge, self.visible, strip, overhang)
+    }
+
+    pub fn reveal_hotzone(&self, strip: i32) -> Rect {
+        reveal_hotzone(self.edge, self.visible, self.work, strip, self.os_scale)
+    }
+
+    pub fn approach_zone(&self, strip: i32, margin: i32) -> Rect {
+        approach_band(
+            self.edge,
+            self.work,
+            hotzone_thickness_px(self.edge, strip, self.os_scale),
+            margin,
+        )
+    }
+}
+
+pub fn drag_threshold_px(os_scale: f32) -> i32 {
+    (DRAG_THRESHOLD_DIP * normalized_scale(os_scale))
+        .round()
+        .max(4.0) as i32
+}
+
+pub fn exceeded_drag_threshold(origin: (i32, i32), current: (i32, i32), threshold_px: i32) -> bool {
+    let dx = (current.0 - origin.0).abs();
+    let dy = (current.1 - origin.1).abs();
+    dx.max(dy) >= threshold_px.max(1)
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Edge {
@@ -58,8 +157,27 @@ pub fn dock(rect: Rect, work: Rect, threshold: i32) -> Option<(Edge, Rect)> {
     let top = rect.y - work.y;
     let bottom = work.y + work.height - rect.y - rect.height;
     let side = (left.min(right) <= threshold).then_some(left <= right);
-    let vertical =
-        (top.min(bottom) <= threshold && rect.height < work.height).then_some(top <= bottom);
+    // Require meaningful vertical slack and bounded overshoot so a tall side-docked window or a
+    // casually placed window overhanging the taskbar is not hijacked into a bottom/top corner.
+    let corner_clearance = (threshold.max(0) * 4).max(48);
+    let allow_corner = rect.height + corner_clearance <= work.height;
+    let overshoot = if threshold > 0 {
+        (threshold * 2).max(24)
+    } else {
+        0
+    };
+    let near_top = top >= -overshoot && top <= threshold;
+    let near_bottom = bottom >= -overshoot && bottom <= threshold;
+    let vertical = if allow_corner {
+        match (near_top, near_bottom) {
+            (true, false) => Some(true),
+            (false, true) => Some(false),
+            (true, true) => Some(top <= bottom),
+            (false, false) => None,
+        }
+    } else {
+        None
+    };
     let edge = match (side, vertical) {
         (Some(true), Some(true)) => Edge::TopLeft,
         (Some(false), Some(true)) => Edge::TopRight,
@@ -71,6 +189,39 @@ pub fn dock(rect: Rect, work: Rect, threshold: i32) -> Option<(Edge, Rect)> {
         _ => return None,
     };
     Some((edge, align_to_edge(edge, rect, work)))
+}
+
+/// Resolves docking when the user releases a title-bar drag. Honors explicit corner pushes where
+/// the pointer itself lands in a work-area corner (including the taskbar strip directly beneath a
+/// bottom corner), while preserving `dock()`'s guard against accidental corner capture on side drags.
+pub fn dock_at_drag_end(
+    rect: Rect,
+    work: Rect,
+    cursor: (i32, i32),
+    threshold: i32,
+) -> Option<(Edge, Rect)> {
+    let corner_clearance = (threshold.max(0) * 4).max(48);
+    if rect.height + corner_clearance <= work.height {
+        let corner_zone = (threshold.max(1) * 2).max(24);
+        let work_right = work.x + work.width - 1;
+        let work_bottom = work.y + work.height - 1;
+        let cursor_left = cursor.0 >= work.x - corner_zone && cursor.0 <= work.x + corner_zone;
+        let cursor_right =
+            cursor.0 >= work_right - corner_zone && cursor.0 <= work_right + corner_zone;
+        let cursor_top = cursor.1 >= work.y - corner_zone && cursor.1 <= work.y + corner_zone;
+        let cursor_bottom = cursor.1 >= work_bottom - corner_zone && cursor.1 <= work_bottom + 96;
+        let corner = match (cursor_left, cursor_right, cursor_top, cursor_bottom) {
+            (true, _, true, _) => Some(Edge::TopLeft),
+            (_, true, true, _) => Some(Edge::TopRight),
+            (true, _, _, true) => Some(Edge::BottomLeft),
+            (_, true, _, true) => Some(Edge::BottomRight),
+            _ => None,
+        };
+        if let Some(edge) = corner {
+            return Some((edge, align_to_edge(edge, rect, work)));
+        }
+    }
+    dock(rect, work, threshold)
 }
 
 fn place_at_edge(edge: Edge, mut rect: Rect, work: Rect) -> Rect {
@@ -341,6 +492,42 @@ pub fn reveal_band(edge: Edge, rect: Rect, width: i32) -> Rect {
         ..rect
     };
     place_at_edge(edge, band, rect)
+}
+
+/// Minimum physical trigger thickness decoupled from the visible edge strip width, scaled by OS DPI
+/// so 0 px (hidden strip) and 1 px strips remain effortless to trigger at 100%–200% display scaling.
+pub fn hotzone_thickness_px(edge: Edge, strip: i32, os_scale: f32) -> i32 {
+    let scale = normalized_scale(os_scale);
+    let min_px = if edge.is_corner() {
+        (CORNER_HOTZONE_MIN_DIP * scale)
+            .round()
+            .max(CORNER_TIP_PX as f32) as i32
+    } else {
+        (SIDE_HOTZONE_MIN_DIP * scale).round().max(4.0) as i32
+    };
+    strip.max(min_px)
+}
+
+/// Hover trigger zone strictly aligned inside `work` on the docked monitor, independent of the
+/// visual strip thickness (`0..=12` px).
+pub fn reveal_hotzone(edge: Edge, visible: Rect, work: Rect, strip: i32, os_scale: f32) -> Rect {
+    let aligned = align_to_edge(edge, visible, work);
+    let size = hotzone_thickness_px(edge, strip, os_scale);
+    let (horizontal, vertical) = edge.axes();
+    let band = Rect {
+        width: if horizontal == 0 {
+            aligned.width
+        } else {
+            size.min(aligned.width)
+        },
+        height: if vertical == 0 {
+            aligned.height
+        } else {
+            size.min(aligned.height)
+        },
+        ..aligned
+    };
+    place_at_edge(edge, band, aligned)
 }
 
 /// The reveal band grown by `margin` and stretched across the whole work area. A collapsed
@@ -832,5 +1019,116 @@ mod tests {
         assert!(needs_edge_watch(true, false, false));
         assert!(needs_edge_watch(true, true, true));
         assert!(!needs_edge_watch(true, true, false));
+    }
+
+    #[test]
+    fn tall_and_overshooting_side_drags_do_not_hijack_corners() {
+        let work = Rect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1040,
+        };
+        // A tall window docked near the right edge must snap to Right, never BottomRight/TopRight.
+        let tall_right = Rect {
+            x: 1515,
+            y: 30,
+            width: 400,
+            height: 1005,
+        };
+        assert_eq!(dock(tall_right, work, 21).unwrap().0, Edge::Right);
+
+        // A normal-height window pushed casually to the right edge with its bottom hanging well
+        // past the taskbar (while cursor is mid-screen) stays Right instead of hijacking BottomRight.
+        let overhanging_right = Rect {
+            x: 1518,
+            y: 620,
+            width: 400,
+            height: 540,
+        };
+        assert_eq!(
+            dock_at_drag_end(overhanging_right, work, (1700, 636), 14)
+                .unwrap()
+                .0,
+            Edge::Right
+        );
+
+        // Deliberately flinging the cursor into the bottom-right corner (even onto the taskbar)
+        // cleanly snaps to BottomRight.
+        assert_eq!(
+            dock_at_drag_end(overhanging_right, work, (1915, 1060), 14)
+                .unwrap()
+                .0,
+            Edge::BottomRight
+        );
+        // Deliberate placement right at the bottom-left corner still snaps cleanly.
+        let bottom_left = Rect {
+            x: 4,
+            y: 496,
+            width: 400,
+            height: 540,
+        };
+        assert_eq!(dock(bottom_left, work, 14).unwrap().0, Edge::BottomLeft);
+    }
+
+    #[test]
+    fn reveal_hotzone_decouples_from_strip_width_and_scales_with_dpi() {
+        let work = Rect {
+            x: 0,
+            y: 0,
+            width: 2560,
+            height: 1400,
+        };
+        let right = Rect {
+            x: 2160,
+            y: 200,
+            width: 400,
+            height: 600,
+        };
+        for (scale, min_side, min_corner) in [(1.0_f32, 4, 14), (1.5, 6, 21), (2.0, 8, 28)] {
+            for strip in [0, 1, 12] {
+                let side_zone = reveal_hotzone(Edge::Right, right, work, strip, scale);
+                assert_eq!(side_zone.width, strip.max(min_side));
+                assert_eq!(side_zone.x + side_zone.width, work.x + work.width);
+                assert!(contains(side_zone, (work.x + work.width - 1, 400)));
+
+                let corner_zone = reveal_hotzone(Edge::BottomRight, right, work, strip, scale);
+                assert_eq!(corner_zone.width, strip.max(min_corner));
+                assert_eq!(corner_zone.height, strip.max(min_corner));
+                assert_eq!(corner_zone.x + corner_zone.width, work.x + work.width);
+                assert_eq!(corner_zone.y + corner_zone.height, work.y + work.height);
+                assert!(contains(
+                    corner_zone,
+                    (work.x + work.width - 1, work.y + work.height - 1)
+                ));
+            }
+        }
+
+        // DockAnchor preserves its edge and realigns cleanly when work area or DPI shifts.
+        let anchor = DockAnchor::new(Edge::Right, right, work, 1.5, r"\\.\DISPLAY1".into());
+        let smaller_work = Rect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1040,
+        };
+        let realigned = anchor.realigned(smaller_work, 1.0, None);
+        assert_eq!(realigned.edge, Edge::Right);
+        assert_eq!(realigned.visible.x + realigned.visible.width, 1920);
+        assert_eq!(realigned.monitor, r"\\.\DISPLAY1");
+        assert_eq!(realigned.os_scale, 1.0);
+    }
+
+    #[test]
+    fn drag_threshold_gates_accidental_titlebar_clicks() {
+        let th_100 = drag_threshold_px(1.0);
+        let th_150 = drag_threshold_px(1.5);
+        assert!(th_150 > th_100);
+        assert!(!exceeded_drag_threshold((100, 100), (103, 102), th_100));
+        assert!(exceeded_drag_threshold(
+            (100, 100),
+            (100 + th_100, 100),
+            th_100
+        ));
     }
 }

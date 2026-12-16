@@ -312,6 +312,9 @@ unsafe extern "system" fn tray_proc(
             WM_TRAY_TIP => {
                 host.notify_icon(hwnd, NIM_MODIFY);
             }
+            WM_ENDSESSION if wparam.0 != 0 => {
+                (host.notify)(NativeSignal::SessionEnding);
+            }
             WM_CLOSE => {
                 if host.menu_open.get() {
                     let _ = EndMenu();

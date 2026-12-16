@@ -66,14 +66,54 @@ pub struct AutoHideGuard {
     pub name: bool,
     pub file_dialog: bool,
     pub pinned: bool,
-    pub interaction: bool,
+    pub modal: bool,
+    pub search_open: bool,
+    pub batch_mode: bool,
+    pub drop_hover: bool,
+    pub dragging_or_sizing: bool,
+    pub popup: bool,
 }
 impl AutoHideGuard {
+    /// Auxiliary windows or inline/file prompts that keep ordinary fullscreen protection from hiding
+    /// the app while the user is actively configuring it.
     pub fn auxiliary_open(self) -> bool {
         self.editor || self.settings || self.name || self.file_dialog
     }
+
+    /// Blocks automatic pointer-leave collapse of a docked window.
+    pub fn blocks_edge_auto_collapse(self) -> bool {
+        self.auxiliary_open()
+            || self.pinned
+            || self.modal
+            || self.search_open
+            || self.batch_mode
+            || self.drop_hover
+            || self.dragging_or_sizing
+            || self.popup
+    }
+
+    /// Blocks hiding or collapsing when the app loses focus.
+    /// Keeps batch selection and external file drag-hover alive (Explorer owns foreground during
+    /// OLE drag-and-drop), while allowing an open search box to dismiss and hide on focus loss.
+    pub fn blocks_focus_loss_hide(self) -> bool {
+        self.auxiliary_open()
+            || self.pinned
+            || self.modal
+            || self.batch_mode
+            || self.drop_hover
+            || self.dragging_or_sizing
+            || self.popup
+    }
+
+    /// Blocks hiding or collapsing immediately after launching an entry.
+    /// Explicitly excludes `search_open`, `batch_mode`, and stale `drop_hover` so launching from
+    /// search/recent items always honors `hide_after_launch`.
+    pub fn blocks_launch_hide(self) -> bool {
+        self.editor || self.settings || self.file_dialog || self.pinned
+    }
+
     pub fn paused(self) -> bool {
-        self.auxiliary_open() || self.pinned || self.interaction
+        self.blocks_edge_auto_collapse()
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -263,5 +303,55 @@ mod tests {
         assert_eq!(decide(signals), Protection::Fullscreen);
         signals.strict_rule = true;
         assert_eq!(decide(signals), Protection::Strict);
+    }
+
+    #[test]
+    fn auto_hide_guard_separates_edge_focus_and_launch_rules() {
+        let search_only = AutoHideGuard {
+            search_open: true,
+            ..Default::default()
+        };
+        assert!(search_only.blocks_edge_auto_collapse());
+        assert!(!search_only.blocks_focus_loss_hide());
+        assert!(!search_only.blocks_launch_hide());
+
+        let stale_drop = AutoHideGuard {
+            drop_hover: true,
+            ..Default::default()
+        };
+        assert!(stale_drop.blocks_edge_auto_collapse());
+        assert!(stale_drop.blocks_focus_loss_hide());
+        assert!(!stale_drop.blocks_launch_hide());
+
+        let batch = AutoHideGuard {
+            batch_mode: true,
+            ..Default::default()
+        };
+        assert!(batch.blocks_edge_auto_collapse());
+        assert!(batch.blocks_focus_loss_hide());
+        assert!(!batch.blocks_launch_hide());
+
+        for blocking in [
+            AutoHideGuard {
+                pinned: true,
+                ..Default::default()
+            },
+            AutoHideGuard {
+                editor: true,
+                ..Default::default()
+            },
+            AutoHideGuard {
+                settings: true,
+                ..Default::default()
+            },
+            AutoHideGuard {
+                file_dialog: true,
+                ..Default::default()
+            },
+        ] {
+            assert!(blocking.blocks_edge_auto_collapse());
+            assert!(blocking.blocks_focus_loss_hide());
+            assert!(blocking.blocks_launch_hide());
+        }
     }
 }

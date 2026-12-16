@@ -124,6 +124,10 @@ impl Hotkey {
         self.configure_inner(shortcut, enabled)
     }
 
+    pub fn is_registered(&self) -> bool {
+        self.requested.as_ref().is_some_and(|(_, on)| *on)
+    }
+
     fn configure_inner(&mut self, shortcut: &str, enabled: bool) -> Result<(), String> {
         let spec = crate::hotkey::parse(shortcut)?;
         let (reply, rx) = mpsc::sync_channel(1);
@@ -141,11 +145,18 @@ impl Hotkey {
         match rx.recv_timeout(std::time::Duration::from_secs(2)) {
             Ok(Ok(())) => {
                 self.requested = Some((shortcut.to_string(), enabled));
-                self.attempted = Some((shortcut.to_string(), enabled));
+                self.attempted = if enabled {
+                    Some((shortcut.to_string(), true))
+                } else {
+                    // Disabling clears conflict suppression so re-enabling (or leaving Strict
+                    // protection) retries cleanly.
+                    None
+                };
                 Ok(())
             }
             Ok(Err(text)) => {
-                self.requested = None;
+                // Worker retains the previous registered hotkey on conflict; keep `self.requested`
+                // synchronized with the live registration instead of erasing it.
                 self.attempted = Some((shortcut.to_string(), enabled));
                 Err(text)
             }
@@ -158,7 +169,8 @@ impl Hotkey {
     }
 
     /// Re-applies `shortcut` unless it already confirmed or attempted that exact pair. A conflict
-    /// therefore waits for an explicit settings change/reset before trying the same pair again.
+    /// therefore waits for an explicit settings change/reset or disable/re-enable cycle before
+    /// trying the same pair again.
     pub fn set_enabled(&mut self, shortcut: &str, enabled: bool) {
         if !should_attempt(shortcut, enabled, &self.requested, &self.attempted) {
             return;
@@ -183,12 +195,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn conflicting_pair_is_suppressed_until_explicit_configure_clears_it() {
-        let requested = None;
+    fn conflicting_pair_is_suppressed_until_explicit_configure_or_disable_clears_it() {
+        let requested = Some(("Ctrl+Alt+Space".to_string(), true));
         let mut attempted = Some(("Alt+Space".to_string(), true));
         assert!(!should_attempt("Alt+Space", true, &requested, &attempted));
 
-        // configure() clears this attempt record before sending the explicit retry.
+        // Disabling clears attempt suppression (and matches a distinct enabled state).
+        assert!(should_attempt("Alt+Space", false, &requested, &attempted));
+
+        // configure() or disabling clears attempt suppression so retrying the same shortcut runs.
         attempted = None;
         assert!(should_attempt("Alt+Space", true, &requested, &attempted));
         assert!(should_attempt(

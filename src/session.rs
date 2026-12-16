@@ -18,6 +18,239 @@ pub struct WindowState {
     pub collapsed: HashSet<i64>,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub enum MainWindowPhase {
+    /// Hidden to tray; remembers the last docked edge so the next summon can restore docking.
+    Hidden {
+        last_dock: Option<crate::docking::Edge>,
+    },
+    /// Visible as an undocked floating window.
+    Floating,
+    /// Visible and anchored to a monitor edge or corner.
+    Docked {
+        anchor: crate::docking::DockAnchor,
+        collapsed: bool,
+        waiting_hover_after_protection: bool,
+    },
+    /// Suspended because fullscreen / strict Game DND protection became active.
+    /// Holds the live `DockAnchor` in memory so release restores without depending on debounced disk saves.
+    ProtectedSuspended {
+        resume_anchor: Option<crate::docking::DockAnchor>,
+        last_dock: Option<crate::docking::Edge>,
+    },
+}
+
+impl Default for MainWindowPhase {
+    fn default() -> Self {
+        Self::Hidden { last_dock: None }
+    }
+}
+
+impl MainWindowPhase {
+    pub fn hidden(last_dock: Option<crate::docking::Edge>) -> Self {
+        Self::Hidden { last_dock }
+    }
+
+    pub fn dock_anchor(&self) -> Option<&crate::docking::DockAnchor> {
+        match self {
+            Self::Docked { anchor, .. } => Some(anchor),
+            _ => None,
+        }
+    }
+
+    pub fn dock_anchor_mut(&mut self) -> Option<&mut crate::docking::DockAnchor> {
+        match self {
+            Self::Docked { anchor, .. } => Some(anchor),
+            _ => None,
+        }
+    }
+
+    pub fn dock_edge(&self) -> Option<crate::docking::Edge> {
+        self.dock_anchor().map(|a| a.edge)
+    }
+
+    pub fn persisted_edge(&self) -> Option<crate::docking::Edge> {
+        match self {
+            Self::Docked { anchor, .. } => Some(anchor.edge),
+            Self::ProtectedSuspended {
+                resume_anchor,
+                last_dock,
+            } => resume_anchor.as_ref().map(|a| a.edge).or(*last_dock),
+            Self::Hidden { last_dock } => *last_dock,
+            Self::Floating => None,
+        }
+    }
+
+    pub fn is_collapsed(&self) -> bool {
+        matches!(
+            self,
+            Self::Docked {
+                collapsed: true,
+                ..
+            }
+        )
+    }
+
+    pub fn is_waiting_hover_after_protection(&self) -> bool {
+        matches!(
+            self,
+            Self::Docked {
+                waiting_hover_after_protection: true,
+                ..
+            }
+        )
+    }
+
+    pub fn has_protection_resume(&self) -> bool {
+        matches!(
+            self,
+            Self::ProtectedSuspended {
+                resume_anchor: Some(_),
+                ..
+            }
+        )
+    }
+
+    pub fn dock_at(
+        &mut self,
+        anchor: crate::docking::DockAnchor,
+        collapsed: bool,
+        waiting_hover_after_protection: bool,
+    ) {
+        *self = Self::Docked {
+            anchor,
+            collapsed,
+            waiting_hover_after_protection,
+        };
+    }
+
+    pub fn float_window(&mut self) {
+        *self = Self::Floating;
+    }
+
+    pub fn set_collapsed(&mut self, collapsed: bool) {
+        if let Self::Docked {
+            collapsed: state,
+            waiting_hover_after_protection,
+            ..
+        } = self
+        {
+            *state = collapsed;
+            if !collapsed {
+                *waiting_hover_after_protection = false;
+            }
+        }
+    }
+
+    pub fn clear_waiting_hover(&mut self) {
+        if let Self::Docked {
+            waiting_hover_after_protection,
+            ..
+        } = self
+        {
+            *waiting_hover_after_protection = false;
+        }
+    }
+
+    pub fn hide_to_tray(&mut self) {
+        let last_dock = self.persisted_edge();
+        *self = Self::Hidden { last_dock };
+    }
+
+    pub fn clear_dock_memory(&mut self) {
+        match self {
+            Self::Hidden { last_dock } => *last_dock = None,
+            Self::ProtectedSuspended {
+                resume_anchor,
+                last_dock,
+            } => {
+                *resume_anchor = None;
+                *last_dock = None;
+            }
+            Self::Docked { .. } => *self = Self::Floating,
+            Self::Floating => {}
+        }
+    }
+
+    /// Transitions into protection suspension. If already suspended, keeps the existing
+    /// `resume_anchor` intact so Strict <-> Fullscreen transitions never lose recovery state.
+    pub fn enter_protection(
+        &mut self,
+        visible: bool,
+        edge_hide: bool,
+        pinned: bool,
+        fallback_anchor: Option<crate::docking::DockAnchor>,
+    ) {
+        if matches!(self, Self::ProtectedSuspended { .. }) {
+            return;
+        }
+        let last_dock = self
+            .persisted_edge()
+            .or_else(|| fallback_anchor.as_ref().map(|a| a.edge));
+        let resume_anchor = if edge_hide && !pinned {
+            match self {
+                Self::Docked { anchor, .. } if visible => Some(anchor.clone()),
+                Self::Hidden { .. } if !visible => fallback_anchor,
+                _ => None,
+            }
+        } else {
+            None
+        };
+        *self = Self::ProtectedSuspended {
+            resume_anchor,
+            last_dock,
+        };
+    }
+
+    /// Consumes the suspended protection anchor once protection drops back to `Normal`.
+    pub fn take_protection_resume(
+        &mut self,
+        edge_hide: bool,
+        pinned: bool,
+    ) -> Option<crate::docking::DockAnchor> {
+        let Self::ProtectedSuspended {
+            resume_anchor,
+            last_dock,
+        } = self
+        else {
+            return None;
+        };
+        let taken = resume_anchor.take().filter(|_| edge_hide && !pinned);
+        let remembered = taken.as_ref().map(|a| a.edge).or(*last_dock);
+        *self = Self::Hidden {
+            last_dock: remembered,
+        };
+        taken
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum DragState {
+    #[default]
+    Idle,
+    /// Left button pressed on title bar; waiting for pointer movement past `threshold_px`
+    /// before detaching an existing dock anchor.
+    Pending {
+        start_cursor: (i32, i32),
+        threshold_px: i32,
+        saved_anchor: Option<crate::docking::DockAnchor>,
+    },
+    /// Actively moving the main window.
+    Active {
+        saved_anchor: Option<crate::docking::DockAnchor>,
+    },
+}
+
+impl DragState {
+    pub fn is_engaged(&self) -> bool {
+        !matches!(self, Self::Idle)
+    }
+
+    pub fn is_active(&self) -> bool {
+        matches!(self, Self::Active { .. })
+    }
+}
+
 #[derive(Default)]
 pub struct ProtectionResume(pub Option<WindowState>);
 impl ProtectionResume {
@@ -256,6 +489,87 @@ mod tests {
         s.height = 360.;
         s.width = f32::NAN;
         assert!(!s.valid_geometry());
+    }
+
+    #[test]
+    fn main_window_phase_lifecycle_and_protection_resume_invariants() {
+        use crate::docking::{DockAnchor, Edge};
+        use crate::windowing::Rect;
+
+        let work = Rect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1040,
+        };
+        let anchor = DockAnchor::new(
+            Edge::Right,
+            Rect {
+                x: 1520,
+                y: 200,
+                width: 400,
+                height: 540,
+            },
+            work,
+            1.5,
+            r"\\.\DISPLAY1".into(),
+        );
+
+        let mut phase = MainWindowPhase::hidden(Some(Edge::Right));
+        assert_eq!(phase.persisted_edge(), Some(Edge::Right));
+        assert!(phase.dock_anchor().is_none());
+
+        // Silent startup blocked by protection arms resume directly via fallback_anchor.
+        phase.enter_protection(false, true, false, Some(anchor.clone()));
+        assert!(phase.has_protection_resume());
+        // Secondary Strict <-> Fullscreen transition does not overwrite existing resume_anchor.
+        phase.enter_protection(false, true, false, None);
+        assert!(phase.has_protection_resume());
+        assert_eq!(
+            phase.take_protection_resume(true, false),
+            Some(anchor.clone())
+        );
+        assert!(!phase.has_protection_resume());
+        assert_eq!(phase.persisted_edge(), Some(Edge::Right));
+
+        // Active docked window preserves live anchor into protection and restores on release.
+        phase.dock_at(anchor.clone(), false, false);
+        assert_eq!(phase.dock_edge(), Some(Edge::Right));
+        phase.enter_protection(true, true, false, None);
+        assert_eq!(
+            phase.take_protection_resume(true, false),
+            Some(anchor.clone())
+        );
+
+        // Pinned docked window does not auto-resume collapsed after protection.
+        phase.dock_at(anchor.clone(), false, false);
+        phase.enter_protection(true, true, true, None);
+        assert!(phase.take_protection_resume(true, false).is_none());
+        assert_eq!(phase.persisted_edge(), Some(Edge::Right));
+
+        // Clicking X hides to tray while remembering the last docked edge; clearing dock memory
+        // wipes it completely.
+        phase.dock_at(anchor.clone(), false, false);
+        phase.hide_to_tray();
+        assert_eq!(
+            phase,
+            MainWindowPhase::Hidden {
+                last_dock: Some(Edge::Right)
+            }
+        );
+        phase.clear_dock_memory();
+        assert_eq!(phase, MainWindowPhase::Hidden { last_dock: None });
+
+        // DragState tracks pending vs active cleanly.
+        let mut drag = DragState::Idle;
+        assert!(!drag.is_engaged());
+        drag = DragState::Pending {
+            start_cursor: (100, 100),
+            threshold_px: 6,
+            saved_anchor: Some(anchor),
+        };
+        assert!(drag.is_engaged());
+        assert!(!drag.is_active());
     }
 }
 

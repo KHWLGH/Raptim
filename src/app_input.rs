@@ -49,6 +49,18 @@ fn apply_common_winit_event(
             platform::refresh_geometry(window);
             *full_frame_pending = true;
             if std::env::var_os("SLINT_SCALE_FACTOR").is_none() {
+                let dock_ui = main.and_then(slint::Weak::upgrade);
+                // When the main launcher is collapsed or sliding at a docked edge, >50% of the
+                // off-screen HWND can protrude onto an adjacent monitor with a different DPI.
+                // Never adopt the neighboring monitor's scale factor; let App reconcile against
+                // the authoritative DockAnchor monitor instead.
+                if let Some(ui) = dock_ui.as_ref()
+                    && ui.get_dock_edge() >= 0
+                    && ui.get_edge_progress() > 0.01
+                {
+                    events.send(AppEvent::DockMonitorSync);
+                    return Some(EventResult::PreventDefault);
+                }
                 let old_sf = window.scale_factor().max(0.5);
                 let geom = platform::geometry(window);
                 let current_phys = geom
@@ -64,7 +76,7 @@ fn apply_common_winit_event(
                     work,
                     scale_mode,
                 );
-                let dock = main.and_then(slint::Weak::upgrade).and_then(|ui| {
+                let dock = dock_ui.and_then(|ui| {
                     use raptim::docking::Edge;
                     let edge = Edge::from_id(ui.get_dock_edge().try_into().ok()?)?;
                     Some((edge, (ui.get_dock_overhang() * old_sf).round() as u32))
@@ -120,7 +132,12 @@ fn apply_common_winit_event(
                 }
                 windowing::invalidate(window);
                 if let Some((edge, _)) = dock {
-                    events.send(AppEvent::DockDpiChanged(edge, visible_w, visible_h));
+                    events.send(AppEvent::DockDpiChanged(
+                        edge,
+                        visible_w,
+                        visible_h,
+                        *scale_factor as f32,
+                    ));
                 }
                 events.send(AppEvent::ScaleChanged);
                 return Some(EventResult::PreventDefault);

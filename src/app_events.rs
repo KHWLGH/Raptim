@@ -34,7 +34,8 @@ pub(super) enum AppEvent {
     NavigateGrid(raptim::session::GridNav),
     StepUiScale(i32),
     ScaleChanged,
-    DockDpiChanged(raptim::docking::Edge, u32, u32),
+    DockDpiChanged(raptim::docking::Edge, u32, u32, f32),
+    DockMonitorSync,
     EditorIconReady {
         epoch: u64,
         requested_target: String,
@@ -180,6 +181,7 @@ impl App {
                     NativeSignal::ForegroundChanged => self.evaluate_suggested(),
                     NativeSignal::DisplayChanged => {
                         platform::invalidate_monitors();
+                        self.sync_dock_geometry();
                         self.evaluate_suggested();
                     }
                     NativeSignal::TrayTogglePin => {
@@ -191,6 +193,9 @@ impl App {
                         platform::invalidate_system_dark_mode();
                         platform::invalidate_animations_cache();
                         self.apply_theme();
+                    }
+                    NativeSignal::SessionEnding => {
+                        self.save_window(true);
                     }
                 }
             }
@@ -266,44 +271,54 @@ impl App {
             AppEvent::StepCategory(step) => self.step_category(step),
             AppEvent::NavigateGrid(dir) => self.navigate_grid(dir),
             AppEvent::StepUiScale(delta) => self.step_ui_scale(delta),
-            AppEvent::DockDpiChanged(edge, width, height) => {
-                if let Some((current, old)) = self.dock
-                    && current == edge
-                    && let Some((_, work)) = self.main_geometry()
+            AppEvent::DockDpiChanged(edge, width, height, os_scale) => {
+                if let Some(old_anchor) = self.phase.dock_anchor().cloned()
+                    && old_anchor.edge == edge
                 {
-                    let visible = raptim::docking::align_to_edge(
-                        edge,
+                    let (work, resolved_scale, monitor) = self
+                        .resolve_monitor_for_anchor(&old_anchor)
+                        .unwrap_or((old_anchor.work, os_scale, old_anchor.monitor.clone()));
+                    let next_scale = if os_scale.is_finite() && os_scale > 0. {
+                        os_scale
+                    } else {
+                        resolved_scale
+                    };
+                    let updated = old_anchor.with_visible(
                         windowing::Rect {
                             width: width as i32,
                             height: height as i32,
-                            ..old
+                            ..old_anchor.visible
                         },
                         work,
+                        next_scale,
+                        Some(monitor),
                     );
-                    self.dock = Some((edge, visible));
-                    self.dock_work = Some(work);
-                    self.sync_dock_overhang();
-                    if self.edge_hidden && self.edge_motion.is_none() {
-                        let pos = raptim::docking::hidden_hwnd_position(
-                            edge,
-                            visible,
-                            self.edge_strip_px(),
-                            self.dock_overhang_for(edge),
-                        );
-                        platform::move_clipped(self.main.window(), pos, work);
+                    let collapsed = self.phase.is_collapsed();
+                    let waiting = self.phase.is_waiting_hover_after_protection();
+                    self.phase.dock_at(updated.clone(), collapsed, waiting);
+                    self.sync_dock_overhang_force(true);
+                    if collapsed && self.edge_motion.is_none() {
+                        let pos = updated
+                            .hidden_position(self.edge_strip_px(), self.dock_overhang_for(edge));
+                        platform::move_clipped(self.main.window(), pos, updated.work);
                     } else if self.edge_motion.is_none() {
-                        let bounds = raptim::docking::docked_hwnd_rect(
-                            edge,
-                            visible,
-                            self.dock_overhang_for(edge),
-                        );
+                        let bounds = updated.hwnd_rect(self.dock_overhang_for(edge));
                         if platform::geometry(self.main.window())
                             .is_some_and(|(actual, _)| actual != bounds)
                         {
                             platform::set_bounds(self.main.window(), bounds);
                         }
+                        platform::move_clipped(
+                            self.main.window(),
+                            (bounds.x, bounds.y),
+                            updated.work,
+                        );
                     }
+                    self.save_window(true);
                 }
+            }
+            AppEvent::DockMonitorSync => {
+                self.reconcile_dock_monitor_scale();
             }
             AppEvent::ScaleChanged => {
                 self.sync_dock_overhang();
@@ -509,11 +524,15 @@ impl App {
                                 self.update_visible_icons();
                             }
                         }
-                        if self.settings.hide_after_launch && !self.auto_hide_guard().paused() {
-                            self.hide_all();
-                        }
                     }
                     Some(failure) => {
+                        // Launch hiding happens upfront; if launch failed, bring the launcher back
+                        // (subject to DisplayPolicy) so the user sees the error and relocate prompt.
+                        if (!self.main.window().is_visible() || self.phase.is_collapsed())
+                            && self.allowed(ShowSource::Restore)
+                        {
+                            self.show_main_after_allowed(ShowSource::Restore, false);
+                        }
                         self.status(failure.message.clone());
                         self.show_relocate(failure.entry, &failure.message, failure.relocatable);
                     }

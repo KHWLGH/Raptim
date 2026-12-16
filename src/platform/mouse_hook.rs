@@ -570,36 +570,59 @@ unsafe fn kill_active_timer(active: &mut Option<(usize, u64)>) {
     }
 }
 
+struct HookRequest {
+    config: HookConfig,
+    reply: Option<mpsc::SyncSender<Result<(), String>>>,
+}
+
+fn should_send_hook_config(
+    applied: Option<HookConfig>,
+    attempted: Option<HookConfig>,
+    next: HookConfig,
+    force: bool,
+) -> bool {
+    if force {
+        return true;
+    }
+    applied != Some(next) && attempted != Some(next)
+}
+
 struct MouseHookWorker {
     thread_id: u32,
     join: Option<thread::JoinHandle<()>>,
-    sender: mpsc::Sender<HookConfig>,
+    sender: mpsc::Sender<HookRequest>,
 }
 
 /// Manages a lazily-created `WH_MOUSE_LL` worker thread for middle-click summoning.
 pub struct MouseHook {
     notify: Notify,
     worker: Option<MouseHookWorker>,
-    requested: HookConfig,
+    applied: Option<HookConfig>,
+    attempted: Option<HookConfig>,
+    installed: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl MouseHook {
     pub fn new(notify: Notify) -> Self {
+        let initial = HookConfig {
+            enabled: false,
+            long_press: true,
+            desktop_taskbar_only: false,
+        };
         Self {
             notify,
             worker: None,
-            requested: HookConfig {
-                enabled: false,
-                long_press: true,
-                desktop_taskbar_only: false,
-            },
+            applied: Some(initial),
+            attempted: None,
+            installed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
 
     fn spawn_worker(&mut self) -> bool {
         let (tx, rx) = mpsc::sync_channel(1);
-        let (sender, receiver) = mpsc::channel::<HookConfig>();
+        let (sender, receiver) = mpsc::channel::<HookRequest>();
         let worker_notify = Arc::clone(&self.notify);
+        let worker_installed = Arc::clone(&self.installed);
         let Ok(join) = thread::Builder::new()
             .name("edge-mouse-hook".into())
             .stack_size(128 * 1024)
@@ -616,14 +639,15 @@ impl MouseHook {
                 while GetMessageW(&mut message, None, 0, 0).0 > 0 {
                     match message.message {
                         MOUSE_HOOK_CONTROL => {
-                            while let Ok(config) = receiver.try_recv() {
+                            while let Ok(request) = receiver.try_recv() {
+                                let config = request.config;
                                 kill_active_timer(&mut active_timer);
                                 HOOK_STATE.with(|cell| {
                                     let mut state = cell.borrow_mut();
                                     state.config = config;
                                     state.machine.reset();
                                 });
-                                if config.enabled {
+                                let result = if config.enabled {
                                     if hook.is_none() {
                                         match SetWindowsHookExW(
                                             WH_MOUSE_LL,
@@ -631,20 +655,41 @@ impl MouseHook {
                                             None,
                                             0,
                                         ) {
-                                            Ok(installed) => hook = Some(installed),
+                                            Ok(installed) => {
+                                                hook = Some(installed);
+                                                worker_installed.store(true, Ordering::Release);
+                                                Ok(())
+                                            }
                                             Err(error) => {
-                                                worker_notify(NativeSignal::StatusMessage(format!(
+                                                worker_installed.store(false, Ordering::Release);
+                                                let msg = format!(
                                                     "{}: {error}",
                                                     crate::i18n::t(
                                                         "无法启用鼠标呼出",
                                                         "Could not enable mouse summon"
                                                     )
-                                                )))
+                                                );
+                                                if request.reply.is_none() {
+                                                    worker_notify(NativeSignal::StatusMessage(
+                                                        msg.clone(),
+                                                    ));
+                                                }
+                                                Err(msg)
                                             }
                                         }
+                                    } else {
+                                        worker_installed.store(true, Ordering::Release);
+                                        Ok(())
                                     }
-                                } else if let Some(installed) = hook.take() {
-                                    let _ = UnhookWindowsHookEx(installed);
+                                } else {
+                                    if let Some(installed) = hook.take() {
+                                        let _ = UnhookWindowsHookEx(installed);
+                                    }
+                                    worker_installed.store(false, Ordering::Release);
+                                    Ok(())
+                                };
+                                if let Some(reply) = request.reply {
+                                    let _ = reply.send(result);
                                 }
                             }
                         }
@@ -700,6 +745,7 @@ impl MouseHook {
                 if let Some(installed) = hook.take() {
                     let _ = UnhookWindowsHookEx(installed);
                 }
+                worker_installed.store(false, Ordering::Release);
                 HOOK_STATE.with(|cell| {
                     let mut state = cell.borrow_mut();
                     state.machine.reset();
@@ -721,25 +767,98 @@ impl MouseHook {
         true
     }
 
+    /// Synchronously applies `next` on the hook worker, returning an error if `SetWindowsHookExW`
+    /// fails. Never poisons the cache on failure so explicit retries always run.
+    pub fn configure_checked(&mut self, next: HookConfig) -> Result<(), String> {
+        self.attempted = None;
+        if self.worker.is_none() && !next.enabled {
+            self.applied = Some(next);
+            return Ok(());
+        }
+        if self.worker.is_none() && !self.spawn_worker() {
+            return Err(crate::i18n::t(
+                "无法启动鼠标呼出监听线程",
+                "Could not start mouse summon worker thread",
+            )
+            .into());
+        }
+        let Some(worker) = &self.worker else {
+            return Err(crate::i18n::t(
+                "鼠标呼出监听线程未就绪",
+                "Mouse summon worker is not ready",
+            )
+            .into());
+        };
+        let (reply, rx) = mpsc::sync_channel(1);
+        worker
+            .sender
+            .send(HookRequest {
+                config: next,
+                reply: Some(reply),
+            })
+            .map_err(|e| e.to_string())?;
+        unsafe {
+            PostThreadMessageW(worker.thread_id, MOUSE_HOOK_CONTROL, WPARAM(0), LPARAM(0))
+                .map_err(|e| e.to_string())?;
+        }
+        match rx.recv_timeout(std::time::Duration::from_secs(2)) {
+            Ok(Ok(())) => {
+                self.applied = Some(next);
+                self.attempted = if next.enabled { Some(next) } else { None };
+                Ok(())
+            }
+            Ok(Err(msg)) => {
+                self.applied = None;
+                self.attempted = Some(next);
+                Err(msg)
+            }
+            Err(e) => {
+                self.applied = None;
+                self.attempted = Some(next);
+                Err(e.to_string())
+            }
+        }
+    }
+
+    /// Background sync used by startup and protection transitions. Suppresses duplicate retries
+    /// while a failure holds, but clears suppression when disabled so leaving Strict protection
+    /// retries cleanly.
     pub fn configure(&mut self, next: HookConfig) {
-        if self.requested == next {
+        let effective_applied = self
+            .applied
+            .filter(|cfg| !cfg.enabled || self.installed.load(Ordering::Acquire));
+        if !should_send_hook_config(effective_applied, self.attempted, next, false) {
             return;
         }
         if self.worker.is_none() && !next.enabled {
-            self.requested = next;
+            self.applied = Some(next);
+            self.attempted = None;
             return;
         }
         if self.worker.is_none() && !self.spawn_worker() {
+            self.attempted = Some(next);
             return;
         }
         if let Some(worker) = &self.worker
-            && worker.sender.send(next).is_ok()
+            && worker
+                .sender
+                .send(HookRequest {
+                    config: next,
+                    reply: None,
+                })
+                .is_ok()
         {
             unsafe {
                 let _ =
                     PostThreadMessageW(worker.thread_id, MOUSE_HOOK_CONTROL, WPARAM(0), LPARAM(0));
             }
-            self.requested = next;
+            if !next.enabled {
+                self.applied = Some(next);
+                self.attempted = None;
+            } else {
+                self.applied = Some(next);
+                self.attempted = Some(next);
+            }
         }
     }
 
@@ -1024,5 +1143,44 @@ mod tests {
         hook.set_enabled(false, false, false);
         hook.set_enabled(false, true, true);
         assert!(hook.worker.is_none());
+    }
+
+    #[test]
+    fn hook_config_retry_rules_allow_explicit_retry_after_failure() {
+        // Already applied matches -> skip redundant send unless forced.
+        assert!(!should_send_hook_config(
+            Some(LONG_GLOBAL),
+            Some(LONG_GLOBAL),
+            LONG_GLOBAL,
+            false
+        ));
+        assert!(should_send_hook_config(
+            Some(LONG_GLOBAL),
+            Some(LONG_GLOBAL),
+            LONG_GLOBAL,
+            true
+        ));
+        // Failed install (applied = None, attempted = Some(LONG_GLOBAL)): background sync avoids
+        // spamming, while disabling or explicit force retries cleanly.
+        assert!(!should_send_hook_config(
+            None,
+            Some(LONG_GLOBAL),
+            LONG_GLOBAL,
+            false
+        ));
+        assert!(should_send_hook_config(
+            None,
+            Some(LONG_GLOBAL),
+            LONG_GLOBAL,
+            true
+        ));
+        assert!(should_send_hook_config(
+            None,
+            Some(LONG_GLOBAL),
+            CLICK_GLOBAL,
+            false
+        ));
+        // After disabling clears `attempted`, re-enabling retries cleanly.
+        assert!(should_send_hook_config(None, None, LONG_GLOBAL, false));
     }
 }

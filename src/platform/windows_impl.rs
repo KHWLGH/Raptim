@@ -155,6 +155,7 @@ pub enum NativeSignal {
     DisplayChanged,
     SystemThemeChanged,
     MiddleClickSummon,
+    SessionEnding,
 }
 impl NativeSignal {
     pub fn requires_ticket(&self) -> bool {
@@ -1184,7 +1185,7 @@ fn rect_size(hwnd: HWND) -> Option<(u32, u32)> {
         })
     }
 }
-fn outer_size_of(window: &slint::Window) -> Option<(u32, u32)> {
+pub fn outer_size_of(window: &slint::Window) -> Option<(u32, u32)> {
     native_handle(window).and_then(rect_size)
 }
 
@@ -1207,6 +1208,8 @@ pub fn show_without_activation(window: &slint::Window) -> Result<(), slint::Plat
 struct LauncherDrag {
     cursor: POINT,
     origin: POINT,
+    threshold: i32,
+    active: bool,
 }
 unsafe fn clear_launcher_drag(hwnd: HWND) {
     unsafe {
@@ -1218,7 +1221,9 @@ unsafe fn clear_launcher_drag(hwnd: HWND) {
     }
 }
 /// Capture pointer movement without entering Windows' SC_MOVE / Aero Snap loop.
-pub fn begin_launcher_drag(window: &slint::Window) {
+/// Waits until movement exceeds `threshold_px` before moving the HWND so clicking the
+/// title bar never detaches or nudges a docked window.
+pub fn begin_launcher_drag(window: &slint::Window, threshold_px: i32) {
     // show() before the event loop can precede creation of the HWND. Never
     // assume the startup decoration call installed the launcher message path.
     ensure_launcher(window);
@@ -1238,6 +1243,8 @@ pub fn begin_launcher_drag(window: &slint::Window) {
                 x: rect.left,
                 y: rect.top,
             },
+            threshold: threshold_px.max(1),
+            active: false,
         }));
         if SetPropW(hwnd, w!("Raptim.Drag"), Some(HANDLE(pointer as _))).is_err() {
             drop(Box::from_raw(pointer));
@@ -1247,6 +1254,48 @@ pub fn begin_launcher_drag(window: &slint::Window) {
         // Reacquiring it can send WM_CAPTURECHANGED with this same HWND.
         if GetCapture() != hwnd {
             SetCapture(hwnd);
+        }
+    }
+}
+pub fn is_launcher_drag_active(window: &slint::Window) -> bool {
+    let Some(hwnd) = native_handle(window) else {
+        return false;
+    };
+    unsafe {
+        let pointer = GetPropW(hwnd, w!("Raptim.Drag")).0 as *const LauncherDrag;
+        !pointer.is_null() && (*pointer).active
+    }
+}
+pub fn reanchor_launcher_drag(window: &slint::Window) {
+    let Some(hwnd) = native_handle(window) else {
+        return;
+    };
+    unsafe {
+        let pointer = GetPropW(hwnd, w!("Raptim.Drag")).0 as *mut LauncherDrag;
+        if !pointer.is_null() {
+            let mut cursor = POINT::default();
+            let mut rect = RECT::default();
+            if GetCursorPos(&mut cursor).is_ok() && GetWindowRect(hwnd, &mut rect).is_ok() {
+                (*pointer).cursor = cursor;
+                (*pointer).origin = POINT {
+                    x: rect.left,
+                    y: rect.top,
+                };
+                (*pointer).active = true;
+            }
+        }
+    }
+}
+pub fn cancel_launcher_drag(window: &slint::Window) {
+    let Some(hwnd) = native_handle(window) else {
+        return;
+    };
+    unsafe {
+        if !GetPropW(hwnd, w!("Raptim.Drag")).is_invalid() {
+            clear_launcher_drag(hwnd);
+            if GetCapture() == hwnd {
+                let _ = ReleaseCapture();
+            }
         }
     }
 }
@@ -1344,20 +1393,31 @@ unsafe extern "system" fn frame_proc(
                     return LRESULT(0);
                 }
                 WM_MOUSEMOVE => {
-                    let pointer = GetPropW(hwnd, w!("Raptim.Drag")).0 as *const LauncherDrag;
+                    let pointer = GetPropW(hwnd, w!("Raptim.Drag")).0 as *mut LauncherDrag;
                     if !pointer.is_null() {
-                        let drag = &*pointer;
+                        let drag = &mut *pointer;
                         let mut cursor = POINT::default();
                         if GetCursorPos(&mut cursor).is_ok() {
-                            let _ = SetWindowPos(
-                                hwnd,
-                                None,
-                                drag.origin.x + cursor.x - drag.cursor.x,
-                                drag.origin.y + cursor.y - drag.cursor.y,
-                                0,
-                                0,
-                                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-                            );
+                            if !drag.active
+                                && crate::docking::exceeded_drag_threshold(
+                                    (drag.cursor.x, drag.cursor.y),
+                                    (cursor.x, cursor.y),
+                                    drag.threshold,
+                                )
+                            {
+                                drag.active = true;
+                            }
+                            if drag.active {
+                                let _ = SetWindowPos(
+                                    hwnd,
+                                    None,
+                                    drag.origin.x + cursor.x - drag.cursor.x,
+                                    drag.origin.y + cursor.y - drag.cursor.y,
+                                    0,
+                                    0,
+                                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                                );
+                            }
                         }
                         return LRESULT(0);
                     }
@@ -1783,12 +1843,15 @@ pub fn move_clipped(window: &slint::Window, position: (i32, i32), work: crate::w
     let Some(hwnd) = native_handle(window) else {
         return;
     };
-    let size = window.size();
+    let (width, height) = outer_size_of(window).unwrap_or_else(|| {
+        let size = window.size();
+        (size.width, size.height)
+    });
     let destination = crate::windowing::Rect {
         x: position.0,
         y: position.1,
-        width: size.width as i32,
-        height: size.height as i32,
+        width: width as i32,
+        height: height as i32,
     };
     // Once a docked slide needs a work-area region, keep that same outline when
     // fully expanded. Swapping an aliased region for DWM on the last frame makes
@@ -2417,84 +2480,152 @@ pub fn show_menu(
     fluent_menu::show(window, items, background)
 }
 
-pub fn monitor_name(rect: crate::windowing::Rect) -> String {
-    let mut info = MONITORINFOEXW::default();
-    info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
-    if unsafe { GetMonitorInfoW(monitor_for_rect(rect), (&raw mut info).cast()) }.as_bool() {
+fn monitor_info_from_handle(monitor: HMONITOR) -> Option<(crate::windowing::Rect, f32, String)> {
+    use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+    unsafe {
+        let mut info = MONITORINFOEXW::default();
+        info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+        if !GetMonitorInfoW(monitor, (&raw mut info).cast()).as_bool() {
+            return None;
+        }
+        let mut dpi_x = 0u32;
+        let mut dpi_y = 0u32;
+        let scale = if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y).is_ok()
+            && dpi_x > 0
+        {
+            dpi_x as f32 / 96.0
+        } else {
+            1.0
+        };
+        let r = info.monitorInfo.rcWork;
         let len = info.szDevice.iter().take_while(|&&c| c != 0).count();
-        String::from_utf16_lossy(&info.szDevice[..len])
-    } else {
-        String::new()
+        let name = String::from_utf16_lossy(&info.szDevice[..len]);
+        Some((
+            crate::windowing::Rect {
+                x: r.left,
+                y: r.top,
+                width: r.right - r.left,
+                height: r.bottom - r.top,
+            },
+            scale,
+            name,
+        ))
     }
 }
-pub fn restore_saved(window: &slint::Window, state: &crate::session::WindowState) {
+
+pub fn monitor_info_for_rect(
+    rect: crate::windowing::Rect,
+) -> Option<(crate::windowing::Rect, f32, String)> {
+    monitor_info_from_handle(monitor_for_rect(rect))
+}
+
+pub fn monitor_info_for_name(
+    window: &slint::Window,
+    name: &str,
+) -> Option<(crate::windowing::Rect, f32, String)> {
     use slint::winit_030::WinitWindowAccessor;
-    if !state.valid_geometry() {
-        return;
+    if name.is_empty() {
+        return None;
     }
-    let monitor = window.with_winit_window(|w| {
-        w.available_monitors()
-            .find(|m| m.name().as_deref() == Some(&state.monitor))
-    });
-    let monitor = monitor.flatten();
-    let os_scale = monitor
-        .as_ref()
-        .map_or_else(|| os_scale_factor(window), |m| m.scale_factor() as f32);
-    let origin = monitor.map(|m| m.position());
-    let work = origin
-        .and_then(|p| work_area_at((p.x, p.y)))
-        .or_else(|| work_area_at((state.x, state.y)));
+    let matched = window
+        .with_winit_window(|w| {
+            w.available_monitors()
+                .find(|m| m.name().as_deref() == Some(name))
+                .map(|m| (m.position(), m.scale_factor() as f32))
+        })
+        .flatten()?;
+    let point = (matched.0.x, matched.0.y);
+    let monitor = unsafe {
+        MonitorFromPoint(
+            POINT {
+                x: point.0,
+                y: point.1,
+            },
+            MONITOR_DEFAULTTONEAREST,
+        )
+    };
+    monitor_info_from_handle(monitor)
+        .or_else(|| work_area_at(point).map(|work| (work, matched.1.max(0.5), name.to_string())))
+}
+
+pub fn monitor_name(rect: crate::windowing::Rect) -> String {
+    monitor_info_for_rect(rect)
+        .map(|(_, _, name)| name)
+        .unwrap_or_default()
+}
+pub fn restore_saved(
+    window: &slint::Window,
+    state: &crate::session::WindowState,
+) -> Option<(crate::windowing::Rect, crate::windowing::Rect, f32, String)> {
+    if !state.valid_geometry() {
+        return None;
+    }
+    let resolved = monitor_info_for_name(window, &state.monitor).or_else(|| {
+        let probe = crate::windowing::Rect {
+            x: state.x,
+            y: state.y,
+            width: 1,
+            height: 1,
+        };
+        monitor_info_for_rect(probe)
+    })?;
+    let (work, os_scale, resolved_monitor) = resolved;
     let target_scale = crate::windowing::effective_scale_factor_for_work(
         os_scale,
         crate::windowing::ui_scale_percent(),
-        work,
+        Some(work),
     );
     let effective_scale = if std::env::var_os("SLINT_SCALE_FACTOR").is_some() {
         window.scale_factor().max(0.5)
     } else {
         target_scale
     };
-    if let Some(work) = work {
-        let (width_u, height_u) = crate::windowing::scaled_physical_size(
-            state.width,
-            state.height,
-            effective_scale,
+    let (width_u, height_u) =
+        crate::windowing::scaled_physical_size(state.width, state.height, effective_scale, work);
+    let (min_w, min_h) =
+        crate::windowing::scaled_min_physical_size(320.0, 360.0, effective_scale, Some(work));
+    set_min_physical_size(window, min_w, min_h);
+    let width = width_u as i32;
+    let height = height_u as i32;
+    let mut x = state.x.clamp(work.x, work.x + (work.width - width).max(0));
+    let mut y = state
+        .y
+        .clamp(work.y, work.y + (work.height - height).max(0));
+    if let Some(edge) = state.edge.and_then(crate::docking::Edge::from_id) {
+        let aligned = crate::docking::align_to_edge(
+            edge,
+            crate::windowing::Rect {
+                x,
+                y,
+                width,
+                height,
+            },
             work,
         );
-        let (min_w, min_h) =
-            crate::windowing::scaled_min_physical_size(320.0, 360.0, effective_scale, Some(work));
-        set_min_physical_size(window, min_w, min_h);
-        let width = width_u as i32;
-        let height = height_u as i32;
-        let mut x = state.x.clamp(work.x, work.x + (work.width - width).max(0));
-        let mut y = state
-            .y
-            .clamp(work.y, work.y + (work.height - height).max(0));
-        if let Some(edge) = state.edge.and_then(crate::docking::Edge::from_id) {
-            let aligned = crate::docking::align_to_edge(
-                edge,
-                crate::windowing::Rect {
-                    x,
-                    y,
-                    width,
-                    height,
-                },
-                work,
-            );
-            (x, y) = (aligned.x, aligned.y);
-        }
-        // Move to the destination monitor first so winit adjusts DPI and minimum-size constraints
-        // before resizing across monitors with different scale factors.
-        window.set_position(slint::PhysicalPosition::new(x, y));
-        if std::env::var_os("SLINT_SCALE_FACTOR").is_none() {
-            window.dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged {
-                scale_factor: effective_scale,
-            });
-        }
-        window.set_size(slint::PhysicalSize::new(width as u32, height as u32));
-        crate::windowing::sync_logical_size(window, width as u32, height as u32, effective_scale);
+        (x, y) = (aligned.x, aligned.y);
+    }
+    let target_rect = crate::windowing::Rect {
+        x,
+        y,
+        width,
+        height,
+    };
+    // Move to the destination monitor first so winit adjusts DPI and minimum-size constraints
+    // before resizing across monitors with different scale factors.
+    window.set_position(slint::PhysicalPosition::new(x, y));
+    if std::env::var_os("SLINT_SCALE_FACTOR").is_none() {
+        window.dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged {
+            scale_factor: effective_scale,
+        });
+    }
+    window.set_size(slint::PhysicalSize::new(width_u, height_u));
+    if outer_size_of(window) != Some((width_u, height_u)) {
+        set_bounds(window, target_rect);
+    } else {
         window.set_position(slint::PhysicalPosition::new(x, y));
     }
+    crate::windowing::sync_logical_size(window, width_u, height_u, effective_scale);
+    Some((target_rect, work, os_scale, resolved_monitor))
 }
 
 #[cfg(test)]

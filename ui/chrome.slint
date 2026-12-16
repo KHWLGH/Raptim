@@ -376,7 +376,7 @@ export component SwitchRow inherits Rectangle {
     in property <bool> divider: true;
     in property <length> control-width: 56px;
     in-out property <bool> checked;
-    callback toggled;
+    callback toggled(bool);
     preferred-height: setting-row.preferred-height;
     min-height: setting-row.min-height;
     setting-row := SettingRow {
@@ -391,7 +391,7 @@ export component SwitchRow inherits Rectangle {
             height: 28px;
             enabled: root.enabled;
             checked <=> root.checked;
-            toggled => { root.toggled(); }
+            toggled => { root.toggled(self.checked); }
         }
     }
 }

@@ -39,7 +39,7 @@ component ModalScrim inherits FocusScope {
 component PixelWidthInput inherits Rectangle {
     in-out property <int> value: 1;
     in property <bool> enabled: true;
-    callback edited;
+    callback edited(int);
     property <bool> invalid;
     width: 48px; height: 28px; border-radius: Theme.radius-sm;
     background: Palette.control-background; border-width: 1px;
@@ -54,7 +54,7 @@ component PixelWidthInput inherits Rectangle {
     changed enabled => { if !root.enabled { input.text = root.value; root.invalid = false; } }
     function validate() {
         root.invalid = !input.text.is-float() || input.text.to-float() < 1 || input.text.to-float() > 12 || floor(input.text.to-float()) != input.text.to-float();
-        if !root.invalid { root.value = input.text.to-float(); root.edited(); }
+        if !root.invalid { root.value = input.text.to-float(); root.edited(root.value); }
     }
     input := TextInput {
         x: 4px; width: parent.width - 8px; height: parent.height;
@@ -2032,12 +2032,12 @@ export component EditorWindow inherits AppWindow {
 
 component StripWidthSlider inherits Slider {
     in-out property <int> width-value: 1;
-    callback edited;
+    callback edited(int);
     minimum: 1;
     maximum: 12;
     value: root.width-value;
     changed width-value => { if round(self.value) != root.width-value { self.value = root.width-value; } }
-    changed(v) => { if round(v) != root.width-value { root.width-value = round(v); root.edited(); } }
+    changed(v) => { if round(v) != root.width-value { root.width-value = round(v); root.edited(root.width-value); } }
 }
 
 component UiScaleSlider inherits Rectangle {
@@ -2183,7 +2183,8 @@ export component SettingsWindow inherits AppWindow {
     callback check-updates; callback open-update-release; callback dismiss-update;
     callback copy-env-info; callback copy-license;
     callback open-legal(int); callback legal-closed; callback cancel-restore;
-    callback change(int); callback browse-game; callback add-protected-app(string); callback remove-protected-app(int); callback export-data; callback import-data;
+    callback set-bool-setting(string, bool); callback set-int-setting(string, int);
+    callback browse-game; callback add-protected-app(string); callback remove-protected-app(int); callback export-data; callback import-data;
     callback confirm-restore; callback cancel; callback restore-position; callback open-data-dir; callback open-error-log;
     changed legal-open => { if !root.legal-open { root.legal-closed(); } }
     changed page => {
@@ -2283,14 +2284,14 @@ export component SettingsWindow inherits AppWindow {
                                     divider: true;
                                     model: I18n.en ? ["Auto", "Light", "Dark"] : ["自动", "浅色", "深色"];
                                     current-index <=> root.theme-mode;
-                                    selected(_) => { root.change(0); }
+                                    selected(idx) => { root.set-int-setting("theme_mode", idx); }
                                 }
                                 SegmentedRow {
                                     label: I18n.en ? "Language" : "界面语言";
                                     divider: true;
                                     model: I18n.en ? ["Auto", "中文", "EN"] : ["自动", "中文", "EN"];
                                     current-index <=> root.language-mode;
-                                    selected(_) => { root.change(0); }
+                                    selected(idx) => { root.set-int-setting("language_mode", idx); }
                                 }
                                 SettingRow {
                                     label: I18n.en ? "UI size" : "界面大小";
@@ -2302,7 +2303,7 @@ export component SettingsWindow inherits AppWindow {
                                         committed(next) => {
                                             if next != root.ui-scale-percent {
                                                 root.ui-scale-percent = next;
-                                                root.change(0);
+                                                root.set-int-setting("ui_scale_percent", next);
                                             }
                                         }
                                     }
@@ -2313,7 +2314,7 @@ export component SettingsWindow inherits AppWindow {
                                             enabled: root.ui-scale-percent > 80;
                                             clicked => {
                                                 root.ui-scale-percent = clamp(floor((root.ui-scale-percent - 1) / 5) * 5, 80, 150);
-                                                root.change(0);
+                                                root.set-int-setting("ui_scale_percent", root.ui-scale-percent);
                                             }
                                         }
                                         Rectangle {
@@ -2325,7 +2326,7 @@ export component SettingsWindow inherits AppWindow {
                                             accessible-role: button;
                                             accessible-label: I18n.en ? "Reset UI size to 100%" : "重置界面大小为 100%";
                                             accessible-value: root.ui-scale-draft + "%";
-                                            accessible-action-default => { if root.ui-scale-percent != 100 { root.ui-scale-percent = 100; root.change(0); } }
+                                            accessible-action-default => { if root.ui-scale-percent != 100 { root.ui-scale-percent = 100; root.set-int-setting("ui_scale_percent", 100); } }
                                             Text {
                                                 width: parent.width; height: parent.height;
                                                 text: root.ui-scale-draft + "%";
@@ -2340,7 +2341,7 @@ export component SettingsWindow inherits AppWindow {
                                                 key-pressed(event) => {
                                                     if event.text == Key.Return || event.text == " " {
                                                         root.ui-scale-percent = 100;
-                                                        root.change(0);
+                                                        root.set-int-setting("ui_scale_percent", 100);
                                                         return accept;
                                                     }
                                                     return reject;
@@ -2349,7 +2350,7 @@ export component SettingsWindow inherits AppWindow {
                                             scale-reset-touch := TouchArea {
                                                 enabled: root.ui-scale-percent != 100;
                                                 mouse-cursor: root.ui-scale-percent != 100 ? pointer : default;
-                                                clicked => { root.ui-scale-percent = 100; root.change(0); }
+                                                clicked => { root.ui-scale-percent = 100; root.set-int-setting("ui_scale_percent", 100); }
                                             }
                                             Tooltip { SimpleHint { title: root.ui-scale-percent != 100 ? (I18n.en ? "Click to reset to 100%" : "点击重置为 100%") : (I18n.en ? "100% Default · Ctrl+0 to reset" : "100% 默认 · Ctrl+0 重置"); } }
                                         }
@@ -2359,13 +2360,13 @@ export component SettingsWindow inherits AppWindow {
                                             enabled: root.ui-scale-percent < 150;
                                             clicked => {
                                                 root.ui-scale-percent = min(150, (floor(root.ui-scale-percent / 5) + 1) * 5);
-                                                root.change(0);
+                                                root.set-int-setting("ui_scale_percent", root.ui-scale-percent);
                                             }
                                         }
                                     }
                                 }
-                                SwitchRow { label: I18n.en ? "Show icon labels (grid view)" : "显示图标名称（图标模式）"; divider: true; checked <=> root.show-icon-labels; toggled => { root.change(0); } }
-                                SwitchRow { label: I18n.en ? "Waterfall view (hide sidebar)" : "瀑布流显示（隐藏左侧分类栏）"; divider: false; checked <=> root.hide-category-rail; toggled => { root.change(0); } }
+                                SwitchRow { label: I18n.en ? "Show icon labels (grid view)" : "显示图标名称（图标模式）"; divider: true; checked <=> root.show-icon-labels; toggled(v) => { root.set-bool-setting("show_icon_labels", v); } }
+                                SwitchRow { label: I18n.en ? "Waterfall view (hide sidebar)" : "瀑布流显示（隐藏左侧分类栏）"; divider: false; checked <=> root.hide-category-rail; toggled(v) => { root.set-bool-setting("hide_category_rail", v); } }
                             }
                             SettingsCard { title: I18n.en ? "Launch & system" : "启动与系统";
                                 SegmentedRow {
@@ -2373,17 +2374,17 @@ export component SettingsWindow inherits AppWindow {
                                     divider: true;
                                     model: I18n.en ? ["Single click", "Double click"] : ["单击", "双击"];
                                     current-index <=> root.double-click-index;
-                                    selected(_) => { root.double-click = root.double-click-index == 1; root.change(0); }
+                                    selected(idx) => { root.double-click = idx == 1; root.set-bool-setting("double_click", idx == 1); }
                                 }
-                                SwitchRow { label: I18n.en ? "Hide after launch" : "打开项目后隐藏"; divider: true; checked <=> root.hide-after-launch; toggled => { root.change(0); } }
+                                SwitchRow { label: I18n.en ? "Hide after launch" : "打开项目后隐藏"; divider: true; checked <=> root.hide-after-launch; toggled(v) => { root.set-bool-setting("hide_after_launch", v); } }
                                 SwitchRow {
                                     label: I18n.en ? "Open launched apps on cursor's screen" : "在光标所在屏幕打开目标程序";
                                     description: I18n.en ? "Excludes existing and elevated windows" : "已有窗口和管理员窗口除外";
                                     divider: true;
                                     checked <=> root.launch-on-cursor-screen;
-                                    toggled => { root.change(0); }
+                                    toggled(v) => { root.set-bool-setting("launch_on_cursor_screen", v); }
                                 }
-                                SwitchRow { label: I18n.en ? "Launch at startup" : "开机自动启动"; divider: false; checked <=> root.autostart; toggled => { root.change(0); } }
+                                SwitchRow { label: I18n.en ? "Launch at startup" : "开机自动启动"; divider: false; checked <=> root.autostart; toggled(v) => { root.set-bool-setting("autostart", v); } }
                                 if root.autostart-warning != "": VerticalLayout {
                                     padding-left: 14px; padding-right: 14px; padding-bottom: 10px;
                                     Rectangle { border-radius: Theme.radius-sm; background: Theme.navigation; border-width: Theme.hairline; border-color: Theme.danger;
@@ -2394,25 +2395,25 @@ export component SettingsWindow inherits AppWindow {
                                 }
                             }
                             SettingsCard { title: I18n.en ? "Search & mouse" : "搜索与鼠标";
-                                SwitchRow { label: I18n.en ? "Type to search when focused" : "获焦后直接打字搜索"; divider: true; checked <=> root.type-to-search; toggled => { root.change(0); } }
-                                SwitchRow { label: I18n.en ? "Show recent items" : "显示最近使用"; description: I18n.en ? "Last 10 launches this session; off clears history" : "仅保留本次运行的最近 10 项，关闭即清空"; divider: true; checked <=> root.recent-items; toggled => { root.change(0); } }
-                                SwitchRow { label: I18n.en ? "Double-click blank space to add" : "双击项目区空白添加项目"; divider: true; checked <=> root.double-click-add; toggled => { root.change(0); } }
-                                SwitchRow { label: I18n.en ? "Middle-click to show file location" : "中键打开项目所在位置"; description: root.middle-click-summon ? (I18n.en ? "Disable middle-click summon first" : "请先关闭鼠标中键呼出与隐藏") : ""; enabled: !root.middle-click-summon; divider: true; checked <=> root.middle-reveal; toggled => { root.change(0); } }
-                                SwitchRow { label: I18n.en ? "Switch tabs with scroll wheel" : "导航栏滚轮循环切页"; divider: true; checked <=> root.wheel-switch-tabs; toggled => { root.change(0); } }
-                                SwitchRow { label: I18n.en ? "Switch categories on hover" : "悬停切换分类"; divider: root.hover-switch; checked <=> root.hover-switch; toggled => { root.change(0); } }
+                                SwitchRow { label: I18n.en ? "Type to search when focused" : "获焦后直接打字搜索"; divider: true; checked <=> root.type-to-search; toggled(v) => { root.set-bool-setting("type_to_search", v); } }
+                                SwitchRow { label: I18n.en ? "Show recent items" : "显示最近使用"; description: I18n.en ? "Last 10 launches this session; off clears history" : "仅保留本次运行的最近 10 项，关闭即清空"; divider: true; checked <=> root.recent-items; toggled(v) => { root.set-bool-setting("recent_items", v); } }
+                                SwitchRow { label: I18n.en ? "Double-click blank space to add" : "双击项目区空白添加项目"; divider: true; checked <=> root.double-click-add; toggled(v) => { root.set-bool-setting("double_click_add", v); } }
+                                SwitchRow { label: I18n.en ? "Middle-click to show file location" : "中键打开项目所在位置"; description: root.middle-click-summon ? (I18n.en ? "Disable middle-click summon first" : "请先关闭鼠标中键呼出与隐藏") : ""; enabled: !root.middle-click-summon; divider: true; checked <=> root.middle-reveal; toggled(v) => { root.set-bool-setting("middle_reveal", v); } }
+                                SwitchRow { label: I18n.en ? "Switch tabs with scroll wheel" : "导航栏滚轮循环切页"; divider: true; checked <=> root.wheel-switch-tabs; toggled(v) => { root.set-bool-setting("wheel_switch_tabs", v); } }
+                                SwitchRow { label: I18n.en ? "Switch categories on hover" : "悬停切换分类"; divider: root.hover-switch; checked <=> root.hover-switch; toggled(v) => { root.set-bool-setting("hover_switch", v); } }
                                 if root.hover-switch: SegmentedRow {
                                     label: I18n.en ? "Hover delay" : "悬停延迟";
                                     divider: false;
                                     model: ["200 ms", "350 ms", "600 ms"];
                                     current-index <=> root.hover-delay-index;
-                                    selected(_) => { root.hover-delay = root.hover-delay-index == 0 ? 200 : root.hover-delay-index == 2 ? 600 : 350; root.change(0); }
+                                    selected(idx) => { root.hover-delay = idx == 0 ? 200 : idx == 2 ? 600 : 350; root.set-int-setting("hover_delay", root.hover-delay); }
                                 }
                             }
                         }
 
                         if root.page == 1: VerticalLayout { spacing: 12px;
                             SettingsCard { title: I18n.en ? "Summon" : "呼出方式";
-                                SwitchRow { label: I18n.en ? "Enable global hotkey" : "启用呼出热键"; divider: true; checked <=> root.hotkey-enabled; toggled => { root.change(0); } }
+                                SwitchRow { label: I18n.en ? "Enable global hotkey" : "启用呼出热键"; divider: true; checked <=> root.hotkey-enabled; toggled(v) => { root.set-bool-setting("hotkey_enabled", v); } }
                                 if root.hotkey-enabled: SettingRow {
                                     label: I18n.en ? "Global hotkey" : "呼出热键";
                                     divider: true;
@@ -2435,33 +2436,33 @@ export component SettingsWindow inherits AppWindow {
                                     label: I18n.en ? "Middle-click to show/hide" : "鼠标中键呼出与隐藏";
                                     divider: true;
                                     checked <=> root.middle-click-summon;
-                                    toggled => { root.change(0); }
+                                    toggled(v) => { root.set-bool-setting("middle_click_summon", v); }
                                 }
                                 if root.middle-click-summon: SegmentedRow {
                                     label: I18n.en ? "Trigger mode" : "触发方式";
                                     divider: true;
                                     model: I18n.en ? ["Long-press", "Single click"] : ["长按（推荐）", "单击"];
                                     current-index <=> root.middle-click-trigger-index;
-                                    selected(_) => { root.middle-click-long-press = root.middle-click-trigger-index == 0; root.change(0); }
+                                    selected(idx) => { root.middle-click-long-press = idx == 0; root.set-bool-setting("middle_click_long_press", idx == 0); }
                                 }
                                 if root.middle-click-summon: SegmentedRow {
                                     label: I18n.en ? "Scope" : "生效范围";
                                     divider: true;
                                     model: I18n.en ? ["Anywhere", "Desktop"] : ["全局", "桌面与任务栏"];
                                     current-index <=> root.middle-click-scope;
-                                    selected(_) => { root.change(0); }
+                                    selected(idx) => { root.set-int-setting("middle_click_scope", idx); }
                                 }
                                 SegmentedRow {
                                     label: I18n.en ? "Summon position" : "呼出位置";
                                     divider: false;
                                     model: I18n.en ? ["Last", "Center", "Cursor"] : ["上次位置", "屏幕居中", "跟随光标"];
                                     current-index <=> root.summon-position;
-                                    selected(_) => { root.change(0); }
+                                    selected(idx) => { root.set-int-setting("summon_position", idx); }
                                 }
                             }
                             SettingsCard { title: I18n.en ? "Edge auto-hide" : "贴边收纳";
-                                SwitchRow { label: I18n.en ? "Dock at edges and corners" : "边缘与四角自动收纳"; divider: root.edge-hide; checked <=> root.edge-hide; toggled => { root.change(0); } }
-                                if root.edge-hide: SwitchRow { label: I18n.en ? "Show edge strip" : "显示露边"; divider: true; checked <=> root.edge-strip-visible; toggled => { root.change(0); } }
+                                SwitchRow { label: I18n.en ? "Dock at edges and corners" : "边缘与四角自动收纳"; divider: root.edge-hide; checked <=> root.edge-hide; toggled(v) => { root.set-bool-setting("edge_hide", v); } }
+                                if root.edge-hide: SwitchRow { label: I18n.en ? "Show edge strip" : "显示露边"; divider: true; checked <=> root.edge-strip-visible; toggled(v) => { root.set-bool-setting("edge_strip_visible", v); } }
                                 if root.edge-hide: SettingRow {
                                     label: I18n.en ? "Edge strip width" : "露边宽度";
                                     description: root.edge-hover-reveal
@@ -2469,11 +2470,11 @@ export component SettingsWindow inherits AppWindow {
                                         : (I18n.en ? "Physical px; dock indicator only when hover reveal is off" : "物理像素；关闭悬停呼出时仅作停靠提示");
                                     enabled: root.edge-strip-visible;
                                     divider: true;
-                                    StripWidthSlider { enabled: root.edge-strip-visible; width: 96px; height: 28px; width-value <=> root.edge-strip-width; edited => { root.change(0); } }
+                                    StripWidthSlider { enabled: root.edge-strip-visible; width: 96px; height: 28px; width-value <=> root.edge-strip-width; edited(v) => { root.set-int-setting("edge_strip_width", v); } }
                                     HorizontalLayout { width: 108px; height: 28px; spacing: 4px;
-                                        StepperButton { text: "−"; label: I18n.en ? "Decrease strip width" : "减小露边宽度"; enabled: root.edge-strip-visible && root.edge-strip-width > 1; clicked => { root.edge-strip-width -= 1; root.change(0); } }
-                                        PixelWidthInput { value <=> root.edge-strip-width; enabled: root.edge-strip-visible; edited => { root.change(0); } }
-                                        StepperButton { text: "+"; label: I18n.en ? "Increase strip width" : "增大露边宽度"; enabled: root.edge-strip-visible && root.edge-strip-width < 12; clicked => { root.edge-strip-width += 1; root.change(0); } }
+                                        StepperButton { text: "−"; label: I18n.en ? "Decrease strip width" : "减小露边宽度"; enabled: root.edge-strip-visible && root.edge-strip-width > 1; clicked => { root.edge-strip-width -= 1; root.set-int-setting("edge_strip_width", root.edge-strip-width); } }
+                                        PixelWidthInput { value <=> root.edge-strip-width; enabled: root.edge-strip-visible; edited(v) => { root.set-int-setting("edge_strip_width", v); } }
+                                        StepperButton { text: "+"; label: I18n.en ? "Increase strip width" : "增大露边宽度"; enabled: root.edge-strip-visible && root.edge-strip-width < 12; clicked => { root.edge-strip-width += 1; root.set-int-setting("edge_strip_width", root.edge-strip-width); } }
                                     }
                                 }
                                 if root.edge-hide: SelectRow {
@@ -2491,7 +2492,7 @@ export component SettingsWindow inherits AppWindow {
                                             root.edge-hover-reveal = true;
                                             root.edge-reveal-delay = root.edge-reveal-delay-index == 0 ? 24 : root.edge-reveal-delay-index == 1 ? 120 : root.edge-reveal-delay-index == 2 ? 240 : 400;
                                         }
-                                        root.change(0);
+                                        root.set-int-setting("edge_reveal_preset", root.edge-reveal-delay-index);
                                     }
                                 }
                                 if root.edge-hide: SegmentedRow {
@@ -2499,13 +2500,13 @@ export component SettingsWindow inherits AppWindow {
                                     divider: false;
                                     model: ["150 ms", "250 ms", "450 ms"];
                                     current-index <=> root.edge-collapse-delay-index;
-                                    selected(_) => { root.edge-collapse-delay = root.edge-collapse-delay-index == 0 ? 150 : root.edge-collapse-delay-index == 2 ? 450 : 250; root.change(0); }
+                                    selected(idx) => { root.edge-collapse-delay = idx == 0 ? 150 : idx == 2 ? 450 : 250; root.set-int-setting("edge_collapse_delay", root.edge-collapse-delay); }
                                 }
                             }
                             SettingsCard { title: I18n.en ? "Window & pin" : "窗口与固定";
-                                SwitchRow { label: I18n.en ? "Always on top" : "窗口始终置顶"; divider: true; checked <=> root.keep-topmost; toggled => { root.change(3); } }
-                                SwitchRow { label: I18n.en ? "Hide on focus loss" : "失去焦点时隐藏"; divider: true; checked <=> root.hide-on-focus-loss; toggled => { root.change(0); } }
-                                SwitchRow { label: I18n.en ? "Enable pin shortcut" : "启用临时固定快捷键"; divider: true; checked <=> root.pin-shortcut-enabled; toggled => { root.change(0); } }
+                                SwitchRow { label: I18n.en ? "Always on top" : "窗口始终置顶"; divider: true; checked <=> root.keep-topmost; toggled(v) => { root.set-bool-setting("keep_topmost", v); } }
+                                SwitchRow { label: I18n.en ? "Hide on focus loss" : "失去焦点时隐藏"; divider: true; checked <=> root.hide-on-focus-loss; toggled(v) => { root.set-bool-setting("hide_on_focus_loss", v); } }
+                                SwitchRow { label: I18n.en ? "Enable pin shortcut" : "启用临时固定快捷键"; divider: true; checked <=> root.pin-shortcut-enabled; toggled(v) => { root.set-bool-setting("pin_shortcut_enabled", v); } }
                                 if root.pin-shortcut-enabled: SettingRow {
                                     label: I18n.en ? "Pin shortcut" : "固定快捷键";
                                     divider: true;
@@ -2532,20 +2533,20 @@ export component SettingsWindow inherits AppWindow {
 
                         if root.page == 2: VerticalLayout { spacing: 12px;
                             SettingsCard { title: I18n.en ? "Protection" : "保护策略";
-                                SwitchRow { label: I18n.en ? "Fullscreen protection" : "全屏保护"; divider: true; checked <=> root.fullscreen-protection; toggled => { root.change(0); } }
+                                SwitchRow { label: I18n.en ? "Fullscreen protection" : "全屏保护"; divider: true; checked <=> root.fullscreen-protection; toggled(v) => { root.set-bool-setting("fullscreen_protection", v); } }
                                 SwitchRow {
                                     label: I18n.en ? "Pause Game DND" : "暂停游戏勿扰";
                                     description: I18n.en ? "This session only; resumes automatically on exit" : "仅本次运行有效，退出后自动恢复";
                                     divider: true;
                                     checked <=> root.protection-bypass;
-                                    toggled => { root.protection-bypass-changed(root.protection-bypass); }
+                                    toggled(v) => { root.protection-bypass-changed(v); }
                                 }
                                 SwitchRow {
                                     label: I18n.en ? "Log protection decisions" : "记录保护判定";
                                     description: I18n.en ? "Saved in data folder; check paths before sharing" : "写入数据目录，分享前请检查本地路径";
                                     divider: false;
                                     checked <=> root.protection-log;
-                                    toggled => { root.change(0); }
+                                    toggled(v) => { root.set-bool-setting("protection_log", v); }
                                 }
                             }
                             SettingsCard {
@@ -2607,7 +2608,7 @@ export component SettingsWindow inherits AppWindow {
                                     label: I18n.en ? "Prefer relative paths for new items" : "新增项目优先使用相对路径";
                                     divider: true;
                                     checked <=> root.relative-paths;
-                                    toggled => { root.change(0); }
+                                    toggled(v) => { root.set-bool-setting("relative_paths", v); }
                                 }
                                 VerticalLayout {
                                     padding-left: 14px; padding-right: 14px; padding-top: 7px; padding-bottom: 7px; spacing: 8px;

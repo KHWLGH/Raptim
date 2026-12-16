@@ -114,6 +114,8 @@ impl App {
             self.status(error);
         }
         self.evaluate();
+        self.schedule_interaction();
+        self.sync_poll_timer();
     }
 
     pub(super) fn start_update_check(&mut self) {
@@ -333,101 +335,137 @@ impl App {
         ui.set_has_error_log(raptim::diagnostics::error_log_path().is_some_and(|p| p.exists()));
     }
 
-    fn settings_value(&self) -> Option<Settings> {
-        let ui = self.settings_ui.as_ref()?;
-        let mut draft = self.settings.clone();
-        draft.hotkey = ui.get_hotkey_text().to_string();
-        draft.hotkey_enabled = ui.get_hotkey_enabled();
-        draft.pin_shortcut_enabled = ui.get_pin_shortcut_enabled();
-        draft.pin_shortcut = ui.get_pin_shortcut_text().to_string();
-        draft.wheel_switch_tabs = ui.get_wheel_switch_tabs();
-        draft.hide_category_rail = ui.get_hide_category_rail();
-        draft.show_icon_labels = ui.get_show_icon_labels();
-        draft.middle_click_summon = ui.get_middle_click_summon();
-        draft.middle_click_long_press = ui.get_middle_click_long_press();
-        draft.middle_click_scope = ui.get_middle_click_scope().clamp(0, 1) as u8;
-        let pos = ui.get_summon_position().clamp(
-            i32::from(Settings::SUMMON_POSITION_REMEMBER),
-            i32::from(Settings::SUMMON_POSITION_AT_CURSOR),
-        ) as u8;
-        draft.summon_position = Some(pos);
-        draft.summon_at_cursor = pos == Settings::SUMMON_POSITION_AT_CURSOR;
-        draft.theme_mode = ui.get_theme_mode().clamp(0, 2) as u8;
-        draft.language = ui.get_language_mode().clamp(0, 2) as u8;
-        draft.ui_scale_percent = ui.get_ui_scale_percent().clamp(
-            i32::from(UI_SCALE_MIN_PERCENT),
-            i32::from(UI_SCALE_MAX_PERCENT),
-        ) as u16;
-        draft.autostart = ui.get_autostart();
-        draft.double_click = ui.get_double_click();
-        draft.type_to_search = ui.get_type_to_search();
-        draft.recent_items = ui.get_recent_items();
-        draft.middle_reveal = ui.get_middle_reveal();
-        draft.double_click_add = ui.get_double_click_add();
-        draft.edge_hide = ui.get_edge_hide();
-        draft.legacy_corner_enabled = false;
-        draft.edge_strip_visible = ui.get_edge_strip_visible();
-        draft.edge_strip_width_px = ui.get_edge_strip_width() as u32;
-        draft.edge_hover_reveal = ui.get_edge_hover_reveal();
-        draft.edge_reveal_delay_ms = ui.get_edge_reveal_delay().max(0) as u32;
-        draft.edge_collapse_delay_ms = ui.get_edge_collapse_delay() as u32;
-        draft.hide_on_focus_loss = ui.get_hide_on_focus_loss();
-        draft.hover_switch = ui.get_hover_switch();
-        draft.hover_delay_ms = ui.get_hover_delay() as u32;
-        draft.relative_paths = ui.get_relative_paths();
-        draft.hide_after_launch = ui.get_hide_after_launch();
-        draft.launch_on_cursor_screen = ui.get_launch_on_cursor_screen();
-        draft.fullscreen_protection = ui.get_fullscreen_protection();
-        draft.protection_log = ui.get_protection_log();
-        draft.protected_apps = ui
-            .get_protected_apps()
-            .iter()
-            .map(|path| path.trim().trim_matches('"').to_string())
-            .filter(|path| !path.is_empty())
-            .collect();
-        Some(draft)
-    }
-
-    pub(super) fn apply_settings(&mut self, field: i32) {
+    pub(super) fn apply_keep_topmost(&mut self, keep_topmost: bool) {
         if self.settings_ui.is_none() {
             return;
         }
-        if field == 3 {
-            self.save_window(true);
-            let mut state = self.saved_window.clone();
-            let Some(keep_topmost) = self
-                .settings_ui
-                .as_ref()
-                .map(SettingsWindow::get_keep_topmost)
-            else {
-                return;
-            };
-            state.always_on_top = keep_topmost;
-            match self.store.save_window_state(&state) {
-                Ok(()) => {
-                    self.saved_window = state;
-                    self.window_candidate = None;
-                    self.apply_main_topmost(
-                        self.wants_topmost()
-                            || (self.policy.protection() == Protection::Normal && self.edge_hidden),
-                    );
-                    if let Some(ui) = self.settings_ui.as_ref() {
-                        ui.set_status("".into());
-                        ui.invoke_saved();
-                    }
-                }
-                Err(e) => {
-                    if let Some(ui) = self.settings_ui.as_ref() {
-                        ui.set_keep_topmost(self.saved_window.always_on_top);
-                        ui.set_status(e.to_string().into());
-                    }
+        self.save_window(true);
+        match self.store.save_always_on_top(keep_topmost) {
+            Ok(state) => {
+                self.saved_window = state;
+                self.window_candidate = None;
+                self.apply_main_topmost(
+                    self.wants_topmost()
+                        || (self.policy.protection() == Protection::Normal
+                            && self.phase.is_collapsed()),
+                );
+                if let Some(ui) = self.settings_ui.as_ref() {
+                    ui.set_keep_topmost(self.saved_window.always_on_top);
+                    ui.set_status("".into());
+                    ui.invoke_saved();
                 }
             }
+            Err(e) => {
+                if let Some(ui) = self.settings_ui.as_ref() {
+                    ui.set_keep_topmost(self.saved_window.always_on_top);
+                    ui.set_status(e.to_string().into());
+                }
+            }
+        }
+    }
+
+    pub(super) fn apply_bool_setting(&mut self, key: &str, value: bool) {
+        if key == "keep_topmost" {
+            self.apply_keep_topmost(value);
             return;
         }
-        let Some(mut draft) = self.settings_value() else {
-            return;
-        };
+        let mut draft = self.settings.clone();
+        let mut error_target = SettingErrorTarget::Status;
+        let mut force_hotkey_retry = false;
+        match key {
+            "show_icon_labels" => draft.show_icon_labels = value,
+            "hide_category_rail" => draft.hide_category_rail = value,
+            "double_click" => draft.double_click = value,
+            "hide_after_launch" => draft.hide_after_launch = value,
+            "launch_on_cursor_screen" => draft.launch_on_cursor_screen = value,
+            "autostart" => draft.autostart = value,
+            "type_to_search" => draft.type_to_search = value,
+            "recent_items" => draft.recent_items = value,
+            "double_click_add" => draft.double_click_add = value,
+            "middle_reveal" => draft.middle_reveal = value,
+            "wheel_switch_tabs" => draft.wheel_switch_tabs = value,
+            "hover_switch" => draft.hover_switch = value,
+            "hotkey_enabled" => {
+                draft.hotkey_enabled = value;
+                error_target = SettingErrorTarget::Hotkey;
+                force_hotkey_retry = value;
+            }
+            "middle_click_summon" => draft.middle_click_summon = value,
+            "middle_click_long_press" => draft.middle_click_long_press = value,
+            "edge_hide" => {
+                draft.edge_hide = value;
+                draft.legacy_corner_enabled = false;
+            }
+            "edge_strip_visible" => draft.edge_strip_visible = value,
+            "hide_on_focus_loss" => draft.hide_on_focus_loss = value,
+            "pin_shortcut_enabled" => {
+                draft.pin_shortcut_enabled = value;
+                error_target = SettingErrorTarget::PinShortcut;
+            }
+            "fullscreen_protection" => draft.fullscreen_protection = value,
+            "protection_log" => draft.protection_log = value,
+            "relative_paths" => draft.relative_paths = value,
+            _ => return,
+        }
+        self.commit_settings(draft, error_target, force_hotkey_retry);
+    }
+
+    pub(super) fn apply_int_setting(&mut self, key: &str, value: i32) {
+        let mut draft = self.settings.clone();
+        match key {
+            "theme_mode" => draft.theme_mode = value.clamp(0, 2) as u8,
+            "language_mode" => draft.language = value.clamp(0, 2) as u8,
+            "ui_scale_percent" => {
+                draft.ui_scale_percent = value.clamp(
+                    i32::from(UI_SCALE_MIN_PERCENT),
+                    i32::from(UI_SCALE_MAX_PERCENT),
+                ) as u16;
+            }
+            "hover_delay" => draft.hover_delay_ms = value.max(0) as u32,
+            "middle_click_scope" => draft.middle_click_scope = value.clamp(0, 1) as u8,
+            "summon_position" => {
+                let pos = value.clamp(
+                    i32::from(Settings::SUMMON_POSITION_REMEMBER),
+                    i32::from(Settings::SUMMON_POSITION_AT_CURSOR),
+                ) as u8;
+                draft.summon_position = Some(pos);
+                draft.summon_at_cursor = pos == Settings::SUMMON_POSITION_AT_CURSOR;
+            }
+            "edge_strip_width" => draft.edge_strip_width_px = value.clamp(1, 12) as u32,
+            "edge_reveal_preset" => {
+                if value == 4 {
+                    draft.edge_hover_reveal = false;
+                } else {
+                    draft.edge_hover_reveal = true;
+                    draft.edge_reveal_delay_ms = match value {
+                        0 => 24,
+                        1 => 120,
+                        2 => 240,
+                        _ => 400,
+                    };
+                }
+            }
+            "edge_collapse_delay" => draft.edge_collapse_delay_ms = value.max(0) as u32,
+            _ => return,
+        }
+        self.commit_settings(draft, SettingErrorTarget::Status, false);
+    }
+
+    fn hook_config_for(&self, settings: &Settings) -> platform::HookConfig {
+        platform::HookConfig {
+            enabled: settings.middle_click_summon && self.policy.hotkey_enabled(),
+            long_press: settings.middle_click_long_press,
+            desktop_taskbar_only: settings.middle_click_scope
+                == Settings::MIDDLE_CLICK_SCOPE_DESKTOP_TASKBAR,
+        }
+    }
+
+    fn commit_settings(
+        &mut self,
+        mut draft: Settings,
+        error_target: SettingErrorTarget,
+        force_hotkey_retry: bool,
+    ) {
         if draft.pin_shortcut_enabled
             && (draft.pin_shortcut != self.settings.pin_shortcut
                 || !self.settings.pin_shortcut_enabled
@@ -441,61 +479,69 @@ impl App {
                     .filter(|_| draft.hotkey_enabled)
                     .as_ref(),
             )
-            && let Some(ui) = self.settings_ui.as_ref()
         {
             let global_changed = draft.hotkey != self.settings.hotkey
                 || draft.hotkey_enabled != self.settings.hotkey_enabled;
             self.sync_settings_ui();
-            if global_changed {
-                ui.set_hotkey_error(
-                    raptim::i18n::t(
-                        "请先解决临时固定快捷键冲突",
-                        "Resolve the pin shortcut conflict first.",
-                    )
-                    .into(),
-                );
+            if let Some(ui) = self.settings_ui.as_ref() {
+                if global_changed {
+                    ui.set_hotkey_error(
+                        raptim::i18n::t(
+                            "请先解决临时固定快捷键冲突",
+                            "Resolve the pin shortcut conflict first.",
+                        )
+                        .into(),
+                    );
+                }
+                ui.set_pin_shortcut_error(error.into());
             }
-            ui.set_pin_shortcut_error(error.into());
             return;
         }
         if let Err(e) = raptim::storage::validate_settings(&draft) {
-            if field == 1 {
-                // Roll the list back so an invalid entry cannot leak into the
-                // next settings_value read from another field's apply.
-                if let Some(ui) = self.settings_ui.as_ref() {
-                    ui.set_protected_apps(strings(self.settings.protected_apps.clone()));
-                    ui.set_protected_error(e.to_string().into());
-                }
-            } else {
-                if let Some(ui) = self.settings_ui.as_ref() {
-                    ui.set_status(e.to_string().into());
+            self.sync_settings_ui();
+            if let Some(ui) = self.settings_ui.as_ref() {
+                match error_target {
+                    SettingErrorTarget::ProtectedApps => {
+                        ui.set_protected_error(e.to_string().into());
+                    }
+                    SettingErrorTarget::Hotkey => ui.set_hotkey_error(e.to_string().into()),
+                    SettingErrorTarget::PinShortcut => {
+                        ui.set_pin_shortcut_error(e.to_string().into());
+                    }
+                    SettingErrorTarget::Status => ui.set_status(e.to_string().into()),
                 }
             }
             return;
         }
         raptim::paths::resolve_protected_apps(&mut draft, &self.data_dir);
-        if field == 1
+        if error_target == SettingErrorTarget::ProtectedApps
             && let Some(ui) = self.settings_ui.as_ref()
         {
             ui.set_protected_error("".into());
         }
-        if draft == self.settings {
+        let hotkey_changed = force_hotkey_retry
+            || draft.hotkey_enabled != self.settings.hotkey_enabled
+            || draft.hotkey != self.settings.hotkey
+            || (draft.hotkey_enabled
+                && self.policy.hotkey_enabled()
+                && !self.hotkey.is_registered());
+        let hook_changed = draft.middle_click_summon != self.settings.middle_click_summon
+            || draft.middle_click_long_press != self.settings.middle_click_long_press
+            || draft.middle_click_scope != self.settings.middle_click_scope;
+        if draft == self.settings && !hotkey_changed && !hook_changed {
             if let Some(ui) = self.settings_ui.as_ref() {
                 ui.set_status("".into());
             }
             return;
         }
-        let hotkey_changed = draft.hotkey_enabled != self.settings.hotkey_enabled
-            || draft.hotkey != self.settings.hotkey;
         if hotkey_changed {
             if draft.hotkey_enabled {
                 if let Err(error) = self
                     .hotkey
                     .configure(&draft.hotkey, self.policy.hotkey_enabled())
                 {
+                    self.sync_settings_ui();
                     if let Some(ui) = self.settings_ui.as_ref() {
-                        ui.set_hotkey_text(self.settings.hotkey.clone().into());
-                        ui.set_hotkey_enabled(self.settings.hotkey_enabled);
                         ui.set_hotkey_error(error.into());
                     }
                     return;
@@ -507,7 +553,24 @@ impl App {
                 }
             }
         }
-        if draft.autostart != self.settings.autostart
+        if hook_changed {
+            let next_hook = self.hook_config_for(&draft);
+            if let Err(error) = self.mouse_hook.configure_checked(next_hook) {
+                if hotkey_changed {
+                    let _ = self.hotkey.configure(
+                        &self.settings.hotkey,
+                        self.settings.hotkey_enabled && self.policy.hotkey_enabled(),
+                    );
+                }
+                self.sync_settings_ui();
+                if let Some(ui) = self.settings_ui.as_ref() {
+                    ui.set_status(error.into());
+                }
+                return;
+            }
+        }
+        let autostart_changed = draft.autostart != self.settings.autostart;
+        if autostart_changed
             && let Err(e) = platform::set_autostart(draft.autostart, &self.data_dir)
         {
             if hotkey_changed {
@@ -515,6 +578,11 @@ impl App {
                     &self.settings.hotkey,
                     self.settings.hotkey_enabled && self.policy.hotkey_enabled(),
                 );
+            }
+            if hook_changed {
+                let _ = self
+                    .mouse_hook
+                    .configure_checked(self.hook_config_for(&self.settings));
             }
             self.sync_settings_ui();
             if let Some(ui) = self.settings_ui.as_ref() {
@@ -524,58 +592,15 @@ impl App {
         }
         match self.store.save_settings(&draft) {
             Ok(()) => {
-                self.user_summon_edge();
-                if !draft.effective_edge_hide() {
-                    self.protection_resume.cancel();
-                    self.dock = None;
-                    self.edge_hidden = false;
-                    self.edge_progress = 0.;
-                    self.edge_motion = None;
-                    self.edge_hold.clear();
-                }
-                let lang_changed = draft.language != self.settings.language;
-                let scale_changed = draft.ui_scale_percent != self.settings.ui_scale_percent;
-                let rail_changed = draft.hide_category_rail != self.settings.hide_category_rail;
-                let labels_changed = draft.show_icon_labels != self.settings.show_icon_labels;
-                self.settings = draft;
-                if !self.settings.recent_items && !self.recent.is_empty() {
-                    self.clear_recent();
-                }
-                if lang_changed {
-                    self.apply_language();
-                }
-                if scale_changed {
-                    self.apply_ui_scale();
-                }
-                self.sync_dock_overhang();
-                if !self.settings.effective_edge_hide() {
-                    platform::decorate(self.main.window());
-                }
-                raptim::diagnostics::set_protection_log(self.settings.protection_log);
+                let previous = std::mem::replace(&mut self.settings, draft);
+                self.reconcile_settings(&previous);
+                self.sync_settings_ui();
                 if let Some(ui) = self.settings_ui.as_ref() {
                     ui.set_hotkey_error("".into());
                     ui.set_pin_shortcut_error("".into());
-                    ui.set_autostart_warning(
-                        platform::autostart_mismatch(&self.data_dir, self.settings.autostart)
-                            .unwrap_or_default()
-                            .into(),
-                    );
                     ui.set_status("".into());
                     ui.invoke_saved();
                 }
-                self.sync_main_settings();
-                if rail_changed {
-                    self.change_rail();
-                } else if labels_changed {
-                    let layout_changed = self.rebuild_grid_rows();
-                    let icons_changed = self.update_visible_icons();
-                    if layout_changed || icons_changed {
-                        self.main.window().request_redraw();
-                    }
-                }
-                self.apply_theme();
-                self.evaluate();
-                self.schedule_interaction();
             }
             Err(e) => {
                 if hotkey_changed {
@@ -584,7 +609,12 @@ impl App {
                         self.settings.hotkey_enabled && self.policy.hotkey_enabled(),
                     );
                 }
-                if draft.autostart != self.settings.autostart {
+                if hook_changed {
+                    let _ = self
+                        .mouse_hook
+                        .configure_checked(self.hook_config_for(&self.settings));
+                }
+                if autostart_changed {
                     let _ = platform::set_autostart(self.settings.autostart, &self.data_dir);
                 }
                 self.sync_settings_ui();
@@ -593,6 +623,103 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Single idempotent runtime reconciler applied after `self.settings` changes (either via the
+    /// Settings UI or after restoring a backup).
+    pub(super) fn reconcile_settings(&mut self, previous: &Settings) {
+        let was_edge_hide = previous.effective_edge_hide();
+        let now_edge_hide = self.settings.effective_edge_hide();
+        if was_edge_hide && !now_edge_hide {
+            self.user_summon_edge();
+            self.phase.clear_dock_memory();
+            if self.main.window().is_visible() {
+                self.phase.float_window();
+            }
+            self.edge_motion = None;
+            self.edge_progress = 0.;
+            self.edge_hold.clear();
+            self.dock_had_focus = false;
+            self.sync_dock_overhang_force(true);
+            platform::decorate(self.main.window());
+            self.sync_edge_appearance();
+            self.save_window(true);
+        } else if !was_edge_hide
+            && now_edge_hide
+            && self.phase.dock_anchor().is_none()
+            && self.main.window().is_visible()
+            && let Some((actual, live_work)) = platform::geometry(self.main.window())
+        {
+            let (work, os_scale, monitor) = platform::monitor_info_for_rect(actual).unwrap_or((
+                live_work,
+                platform::os_scale_factor(self.main.window()),
+                String::new(),
+            ));
+            let threshold = (14. * os_scale).round() as i32;
+            if let Some((edge, aligned)) = raptim::docking::dock(actual, work, threshold) {
+                let anchor =
+                    raptim::docking::DockAnchor::new(edge, aligned, work, os_scale, monitor);
+                self.phase.dock_at(anchor, false, false);
+                self.edge_progress = 0.;
+                self.edge_motion = None;
+                self.sync_dock_overhang_force(true);
+                self.save_window(true);
+            }
+        }
+        let edge_tuning_changed = self.settings.edge_strip_visible != previous.edge_strip_visible
+            || self.settings.edge_strip_width_px != previous.edge_strip_width_px
+            || self.settings.edge_hover_reveal != previous.edge_hover_reveal
+            || self.settings.edge_reveal_delay_ms != previous.edge_reveal_delay_ms
+            || self.settings.edge_collapse_delay_ms != previous.edge_collapse_delay_ms;
+        if edge_tuning_changed && now_edge_hide {
+            self.sync_dock_overhang();
+            self.sync_edge_appearance();
+            if let Some(anchor) = self.phase.dock_anchor().cloned()
+                && self.phase.is_collapsed()
+                && self.edge_motion.is_none()
+            {
+                let pad = self.dock_overhang_for(anchor.edge);
+                platform::move_clipped(
+                    self.main.window(),
+                    anchor.hidden_position(self.edge_strip_px(), pad),
+                    anchor.work,
+                );
+                windowing::invalidate(self.main.window());
+            }
+            self.edge_since = Instant::now();
+        }
+        if self.settings.hide_on_focus_loss != previous.hide_on_focus_loss {
+            self.focus_hide.reset();
+            self.dock_had_focus = platform::app_has_focus();
+        }
+        if !self.settings.recent_items && !self.recent.is_empty() {
+            self.clear_recent();
+        }
+        if self.settings.language != previous.language {
+            self.apply_language();
+        }
+        if self.settings.ui_scale_percent != previous.ui_scale_percent {
+            self.apply_ui_scale();
+        }
+        if self.settings.theme_mode != previous.theme_mode {
+            platform::invalidate_system_dark_mode();
+            self.apply_theme();
+        }
+        self.sync_dock_overhang();
+        raptim::diagnostics::set_protection_log(self.settings.protection_log);
+        self.sync_main_settings();
+        if self.settings.hide_category_rail != previous.hide_category_rail {
+            self.change_rail();
+        } else if self.settings.show_icon_labels != previous.show_icon_labels {
+            let layout_changed = self.rebuild_grid_rows();
+            let icons_changed = self.update_visible_icons();
+            if layout_changed || icons_changed {
+                self.main.window().request_redraw();
+            }
+        }
+        self.evaluate();
+        self.schedule_interaction();
+        self.sync_poll_timer();
     }
 
     pub(super) fn add_protected_app(&mut self, path: String) {
@@ -642,28 +769,30 @@ impl App {
             }
             return;
         }
-        let mut list = self.settings.protected_apps.clone();
-        list.push(path);
-        if let Some(ui) = self.settings_ui.as_ref() {
-            ui.set_protected_apps(strings(list));
-        }
-        self.apply_settings(1);
+        let mut draft = self.settings.clone();
+        draft.protected_apps.push(path);
+        self.commit_settings(draft, SettingErrorTarget::ProtectedApps, false);
     }
 
     pub(super) fn remove_protected(&mut self, index: i32) {
         if index < 0 {
             return;
         }
-        let mut list = self.settings.protected_apps.clone();
-        if (index as usize) >= list.len() {
+        let mut draft = self.settings.clone();
+        if (index as usize) >= draft.protected_apps.len() {
             return;
         }
-        list.remove(index as usize);
-        if let Some(ui) = self.settings_ui.as_ref() {
-            ui.set_protected_apps(strings(list));
-        }
-        self.apply_settings(1);
+        draft.protected_apps.remove(index as usize);
+        self.commit_settings(draft, SettingErrorTarget::ProtectedApps, false);
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SettingErrorTarget {
+    Status,
+    Hotkey,
+    PinShortcut,
+    ProtectedApps,
 }
 
 const LICENSE_TEXT: &str = include_str!("../LICENSE");
@@ -946,25 +1075,12 @@ fn create_settings(
         s.sync_summon_inputs();
     });
     bind!(settings_ui, on_reset_hotkey, |s| {
-        let Some(ui) = s.settings_ui.as_ref() else {
-            return;
-        };
-        ui.set_recording_hotkey(false);
-        ui.set_hotkey_text(raptim::hotkey::DEFAULT.into());
-        if s.settings.hotkey == raptim::hotkey::DEFAULT {
-            let enabled = s.settings.hotkey_enabled && s.policy.hotkey_enabled();
-            let err = s
-                .hotkey
-                .configure(raptim::hotkey::DEFAULT, enabled)
-                .err()
-                .unwrap_or_default();
-            if let Some(ui) = s.settings_ui.as_ref() {
-                ui.set_hotkey_error(err.into());
-            }
-            s.evaluate();
-        } else {
-            s.apply_settings(0);
+        if let Some(ui) = s.settings_ui.as_ref() {
+            ui.set_recording_hotkey(false);
         }
+        let mut draft = s.settings.clone();
+        draft.hotkey = raptim::hotkey::DEFAULT.to_string();
+        s.commit_settings(draft, SettingErrorTarget::Hotkey, true);
     });
     bind!(settings_ui, on_captured_hotkey, |s, value| {
         let Some(ui) = s.settings_ui.as_ref() else {
@@ -974,8 +1090,9 @@ fn create_settings(
         if !value.is_empty() {
             match raptim::hotkey::parse(&value) {
                 Ok(shortcut) => {
-                    ui.set_hotkey_text(shortcut.label.into());
-                    s.apply_settings(0);
+                    let mut draft = s.settings.clone();
+                    draft.hotkey = shortcut.label;
+                    s.commit_settings(draft, SettingErrorTarget::Hotkey, true);
                 }
                 Err(error) => {
                     ui.set_hotkey_error(error.into());
@@ -999,13 +1116,13 @@ fn create_settings(
         s.sync_summon_inputs();
     });
     bind!(settings_ui, on_reset_pin_shortcut, |s| {
-        let Some(ui) = s.settings_ui.as_ref() else {
-            return;
-        };
-        ui.set_recording_pin_shortcut(false);
-        ui.set_pin_shortcut_error("".into());
-        ui.set_pin_shortcut_text(raptim::hotkey::DEFAULT_PIN.into());
-        s.apply_settings(0);
+        if let Some(ui) = s.settings_ui.as_ref() {
+            ui.set_recording_pin_shortcut(false);
+            ui.set_pin_shortcut_error("".into());
+        }
+        let mut draft = s.settings.clone();
+        draft.pin_shortcut = raptim::hotkey::DEFAULT_PIN.to_string();
+        s.commit_settings(draft, SettingErrorTarget::PinShortcut, false);
     });
     bind!(settings_ui, on_captured_pin_shortcut, |s, value| {
         let Some(ui) = s.settings_ui.as_ref() else {
@@ -1015,9 +1132,9 @@ fn create_settings(
         if !value.is_empty() {
             match raptim::hotkey::parse_pin_shortcut(&value) {
                 Ok(shortcut) => {
-                    ui.set_pin_shortcut_text(shortcut.label.into());
-                    ui.set_pin_shortcut_error("".into());
-                    s.apply_settings(0);
+                    let mut draft = s.settings.clone();
+                    draft.pin_shortcut = shortcut.label;
+                    s.commit_settings(draft, SettingErrorTarget::PinShortcut, false);
                 }
                 Err(error) => {
                     ui.set_pin_shortcut_error(error.into());
@@ -1032,8 +1149,11 @@ fn create_settings(
             s.toggle_protection_bypass();
         }
     });
-    bind!(settings_ui, on_change, |s, field| {
-        s.apply_settings(field);
+    bind!(settings_ui, on_set_bool_setting, |s, key, value| {
+        s.apply_bool_setting(key.as_str(), value);
+    });
+    bind!(settings_ui, on_set_int_setting, |s, key, value| {
+        s.apply_int_setting(key.as_str(), value);
     });
     bind!(settings_ui, on_browse_game, |s| {
         s.dialog(DialogKind::ProtectedApp);

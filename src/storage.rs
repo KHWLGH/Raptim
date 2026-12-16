@@ -212,6 +212,27 @@ impl Store {
         self.conn.execute("INSERT INTO local_state VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload", [serde_json::to_string(state)?])?;
         Ok(())
     }
+    /// Persists `always_on_top` independently of whether the main window has already saved live
+    /// geometry, seeding default valid dimensions if `local_state` is empty or incomplete.
+    pub fn save_always_on_top(
+        &mut self,
+        always_on_top: bool,
+    ) -> Result<crate::session::WindowState> {
+        let mut state = self.window_state()?;
+        state.always_on_top = always_on_top;
+        if !state.valid_geometry() {
+            state.width = 396.0;
+            state.height = 540.0;
+            if state
+                .edge
+                .is_some_and(|id| crate::docking::Edge::from_id(id).is_none())
+            {
+                state.edge = None;
+            }
+        }
+        self.save_window_state(&state)?;
+        Ok(state)
+    }
     /// IDs are supplied in display order. All validation completes before any write.
     pub fn batch_entries(
         &mut self,
@@ -3257,6 +3278,38 @@ mod tests {
         assert!(restored_settings.summon_at_cursor);
         assert_eq!(restored_settings.ui_scale_percent, 125);
         assert_eq!(store.window_state().unwrap(), state);
+    }
+
+    #[test]
+    fn save_always_on_top_succeeds_on_empty_and_existing_local_state() {
+        let mut store = Store::open(Path::new(":memory:")).unwrap();
+        // Empty local_state has invalid default (0x0) geometry; save_always_on_top seeds valid
+        // default dimensions instead of rejecting with "Invalid window geometry".
+        let seeded = store.save_always_on_top(true).unwrap();
+        assert!(seeded.always_on_top);
+        assert!(seeded.valid_geometry());
+        assert_eq!(store.window_state().unwrap(), seeded);
+
+        // Existing docked state is preserved intact when toggling always_on_top.
+        let docked = crate::session::WindowState {
+            always_on_top: true,
+            x: 1520,
+            y: 120,
+            width: 440.,
+            height: 640.,
+            monitor: r"\\.\DISPLAY1".into(),
+            edge: Some(1),
+            group: 1,
+            category: 2,
+            ..Default::default()
+        };
+        store.save_window_state(&docked).unwrap();
+        let toggled = store.save_always_on_top(false).unwrap();
+        assert!(!toggled.always_on_top);
+        assert_eq!(toggled.edge, Some(1));
+        assert_eq!(toggled.x, 1520);
+        assert_eq!(toggled.width, 440.);
+        assert_eq!(store.window_state().unwrap(), toggled);
     }
 
     #[test]

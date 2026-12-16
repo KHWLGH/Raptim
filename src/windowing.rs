@@ -587,6 +587,10 @@ fn clamp_to_work_area(window: &slint::Window) {
 }
 
 pub fn show(window: &slint::Window) -> Result<(), slint::PlatformError> {
+    show_with_clamp(window, true)
+}
+
+pub fn show_with_clamp(window: &slint::Window, clamp: bool) -> Result<(), slint::PlatformError> {
     let existed = crate::platform::native_ready(window);
     crate::platform::skip_taskbar(window);
     if existed {
@@ -597,7 +601,9 @@ pub fn show(window: &slint::Window) -> Result<(), slint::PlatformError> {
     }
     crate::platform::show_window(window)?;
     crate::platform::decorate(window);
-    clamp_to_work_area(window);
+    if clamp {
+        clamp_to_work_area(window);
+    }
     invalidate(window);
     Ok(())
 }

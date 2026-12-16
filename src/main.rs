@@ -72,7 +72,6 @@ fn sync_vec_model<T: Clone + PartialEq + 'static>(model: &VecModel<T>, next: &[T
 struct App {
     events: EventSink,
     events_rx: std::sync::mpsc::Receiver<AppEvent>,
-    protection_resume: raptim::session::ProtectionResume,
     editor_generation: u64,
     batch_expanded: std::collections::HashSet<i64>,
     editor_expanded: std::collections::HashSet<i64>,
@@ -116,17 +115,17 @@ struct App {
     update_release_url: Option<String>,
     update_notice_timer: slint::Timer,
     installed_apps: Vec<(String, String)>,
-    dragging: bool,
+    phase: raptim::session::MainWindowPhase,
+    drag: raptim::session::DragState,
     was_sizing: bool,
     resize_grace_until: Option<Instant>,
-    dock: Option<(raptim::docking::Edge, windowing::Rect)>,
     dock_overhang: Option<(raptim::docking::Edge, i32)>,
-    edge_hidden: bool,
     /// Set by `collapsed_probe` when the pointer is outside the approach margin, so the next
     /// interaction tick can run at half rate.
     collapsed_far: bool,
-    protected_edge_waiting: bool,
-    dock_work: Option<windowing::Rect>,
+    /// Tracks whether the currently expanded docked window has held OS focus since expanding,
+    /// so `hide_on_focus_loss` collapses immediately when focus leaves without fighting hover-open.
+    dock_had_focus: bool,
     edge_progress: f32,
     edge_motion: Option<raptim::docking::Motion>,
     focus_hide: raptim::docking::FocusHide,
@@ -303,11 +302,12 @@ impl App {
             name: self.main.get_inline_kind() != 0,
             file_dialog: self.file_dialog_open(),
             pinned: self.main.get_pinned(),
-            interaction: self.main.get_interacting()
-                || (self.main.get_drop_hover() && !self.edge_hidden)
-                || self.dragging
-                || platform::is_sizing(self.main.window())
-                || windowing::has_popup(self.main.window()),
+            modal: self.main.get_browser_blocked(),
+            search_open: self.main.get_search_open(),
+            batch_mode: self.main.get_batch_mode(),
+            drop_hover: self.main.get_drop_hover() && !self.phase.is_collapsed(),
+            dragging_or_sizing: self.drag.is_engaged() || platform::is_sizing(self.main.window()),
+            popup: windowing::has_popup(self.main.window()),
         }
     }
 
@@ -320,8 +320,8 @@ impl App {
 
     fn main_resize_mask(&self) -> u8 {
         raptim::docking::allowed_resize_edges(
-            self.dock.map(|(edge, _)| edge),
-            self.edge_hidden,
+            self.phase.dock_edge(),
+            self.phase.is_collapsed(),
             self.edge_motion.is_some(),
         )
     }
@@ -331,34 +331,38 @@ impl App {
     }
 
     fn sync_dock_overhang(&mut self) {
+        self.sync_dock_overhang_force(false);
+    }
+
+    fn sync_dock_overhang_force(&mut self, force: bool) {
         let scale = self.main.window().scale_factor().max(0.5);
-        let os_scale = platform::os_scale_factor(self.main.window());
+        let anchor = self.phase.dock_anchor().cloned();
         let wanted = if self.settings.effective_edge_hide() {
-            self.dock
-                .map(|(edge, _)| (edge, raptim::docking::overhang_px(os_scale)))
+            anchor.as_ref().map(|a| (a.edge, a.overhang()))
         } else {
             None
         };
         let prev = self.dock_overhang;
-        let size_matches = match (wanted, self.dock) {
-            (Some((edge, pad)), Some((dock_edge, visible))) if edge == dock_edge => {
-                let expected = raptim::docking::docked_hwnd_rect(edge, visible, pad);
-                let size = self.main.window().size();
-                size.width as i32 == expected.width && size.height as i32 == expected.height
+        let size_matches = match (wanted, anchor.as_ref()) {
+            (Some((edge, pad)), Some(a)) if edge == a.edge => {
+                let expected = a.hwnd_rect(pad);
+                platform::outer_size_of(self.main.window())
+                    .is_some_and(|(w, h)| w as i32 == expected.width && h as i32 == expected.height)
             }
             (None, _) => prev.is_none(),
             _ => false,
         };
         self.sync_main_resize_edges();
-        if wanted == prev && size_matches {
+        if !force && wanted == prev && size_matches {
             return;
         }
         self.dock_overhang = wanted;
         let (pad_w, pad_h) = wanted.map_or((0, 0), |(edge, pad)| edge.pad_axes(pad as u32));
         let min_w = 320.0 + pad_w as f32 / scale;
         let min_h = 360.0 + pad_h as f32 / scale;
-        let min_work = self
-            .dock_work
+        let min_work = anchor
+            .as_ref()
+            .map(|a| a.work)
             .or_else(|| platform::geometry(self.main.window()).map(|(_, w)| w));
         let (min_px_w, min_px_h) =
             windowing::scaled_min_physical_size(min_w, min_h, scale, min_work);
@@ -369,11 +373,11 @@ impl App {
             .set_dock_overhang(wanted.map_or(0., |(_, pad)| pad as f32 / scale));
         self.sync_edge_ui();
         if let Some((edge, pad)) = wanted
-            && let Some((dock_edge, visible)) = self.dock
-            && dock_edge == edge
+            && let Some(a) = anchor.as_ref()
+            && a.edge == edge
         {
-            let hwnd = raptim::docking::docked_hwnd_rect(edge, visible, pad);
-            if self.edge_hidden || self.edge_motion.is_some() {
+            let hwnd = a.hwnd_rect(pad);
+            if self.phase.is_collapsed() || self.edge_motion.is_some() {
                 platform::set_size_no_activate(self.main.window(), hwnd.width, hwnd.height);
                 windowing::sync_logical_size(
                     self.main.window(),
@@ -389,9 +393,7 @@ impl App {
                     hwnd.height.max(1) as u32,
                     scale,
                 );
-                if let Some(work) = self.dock_work {
-                    platform::move_clipped(self.main.window(), (hwnd.x, hwnd.y), work);
-                }
+                platform::move_clipped(self.main.window(), (hwnd.x, hwnd.y), a.work);
             }
             windowing::invalidate(self.main.window());
         } else if let Some((old_edge, old_pad)) = prev
@@ -417,12 +419,7 @@ impl App {
 
     fn edge_strip_px(&self) -> i32 {
         if self.settings.edge_strip_visible {
-            let width = self.settings.edge_strip_width_px as i32;
-            if self.dock.is_some_and(|(edge, _)| edge.is_corner()) {
-                width.max(raptim::docking::CORNER_TIP_PX)
-            } else {
-                width
-            }
+            self.settings.edge_strip_width_px as i32
         } else {
             0
         }
@@ -446,7 +443,7 @@ impl App {
         }
     }
 
-    fn apply_language(&self) {
+    fn apply_language(&mut self) {
         let en =
             raptim::i18n::apply_language_mode(self.settings.language) == raptim::i18n::Locale::EnUs;
         self.main.global::<I18n>().set_en(en);
@@ -464,6 +461,12 @@ impl App {
                 .window
                 .set_system_action_names(app_editor::system_action_labels());
         }
+        self.render_items();
+        if self.main.get_search_open() {
+            self.render_search();
+        }
+        self.update_visible_icons();
+        self.sync_main_settings();
         windowing::invalidate(self.main.window());
         if let Some(ui) = self.settings_ui.as_ref() {
             windowing::invalidate(ui.window());
@@ -527,16 +530,20 @@ impl App {
         windowing::set_ui_scale_percent(self.settings.ui_scale_percent);
         if std::env::var_os("SLINT_SCALE_FACTOR").is_none()
             && platform::native_ready(self.main.window())
-            && let Some((actual_rect, work)) = self.main_geometry()
+            && let Some((actual_rect, live_work)) = self.main_geometry()
         {
             let old_sf = self.main.window().scale_factor().max(0.5);
-            let os_sf = platform::os_scale_factor(self.main.window());
+            let anchor = self.phase.dock_anchor().cloned();
+            let (work, os_sf) = anchor
+                .as_ref()
+                .map(|a| (a.work, a.os_scale))
+                .unwrap_or_else(|| (live_work, platform::os_scale_factor(self.main.window())));
             let new_sf = windowing::effective_scale_factor_for_work(
                 os_sf,
                 self.settings.ui_scale_percent,
                 Some(work),
             );
-            let vis_rect = self.dock.map_or(actual_rect, |(_, vis)| vis);
+            let vis_rect = anchor.as_ref().map_or(actual_rect, |a| a.visible);
             let base = windowing::reconcile_base_logical(
                 self.main_base_logical,
                 vis_rect,
@@ -546,7 +553,7 @@ impl App {
             );
             self.main_base_logical = Some(base);
             if (old_sf - new_sf).abs() > 0.001 {
-                if let Some((edge, vis)) = self.dock {
+                if let Some(old_anchor) = anchor {
                     windowing::close_popups(self.main.window());
                     self.main.window().dispatch_event(
                         slint::platform::WindowEvent::ScaleFactorChanged {
@@ -555,53 +562,39 @@ impl App {
                     );
                     let (new_w, new_h) =
                         windowing::scaled_physical_size(base.0, base.1, new_sf, work);
-                    let new_vis = raptim::docking::align_to_edge(
-                        edge,
+                    let next_anchor = old_anchor.with_visible(
                         windowing::Rect {
-                            x: vis.x,
-                            y: vis.y,
+                            x: old_anchor.visible.x,
+                            y: old_anchor.visible.y,
                             width: new_w as i32,
                             height: new_h as i32,
                         },
                         work,
+                        os_sf,
+                        None,
                     );
-                    self.dock = Some((edge, new_vis));
-                    self.dock_work = Some(work);
-                    let pad = if self.settings.effective_edge_hide() {
-                        raptim::docking::overhang_px(os_sf)
-                    } else {
-                        0
-                    };
-                    let (pad_w, pad_h) = edge.pad_axes(pad as u32);
-                    let min_w = 320.0 + pad_w as f32 / new_sf;
-                    let min_h = 360.0 + pad_h as f32 / new_sf;
-                    let (min_px_w, min_px_h) =
-                        windowing::scaled_min_physical_size(min_w, min_h, new_sf, Some(work));
-                    platform::set_min_physical_size(self.main.window(), min_px_w, min_px_h);
-                    self.sync_dock_overhang();
-                    let hwnd = raptim::docking::docked_hwnd_rect(
-                        edge,
-                        new_vis,
-                        self.dock_overhang_for(edge),
-                    );
+                    let collapsed = self.phase.is_collapsed();
+                    let waiting = self.phase.is_waiting_hover_after_protection();
+                    self.phase.dock_at(next_anchor.clone(), collapsed, waiting);
+                    self.sync_dock_overhang_force(true);
+                    let pad = self.dock_overhang_for(next_anchor.edge);
+                    let hwnd = next_anchor.hwnd_rect(pad);
                     let hwnd_w = hwnd.width.max(1) as u32;
                     let hwnd_h = hwnd.height.max(1) as u32;
                     self.main
                         .window()
                         .set_size(slint::PhysicalSize::new(hwnd_w, hwnd_h));
                     windowing::sync_logical_size(self.main.window(), hwnd_w, hwnd_h, new_sf);
-                    if self.edge_hidden {
-                        let strip = self.edge_strip_px();
-                        let pos = raptim::docking::hidden_hwnd_position(
-                            edge,
-                            new_vis,
-                            strip,
-                            self.dock_overhang_for(edge),
-                        );
-                        platform::move_clipped(self.main.window(), pos, work);
+                    if collapsed {
+                        let pos = next_anchor.hidden_position(self.edge_strip_px(), pad);
+                        platform::move_clipped(self.main.window(), pos, next_anchor.work);
                     } else {
                         platform::set_bounds(self.main.window(), hwnd);
-                        platform::move_clipped(self.main.window(), (hwnd.x, hwnd.y), work);
+                        platform::move_clipped(
+                            self.main.window(),
+                            (hwnd.x, hwnd.y),
+                            next_anchor.work,
+                        );
                     }
                     windowing::invalidate(self.main.window());
                 } else {
@@ -684,8 +677,8 @@ impl App {
     fn sync_edge_appearance(&self) {
         self.sync_edge_ui();
         let appearance = raptim::docking::collapsed_appearance(
-            self.dock.is_some() && self.settings.effective_edge_hide(),
-            self.edge_hidden,
+            self.phase.dock_anchor().is_some() && self.settings.effective_edge_hide(),
+            self.phase.is_collapsed(),
             self.edge_progress,
             self.edge_motion.is_some(),
             self.edge_strip_px(),
@@ -700,20 +693,18 @@ impl App {
         if self.policy.protection() != Protection::Normal {
             return;
         }
-        let displaced = self.edge_hidden || self.edge_progress > 0.;
+        let displaced = self.phase.is_collapsed() || self.edge_progress > 0.;
         self.edge_motion = None;
         self.edge_progress = 0.;
-        self.edge_hidden = false;
+        self.phase.set_collapsed(false);
         self.focus_hide.reset();
         platform::set_opacity(self.main.window(), 1.);
         self.sync_edge_appearance();
-        if displaced && let Some((edge, r)) = self.dock {
-            let pad = self.dock_overhang_for(edge);
-            let hwnd = raptim::docking::docked_hwnd_rect(edge, r, pad);
-            if pad > 0
-                && let Some(work) = self.dock_work
-            {
-                platform::move_clipped(self.main.window(), (hwnd.x, hwnd.y), work);
+        if displaced && let Some(anchor) = self.phase.dock_anchor().cloned() {
+            let pad = self.dock_overhang_for(anchor.edge);
+            let hwnd = anchor.hwnd_rect(pad);
+            if pad > 0 {
+                platform::move_clipped(self.main.window(), (hwnd.x, hwnd.y), anchor.work);
                 platform::finish_edge_motion(self.main.window());
             } else {
                 self.main
@@ -727,12 +718,30 @@ impl App {
         }
     }
 
-    /// A user-initiated summon. Clearing `protected_edge_waiting` means "the collapsed recovery
-    /// state is consumed", which only this path is allowed to decide.
+    /// A user-initiated summon. Clearing `waiting_hover_after_protection` means "the collapsed
+    /// recovery state is consumed", which only this path is allowed to decide.
     fn user_summon_edge(&mut self) {
-        self.protected_edge_waiting = false;
+        self.phase.clear_waiting_hover();
         self.reveal_edge();
         self.edge_since = Instant::now();
+    }
+
+    fn collapse_docked_edge(&mut self) {
+        self.dismiss_search_state();
+        self.edge_hold.clear();
+        self.dock_had_focus = false;
+        self.animate_edge(true);
+        self.edge_since = Instant::now();
+        self.schedule_interaction();
+    }
+
+    fn hide_after_launch_action(&mut self) {
+        self.dismiss_search_state();
+        if self.phase.dock_anchor().is_some() && self.settings.effective_edge_hide() {
+            self.collapse_docked_edge();
+        } else {
+            self.hide_all();
+        }
     }
 
     fn reveal_hovered_edge(&mut self) {
@@ -753,9 +762,243 @@ impl App {
     fn settle_edge_hidden(&mut self) {
         self.edge_motion = None;
         self.edge_progress = 1.;
-        self.edge_hidden = true;
+        self.phase.set_collapsed(true);
+        self.dock_had_focus = false;
         self.edge_hold.clear();
         self.sync_edge_appearance();
+    }
+
+    fn resolve_monitor_for_anchor(
+        &self,
+        anchor: &raptim::docking::DockAnchor,
+    ) -> Option<(windowing::Rect, f32, String)> {
+        platform::monitor_info_for_name(self.main.window(), &anchor.monitor)
+            .or_else(|| platform::monitor_info_for_rect(anchor.visible))
+    }
+
+    fn anchor_from_saved(
+        &self,
+        edge: raptim::docking::Edge,
+    ) -> Option<raptim::docking::DockAnchor> {
+        if !self.saved_window.valid_geometry() {
+            return None;
+        }
+        let (work, os_scale, monitor) =
+            platform::monitor_info_for_name(self.main.window(), &self.saved_window.monitor)
+                .or_else(|| {
+                    platform::monitor_info_for_rect(windowing::Rect {
+                        x: self.saved_window.x,
+                        y: self.saved_window.y,
+                        width: 1,
+                        height: 1,
+                    })
+                })?;
+        let eff_scale = if std::env::var_os("SLINT_SCALE_FACTOR").is_some() {
+            self.main.window().scale_factor().max(0.5)
+        } else {
+            windowing::effective_scale_factor_for_work(
+                os_scale,
+                self.settings.ui_scale_percent,
+                Some(work),
+            )
+        };
+        let (base_w, base_h) = self
+            .main_base_logical
+            .unwrap_or((self.saved_window.width, self.saved_window.height));
+        let (w, h) = windowing::scaled_physical_size(base_w, base_h, eff_scale, work);
+        Some(raptim::docking::DockAnchor::new(
+            edge,
+            windowing::Rect {
+                x: self.saved_window.x,
+                y: self.saved_window.y,
+                width: w as i32,
+                height: h as i32,
+            },
+            work,
+            os_scale,
+            monitor,
+        ))
+    }
+
+    fn restore_dock_collapsed(
+        &mut self,
+        anchor_hint: Option<raptim::docking::DockAnchor>,
+        waiting_hover: bool,
+    ) {
+        // Install borderless frame & subclass BEFORE sizing/positioning so AdjustWindowRectExForDpi
+        // never inflates the outer frame on silent startup or protection recovery.
+        platform::launcher_window(self.main.window());
+        let anchor = if let Some(hint) = anchor_hint {
+            let (work, os_scale, monitor) = self.resolve_monitor_for_anchor(&hint).unwrap_or((
+                hint.work,
+                hint.os_scale,
+                hint.monitor.clone(),
+            ));
+            let eff_scale = if std::env::var_os("SLINT_SCALE_FACTOR").is_some() {
+                self.main.window().scale_factor().max(0.5)
+            } else {
+                windowing::effective_scale_factor_for_work(
+                    os_scale,
+                    self.settings.ui_scale_percent,
+                    Some(work),
+                )
+            };
+            let (w, h) = if let Some((base_w, base_h)) = self.main_base_logical {
+                windowing::scaled_physical_size(base_w, base_h, eff_scale, work)
+            } else {
+                (
+                    hint.visible.width.clamp(1, work.width.max(1)) as u32,
+                    hint.visible.height.clamp(1, work.height.max(1)) as u32,
+                )
+            };
+            if std::env::var_os("SLINT_SCALE_FACTOR").is_none()
+                && (self.main.window().scale_factor() - eff_scale).abs() > 0.001
+            {
+                self.main.window().dispatch_event(
+                    slint::platform::WindowEvent::ScaleFactorChanged {
+                        scale_factor: eff_scale,
+                    },
+                );
+            }
+            raptim::docking::DockAnchor::new(
+                hint.edge,
+                windowing::Rect {
+                    x: hint.visible.x,
+                    y: hint.visible.y,
+                    width: w as i32,
+                    height: h as i32,
+                },
+                work,
+                os_scale,
+                monitor,
+            )
+        } else {
+            let Some(edge) = self
+                .saved_window
+                .edge
+                .and_then(raptim::docking::Edge::from_id)
+            else {
+                return;
+            };
+            let Some((rect, work, os_scale, monitor)) =
+                platform::restore_saved(self.main.window(), &self.saved_window)
+            else {
+                return;
+            };
+            self.main_base_logical = Some((self.saved_window.width, self.saved_window.height));
+            raptim::docking::DockAnchor::new(edge, rect, work, os_scale, monitor)
+        };
+        self.position_restored = true;
+        self.phase.dock_at(anchor.clone(), true, waiting_hover);
+        self.edge_motion = None;
+        self.edge_progress = 1.;
+        self.edge_hold.clear();
+        self.dock_had_focus = false;
+        self.focus_hide.reset();
+        self.edge_since = Instant::now();
+        self.sync_all_scale_themes();
+        self.sync_dock_overhang_force(true);
+        let strip = self.edge_strip_px();
+        let pad = self.dock_overhang_for(anchor.edge);
+        platform::move_clipped(
+            self.main.window(),
+            anchor.hidden_position(strip, pad),
+            anchor.work,
+        );
+        self.apply_main_topmost(true);
+        self.sync_edge_appearance();
+        if let Err(e) = platform::show_without_activation(self.main.window()) {
+            self.status(e);
+            return;
+        }
+        self.apply_theme();
+        self.install_external_drop();
+        if self.visible_icons.is_empty() {
+            self.update_visible_icons();
+        }
+        windowing::invalidate(self.main.window());
+        self.schedule_interaction();
+        self.sync_poll_timer();
+    }
+
+    fn reconcile_dock_monitor_scale(&mut self) {
+        let Some(anchor) = self.phase.dock_anchor().cloned() else {
+            return;
+        };
+        let Some((work, os_scale, monitor)) = self.resolve_monitor_for_anchor(&anchor) else {
+            return;
+        };
+        let collapsed = self.phase.is_collapsed();
+        let waiting = self.phase.is_waiting_hover_after_protection();
+        let dpi_changed = (os_scale - anchor.os_scale).abs() > 0.001;
+        let work_changed = work != anchor.work;
+        if !dpi_changed && !work_changed {
+            // Bogus WM_DPICHANGED triggered by the collapsed HWND protruding onto an adjacent
+            // monitor: keep the anchored geometry and clipping untouched.
+            if collapsed && self.edge_motion.is_none() {
+                let pad = self.dock_overhang_for(anchor.edge);
+                platform::move_clipped(
+                    self.main.window(),
+                    anchor.hidden_position(self.edge_strip_px(), pad),
+                    anchor.work,
+                );
+            }
+            return;
+        }
+        let eff_scale = if std::env::var_os("SLINT_SCALE_FACTOR").is_some() {
+            self.main.window().scale_factor().max(0.5)
+        } else {
+            windowing::effective_scale_factor_for_work(
+                os_scale,
+                self.settings.ui_scale_percent,
+                Some(work),
+            )
+        };
+        if std::env::var_os("SLINT_SCALE_FACTOR").is_none()
+            && (self.main.window().scale_factor() - eff_scale).abs() > 0.001
+        {
+            self.main
+                .window()
+                .dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged {
+                    scale_factor: eff_scale,
+                });
+        }
+        let (w, h) = if let Some((base_w, base_h)) = self.main_base_logical {
+            windowing::scaled_physical_size(base_w, base_h, eff_scale, work)
+        } else {
+            (
+                anchor.visible.width.clamp(1, work.width.max(1)) as u32,
+                anchor.visible.height.clamp(1, work.height.max(1)) as u32,
+            )
+        };
+        let next = anchor.with_visible(
+            windowing::Rect {
+                width: w as i32,
+                height: h as i32,
+                ..anchor.visible
+            },
+            work,
+            os_scale,
+            Some(monitor),
+        );
+        self.phase.dock_at(next.clone(), collapsed, waiting);
+        self.sync_all_scale_themes();
+        self.sync_dock_overhang_force(true);
+        let pad = self.dock_overhang_for(next.edge);
+        if collapsed && self.edge_motion.is_none() {
+            platform::move_clipped(
+                self.main.window(),
+                next.hidden_position(self.edge_strip_px(), pad),
+                next.work,
+            );
+        } else if self.edge_motion.is_none() {
+            let hwnd = next.hwnd_rect(pad);
+            platform::set_bounds(self.main.window(), hwnd);
+            platform::move_clipped(self.main.window(), (hwnd.x, hwnd.y), next.work);
+        }
+        self.sync_edge_appearance();
+        self.update_visible_icons();
+        self.save_window(true);
     }
 
     /// Applies the current temporary pin, then refreshes the tray check marks.
@@ -796,12 +1039,13 @@ impl App {
         if hidden {
             self.clear_grid_focus();
             self.edge_hold.clear();
+            self.dock_had_focus = false;
         } else {
             self.focus_hide.reset();
             platform::set_opacity(self.main.window(), 1.);
         }
-        self.protected_edge_waiting = false;
-        if self.edge_hidden == hidden && self.edge_motion.is_some() {
+        self.phase.clear_waiting_hover();
+        if self.phase.is_collapsed() == hidden && self.edge_motion.is_some() {
             return;
         }
         let now = Instant::now();
@@ -809,7 +1053,7 @@ impl App {
             .edge_motion
             .map_or((self.edge_progress, 0., true), |motion| motion.sample(now));
         self.edge_progress = position;
-        self.edge_hidden = hidden;
+        self.phase.set_collapsed(hidden);
         self.edge_motion = Some(raptim::docking::Motion::new(
             position,
             velocity,
@@ -828,15 +1072,18 @@ impl App {
 
     fn tick_window(&mut self, advance_motion: bool) {
         let now = Instant::now();
-        // This guard has to stay first: it is what releases a drag when the window hides or
-        // protection escalates, and a stranded drag would block save_window and pin
-        // auto_hide_guard's interaction flag forever.
+        // This guard has to stay first: it releases a drag when the window hides or protection
+        // escalates so a stranded drag can never block save_window or pin auto_hide_guard.
         if !self.main.window().is_visible() || self.policy.protection() != Protection::Normal {
-            self.dragging = false;
+            if self.drag.is_engaged() {
+                platform::cancel_launcher_drag(self.main.window());
+                self.drag = raptim::session::DragState::Idle;
+            }
             self.was_sizing = false;
             self.resize_grace_until = None;
             self.edge_motion = None;
             self.edge_hold.clear();
+            self.dock_had_focus = false;
             self.focus_hide.reset();
             return;
         }
@@ -852,118 +1099,176 @@ impl App {
             self.was_sizing = false;
             self.resize_grace_until = Some(now + Duration::from_millis(700));
             self.edge_since = now;
-            if let Some((edge, _)) = self.dock
-                && let Some((actual, work)) = geometry
+            if let Some(old_anchor) = self.phase.dock_anchor().cloned()
+                && let Some((actual, live_work)) = geometry
             {
-                let pad = self.dock_overhang_for(edge);
-                let visible = raptim::docking::visible_rect_from_hwnd(edge, actual, pad);
-                let aligned = raptim::docking::align_to_edge(edge, visible, work);
-                self.dock = Some((edge, aligned));
-                self.dock_work = Some(work);
-                self.sync_dock_overhang();
-                let hwnd =
-                    raptim::docking::docked_hwnd_rect(edge, aligned, self.dock_overhang_for(edge));
+                let pad = self.dock_overhang_for(old_anchor.edge);
+                let visible = raptim::docking::visible_rect_from_hwnd(old_anchor.edge, actual, pad);
+                let (work, os_scale, monitor) = self
+                    .resolve_monitor_for_anchor(&old_anchor)
+                    .unwrap_or((live_work, old_anchor.os_scale, old_anchor.monitor.clone()));
+                let next_anchor = old_anchor.with_visible(visible, work, os_scale, Some(monitor));
+                self.phase.dock_at(next_anchor.clone(), false, false);
+                self.sync_dock_overhang_force(true);
+                let hwnd = next_anchor.hwnd_rect(self.dock_overhang_for(next_anchor.edge));
                 platform::set_bounds(self.main.window(), hwnd);
-                platform::move_clipped(self.main.window(), (hwnd.x, hwnd.y), work);
+                platform::move_clipped(self.main.window(), (hwnd.x, hwnd.y), next_anchor.work);
             }
             self.save_window(true);
         }
-        // A launcher drag turns every WM_MOUSEMOVE into a Moved event, so this path runs far
-        // more often than the interaction timer. Only the button state matters until it ends;
-        // the activation styling catches up on the first tick afterwards.
-        if self.dragging {
-            if !platform::mouse_down() {
-                self.dragging = false;
-                if self.settings.effective_edge_hide()
-                    && let Some((raw, work)) = geometry
-                {
-                    let r = if let Some((edge, pad)) = self.dock_overhang {
-                        raptim::docking::visible_rect_from_hwnd(edge, raw, pad)
-                    } else {
-                        raw
-                    };
-                    self.dock = raptim::docking::dock(
-                        r,
-                        work,
-                        (14. * self.main.window().scale_factor()) as i32,
-                    );
-                    self.dock_work = Some(work);
-                    self.sync_dock_overhang();
-                }
-                self.edge_since = now;
-            }
-            return;
-        }
         let cursor = platform::cursor();
-        if self.edge_progress == 0.
-            && self.edge_motion.is_none()
-            && let Some((edge, old)) = self.dock
-            && let Some((actual, work)) = geometry
-        {
-            let expected =
-                raptim::docking::docked_hwnd_rect(edge, old, self.dock_overhang_for(edge));
-            if actual.x != expected.x || actual.y != expected.y {
-                let visible = raptim::docking::visible_rect_from_hwnd(
-                    edge,
-                    actual,
-                    self.dock_overhang_for(edge),
-                );
-                self.dock = raptim::docking::dock(visible, work, 0);
-                self.dock_work = Some(work);
-                self.edge_since = now;
-                self.sync_dock_overhang();
+        // Title-bar drag stays Pending until pointer movement crosses the physical drag threshold,
+        // so a simple title-bar click never strips overhang or detaches a docked window.
+        match self.drag.clone() {
+            raptim::session::DragState::Pending {
+                start_cursor,
+                threshold_px,
+                saved_anchor,
+            } => {
+                if !platform::mouse_down() {
+                    platform::cancel_launcher_drag(self.main.window());
+                    self.drag = raptim::session::DragState::Idle;
+                    self.edge_since = now;
+                } else if platform::is_launcher_drag_active(self.main.window())
+                    || raptim::docking::exceeded_drag_threshold(start_cursor, cursor, threshold_px)
+                {
+                    self.drag = raptim::session::DragState::Active { saved_anchor };
+                    if self.phase.dock_anchor().is_some() {
+                        self.reveal_edge();
+                        self.phase.float_window();
+                        self.edge_hold.clear();
+                        self.dock_had_focus = false;
+                        self.sync_dock_overhang_force(true);
+                        platform::decorate(self.main.window());
+                        platform::reanchor_launcher_drag(self.main.window());
+                    }
+                }
+                return;
             }
+            raptim::session::DragState::Active { .. } => {
+                if !platform::mouse_down() {
+                    platform::cancel_launcher_drag(self.main.window());
+                    self.drag = raptim::session::DragState::Idle;
+                    if self.settings.effective_edge_hide()
+                        && let Some((raw, live_work)) = geometry
+                    {
+                        let r = if let Some((edge, pad)) = self.dock_overhang {
+                            raptim::docking::visible_rect_from_hwnd(edge, raw, pad)
+                        } else {
+                            raw
+                        };
+                        let (work, os_scale, monitor) = platform::monitor_info_for_rect(r)
+                            .unwrap_or((
+                                live_work,
+                                platform::os_scale_factor(self.main.window()),
+                                String::new(),
+                            ));
+                        let threshold = (14. * os_scale).round() as i32;
+                        if let Some((edge, aligned)) =
+                            raptim::docking::dock_at_drag_end(r, work, cursor, threshold)
+                        {
+                            let anchor = raptim::docking::DockAnchor::new(
+                                edge, aligned, work, os_scale, monitor,
+                            );
+                            self.phase.dock_at(anchor, false, false);
+                            self.edge_progress = 0.;
+                            self.edge_motion = None;
+                            self.sync_dock_overhang_force(true);
+                            self.edge_hold.arm(now, platform::app_has_focus());
+                        } else {
+                            self.phase.float_window();
+                            self.sync_dock_overhang_force(true);
+                            platform::decorate(self.main.window());
+                        }
+                    } else {
+                        self.phase.float_window();
+                        self.sync_dock_overhang_force(true);
+                        platform::decorate(self.main.window());
+                    }
+                    self.edge_since = now;
+                    self.save_window(true);
+                }
+                return;
+            }
+            raptim::session::DragState::Idle => {}
         }
+        // System events (lock/unlock, DP reconnect, taskbar resize, DPI change) never drop an
+        // existing dock; sync_dock_geometry_with realigns the window to its anchored edge.
         self.sync_dock_geometry_with(geometry);
+        let guard = self.auto_hide_guard();
         let captured = platform::has_mouse_capture(self.main.window());
-        let paused = (!self.protected_edge_waiting && self.auto_hide_guard().paused())
+        let waiting_hover = self.phase.is_waiting_hover_after_protection();
+        let edge_paused = (!waiting_hover && guard.blocks_edge_auto_collapse())
             || (platform::mouse_down()
-                && ((captured && !self.protected_edge_waiting && self.edge_progress < 0.5)
+                && ((captured && !waiting_hover && self.edge_progress < 0.5)
                     || (self.edge_progress == 0.
                         && geometry
                             .is_some_and(|(rect, _)| raptim::docking::contains(rect, cursor)))));
-        if paused {
-            if self.dock.is_none() {
-                self.focus_hide.reset();
-                platform::set_opacity(self.main.window(), 1.);
-            }
+        let focus_paused = guard.blocks_focus_loss_hide()
+            || (platform::mouse_down()
+                && ((captured && self.edge_progress < 0.5)
+                    || (self.edge_progress == 0.
+                        && geometry
+                            .is_some_and(|(rect, _)| raptim::docking::contains(rect, cursor)))));
+        if self.phase.dock_anchor().is_none() && focus_paused {
+            self.focus_hide.reset();
+            platform::set_opacity(self.main.window(), 1.);
+            return;
+        }
+        if edge_paused {
             if self.edge_progress > 0. || self.edge_motion.is_some() {
                 self.animate_edge(false);
-            } else {
+            } else if self.phase.dock_anchor().is_some() {
                 self.edge_hold.refresh_pending(now);
                 self.edge_since = now;
-                return;
+                if self.settings.hide_on_focus_loss
+                    && !focus_paused
+                    && !platform::app_has_focus()
+                    && self.dock_had_focus
+                {
+                    self.collapse_docked_edge();
+                    return;
+                } else {
+                    if platform::app_has_focus() {
+                        self.dock_had_focus = true;
+                    }
+                    return;
+                }
             }
         }
-        if let Some((edge, r)) = self.dock {
+        if let Some(anchor) = self.phase.dock_anchor().cloned() {
+            let edge = anchor.edge;
+            let r = anchor.visible;
             self.focus_hide.reset();
             platform::set_opacity(self.main.window(), 1.);
             if !self.settings.effective_edge_hide() {
                 self.reveal_edge();
-                self.dock = None;
+                self.phase.clear_dock_memory();
                 self.edge_hold.clear();
-                self.sync_dock_overhang();
+                self.dock_had_focus = false;
+                self.sync_dock_overhang_force(true);
                 platform::decorate(self.main.window());
+                self.save_window(true);
                 return;
             }
             let strip = self.edge_strip_px();
-            let band = raptim::docking::reveal_band(edge, r, strip);
+            let hotzone = anchor.reveal_hotzone(strip);
             let pointer_inside = raptim::docking::contains(r, cursor);
-            if paused {
+            let collapsed = self.phase.is_collapsed();
+            if edge_paused {
                 self.edge_hold.refresh_pending(now);
                 self.edge_since = now;
-            } else if self.edge_hidden {
+            } else if collapsed {
                 self.edge_hold.clear();
+                self.dock_had_focus = false;
                 if !self.settings.edge_hover_reveal {
                     self.edge_since = now;
                 } else {
-                    let in_zone = raptim::docking::contains(band, cursor)
+                    let in_zone = raptim::docking::contains(hotzone, cursor)
                         || (self.edge_motion.is_some()
                             && geometry.is_some_and(|(actual, _)| {
                                 raptim::docking::contains(actual, cursor)
-                                    && self
-                                        .dock_work
-                                        .is_some_and(|work| raptim::docking::contains(work, cursor))
+                                    && raptim::docking::contains(anchor.work, cursor)
                             }));
                     let button_down = platform::any_mouse_button_down();
                     let drag_hover = self.main.get_drop_hover();
@@ -981,12 +1286,15 @@ impl App {
                     }
                 }
             } else {
-                let os_scale = platform::os_scale_factor(self.main.window());
+                let focused = platform::app_has_focus();
+                if focused {
+                    self.dock_had_focus = true;
+                }
                 let near_edge = raptim::docking::near_expanded_edge(
                     r,
                     edge,
                     cursor,
-                    raptim::docking::edge_near_margin_px(os_scale),
+                    raptim::docking::edge_near_margin_px(anchor.os_scale),
                 );
                 let on_resize_border = platform::cursor_on_resize_border(
                     self.main.window(),
@@ -1007,10 +1315,19 @@ impl App {
                     && self.edge_hold.hold(
                         pointer_inside,
                         self.edge_motion.is_some(),
-                        platform::app_has_focus(),
+                        focused,
                         now,
                     );
-                if pointer_inside
+                if self.settings.hide_on_focus_loss
+                    && !focused
+                    && !focus_paused
+                    && self.edge_motion.is_none()
+                    && !on_resize_border
+                    && !in_resize_grace
+                    && (self.dock_had_focus || (!pointer_inside && !holding))
+                {
+                    self.collapse_docked_edge();
+                } else if pointer_inside
                     || on_resize_border
                     || in_resize_grace
                     || holding
@@ -1030,10 +1347,11 @@ impl App {
             }
             if advance_motion && let Some(motion) = self.edge_motion {
                 let pad = self.dock_overhang_for(edge);
-                let start = raptim::docking::docked_hwnd_rect(edge, r, pad);
-                let end = raptim::docking::hidden_hwnd_position(edge, r, strip, pad);
+                let start = anchor.hwnd_rect(pad);
+                let end = anchor.hidden_position(strip, pad);
                 let (value, sampled_done) = motion.value(now);
-                let target_pos = if self.edge_hidden {
+                let collapsed_now = self.phase.is_collapsed();
+                let target_pos = if collapsed_now {
                     end
                 } else {
                     (start.x, start.y)
@@ -1044,18 +1362,16 @@ impl App {
                     sampled_done || ((x, y) == target_pos && (value - motion.to).abs() < 0.015);
                 self.edge_progress = if done { motion.to } else { value };
                 let pos = if done { target_pos } else { (x, y) };
-                if let Some(work) = self.dock_work {
-                    platform::move_clipped(self.main.window(), pos, work);
-                }
+                platform::move_clipped(self.main.window(), pos, anchor.work);
                 if done {
                     self.edge_motion = None;
-                    if !self.edge_hidden {
+                    if !collapsed_now {
                         platform::finish_edge_motion(self.main.window());
                         self.apply_main_topmost(self.wants_topmost());
                     }
                 }
                 self.sync_edge_appearance();
-                if done && !self.edge_hidden {
+                if done && !collapsed_now {
                     windowing::invalidate(self.main.window());
                 } else if self.edge_progress > 0.60 || done {
                     platform::request_redraw_now(self.main.window());
@@ -1063,6 +1379,7 @@ impl App {
             }
         } else {
             self.edge_hold.clear();
+            self.dock_had_focus = false;
             let focused = platform::app_has_focus();
             let animated = if self.settings.hide_on_focus_loss && !focused {
                 platform::animations_enabled()
@@ -1082,9 +1399,9 @@ impl App {
 
     fn main_geometry(&self) -> Option<(windowing::Rect, windowing::Rect)> {
         // While sliding or collapsed, most of the HWND can lie on the adjacent monitor.
-        let expanded = self
-            .dock
-            .and_then(|(_, rect)| (self.edge_hidden || self.edge_motion.is_some()).then_some(rect));
+        let expanded = self.phase.dock_anchor().and_then(|anchor| {
+            (self.phase.is_collapsed() || self.edge_motion.is_some()).then_some(anchor.visible)
+        });
         platform::geometry_for_dock(self.main.window(), expanded)
     }
 
@@ -1093,49 +1410,57 @@ impl App {
     }
 
     fn sync_dock_geometry_with(&mut self, live_geom: Option<(windowing::Rect, windowing::Rect)>) {
-        let Some((edge, old)) = self.dock else {
+        let Some(anchor) = self.phase.dock_anchor().cloned() else {
             return;
         };
-        if platform::is_sizing(self.main.window()) {
+        if platform::is_sizing(self.main.window()) || self.drag.is_engaged() {
             return;
         }
-        let Some(work) = live_geom
-            .map(|(_, w)| w)
-            .or_else(|| platform::work_area_at((old.x + old.width / 2, old.y + old.height / 2)))
+        let Some((work, os_scale, monitor)) = self
+            .resolve_monitor_for_anchor(&anchor)
+            .or_else(|| live_geom.map(|(_, w)| (w, anchor.os_scale, anchor.monitor.clone())))
         else {
             return;
         };
         if work.width < 160 || work.height < 160 {
             return;
         }
+        let edge = anchor.edge;
         let applied_pad = self.dock_overhang_for(edge);
         let wanted_pad = if self.settings.effective_edge_hide() {
-            raptim::docking::overhang_px(platform::os_scale_factor(self.main.window()))
+            raptim::docking::overhang_px(os_scale)
         } else {
             0
         };
-        let expected = raptim::docking::docked_hwnd_rect(edge, old, applied_pad);
-        let (live_w, live_h) = live_geom
-            .map(|(actual, _)| (actual.width, actual.height))
-            .unwrap_or((expected.width, expected.height));
-        if Some(work) == self.dock_work
+        let expected = anchor.hwnd_rect(applied_pad);
+        let collapsed = self.phase.is_collapsed();
+        let (live_x, live_y, live_w, live_h) = live_geom
+            .map(|(actual, _)| (actual.x, actual.y, actual.width, actual.height))
+            .unwrap_or((expected.x, expected.y, expected.width, expected.height));
+        let expanded_pos_drifted = !collapsed
+            && self.edge_motion.is_none()
+            && (live_x != expected.x || live_y != expected.y);
+        if work == anchor.work
+            && (os_scale - anchor.os_scale).abs() <= 0.001
             && live_w == expected.width
             && live_h == expected.height
             && applied_pad == wanted_pad
+            && !expanded_pos_drifted
         {
             return;
         }
-        let stay_hidden = self.protected_edge_waiting || self.edge_hidden;
-        if !stay_hidden {
+        let stay_hidden = self.phase.is_waiting_hover_after_protection() || collapsed;
+        if !stay_hidden && self.edge_motion.is_some() {
             self.reveal_edge();
         }
+        let next_anchor = anchor.realigned(work, os_scale, Some(monitor));
+        let waiting = self.phase.is_waiting_hover_after_protection();
+        self.phase
+            .dock_at(next_anchor.clone(), stay_hidden, waiting);
+        self.sync_dock_overhang_force(true);
+        let pad = self.dock_overhang_for(edge);
+        let hwnd = next_anchor.hwnd_rect(pad);
         if stay_hidden {
-            let rect = raptim::docking::align_to_edge(edge, old, work);
-            self.dock = Some((edge, rect));
-            self.dock_work = Some(work);
-            self.sync_dock_overhang();
-            let pad = self.dock_overhang_for(edge);
-            let hwnd = raptim::docking::docked_hwnd_rect(edge, rect, pad);
             if applied_pad != pad || live_w != hwnd.width || live_h != hwnd.height {
                 platform::set_size_no_activate(self.main.window(), hwnd.width, hwnd.height);
                 windowing::sync_logical_size(
@@ -1148,27 +1473,11 @@ impl App {
             let strip = self.edge_strip_px();
             platform::move_clipped(
                 self.main.window(),
-                raptim::docking::hidden_hwnd_position(edge, rect, strip, pad),
-                work,
+                next_anchor.hidden_position(strip, pad),
+                next_anchor.work,
             );
             self.sync_edge_appearance();
         } else {
-            let visible = if let Some((actual, _)) = live_geom {
-                let pad_to_strip = if self.dock_overhang == Some((edge, applied_pad)) {
-                    applied_pad
-                } else {
-                    0
-                };
-                raptim::docking::visible_rect_from_hwnd(edge, actual, pad_to_strip)
-            } else {
-                old
-            };
-            let rect = raptim::docking::align_to_edge(edge, visible, work);
-            self.dock = Some((edge, rect));
-            self.dock_work = Some(work);
-            self.sync_dock_overhang();
-            let pad = self.dock_overhang_for(edge);
-            let hwnd = raptim::docking::docked_hwnd_rect(edge, rect, pad);
             platform::set_bounds(self.main.window(), hwnd);
             windowing::sync_logical_size(
                 self.main.window(),
@@ -1176,22 +1485,25 @@ impl App {
                 hwnd.height.max(1) as u32,
                 self.main.window().scale_factor(),
             );
-            platform::move_clipped(self.main.window(), (hwnd.x, hwnd.y), work);
+            platform::move_clipped(self.main.window(), (hwnd.x, hwnd.y), next_anchor.work);
             platform::decorate(self.main.window());
         }
     }
 
-    /// Cursor distance from the reveal band beyond which the collapsed poll drops to half rate.
+    /// Cursor distance from the reveal hotzone beyond which the collapsed poll drops to half rate.
     const APPROACH_MARGIN_PX: i32 = 96;
 
     fn collapsed_probe(&mut self) -> bool {
         self.collapsed_far = false;
-        let (Some((edge, rect)), true) = (self.dock, self.edge_hidden) else {
+        let Some(anchor) = self.phase.dock_anchor().cloned() else {
             return false;
         };
+        if !self.phase.is_collapsed() {
+            return false;
+        }
         if self.edge_motion.is_some()
-            || self.dragging
-            || self.protected_edge_waiting
+            || self.drag.is_engaged()
+            || self.phase.is_waiting_hover_after_protection()
             || !self.settings.effective_edge_hide()
             || self.main.get_search_open()
             || !self.main.window().is_visible()
@@ -1202,7 +1514,7 @@ impl App {
         let now = Instant::now();
         self.focus_hide.reset();
         platform::set_opacity(self.main.window(), 1.);
-        if self.auto_hide_guard().paused() {
+        if self.auto_hide_guard().blocks_edge_auto_collapse() {
             self.edge_since = now;
             return false;
         }
@@ -1212,16 +1524,13 @@ impl App {
         }
         let strip = self.edge_strip_px();
         let cursor = platform::cursor();
-        let in_zone =
-            raptim::docking::contains(raptim::docking::reveal_band(edge, rect, strip), cursor);
+        let in_zone = raptim::docking::contains(anchor.reveal_hotzone(strip), cursor);
         let button_down = platform::any_mouse_button_down();
         let drag_hover = self.main.get_drop_hover();
         if !in_zone || (button_down && !drag_hover) {
             self.edge_since = now;
             if !in_zone {
-                let work = self.dock_work.unwrap_or(rect);
-                let approach =
-                    raptim::docking::approach_band(edge, work, strip, Self::APPROACH_MARGIN_PX);
+                let approach = anchor.approach_zone(strip, Self::APPROACH_MARGIN_PX);
                 self.collapsed_far = !raptim::docking::contains(approach, cursor);
             }
         } else if raptim::docking::should_reveal_edge(
@@ -1968,11 +2277,11 @@ impl App {
         if changed && self.policy.protection() != Protection::Normal {
             if previous == Protection::Normal {
                 self.save_window(true);
-                self.protection_resume.enter(
-                    self.main.window().is_visible() && self.dock.is_some(),
+                self.phase.enter_protection(
+                    self.main.window().is_visible(),
                     self.settings.effective_edge_hide(),
                     self.main.get_pinned(),
-                    &self.saved_window,
+                    None,
                 );
             }
             self.hide_windows();
@@ -2021,8 +2330,11 @@ impl App {
     }
 
     fn hide_all(&mut self) {
-        self.protected_edge_waiting = false;
-        self.protection_resume.cancel();
+        self.save_window(true);
+        self.phase.hide_to_tray();
+        self.edge_motion = None;
+        self.edge_progress = 0.;
+        self.dock_had_focus = false;
         self.dismiss_search_state();
         self.hide_windows();
     }
@@ -2082,7 +2394,10 @@ impl App {
         if self.position_restored
             && let Some((actual, work)) = platform::geometry(self.main.window())
         {
-            let vis = self.dock.map_or(actual, |(_, r)| r);
+            let vis = self
+                .phase
+                .dock_anchor()
+                .map_or(actual, |anchor| anchor.visible);
             let scale = self.main.window().scale_factor().max(0.5);
             self.main_base_logical = Some(windowing::reconcile_base_logical(
                 self.main_base_logical,
@@ -2092,16 +2407,17 @@ impl App {
                 (320.0, 360.0),
             ));
         }
-        self.protected_edge_waiting = false;
         self.edge_motion = None;
         self.edge_progress = 0.;
-        self.edge_hidden = false;
         self.edge_hold.clear();
+        self.dock_had_focus = false;
         self.focus_hide.reset();
-        self.dock = None;
-        self.dock_work = None;
+        self.phase.clear_dock_memory();
+        if self.main.window().is_visible() {
+            self.phase.float_window();
+        }
         if resize_here {
-            self.sync_dock_overhang();
+            self.sync_dock_overhang_force(true);
         } else {
             // The cursor-screen placement applies the destination monitor's size and minimum.
             self.dock_overhang = None;
@@ -2140,6 +2456,22 @@ impl App {
     fn show_main(&mut self, source: ShowSource) {
         let silent = std::mem::take(&mut self.silent_startup);
         if !self.allowed(source) {
+            // If `--silent` startup collides with an active fullscreen/game protection state,
+            // arm protection recovery instead of discarding the docked startup intent.
+            if source == ShowSource::Startup
+                && silent
+                && self.settings.effective_edge_hide()
+                && !self.main.get_pinned()
+                && let Some(edge) = self
+                    .saved_window
+                    .edge
+                    .and_then(raptim::docking::Edge::from_id)
+                && let Some(anchor) = self.anchor_from_saved(edge)
+            {
+                self.phase
+                    .enter_protection(false, true, false, Some(anchor));
+                self.sync_poll_timer();
+            }
             return;
         }
         self.show_main_after_allowed(source, silent);
@@ -2148,54 +2480,29 @@ impl App {
     fn show_main_after_allowed(&mut self, source: ShowSource, silent: bool) {
         if source == ShowSource::Startup && silent {
             if self.settings.effective_edge_hide()
-                && let Some(edge) = self
+                && self
                     .saved_window
                     .edge
                     .and_then(raptim::docking::Edge::from_id)
+                    .is_some()
             {
-                platform::restore_saved(self.main.window(), &self.saved_window);
-                self.sync_all_scale_themes();
-                if let Some((rect, work)) = platform::geometry(self.main.window()) {
-                    self.dock = Some((edge, rect));
-                    self.dock_work = Some(work);
-                    self.edge_motion = None;
-                    self.edge_hidden = true;
-                    self.edge_hold.clear();
-                    self.edge_progress = 1.;
-                    self.position_restored = true;
-                    self.focus_hide.reset();
-                    self.edge_since = Instant::now();
-                    self.sync_dock_overhang();
-                    let strip = self.edge_strip_px();
-                    let pad = self.dock_overhang_for(edge);
-                    platform::move_clipped(
-                        self.main.window(),
-                        raptim::docking::hidden_hwnd_position(edge, rect, strip, pad),
-                        work,
-                    );
-                    platform::topmost(self.main.window(), true);
-                    platform::launcher_window(self.main.window());
-                    self.sync_edge_appearance();
-                    let _ = platform::show_without_activation(self.main.window());
-                    if self.visible_icons.is_empty() {
-                        self.update_visible_icons();
-                    }
-                    self.apply_theme();
-                    self.install_external_drop();
-                    windowing::invalidate(self.main.window());
-                    self.schedule_interaction();
-                    self.sync_poll_timer();
-                }
+                self.restore_dock_collapsed(None, false);
             }
             return;
         }
         let already_visible =
             self.main.window().is_visible() && platform::is_native_visible(self.main.window());
         let summon_pos = self.settings.effective_summon_position();
-        let reposition = matches!(source, ShowSource::Hotkey | ShowSource::MiddleClick)
+        // When docked (including hidden-to-tray with a remembered dock), hotkey and middle-click
+        // expand from the docked edge instead of silently erasing docking. Only floating windows
+        // follow Center / Cursor summon positioning.
+        let has_active_dock =
+            self.settings.effective_edge_hide() && self.phase.persisted_edge().is_some();
+        let reposition = !has_active_dock
+            && matches!(source, ShowSource::Hotkey | ShowSource::MiddleClick)
             && summon_pos != Settings::SUMMON_POSITION_REMEMBER
             && !self.auto_hide_guard().auxiliary_open()
-            && !self.dragging
+            && !self.drag.is_engaged()
             && !platform::is_sizing(self.main.window());
         let at_cursor = summon_pos == Settings::SUMMON_POSITION_AT_CURSOR;
         let mut positioned = false;
@@ -2206,15 +2513,54 @@ impl App {
                 self.position_restored = true;
             }
         }
+        if !already_visible
+            && !reposition
+            && self.position_restored
+            && self.settings.effective_edge_hide()
+            && self.phase.dock_anchor().is_none()
+            && let Some(edge) = self.phase.persisted_edge()
+            && let Some(anchor) = self.anchor_from_saved(edge)
+        {
+            platform::launcher_window(self.main.window());
+            let eff_scale = if std::env::var_os("SLINT_SCALE_FACTOR").is_some() {
+                self.main.window().scale_factor().max(0.5)
+            } else {
+                windowing::effective_scale_factor_for_work(
+                    anchor.os_scale,
+                    self.settings.ui_scale_percent,
+                    Some(anchor.work),
+                )
+            };
+            if std::env::var_os("SLINT_SCALE_FACTOR").is_none()
+                && (self.main.window().scale_factor() - eff_scale).abs() > 0.001
+            {
+                self.main.window().dispatch_event(
+                    slint::platform::WindowEvent::ScaleFactorChanged {
+                        scale_factor: eff_scale,
+                    },
+                );
+            }
+            self.phase.dock_at(anchor, false, false);
+            self.edge_progress = 0.;
+            self.edge_motion = None;
+            self.sync_dock_overhang_force(true);
+        } else if !already_visible
+            && !reposition
+            && self.position_restored
+            && self.phase.dock_anchor().is_none()
+        {
+            self.phase.float_window();
+        }
         let visible_edge = !reposition
             && self.main.window().is_visible()
-            && self.dock.is_some()
+            && self.phase.dock_anchor().is_some()
             && (self.edge_progress > 0. || self.edge_motion.is_some());
         if !already_visible {
             if platform::native_ready(self.main.window()) {
                 self.apply_main_topmost(self.wants_topmost());
             }
-            if let Err(e) = windowing::show(self.main.window()) {
+            let should_clamp = self.phase.dock_anchor().is_none();
+            if let Err(e) = windowing::show_with_clamp(self.main.window(), should_clamp) {
                 self.status(e);
                 return;
             }
@@ -2223,6 +2569,7 @@ impl App {
         if reposition && !positioned {
             self.detach_dock_for_reposition(false);
             self.position_main_for_summon(at_cursor);
+            self.phase.float_window();
         }
         if reposition {
             self.edge_since = Instant::now();
@@ -2234,6 +2581,7 @@ impl App {
             self.edge_since = Instant::now();
         } else {
             self.user_summon_edge();
+            self.sync_dock_geometry();
             windowing::invalidate(self.main.window());
         }
         platform::launcher_window(self.main.window());
@@ -2241,9 +2589,15 @@ impl App {
         platform::focus(self.main.window());
         self.focus_hide.reset();
         self.schedule_interaction();
-        if self.dock.is_some() && self.settings.effective_edge_hide() && !self.edge_hidden {
-            self.edge_hold
-                .arm(Instant::now(), platform::app_has_focus());
+        if self.phase.dock_anchor().is_some()
+            && self.settings.effective_edge_hide()
+            && !self.phase.is_collapsed()
+        {
+            let focused = platform::app_has_focus();
+            if focused {
+                self.dock_had_focus = true;
+            }
+            self.edge_hold.arm(Instant::now(), focused);
         }
         if self.settings_open
             && let Some(ui) = self.settings_ui.as_ref()
@@ -2337,14 +2691,16 @@ impl App {
         let release_focus = matches!(target, Target::Keystroke { .. })
             || matches!(target, Target::SystemAction { action } if action.needs_hide_before_run());
         if release_focus {
-            if self.dock.is_some() && self.settings.effective_edge_hide() && !self.main.get_pinned()
+            if self.phase.dock_anchor().is_some()
+                && self.settings.effective_edge_hide()
+                && !self.main.get_pinned()
             {
-                self.dismiss_search_state();
-                self.edge_hold.clear();
-                self.animate_edge(true);
+                self.collapse_docked_edge();
             } else {
                 self.hide_all();
             }
+        } else if self.settings.hide_after_launch && !self.auto_hide_guard().blocks_launch_hide() {
+            self.hide_after_launch_action();
         }
         self.main.set_busy(true);
         self.main.set_status("".into());
@@ -2382,8 +2738,8 @@ impl App {
     }
 
     fn request_quit(&mut self) {
-        self.protection_resume.cancel();
         self.save_window(true);
+        self.phase.hide_to_tray();
         if self.importing || !self.pending_files.is_empty() {
             self.status(raptim::i18n::t(
                 "正在收录文件，请完成后再退出",
@@ -2798,14 +3154,14 @@ impl App {
         self.clear_batch();
         self.browsing.views.clear();
         self.browsing.group_categories.clear();
+        let previous_settings = self.settings.clone();
         self.settings = self.store.settings()?;
         raptim::paths::resolve_protected_apps(&mut self.settings, &self.data_dir);
-        raptim::diagnostics::set_protection_log(self.settings.protection_log);
-        self.apply_language();
-        self.apply_ui_scale();
-        self.sync_settings_ui();
-        self.apply_theme();
         self.refresh()?;
+        self.reconcile_settings(&previous_settings);
+        self.sync_settings_ui();
+        platform::invalidate_system_dark_mode();
+        self.apply_theme();
         self.pending_import = None;
         self.pending_link_bind = None;
         self.linked_sync_inflight.clear();
@@ -2830,7 +3186,8 @@ impl App {
                 .as_ref()
                 .is_some_and(|e| e.window.window().is_visible())
             || self.policy.protection() != Protection::Normal
-            || self.protected_edge_waiting
+            || self.phase.is_waiting_hover_after_protection()
+            || self.phase.has_protection_resume()
     }
 
     fn needs_poll_timer(&self) -> bool {
@@ -2855,9 +3212,9 @@ impl App {
                         }
                         if s.main.window().is_visible()
                             && s.settings.effective_edge_hide()
-                            && s.edge_hidden
+                            && s.phase.is_collapsed()
                             && s.edge_motion.is_none()
-                            && !s.dragging
+                            && !s.drag.is_engaged()
                             && s.policy.allows(ShowSource::Restore, s.policy.ticket())
                         {
                             s.sync_dock_geometry();
@@ -2877,7 +3234,7 @@ impl App {
 
     fn toggle_summon_visibility(&mut self, source: ShowSource) {
         let can_toggle_off = self.main.window().is_visible()
-            && !self.edge_hidden
+            && !self.phase.is_collapsed()
             && self.edge_progress == 0.
             && self.edge_motion.is_none()
             && platform::window_active(self.main.window())
@@ -2888,12 +3245,11 @@ impl App {
             && !self.main.get_interacting()
             && self.main.get_inline_kind() == 0;
         if can_toggle_off {
-            if self.dock.is_some() && self.settings.effective_edge_hide() && !self.main.get_pinned()
+            if self.phase.dock_anchor().is_some()
+                && self.settings.effective_edge_hide()
+                && !self.main.get_pinned()
             {
-                self.dismiss_search_state();
-                self.animate_edge(true);
-                self.edge_since = Instant::now();
-                self.schedule_interaction();
+                self.collapse_docked_edge();
             } else {
                 self.hide_all();
             }
@@ -3021,11 +3377,13 @@ impl App {
                     return;
                 }
                 match self.store.set_linked_folder(cat_id, None, true) {
-                    Ok(settings) => {
+                    Ok(mut settings) => {
+                        raptim::paths::resolve_protected_apps(&mut settings, &self.data_dir);
                         self.settings = settings;
                         self.linked_sync_inflight.remove(&cat_id);
                         self.linked_sync_last.remove(&cat_id);
                         self.discard_undo();
+                        self.sync_settings_ui();
                         self.report_refresh();
                         self.status(raptim::i18n::t(
                             "已取消文件夹关联并清空镜像列表（原文件保留）",
@@ -3044,7 +3402,8 @@ impl App {
             .store
             .set_linked_folder(cat_id, Some(path), clear_existing)
         {
-            Ok(settings) => {
+            Ok(mut settings) => {
+                raptim::paths::resolve_protected_apps(&mut settings, &self.data_dir);
                 self.settings = settings;
                 self.discard_undo();
                 self.browsing.selected.retain(|id| {
@@ -3053,6 +3412,7 @@ impl App {
                         .and_then(|slot| self.entries.get(slot.index))
                         .is_some_and(|e| e.collection_id != cat_id)
                 });
+                self.sync_settings_ui();
                 self.report_refresh();
                 self.sync_linked_category(cat_id, true);
             }
@@ -3334,6 +3694,7 @@ fn run_at_with_mode(
                 window::WindowButtons,
             };
             attributes
+                .with_decorations(false)
                 .with_transparent(false)
                 .with_enabled_buttons(WindowButtons::CLOSE)
                 .with_skip_taskbar(true)
@@ -3388,10 +3749,10 @@ fn run_at_with_mode(
     main.set_groups(groups_model.clone().into());
     main.set_categories(categories_model.clone().into());
     let cache_sink = events.clone();
+    let initial_dock = saved_window.edge.and_then(raptim::docking::Edge::from_id);
     let app = Rc::new(RefCell::new(App {
         events: events.clone(),
         events_rx,
-        protection_resume: Default::default(),
         editor_generation: 0,
         batch_expanded: Default::default(),
         editor_expanded: Default::default(),
@@ -3443,15 +3804,13 @@ fn run_at_with_mode(
         update_check_generation: 0,
         update_release_url: None,
         update_notice_timer: Default::default(),
-        dragging: false,
+        phase: raptim::session::MainWindowPhase::hidden(initial_dock),
+        drag: raptim::session::DragState::Idle,
         was_sizing: false,
         resize_grace_until: None,
-        dock: None,
         dock_overhang: None,
-        edge_hidden: false,
         collapsed_far: false,
-        protected_edge_waiting: false,
-        dock_work: None,
+        dock_had_focus: false,
         edge_progress: 0.,
         edge_motion: None,
         focus_hide: Default::default(),
@@ -3911,14 +4270,22 @@ fn run_at_with_mode(
         s.apply_pin();
     });
     bind!(main, on_drag_start, |s| {
-        s.reveal_edge();
-        s.dock = None;
+        if s.edge_motion.is_some() || s.phase.is_collapsed() {
+            s.reveal_edge();
+        }
+        let os_scale = s.phase.dock_anchor().map_or_else(
+            || platform::os_scale_factor(s.main.window()),
+            |a| a.os_scale,
+        );
+        let threshold_px = raptim::docking::drag_threshold_px(os_scale);
         s.edge_hold.clear();
-        s.sync_dock_overhang();
-        platform::decorate(s.main.window());
-        s.dragging = true;
+        s.drag = raptim::session::DragState::Pending {
+            start_cursor: platform::cursor(),
+            threshold_px,
+            saved_anchor: s.phase.dock_anchor().cloned(),
+        };
         s.schedule_interaction();
-        platform::begin_launcher_drag(s.main.window());
+        platform::begin_launcher_drag(s.main.window(), threshold_px);
     });
     bind!(main, on_convert_path, |s, id, relative| {
         if s.editor.is_some() {
@@ -4148,6 +4515,11 @@ fn run_at_with_mode(
         } else if s.main.get_selected_id() != 0 {
             s.main.set_selected_id(0);
             s.main.set_keyboard_focus(false);
+        } else if s.phase.dock_anchor().is_some()
+            && s.settings.effective_edge_hide()
+            && !s.main.get_pinned()
+        {
+            s.collapse_docked_edge();
         } else {
             s.hide_all();
         }
@@ -4277,6 +4649,7 @@ fn run_at_with_mode(
 
     app.borrow().sync_poll_timer();
     slint::run_event_loop_until_quit()?;
+    app.borrow_mut().save_window(true);
     Ok(())
 }
 

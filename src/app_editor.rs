@@ -338,6 +338,8 @@ impl App {
             let window = session.window;
             slint::Timer::single_shot(Duration::ZERO, move || drop(window));
         }
+        self.schedule_interaction();
+        self.sync_poll_timer();
     }
 
     pub(super) fn editor_target_pe_path(&self) -> Option<PathBuf> {
