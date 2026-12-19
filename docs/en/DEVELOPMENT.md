@@ -19,7 +19,7 @@ This guide covers Raptim's development environment, build configuration, headles
 | --- | --- | --- |
 | Operating system | Windows 10 / 11 (x64) | Windows-only target; application manifest enables PerMonitorV2 DPI |
 | Rust toolchain | Rust 1.92+ (Edition 2024) | `Cargo.toml` sets `rust-version = "1.92"` (verified on Rust 1.98.1) |
-| C++ toolchain | Visual Studio C++ Build Tools + Windows SDK | Needed for MSVC linking and compiling `raptim.rc` / `libsqlite3-sys` (`rc.exe` required) |
+| C/C++ toolchain | GNU ABI: Zig 0.17+ (`zig cc` with cargo-zigbuild argument filtering); or MSVC ABI: Visual Studio C++ Build Tools + Windows SDK | `x86_64-pc-windows-gnu` compiles `libsqlite3-sys` and links with `zig cc`, and compiles `raptim.rc` with `zig rc` (falling back to MinGW `windres`); `x86_64-pc-windows-msvc` needs the MSVC linker and `rc.exe` |
 | Lockfile | `Cargo.lock` (use `--locked`) | `slint`, `i-slint-core`, and `slint-build` are pinned strictly to `=1.18.0` |
 
 ## Building & Running
@@ -41,7 +41,7 @@ Build the release executable only:
 cargo build --release --locked
 ```
 
-The release profile produces `target/release/raptim.exe` with `opt-level = "z"`, `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = true`, and `debug = false`, plus MSVC linker flags `/OPT:REF`, `/OPT:ICF`, and `/DEBUG:NONE`.
+The release profile produces `target/release/raptim.exe` with `opt-level = "z"`, `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = true`, and `debug = false`, plus MSVC linker flags `/OPT:REF`, `/OPT:ICF`, and `/DEBUG:NONE`; GNU targets rely on rustc's default `--gc-sections` and Cargo's `strip`.
 
 To avoid multi-gigabyte incremental caches and PDB files caused by Slint's generated `app.rs` and MSVC linking, `[profile.dev]` sets `debug = false`, `incremental = false`, and `strip = "debuginfo"` (with debuginfo disabled across dependencies and build overrides), `slint-build` disables its unused default `renderer-software` feature, and `.cargo/config.toml` passes `-C link-arg=/DEBUG:NONE` on `x86_64-pc-windows-msvc` (yielding zero `.pdb` files across build scripts, proc-macros, tests, and examples). After a clean run of the default gate, `target/debug` is ~**1.45 GiB** (down 27.9% from `2.01 GiB`; `incremental`: 0 B) and `target/release` is ~**1.09 GiB** (down 32.7% from `1.62 GiB`), totaling **2.54 GiB** (`.pdb`: 0 B). Opt back in for a single debugging session via environment variables when needed:
 
@@ -57,8 +57,8 @@ Use `cargo test --locked` or `cargo build --release --locked` when working on a 
 
 ### Build Configuration Notes
 
-- **`.cargo/config.toml` (do not remove)**: Passes `/USQLITE_ENABLE_FTS5 /USQLITE_ENABLE_FTS3 ... /DSQLITE_OMIT_JSON /DSQLITE_OMIT_LOAD_EXTENSION` via `[env] CFLAGS` to omit unused SQLite modules (FTS, RTree, JSON1, dynamic extensions) and keep binary size compact, plus `-C link-arg=/DEBUG:NONE` under `[target.x86_64-pc-windows-msvc]` to prevent hundreds of megabytes of dead `.pdb` files. Never remove or modify `CFLAGS`.
-- **`build.rs`**: Locates Windows SDK `rc.exe` to compile `raptim.rc` (embedding `ui/icons/raptim.ico`), embeds `raptim.manifest` via linker arguments, records `rustc --version` into `RAPTIM_RUST_VERSION` for the About page, and compiles `ui/app.slint` using the `fluent` style.
+- **`.cargo/config.toml` (do not remove)**: Omits unused SQLite modules (FTS, RTree, JSON1, dynamic extensions) to keep binary size compact through target-scoped `[env] CFLAGS_x86_64_pc_windows_msvc` (cl syntax `/USQLITE_ENABLE_FTS5 ... /DSQLITE_OMIT_LOAD_EXTENSION`) and `CFLAGS_x86_64_pc_windows_gnu` (the same trim set in GCC/Clang `-U` / `-D` syntax). cc-rs merges `CFLAGS_<target>` with an unsuffixed `CFLAGS`, so each syntax must stay target-scoped; do not fold them back into a plain `CFLAGS`. It also passes `-C link-arg=/DEBUG:NONE` under `[target.x86_64-pc-windows-msvc]` to prevent hundreds of megabytes of dead `.pdb` files. Never remove or modify the trim set.
+- **`build.rs`**: On MSVC targets, locates Windows SDK `rc.exe` to compile `raptim.rc` (embedding `ui/icons/raptim.ico`) and embeds `raptim.manifest` via linker arguments; on GNU targets, writes `raptim-gnu.rc` with an extra `RT_MANIFEST` entry into `OUT_DIR`, compiles it with `zig rc` (path overridable via the `ZIG` environment variable, falling back to MinGW `windres`), and passes the result as a linker input so the icon and manifest are embedded as well; records `rustc --version` into `RAPTIM_RUST_VERSION` for the About page, and compiles `ui/app.slint` using the `fluent` style.
 
 ## Quality Checks and Verification Gate
 
@@ -77,7 +77,7 @@ powershell -File scripts/verify.ps1 -Prune
 
 > If your Windows PowerShell execution policy blocks unsigned local scripts, invoke `powershell -ExecutionPolicy Bypass -File scripts/verify.ps1`.
 
-The gate prints Cargo output as it arrives and stops at the first failure, keeping its diagnostic visible. The build looks for `rc.exe` in numeric SDK version order and fails if the resource compiler is missing. The checks run in the following order.
+The gate prints Cargo output as it arrives and stops at the first failure, keeping its diagnostic visible. MSVC targets look for `rc.exe` in numeric SDK version order and fail if the resource compiler is missing; GNU targets fail if neither `zig` nor `windres` is available. The checks run in the following order.
 
 1. `cargo fmt --check`
 2. `cargo clippy --all-targets --locked -- -D warnings`

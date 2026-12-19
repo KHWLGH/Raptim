@@ -273,7 +273,7 @@ Before upgrading from 0.1.6, back up your database and exit Raptim before replac
 
 ### Build from Source
 
-**Prerequisites:** Windows 10 / 11 (x64) · Rust 1.92+ (Edition 2024) · Visual Studio C++ Build Tools & Windows SDK (including `rc.exe`)
+**Prerequisites:** Windows 10 / 11 (x64) · Rust 1.92+ (Edition 2024) · one C toolchain: Zig 0.17+ (`x86_64-pc-windows-gnu`, `zig cc` linking + `zig rc`) or Visual Studio C++ Build Tools & Windows SDK (`x86_64-pc-windows-msvc`, including `rc.exe`)
 
 ```powershell
 cargo run --release --locked

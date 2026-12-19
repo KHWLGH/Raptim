@@ -47,8 +47,55 @@ fn find_rc() -> Option<std::path::PathBuf> {
     None
 }
 
+/// GNU ABI (x86_64-pc-windows-gnu, linked by `zig cc` or MinGW): compile the icon plus an
+/// RT_MANIFEST entry into one resource file. `zig rc` is preferred (it ships with the Zig
+/// toolchain that links this target); MinGW `windres` is the fallback.
+fn compile_gnu_resources(dir: &std::path::Path, out_dir: &std::path::Path) -> std::path::PathBuf {
+    let manifest = dir.join("raptim.manifest");
+    let rc_src = std::fs::read_to_string(dir.join("raptim.rc")).expect("Cannot read raptim.rc");
+    // 1 = CREATEPROCESS_MANIFEST_RESOURCE_ID, 24 = RT_MANIFEST. Forward slashes keep the
+    // path free of escape sequences inside the RC string literal.
+    let manifest_path = manifest.display().to_string().replace('\\', "/");
+    let gnu_rc = out_dir.join("raptim-gnu.rc");
+    std::fs::write(&gnu_rc, format!("{rc_src}\n1 24 \"{manifest_path}\"\n"))
+        .expect("Cannot write raptim-gnu.rc");
+
+    let zig = std::env::var_os("ZIG").unwrap_or_else(|| "zig".into());
+    let res = out_dir.join("raptim.res");
+    let zig_status = std::process::Command::new(&zig)
+        .current_dir(dir)
+        .args(["rc", "/nologo", "/i"])
+        .arg(dir)
+        .arg("/fo")
+        .arg(&res)
+        .arg(&gnu_rc)
+        .status();
+    match zig_status {
+        Ok(status) => {
+            assert!(status.success(), "`zig rc` failed to compile raptim.rc");
+            return res;
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => panic!("Failed to execute `zig rc`: {e}"),
+    }
+    let obj = out_dir.join("raptim-res.o");
+    let status = std::process::Command::new("windres")
+        .current_dir(dir)
+        .arg("--include-dir")
+        .arg(dir)
+        .args(["-O", "coff", "-i"])
+        .arg(&gnu_rc)
+        .arg("-o")
+        .arg(&obj)
+        .status()
+        .expect("`zig rc` or MinGW `windres` required to embed the application icon and manifest");
+    assert!(status.success(), "windres failed to compile raptim.rc");
+    obj
+}
+
 fn main() {
     println!("cargo:rerun-if-env-changed=RUSTC");
+    println!("cargo:rerun-if-env-changed=ZIG");
     println!("cargo:rerun-if-changed=raptim.manifest");
     println!("cargo:rerun-if-changed=raptim.rc");
     println!("cargo:rerun-if-changed=ui/icons/raptim.ico");
@@ -81,6 +128,14 @@ fn main() {
             assert!(status.success(), "rc.exe failed to compile raptim.rc");
             println!("cargo:rustc-link-arg-bin=raptim={}", res.display());
         }
+    } else if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
+        && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu")
+        && let Some(dir) = std::env::var_os("CARGO_MANIFEST_DIR")
+    {
+        let dir = std::path::PathBuf::from(dir);
+        let out_dir = std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo OUT_DIR"));
+        let res = compile_gnu_resources(&dir, &out_dir);
+        println!("cargo:rustc-link-arg-bin=raptim={}", res.display());
     }
     let rustc = std::env::var_os("RUSTC").expect("Cargo must provide RUSTC");
     let output = std::process::Command::new(rustc)

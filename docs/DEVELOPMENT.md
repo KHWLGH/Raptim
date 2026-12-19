@@ -19,7 +19,7 @@
 | --- | --- | --- |
 | 操作系统 | Windows 10 / 11 (x64) | 仅支持 Windows 目标平台，Manifest 启用 PerMonitorV2 DPI |
 | Rust 工具链 | Rust 1.92+（Edition 2024） | `Cargo.toml` 声明 `rust-version = "1.92"`；工程曾于 Rust 1.98.1 验证 |
-| C++ 工具链 | Visual Studio C++ Build Tools + Windows SDK | MSVC 链接以及编译 `raptim.rc` / `libsqlite3-sys` 所需，需包含 `rc.exe` |
+| C/C++ 工具链 | GNU ABI：Zig 0.17+（`zig cc` + cargo-zigbuild 参数过滤）；或 MSVC ABI：Visual Studio C++ Build Tools + Windows SDK | `x86_64-pc-windows-gnu` 由 `zig cc` 编译 `libsqlite3-sys` 并链接，`zig rc`（缺失时回退 MinGW `windres`）编译 `raptim.rc`；`x86_64-pc-windows-msvc` 需 MSVC 链接器与 `rc.exe` |
 | 依赖锁 | `Cargo.lock`（使用 `--locked`） | Slint 系列 crate 严格锁定 `=1.18.0` |
 
 ## 构建与运行
@@ -41,7 +41,7 @@ cargo run --release --locked -- --data-dir C:\Temp\RaptimTrial
 cargo build --release --locked
 ```
 
-产物位于 `target/release/raptim.exe`。发布配置启用 `opt-level = "z"`、`lto = "fat"`、`codegen-units = 1`、`panic = "abort"`、`strip = true` 与 `debug = false`，并在 MSVC 发布链接时启用 `/OPT:REF`、`/OPT:ICF` 与 `/DEBUG:NONE`。
+产物位于 `target/release/raptim.exe`。发布配置启用 `opt-level = "z"`、`lto = "fat"`、`codegen-units = 1`、`panic = "abort"`、`strip = true` 与 `debug = false`，并在 MSVC 发布链接时启用 `/OPT:REF`、`/OPT:ICF` 与 `/DEBUG:NONE`；GNU 目标沿用 rustc 默认的 `--gc-sections` 与 Cargo `strip`。
 
 为避免 Slint 生成代码（`app.rs`）与 MSVC 链接器在本地开发期制造数 GB 的增量缓存与 PDB 文件，`[profile.dev]` 默认设置 `debug = false`、`incremental = false`、`strip = "debuginfo"`（并对全部依赖与构建脚本禁用 `debug`），`slint-build` 关闭未使用的默认 `renderer-software` 特性，同时 `.cargo/config.toml` 在 `x86_64-pc-windows-msvc` 目标上默认传入 `-C link-arg=/DEBUG:NONE`（构建脚本、过程宏、测试与示例均实现 0 个 `.pdb` 文件）。清库冷构建完整默认门禁后，`target/debug` 约 **1.45 GiB**（较早期 `2.01 GiB` ↓ 27.9%，`incremental` 0 B）、`target/release` 约 **1.09 GiB**（较早期 `1.62 GiB` ↓ 32.7%），合计 **2.54 GiB**（`.pdb` 0 B）。如需单次会话开启源码行号调试或增量编译，可通过环境变量按需覆盖：
 
@@ -57,8 +57,8 @@ $env:CARGO_INCREMENTAL = '1'
 
 ### 构建配置说明
 
-- **`.cargo/config.toml`（必须保留）**：通过 `[env] CFLAGS` 为 MSVC 传入 `/USQLITE_ENABLE_FTS5 /USQLITE_ENABLE_FTS3 ... /DSQLITE_OMIT_JSON /DSQLITE_OMIT_LOAD_EXTENSION`，裁剪 SQLite 未使用的全文检索、RTree、JSON1 与动态扩展模块，显著减小二进制体积；同时通过 `[target.x86_64-pc-windows-msvc]` 传入 `-C link-arg=/DEBUG:NONE` 消除数百 MB 冗余 PDB 文件。删除或修改 `CFLAGS` 会静默改变出厂产物。
-- **`build.rs`**：编译期自动探测 Windows SDK `rc.exe` 编译 `raptim.rc`（嵌入 `ui/icons/raptim.ico`）、通过链接参数嵌入 `raptim.manifest`，抓取本机 `rustc --version` 写入环境变量 `RAPTIM_RUST_VERSION` 供关于页展示，并以 `fluent` 样式编译 `ui/app.slint`。
+- **`.cargo/config.toml`（必须保留）**：通过按目标限定的 `[env] CFLAGS_x86_64_pc_windows_msvc`（cl 语法 `/USQLITE_ENABLE_FTS5 ... /DSQLITE_OMIT_LOAD_EXTENSION`）与 `CFLAGS_x86_64_pc_windows_gnu`（同一裁剪集的 GCC/Clang 语法 `-U` / `-D`）裁剪 SQLite 未使用的全文检索、RTree、JSON1 与动态扩展模块，显著减小二进制体积。cc-rs 会合并 `CFLAGS_<target>` 与无后缀 `CFLAGS`，因此两种语法必须分别限定目标，不要改回无后缀 `CFLAGS`；同时通过 `[target.x86_64-pc-windows-msvc]` 传入 `-C link-arg=/DEBUG:NONE` 消除数百 MB 冗余 PDB 文件。删除或修改裁剪集会静默改变出厂产物。
+- **`build.rs`**：MSVC 目标自动探测 Windows SDK `rc.exe` 编译 `raptim.rc`（嵌入 `ui/icons/raptim.ico`）并通过链接参数嵌入 `raptim.manifest`；GNU 目标在 `OUT_DIR` 生成追加 `RT_MANIFEST` 条目的 `raptim-gnu.rc`，用 `zig rc`（可用 `ZIG` 环境变量指定路径，缺失时回退 MinGW `windres`）编译后作为链接输入，图标与 manifest 同样嵌入；抓取本机 `rustc --version` 写入环境变量 `RAPTIM_RUST_VERSION` 供关于页展示，并以 `fluent` 样式编译 `ui/app.slint`。
 
 ## 质量检查与验证门禁
 
@@ -77,7 +77,7 @@ powershell -File scripts/verify.ps1 -Prune
 
 > 若系统 PowerShell 执行策略禁止运行未签名本地脚本，请改用 `powershell -ExecutionPolicy Bypass -File scripts/verify.ps1`。
 
-脚本逐行显示 Cargo 输出，任一环节失败时保留原始诊断并中止。资源编译器按 SDK 数字版本探测，缺少 `rc.exe` 会使构建失败。门禁按以下顺序执行。
+脚本逐行显示 Cargo 输出，任一环节失败时保留原始诊断并中止。MSVC 目标按 SDK 数字版本探测资源编译器，缺少 `rc.exe` 会使构建失败；GNU 目标缺少 `zig` 与 `windres` 时同样失败。门禁按以下顺序执行。
 
 1. `cargo fmt --check`
 2. `cargo clippy --all-targets --locked -- -D warnings`

@@ -273,7 +273,7 @@ flowchart LR
 
 ### 从源码构建
 
-**环境要求：** Windows 10 / 11 (x64) · Rust 1.92+（Edition 2024）· Visual Studio C++ Build Tools 与 Windows SDK（含 `rc.exe`）
+**环境要求：** Windows 10 / 11 (x64) · Rust 1.92+（Edition 2024）· C 工具链二选一：Zig 0.17+（`x86_64-pc-windows-gnu`，`zig cc` 链接 + `zig rc`）或 Visual Studio C++ Build Tools 与 Windows SDK（`x86_64-pc-windows-msvc`，含 `rc.exe`）
 
 ```powershell
 cargo run --release --locked

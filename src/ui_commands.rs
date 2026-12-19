@@ -491,12 +491,10 @@ pub(super) fn bind_ui_commands(app: &Rc<RefCell<App>>) {
                 return;
             };
             // The pointer release and this hop are not atomic with respect to protection.
-            if !app.try_borrow_mut().is_ok_and(|mut state| {
-                if !state.allowed(ShowSource::NativeMenu) {
-                    return false;
-                }
-                true
-            }) {
+            if !app
+                .try_borrow_mut()
+                .is_ok_and(|mut state| state.allowed(ShowSource::NativeMenu))
+            {
                 return;
             }
             let ui = app.borrow().main.clone_strong();
