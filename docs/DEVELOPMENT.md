@@ -123,6 +123,22 @@ cargo test --bin raptim --locked
 cargo run --release --locked --example perf_bench
 ```
 
+### 性能基线采集
+
+重构或性能优化前后，使用 `scripts/perf-baseline.ps1` 在同一台机器上采集可对比的数据（独立目标目录默认 `target/perf`，不影响日常 `target/`）：
+
+```powershell
+# 完整采集：清空 target/perf 后测冷/增量构建耗时、5 轮 perf_bench、产物体积、静默与可见启动
+powershell -File scripts/perf-baseline.ps1 -Clean -BuildTimes -Visible -BenchRuns 5 -OutFile target/perf.json
+
+# 日常快速采集：仅 release 构建 + perf_bench + 静默启动（不弹窗）
+powershell -File scripts/perf-baseline.ps1 -OutFile target/perf.json
+```
+
+- 运行期探针用 `perf_bench --export-fixture` 生成 300 项夹具库，并以 `--data-dir` 启动 `raptim.exe`，**不读写真实数据**；每组首次启动作为预热丢弃，结束时向本进程 `Raptim.TrayHost` 窗口发送 `WM_CLOSE` 移除托盘图标后终止进程。
+- `-Visible` 会让启动器窗口短暂弹出并获取焦点（默认 7 次，每次约 4 秒），采集期间请勿操作键鼠。
+- 结果以 `METRIC` 行输出，`-OutFile` 另存 JSON（环境、汇总指标与逐次样本）。当前基线见 [refactor-baseline.md](refactor-baseline.md)。
+
 ### Windows 实时防护拦截处理
 
 若构建或运行 `scripts/verify.ps1` 期间遇到 `os error 32` / `Access is denied`（常见于杀毒软件实时扫描 `build-script-build.exe`），脚本会自动捕获并给出提示。可通过以下任一方式处理：

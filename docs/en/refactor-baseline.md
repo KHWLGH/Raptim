@@ -1,0 +1,132 @@
+# Refactor Baseline (`refactor` branch)
+
+[简体中文](../refactor-baseline.md)
+
+This file records the verification gate, performance and code-size baseline taken before refactoring began on the `refactor` branch, so every later refactor and performance step can be compared against it. Full raw data (per-run startup samples and min/max) is in [refactor-baseline.json](../refactor-baseline.json).
+
+## Environment and Method
+
+| Item | Value |
+| --- | --- |
+| Baseline code | `cdd6279` (Raptim 0.2.3); HEAD at collection time was `d19e7ea` (docs only, identical product code) |
+| Recorded | 2026-12-19 10:07 (UTC+8) |
+| Machine | Intel Core Ultra 9 285H (16 logical cores) · 31.4 GiB RAM · Windows 11 build 26300 · on AC power |
+| Toolchain | `rustc 1.98.1 (48a229cea 2026-09-01)` · `x86_64-pc-windows-msvc` |
+| Target directory | `target/perf` (wiped first, cold build) |
+
+```powershell
+# Performance data (build times + 5 perf_bench runs + artifact sizes + 6 silent and 6 visible startups)
+powershell -File scripts/perf-baseline.ps1 -Clean -BuildTimes -Visible -BenchRuns 5 -OutFile docs/refactor-baseline.json
+# Verification gate (same target directory)
+powershell -File scripts/verify.ps1 -TargetDir target\perf
+```
+
+> [!IMPORTANT]
+> To compare, rerun the commands above on the same machine, on AC power, with the same `-TargetDir` and arguments, and compare only against this page. The historical numbers in `docs/PERFORMANCE.md` were collected under different conditions (for example the 36-icon viewport decode was 3.46 ms there and 6.13 ms here), so they are not directly comparable. The `raptim.exe` size also varies with the target directory path (13,393,920 B under `target/`, 13,394,432 B under `target/perf/`).
+
+## Verification Gate
+
+`scripts/verify.ps1` passed every step: rustfmt, clippy (`-D warnings`), test, release build.
+
+| Test target | Passed / Total |
+| --- | --- |
+| `src/lib.rs` unit tests | 184 / 184 |
+| `src/main.rs` unit tests | 6 / 6 |
+| `examples/perf_bench.rs` | 0 / 0 |
+| `examples/ui_preview/main.rs` | 9 / 9 |
+| **Total** | **199 / 199** |
+
+### Known Flaky Test
+
+`platform::windows_impl::discovery::tests::shell_icon_extracts_unframed_vbs_icon` failed once during the first cold-build gate run (`vbs icon should not be empty`, `src/platform/discovery.rs:752`). It then passed on isolated reruns and two further full gate runs. The likely cause is timing in Windows Shell icon extraction under parallel tests on a cold start; the issue **predates the refactor** and depends on the environment. If it reappears during refactoring, rerun it in isolation first.
+
+## Build Times
+
+| Scenario | Time |
+| --- | ---: |
+| dev cold build `cargo build` | 71.45 s |
+| dev no-op rebuild | 0.69 s |
+| dev after touching `src/main.rs` (binary only) | 2.94 s |
+| dev after touching `src/storage.rs` (library + binary) | 36.72 s |
+| dev after touching `ui/app.slint` (Slint regenerated) | 39.01 s |
+| release cold build | 216.72 s |
+| release after touching `src/main.rs` | 77.56 s |
+| clippy cold check (inside the gate) | 54.46 s |
+| test cold build (inside the gate) | 56.76 s |
+
+> Touching any library module costs about 37 s while touching only `main.rs` costs under 3 s: `slint::include_modules!()` expands inside the library crate, so every library change recompiles the Slint-generated code.
+
+## Artifact Sizes
+
+| Artifact | Size |
+| --- | ---: |
+| `target/perf/release/raptim.exe` | 13,394,432 B (12.77 MiB) |
+| Slint-generated `app.rs` | 14,236,329 B · 133,894 lines |
+
+## Headless Hot Paths (`perf_bench`)
+
+Each run does 3 warmups + 15 timed iterations; 5 runs total. Values are the median of the per-run medians (p50), with the min–max of the 5 per-run p50s in parentheses. Every entry carries a 25,417 B 128×128 PNG icon.
+
+| Metric | 300 entries p50 | 1,000 entries p50 |
+| --- | ---: | ---: |
+| `Store::open` + initial state | 1.458 ms (1.372–1.494) | 3.213 ms (2.886–3.465) |
+| Metadata refresh `entries_meta` | 0.268 ms (0.261–0.281) | 0.871 ms (0.866–0.905) |
+| Search index cold `sync` | 0.306 ms (0.303–0.327) | 1.033 ms (1.029–1.036) |
+| Search index no-op `sync` | 19.8 µs (18.2–22.3) | 63.2 µs (54.9–67.5) |
+| 6 search queries total `query` | 92.0 µs (91.7–98.3) | 323.5 µs (318.3–459.8) |
+| Single search `query` | 15.3 µs | 53.9 µs |
+| 36-icon viewport decode, 48 px | 6.126 ms (5.928–6.246) | 5.264 ms (5.081–5.483) |
+| 36-icon viewport decode, 64 px | 8.573 ms (8.444–8.907) | 8.145 ms (8.121–8.325) |
+| List display path + detail projection | 27.6 µs (27.3–28.0) | 92.6 µs (91.6–96.9) |
+| Export JSON round-trip + validation | 52.81 ms (49.07–53.05) | 174.68 ms (163.51–180.88) |
+| Bulk insert `add_entries` | 42.98 ms (37.70–53.75) | — |
+
+> `add_entries` and `export_validate` involve disk writes and large allocations and vary noticeably between runs (around ±15%); look for order-of-magnitude changes when comparing them.
+
+## Runtime (fixture database)
+
+Fixture: a 300-entry / 20-category database generated by `perf_bench --export-fixture` (`raptim.db` 7,823,360 B), launched via `target/perf/release/raptim.exe --data-dir`. The first launch in each group is a discarded warm-up; values are the median (min–max) of the next 6 launches.
+
+| Metric | Silent `--silent` | Visible |
+| --- | ---: | ---: |
+| Process start → first top-level window | 19.6 ms (18.1–22.9) | 24.3 ms (23.1–26.8) |
+| Process start → main window visible | — | 25.3 ms (24.0–27.5) |
+| Process start → first input idle | 41.5 ms (38.5–45.2) | 50.0 ms (47.4–53.3) |
+| Private memory after 3 s settle | 4,570 KiB (4,552–4,696) | 11,668 KiB (11,356–12,084) |
+| Working set after 3 s settle | 22,584 KiB | 32,780 KiB |
+| Peak working set | 22,584 KiB | 33,020 KiB |
+| Handles / threads | 256 / 14 | 281 / 18 |
+| GDI / USER objects | 11 / 19 | 16 / 28 |
+| Total CPU from start to settle | 46.9 ms (15.6–62.5) | 164.1 ms (140.6–203.1) |
+| Hidden-state CPU over 10 s idle | 0 ms (0 in all 6 runs) | — |
+| Private memory after 10 s idle | 4,570 KiB (no growth) | — |
+
+Metric definitions:
+
+- **First top-level window / main window visible**: from `Process.Start`, polling `EnumWindows` for the process's first top-level window / first visible window with a non-zero area. "Visible" means the window is shown, not that the first frame has finished painting.
+- **First input idle**: when `Process.WaitForInputIdle` returns, i.e. the first time the main thread's message loop goes idle; the closest proxy for "startup finished". For visible startup it includes rendering the first frame.
+- **CPU time**: Windows process time accounting has roughly 15.6 ms granularity, so single values only show magnitude; compare medians and ranges.
+
+## Code Size (non-empty lines)
+
+| Scope | Non-empty lines |
+| --- | ---: |
+| `src/**/*.rs` | 35,663 |
+| `ui/**/*.slint` | 3,920 |
+| `#[test]` attributes in `src/` | 190 |
+| Packages in `Cargo.lock` | 562 |
+
+| Ten largest files | Non-empty lines |
+| --- | ---: |
+| `src/main.rs` | 4,866 |
+| `src/storage.rs` | 3,810 |
+| `ui/app.slint` | 2,928 |
+| `src/platform/windows_impl.rs` | 2,725 |
+| `src/icons.rs` | 1,860 |
+| `src/model.rs` | 1,450 |
+| `src/windowing.rs` | 1,336 |
+| `src/session.rs` | 1,231 |
+| `src/app_settings.rs` | 1,228 |
+| `src/app_session.rs` | 1,155 |
+
+> Line counts come from PowerShell `Measure-Object -Line`, which skips blank lines.

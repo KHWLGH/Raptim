@@ -120,6 +120,22 @@ cargo test --bin raptim --locked
 cargo run --release --locked --example perf_bench
 ```
 
+### Collecting Performance Baselines
+
+Before and after refactors or performance work, use `scripts/perf-baseline.ps1` to collect comparable numbers on the same machine (it builds into a separate target directory, `target/perf` by default, leaving the everyday `target/` alone):
+
+```powershell
+# Full run: wipe target/perf, then cold/incremental build times, 5 perf_bench runs, artifact sizes, silent and visible startup
+powershell -File scripts/perf-baseline.ps1 -Clean -BuildTimes -Visible -BenchRuns 5 -OutFile target/perf.json
+
+# Quick run: release build + perf_bench + silent startup only (no window)
+powershell -File scripts/perf-baseline.ps1 -OutFile target/perf.json
+```
+
+- Runtime probes generate a 300-entry fixture with `perf_bench --export-fixture` and start `raptim.exe` with `--data-dir`, so **real data is never read or written**. The first launch in each group is a discarded warm-up; each probe ends by sending `WM_CLOSE` to the process's own `Raptim.TrayHost` window (removing the tray icon) and then terminating it.
+- `-Visible` briefly shows the launcher and gives it focus (7 launches by default, about 4 s each); avoid using the keyboard or mouse while it runs.
+- Results print as `METRIC` lines; `-OutFile` also writes JSON (environment, summary metrics, per-run samples). The current baseline lives in [refactor-baseline.md](refactor-baseline.md).
+
 ### Handling Windows Defender / Antivirus Locks
 
 If compilation hits `os error 32` or `Access is denied` (commonly triggered by real-time scanning of `build-script-build.exe`), `scripts/verify.ps1` catches and reports it. Either:
