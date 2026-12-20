@@ -111,14 +111,18 @@ mod guides {
 mod access;
 mod action;
 mod app;
+#[cfg(feature = "clipboard-image")]
+#[cfg(feature = "clipboard-image")]
 mod clipboard;
 mod context;
 mod date;
 #[doc(hidden)]
 pub mod doctest;
+#[cfg(feature = "drag-out")]
 mod drag_out;
 mod edit;
 mod element;
+#[cfg(feature = "file-dialog")]
 mod file_dialog;
 #[cfg(feature = "i18n")]
 pub mod i18n;
@@ -132,6 +136,7 @@ mod motion;
 mod offscreen;
 mod paint;
 mod platform;
+#[cfg(feature = "rich-text")]
 mod rich;
 mod style;
 mod theme;
@@ -146,6 +151,7 @@ pub use app::AndroidApp;
 #[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
 pub use app::run_in_background;
 pub use app::{App, AppControl, Appearance, Error, Options, TextScale, Waker, run};
+#[cfg(feature = "clipboard-image")]
 pub use clipboard::ClipboardImage;
 pub use context::{Context, FrameOutput};
 pub use cpui_render::{
@@ -155,7 +161,9 @@ pub use cpui_render::{
     StrokeStyle, SubpixelOrder, TextAntialias, TextCluster,
 };
 pub use date::{Date, Time};
+#[cfg(feature = "drag-out")]
 pub use drag_out::{DragEnd, DragOut};
+#[cfg(feature = "file-dialog")]
 pub use file_dialog::{FileDialog, FileDialogKind, FileDialogOutcome, FileFilter};
 pub use id::Id;
 pub use input::{CursorIcon, Input, Key, KeyCode, Mods, Pinch, Shortcut};
@@ -199,6 +207,10 @@ pub use style::{
 };
 pub use theme::{BaseColor, Theme};
 pub use ui::ImageError;
+#[cfg(feature = "rich-text")]
+pub use ui::{RichText, RichTextUi, TextRun};
+#[cfg(feature = "toasts")]
+pub use ui::{Toast, ToastPosition};
 pub use ui::{
     Accordion, AccordionItem, AccordionUi, Alert, AlertDialog, Avatar, AvatarGroup, Badge, Bitmap,
     Breadcrumb, BreadcrumbItem, BreadcrumbUi, Button, ButtonVariant, Calendar, CalendarRange,
@@ -207,12 +219,11 @@ pub use ui::{
     Drawer, DropTarget, DropdownMenu, Element, Empty, Field, FloatingPanel, Form, HoverCard, Icon,
     IconCategory, IconName, IconSource, Image, Ime, Kbd, KeyedList, List, Menu, MenuBar, MenuItem,
     Num, NumberInput, Pagination, Painter, Popover, Progress, Radio, RadioGroup, RadioGroupUi,
-    RadioItem, RangeSlider, Reorderable, Resizable, ResizableSecond, Response, RichText,
-    RichTextUi, ScrollMetrics, Scrollbar, Segmented, SegmentedItem, SegmentedUi, Select, Sheet,
-    SidebarItem, Slider, Sort, SortDirection, Spinner, StepItem, Steps, StepsUi, Submenu, Switch,
-    Table, TableColumn, TableResponse, TableRow, Tabs, Text, TextInput, TextRun, TextSelection,
-    TimeInput, Toast, ToastPosition, Toggle, ToggleGroup, ToggleGroupUi, ToggleItem, Tone, Tooltip,
-    Tree, TreeItem, TreeUi, Ui, Widget,
+    RadioItem, RangeSlider, Reorderable, Resizable, ResizableSecond, Response, ScrollMetrics,
+    Scrollbar, Segmented, SegmentedItem, SegmentedUi, Select, Sheet, SidebarItem, Slider, Sort,
+    SortDirection, Spinner, StepItem, Steps, StepsUi, Submenu, Switch, Table, TableColumn,
+    TableResponse, TableRow, Tabs, Text, TextInput, TextSelection, TimeInput, Toggle, ToggleGroup,
+    ToggleGroupUi, ToggleItem, Tone, Tooltip, Tree, TreeItem, TreeUi, Ui, Widget,
 };
 pub use window::{Attention, Monitor, TitleBarInsets, Window};
 pub use winit::raw_window_handle;

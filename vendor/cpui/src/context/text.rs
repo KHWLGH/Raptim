@@ -8,7 +8,9 @@ use crate::edit::Cursor;
 use crate::element::Content;
 use crate::id::Id;
 use crate::input::{Key, KeySet};
+#[cfg(feature = "rich-text")]
 use crate::rich::{Laid, Line, RunWidths};
+#[cfg(feature = "rich-text")]
 use crate::wrap::LineBox;
 
 /// A command of the edit menu of a text input or selectable text, which touch or a right click
@@ -26,8 +28,10 @@ impl Context {
     /// writes back heights.
     pub(super) fn wrap_texts(&mut self, renderer: &Renderer) {
         self.lines.clear();
+        #[cfg(feature = "rich-text")]
         self.pieces.clear();
         for i in 0..self.elements.len() {
+            #[cfg(feature = "rich-text")]
             if let Content::Rich { .. } = self.elements[i] {
                 self.wrap_rich(renderer, i);
                 continue;
@@ -101,6 +105,7 @@ impl Context {
 
     /// Breaks the paragraph of runs at node `i` into lines, or truncates it, and lays out the
     /// pieces of each line.
+    #[cfg(feature = "rich-text")]
     fn wrap_rich(&mut self, renderer: &Renderer, i: usize) {
         let Content::Rich {
             text,
@@ -202,6 +207,7 @@ impl Context {
 
     /// Records where the links and tags of the paragraph at `node` can be pointed at, when `id`,
     /// the widget at `at`, is the first of them. Returns how many widgets they are, all in a row.
+    #[cfg(feature = "rich-text")]
     pub(super) fn link_hits(&mut self, at: usize, id: Id, node: u32) -> Option<usize> {
         let laid = self.link_layout(node)?;
         if !self.links[laid.links.clone()]
@@ -225,8 +231,14 @@ impl Context {
         Some(1 + rest)
     }
 
+    #[cfg(not(feature = "rich-text"))]
+    pub(super) fn link_hits(&mut self, _at: usize, _id: Id, _node: u32) -> Option<usize> {
+        None
+    }
+
     /// Records the visible and full rects of every link and tag shown, interactive or not. One
     /// with no piece, such as one cut off by an ellipsis, gets none.
+    #[cfg(feature = "rich-text")]
     pub(super) fn link_rects(&mut self) {
         for node in 0..self.elements.len() as u32 {
             let Some(laid) = self.link_layout(node) else {
@@ -254,8 +266,12 @@ impl Context {
         }
     }
 
+    #[cfg(not(feature = "rich-text"))]
+    pub(super) fn link_rects(&mut self) {}
+
     /// Drops focus from a link or tag that has no piece left, such as one an ellipsis now cuts
     /// off: nothing shows it, so nothing should act on it.
+    #[cfg(feature = "rich-text")]
     pub(super) fn drop_focus_from_cut_links(&mut self) {
         let Some(focus) = self.focus else {
             return;
@@ -268,22 +284,28 @@ impl Context {
         }
     }
 
+    #[cfg(not(feature = "rich-text"))]
+    pub(super) fn drop_focus_from_cut_links(&mut self) {}
+
     /// The visible (window) and full (node-local) bounds of a focus target, using the link's
     /// bounds for rich text.
     pub(super) fn focus_rects(&self, id: Id, node: u32) -> Option<(Rect, Rect)> {
         let i = node as usize;
         let t = self.tree.transform_of(i);
+        #[cfg(feature = "rich-text")]
         if matches!(self.elements[i], Content::Rich { .. }) {
             // Offscreen links have full bounds; a link removed by ellipsis has none.
             let (seen, full) = self.rects.get(&id).copied()?;
-            Some((seen, t.inverse_rect(full)))
-        } else {
-            let local = self.tree.nodes[i].rect;
-            Some((self.clips[i].intersect(t.rect(local)), local))
+            return Some((seen, t.inverse_rect(full)));
         }
+        #[cfg(not(feature = "rich-text"))]
+        let _ = id;
+        let local = self.tree.nodes[i].rect;
+        Some((self.clips[i].intersect(t.rect(local)), local))
     }
 
     /// Where the links and tags of the paragraph at `node` are; `None` without any.
+    #[cfg(feature = "rich-text")]
     fn link_layout(&self, node: u32) -> Option<LinkLayout> {
         let Content::Rich {
             links,
@@ -309,6 +331,7 @@ impl Context {
     }
 
     /// The link or tag that piece `k` belongs to, and its rect with its padding.
+    #[cfg(feature = "rich-text")]
     fn link_piece(&self, laid: &LinkLayout, k: usize) -> Option<(Id, Rect)> {
         let piece = &self.pieces[k];
         let links = &self.links[laid.links.clone()];
@@ -325,12 +348,14 @@ impl Context {
     }
 
     /// The box inside the padding of `node`.
+    #[cfg(feature = "rich-text")]
     fn content_box(&self, node: u32) -> Rect {
         let node = &self.tree.nodes[node as usize];
         node.content_in(node.rect)
     }
 
     /// The lines of the paragraph of runs at `node`, for mapping bytes and positions.
+    #[cfg(feature = "rich-text")]
     fn laid(&self, node: u32) -> Option<Laid<'_>> {
         let Content::Rich {
             text,
@@ -467,18 +492,23 @@ impl Context {
             self.touch.write(theme, false, ends, false);
         }
         self.text_selection = Some((id, cursor));
-        if let Content::Text { selection, .. } | Content::Rich { selection, .. } =
-            &mut self.elements[node as usize]
-        {
-            *selection = range.start as u32..range.end as u32;
+        match &mut self.elements[node as usize] {
+            Content::Text { selection, .. } => {
+                *selection = range.start as u32..range.end as u32;
+            }
+            #[cfg(feature = "rich-text")]
+            Content::Rich { selection, .. } => {
+                *selection = range.start as u32..range.end as u32;
+            }
+            _ => {}
         }
     }
 
     fn text_of_node(&self, node: u32) -> &str {
         match &self.elements[node as usize] {
-            Content::Text { text, .. } | Content::Rich { text, .. } => {
-                &self.strings[text.start as usize..text.end as usize]
-            }
+            Content::Text { text, .. } => &self.strings[text.start as usize..text.end as usize],
+            #[cfg(feature = "rich-text")]
+            Content::Rich { text, .. } => &self.strings[text.start as usize..text.end as usize],
             _ => "",
         }
     }
@@ -487,27 +517,36 @@ impl Context {
     /// line.
     fn text_point(&self, renderer: &Renderer, node: u32, pos: usize, end: bool) -> End {
         let t = self.tree.transform_of(node as usize);
-        let (x, top, bottom) = if let Some(laid) = self.laid(node) {
-            laid.point(renderer.font_system(), pos, end)
-        } else if let Some(rows) = self.text_rows(node) {
-            let lines = rows.lines();
-            let at = rows.start + pos;
-            let index = (lines.iter())
-                .position(|&(_, b)| {
-                    if end {
-                        at <= b as usize
-                    } else {
-                        at < b as usize
-                    }
-                })
-                .unwrap_or(lines.len() - 1);
-            let x = rows
-                .row(renderer, index)
-                .caret_x(renderer.font_system(), at);
-            let y = rows.top + index as f32 * rows.advance;
-            (x, y, y + rows.line)
-        } else {
-            return (0.0, 0.0, 0.0);
+        let (x, top, bottom) = {
+            #[cfg(feature = "rich-text")]
+            if let Some(laid) = self.laid(node) {
+                let (x, top, bottom) = laid.point(renderer.font_system(), pos, end);
+                return (
+                    t.x + x * t.scale,
+                    t.y + top * t.scale,
+                    t.y + bottom * t.scale,
+                );
+            }
+            if let Some(rows) = self.text_rows(node) {
+                let lines = rows.lines();
+                let at = rows.start + pos;
+                let index = (lines.iter())
+                    .position(|&(_, b)| {
+                        if end {
+                            at <= b as usize
+                        } else {
+                            at < b as usize
+                        }
+                    })
+                    .unwrap_or(lines.len() - 1);
+                let x = rows
+                    .row(renderer, index)
+                    .caret_x(renderer.font_system(), at);
+                let y = rows.top + index as f32 * rows.advance;
+                (x, y, y + rows.line)
+            } else {
+                return (0.0, 0.0, 0.0);
+            }
         };
         (
             t.x + x * t.scale,
@@ -519,6 +558,7 @@ impl Context {
     /// Nearest byte position to a window point.
     fn text_offset(&self, renderer: &Renderer, node: u32, at: (f32, f32)) -> usize {
         let (x, y) = self.tree.transform_of(node as usize).inverse_point(at);
+        #[cfg(feature = "rich-text")]
         if let Some(laid) = self.laid(node) {
             return laid.offset(renderer.font_system(), (x, y));
         }
@@ -712,6 +752,7 @@ pub(super) fn union(a: Rect, b: Rect) -> Rect {
 }
 
 /// Where the pieces of a paragraph's links and tags lie, for their rects.
+#[cfg(feature = "rich-text")]
 struct LinkLayout {
     /// The paragraph's links in `Context::links` and pieces in `Context::pieces`.
     links: std::ops::Range<usize>,

@@ -1,10 +1,12 @@
 [workspace]
 members = ["crates/raptim-core", "crates/raptim-icons-vec", "crates/raptim-cpui"]
 default-members = [".", "crates/raptim-core", "crates/raptim-icons-vec", "crates/raptim-cpui"]
+exclude = ["vendor/cpui", "vendor/cpui-render"]
 resolver = "3"
 
 [patch.crates-io]
 cpui = { path = "vendor/cpui" }
+cpui-render = { path = "vendor/cpui-render" }
 
 [package]
 name = "raptim"
@@ -49,9 +51,6 @@ debug = false
 
 [profile.release.package."*"]
 opt-level = "z"
-
-[profile.release.package.miniz_oxide]
-opt-level = 3
 
 [profile.release.package.base64]
 opt-level = 3

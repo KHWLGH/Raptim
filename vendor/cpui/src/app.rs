@@ -12,6 +12,7 @@ use winit::raw_window_handle::{HandleError, WindowHandle};
 
 use crate::action::Keymap;
 use crate::locale::Locale;
+use crate::platform::Instant;
 use crate::style::Length;
 use crate::theme::Theme;
 use crate::ui::{Bitmap, Ui};
@@ -186,6 +187,9 @@ pub(crate) struct Requests {
     pub(crate) minimize: Vec<Window>,
     /// Windows to hide or show.
     pub(crate) show: Vec<(Window, ShowRequest)>,
+    /// Updated event-loop wake deadline (`None` = leave unchanged, `Some(None)` = cancel,
+    /// `Some(Some(t))` = wake at `t`).
+    pub(crate) wake_at: Option<Option<Instant>>,
     pub(crate) quit: bool,
 }
 
@@ -230,6 +234,9 @@ impl<'a> AppControl<'a> {
     /// Returns whether `window` is open and shown: not hidden with [`Self::hide_window`], nor
     /// over a window that is. A minimized window counts as shown.
     ///
+    /// Reflects pending open, close, show, hide and focus requests queued earlier in the same
+    /// [`App::update`] turn.
+    ///
     /// # Examples
     ///
     /// ```
@@ -243,7 +250,33 @@ impl<'a> AppControl<'a> {
     /// # });
     /// ```
     pub fn is_window_visible(&self, window: Window) -> bool {
-        self.windows.contains(&window) && !self.hidden.contains(&window)
+        let mut open = self.windows.contains(&window);
+        let mut visible = open && !self.hidden.contains(&window);
+        for (key, options) in &self.requests.open {
+            if *key == window {
+                if open {
+                    visible = true;
+                } else {
+                    open = true;
+                    visible = options.visible;
+                }
+            }
+        }
+        if self.requests.close.contains(&window) {
+            open = false;
+            visible = false;
+        }
+        if open {
+            for &(key, request) in &self.requests.show {
+                if key == window {
+                    visible = !matches!(request, ShowRequest::Hide);
+                }
+            }
+            if self.requests.focus.iter().any(|(key, _)| *key == window) {
+                visible = true;
+            }
+        }
+        open && visible
     }
 
     /// Whether `window` is minimized, as by its minimize button or [`minimize_window`]. Where the
@@ -515,6 +548,26 @@ impl<'a> AppControl<'a> {
         self.requests.quit = true;
     }
 
+    /// Schedules [`App::update`] to run at or shortly after `when`, or cancels a previously
+    /// scheduled deadline when `None`.
+    ///
+    /// Uses the event loop's native wait deadline without spawning any helper thread, composing
+    /// with CPUI's own animation, cursor and idle timers. Once `when` is reached, the deadline is
+    /// cleared before [`App::update`] runs so the app can schedule the next deadline if needed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::time::{Duration, Instant};
+    ///
+    /// # cpui::doctest::update(|app| {
+    /// app.wake_at(Some(Instant::now() + Duration::from_millis(500)));
+    /// # });
+    /// ```
+    pub fn wake_at(&mut self, when: Option<Instant>) {
+        self.requests.wake_at = Some(when);
+    }
+
     /// Returns a waker that runs `update` and then draws the open windows, from any thread.
     ///
     /// # Examples
@@ -730,6 +783,9 @@ pub struct Options {
     /// Install CPUI's native Windows frame and DPI-rescale subclasses and edge-resize handling.
     /// See [`Options::native_frame_hooks`].
     pub native_frame_hooks: bool,
+    /// Spawn CPUI's background watcher for system appearance and text-size changes. See
+    /// [`Options::native_appearance_watch`].
+    pub native_appearance_watch: bool,
     /// `id` of the page's `<canvas>` to draw into (web only). See [`Options::canvas`].
     #[cfg(target_arch = "wasm32")]
     pub canvas: Option<String>,
@@ -768,6 +824,7 @@ impl Default for Options {
             window_zoom: None,
             native_drop_target: true,
             native_frame_hooks: true,
+            native_appearance_watch: true,
             #[cfg(target_arch = "wasm32")]
             canvas: None,
         }
@@ -1387,6 +1444,27 @@ impl Options {
         self
     }
 
+    /// Sets whether CPUI spawns a background thread to watch system appearance and text-size
+    /// changes (Windows, Linux/Unix). Only the main options passed to [`run`] or
+    /// [`run_in_background`] are consulted.
+    ///
+    /// Defaults to `true`. Set to `false` when the application manages theme/DPI updates itself
+    /// and wants to avoid the background watcher thread.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use cpui::Options;
+    ///
+    /// let options = Options::new("Launcher").native_appearance_watch(false);
+    /// assert!(!options.native_appearance_watch);
+    /// ```
+    #[must_use]
+    pub fn native_appearance_watch(mut self, enabled: bool) -> Options {
+        self.native_appearance_watch = enabled;
+        self
+    }
+
     /// Appends a fallback font.
     ///
     /// # Examples
@@ -1698,15 +1776,18 @@ mod tests {
         let defaults = Options::default();
         assert!(defaults.native_drop_target);
         assert!(defaults.native_frame_hooks);
+        assert!(defaults.native_appearance_watch);
         assert_eq!(defaults.window_zoom, None);
         assert_eq!(defaults.zoom, 1.0);
 
         let custom = Options::new("Raptim")
             .native_drop_target(false)
             .native_frame_hooks(false)
+            .native_appearance_watch(false)
             .window_zoom(1.16);
         assert!(!custom.native_drop_target);
         assert!(!custom.native_frame_hooks);
+        assert!(!custom.native_appearance_watch);
         assert_eq!(custom.window_zoom, Some(1.16));
         assert_eq!(custom.zoom, 1.0);
 
@@ -1832,6 +1913,70 @@ mod tests {
                 (Window::MAIN, ShowRequest::Hide),
             ]
         );
+    }
+
+    #[test]
+    fn app_control_visibility_reflects_pending_requests_and_wake_at() {
+        let waker = Waker::new(|| {});
+        let mut requests = Requests::default();
+        let settings = Window::named("settings");
+        let editor = Window::named("editor");
+        let windows = [Window::MAIN, settings];
+        let hidden = [Window::MAIN];
+        let deadline = Instant::now() + std::time::Duration::from_millis(250);
+        {
+            let mut app = AppControl::new(
+                &windows,
+                &hidden,
+                &|_| false,
+                &|_| Err(HandleError::Unavailable),
+                &waker,
+                false,
+                &mut requests,
+            );
+            assert!(!app.is_window_visible(Window::MAIN));
+            assert!(app.is_window_visible(settings));
+            assert!(!app.is_window_visible(editor));
+
+            app.show_window_unfocused(Window::MAIN);
+            assert!(app.is_window_visible(Window::MAIN));
+
+            app.hide_window(Window::MAIN);
+            assert!(!app.is_window_visible(Window::MAIN));
+
+            app.show_window(Window::MAIN);
+            assert!(app.is_window_visible(Window::MAIN));
+
+            app.hide_window(Window::MAIN);
+            app.focus_window(Window::MAIN);
+            assert!(app.is_window_visible(Window::MAIN));
+
+            app.close_window(settings);
+            assert!(!app.is_window_visible(settings));
+
+            app.open_window(editor, Options::new("Editor").visible(false));
+            assert!(!app.is_window_visible(editor));
+            app.show_window(editor);
+            assert!(app.is_window_visible(editor));
+
+            app.wake_at(Some(deadline));
+        }
+        assert_eq!(requests.wake_at, Some(Some(deadline)));
+
+        let mut cancel = Requests::default();
+        {
+            let mut app = AppControl::new(
+                &windows,
+                &hidden,
+                &|_| false,
+                &|_| Err(HandleError::Unavailable),
+                &waker,
+                false,
+                &mut cancel,
+            );
+            app.wake_at(None);
+        }
+        assert_eq!(cancel.wake_at, Some(None));
     }
 
     #[test]

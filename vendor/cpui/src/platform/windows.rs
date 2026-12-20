@@ -8,25 +8,38 @@
 #![allow(unsafe_code)] // Win32 clipboard, dialog, registry, taskbar and DWM APIs
 
 pub(crate) mod appearance;
+#[cfg(feature = "taskbar-badge")]
 pub(crate) mod badge;
+#[cfg(feature = "native-frame-hooks")]
 mod caption;
+#[cfg(feature = "drag-out")]
 mod drag;
+#[cfg(feature = "native-drop-target")]
 mod drop;
+#[cfg(feature = "file-dialog")]
 mod file_dialog;
+#[cfg(feature = "native-frame-hooks")]
 mod frame;
 mod frame_clock;
 mod ime;
+#[cfg(feature = "native-frame-hooks")]
 mod rescale;
 mod screens;
 mod touchpad;
 
+#[cfg(feature = "native-frame-hooks")]
 pub(crate) use caption::set_maximize_button;
+#[cfg(feature = "drag-out")]
 pub(crate) use drag::drag_out;
+#[cfg(feature = "native-drop-target")]
 pub(crate) use drop::DropTarget;
+#[cfg(feature = "file-dialog")]
 pub(crate) use file_dialog::{raise as raise_file_dialog, show as show_file_dialog};
+#[cfg(feature = "native-frame-hooks")]
 pub(crate) use frame::{keep_sizing_frame, request_inner_size};
 pub(crate) use frame_clock::FrameClock;
 pub(crate) use ime::place_composition;
+#[cfg(feature = "native-frame-hooks")]
 pub(crate) use rescale::follow as follow_suggested_place;
 pub(crate) use screens::{watch as watch_screens, work_area};
 pub(crate) use touchpad::Touchpad;
@@ -34,9 +47,10 @@ pub(crate) use touchpad::Touchpad;
 pub(crate) use touchpad::Tracker;
 
 use windows_sys::Win32::Foundation::{GlobalFree, HWND};
+#[cfg(feature = "clipboard-image")]
+use windows_sys::Win32::System::DataExchange::RegisterClipboardFormatW;
 use windows_sys::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, RegisterClipboardFormatW,
-    SetClipboardData,
+    CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
 };
 use windows_sys::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
@@ -49,6 +63,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
+#[cfg(feature = "clipboard-image")]
 use crate::clipboard::{ClipboardImage, dib_rgba, rgba_dib};
 
 fn hwnd(window: &winit::window::Window) -> Option<HWND> {
@@ -152,8 +167,10 @@ pub(crate) fn ensure_hidden(window: &winit::window::Window) {
 /// NUL-terminated UTF-16 text.
 const CF_UNICODETEXT: u32 = 13;
 /// A device-independent bitmap.
+#[cfg(feature = "clipboard-image")]
 const CF_DIB: u32 = 8;
 /// A device-independent bitmap whose header keeps alpha.
+#[cfg(feature = "clipboard-image")]
 const CF_DIBV5: u32 = 17;
 
 /// Clipboard managers and others hold the clipboard briefly, so retry.
@@ -214,6 +231,7 @@ pub(crate) fn set_text(text: &str) {
 
 /// Copies an image: as the PNG that browsers and other programs read first, and as a bitmap with
 /// alpha, which the system turns into the other bitmap forms for programs that read only those.
+#[cfg(feature = "clipboard-image")]
 pub(crate) fn set_image(image: &ClipboardImage) {
     let name: Vec<u16> = "PNG".encode_utf16().chain([0]).collect();
     // SAFETY: a NUL-terminated name, copied by the call; registering a known name returns its id.
@@ -259,6 +277,7 @@ fn put(format: u32, bytes: &[u8]) {
 
 /// The clipboard's image: the PNG that browsers and other programs add, else the bitmap the
 /// system makes of any image, encoded once the clipboard is closed again.
+#[cfg(feature = "clipboard-image")]
 pub(crate) fn image() -> Option<ClipboardImage> {
     let name: Vec<u16> = "PNG".encode_utf16().chain([0]).collect();
     // SAFETY: a NUL-terminated name, copied by the call; registering a known name returns its id.
@@ -285,6 +304,7 @@ pub(crate) fn image() -> Option<ClipboardImage> {
 }
 
 /// Copies the clipboard's data in `format`, which must be in global memory; `None` if absent.
+#[cfg(feature = "clipboard-image")]
 fn data(format: u32) -> Option<Vec<u8>> {
     // SAFETY: the clipboard is open; the valid handle is locked, read within `GlobalSize` and
     // unlocked.

@@ -275,6 +275,7 @@ fn paint_node(
     let inner = ctx.tree.nodes[i].content_in(rect);
     match &ctx.elements[i] {
         Content::Box | Content::Rule => {}
+        #[cfg(feature = "rich-text")]
         content @ Content::Rich { pieces, .. } => {
             let parts = crate::rich::Paint {
                 theme,
@@ -1163,9 +1164,16 @@ pub(crate) fn inspect(ctx: &Context, frame: &mut Frame<'_>) {
     ] {
         frame.rect_clipped(edge, 0.0, accent, clip);
     }
+    #[cfg(feature = "cpui-trace")]
     let role = ctx
         .role_of(id)
         .map_or_else(|| "unknown".to_owned(), |role| format!("{role:?}"));
+    #[cfg(not(feature = "cpui-trace"))]
+    let role = if ctx.role_of(id).is_some() {
+        "widget"
+    } else {
+        "unknown"
+    };
     let face = Font::ui(11.0);
     let m = frame.metrics(face);
     let text = format!(

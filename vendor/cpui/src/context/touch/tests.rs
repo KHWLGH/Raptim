@@ -1,4 +1,6 @@
-use cpui_render::{Color, Rect};
+#[cfg(feature = "touch-select")]
+use cpui_render::Color;
+use cpui_render::Rect;
 
 use crate::app::App;
 use crate::context::Context;
@@ -83,6 +85,7 @@ impl Driver {
         self.frames();
     }
 
+    #[cfg(feature = "touch-select")]
     fn tap(&mut self, at: (f32, f32)) {
         let input = &mut self.ctx.input;
         (input.touch, input.pointer, input.pressed, input.down) = (true, Some(at), true, true);
@@ -90,6 +93,7 @@ impl Driver {
         self.lift(false);
     }
 
+    #[cfg(feature = "touch-select")]
     fn menu_button(&self, label: &str) -> (f32, f32) {
         let nodes = self.ctx.accessibility().nodes;
         let (_, node) = nodes
@@ -100,11 +104,13 @@ impl Driver {
         (((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32)
     }
 
+    #[cfg(feature = "touch-select")]
     fn selected(&self) -> std::ops::Range<usize> {
         self.ctx.text_selection.map_or(0..0, |(_, c)| c.selection())
     }
 }
 
+#[cfg(feature = "touch-select")]
 fn center(r: Rect) -> (f32, f32) {
     (r.x + r.w / 2.0, r.y + r.h / 2.0)
 }
@@ -152,6 +158,7 @@ fn a_combobox_opened_by_text_after_a_long_press_filters_the_first_pass() {
     assert_eq!(options, [Some("Cherry")]);
 }
 
+#[cfg(feature = "touch-select")]
 #[test]
 fn a_long_press_on_text_selects_the_word_without_the_context_menu() {
     let mut d = Driver::new();
@@ -180,6 +187,7 @@ fn a_long_press_on_text_selects_the_word_without_the_context_menu() {
     assert_eq!(d.selected(), 0..5, "the selection is kept");
 }
 
+#[cfg(feature = "touch-select")]
 #[test]
 fn dragging_the_end_handle_extends_the_selection() {
     let mut d = Driver::new();
@@ -202,6 +210,7 @@ fn dragging_the_end_handle_extends_the_selection() {
     );
 }
 
+#[cfg(feature = "touch-select")]
 #[test]
 fn the_text_input_menu_selects_all_and_cuts() {
     let mut d = Driver::new();
@@ -233,6 +242,7 @@ fn a_mouse_press_leaves_touch_selection() {
     assert!(d.ctx.touch.handles.iter().all(Option::is_none));
 }
 
+#[cfg(feature = "touch-select")]
 #[test]
 fn a_long_press_in_an_empty_input_offers_paste_at_the_caret() {
     let mut d = Driver::new();
@@ -289,6 +299,7 @@ fn the_caret_handle_stays_with_the_caret_where_directions_meet() {
     );
 }
 
+#[cfg(feature = "touch-select")]
 #[test]
 fn touch_handles_take_the_theme_of_the_selected_text() {
     for input in [false, true] {

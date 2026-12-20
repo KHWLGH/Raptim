@@ -1,105 +1,224 @@
-//! Where lines of a paragraph may break: the Unicode line breaking algorithm, with the strict rules
-//! for Chinese and Japanese, which keep closing punctuation, small kana and the prolonged sound
-//! mark off the start of a line.
+//! Where lines of a paragraph may break: a compact, zero-allocation UAX #14 / CJK-kinsoku +
+//! ASCII/whitespace line breaker built on `unicode-segmentation` grapheme clusters.
 //!
-//! Thai, Lao, Khmer and Myanmar are written without spaces. Finding their words takes a dictionary
-//! per language, about 1.1 MB in all, so it is behind the `word-break` feature; without it their
-//! runs break only where a line is full.
+//! Keeps closing punctuation, small kana and the prolonged sound mark off the start of a line,
+//! keeps opening punctuation off the end of a line, never splits grapheme clusters, never breaks
+//! across no-break spaces or within formatted numbers, breaks after hyphens and zero-width
+//! spaces, and breaks between CJK/emoji ideographs and beside Latin words.
 
-use icu_segmenter::LineSegmenter;
-use icu_segmenter::iterators::LineBreakIterator;
-use icu_segmenter::options::LineBreakOptions;
-use icu_segmenter::scaffold::Utf8;
+use unicode_segmentation::{GraphemeIndices, UnicodeSegmentation};
 
 /// The byte offsets in `paragraph` where a line may break, ascending, including its end and
 /// possibly its start.
 pub(super) fn breaks(paragraph: &str) -> Breaks<'_> {
-    #[cfg(feature = "word-break")]
-    if let Some(known) = dictionary::breaks(paragraph) {
-        return Breaks::Known(known, 0);
+    let mut graphemes = paragraph.grapheme_indices(true);
+    let prev = graphemes
+        .next()
+        .map(|(at, g)| (at + g.len(), classify(g)));
+    Breaks {
+        len: paragraph.len(),
+        graphemes,
+        prev,
+        done: paragraph.is_empty(),
     }
-    Breaks::Rules(RULES.segment_str(paragraph))
 }
 
-/// The rules without dictionaries: they give no breaks within runs of the scripts above.
-const RULES: icu_segmenter::LineSegmenterBorrowed<'static> =
-    LineSegmenter::new_for_non_complex_scripts(LineBreakOptions::default());
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Class {
+    /// Spaces and tabs (`' '`, `'\t'`). Never break before; allow break after.
+    Space,
+    /// Zero-width space (`U+200B`). Never break before; allow break after.
+    Zwsp,
+    /// Non-breaking joiners (NBSP, NNBSP, Word Joiner, ZWNBSP, non-breaking hyphen).
+    /// Never break before or after.
+    Glue,
+    /// ASCII opening brackets (`(`, `[`, `{`). Never break after; do not break after Word.
+    AsciiOpen,
+    /// CJK / typographic opening brackets and quotes (`「`, `（`, `“`, ...). Never break after.
+    CjkOpen,
+    /// ASCII closing brackets and ending punctuation (`)`, `]`, `}`, `!`, `?`). Never break before.
+    AsciiClose,
+    /// CJK closing brackets, punctuation, small kana, iteration/prolonged marks.
+    /// Never break before; allow break after.
+    CjkClose,
+    /// Numeric / word infix punctuation (`,`, `.`, `:`, `;`).
+    /// Never break before; do not break before Word (keeps `1,000.5` intact).
+    Infix,
+    /// Hyphens and dashes (`-`, soft hyphen, en/em dash). Allow break after (not before digits/close).
+    Hyphen,
+    /// Slash (`/`). Allow break after (not before digits/close/slash).
+    Slash,
+    /// CJK ideographs, kana, Hangul, fullwidth forms, and pictographic emoji.
+    /// Allow break before and after (subject to Open/Close/Glue/Space rules).
+    Ideograph,
+    /// Digits (`0..=9`). Behaves like Word, plus suppresses break after Hyphen/Slash (`-5`, `1/2`).
+    Digit,
+    /// Letters and all other non-ideograph characters (Latin, Cyrillic, Arabic, Hebrew, Thai, ...).
+    Word,
+}
 
-pub(super) enum Breaks<'a> {
-    Rules(LineBreakIterator<'static, 'a, Utf8>),
-    /// Remembered offsets and the next one's index.
-    #[cfg(feature = "word-break")]
-    Known(std::rc::Rc<[u32]>, usize),
+fn classify(grapheme: &str) -> Class {
+    let Some(c) = grapheme.chars().next() else {
+        return Class::Word;
+    };
+    match c {
+        ' ' | '\t' => Class::Space,
+        '\u{200B}' => Class::Zwsp,
+        '\u{00A0}' | '\u{202F}' | '\u{2060}' | '\u{FEFF}' | '\u{2011}' => Class::Glue,
+        '(' | '[' | '{' => Class::AsciiOpen,
+        '\u{00AB}'
+        | '\u{2039}'
+        | '\u{2018}'
+        | '\u{201C}'
+        | '\u{3008}'
+        | '\u{300A}'
+        | '\u{300C}'
+        | '\u{300E}'
+        | '\u{3010}'
+        | '\u{3014}'
+        | '\u{3016}'
+        | '\u{3018}'
+        | '\u{301A}'
+        | '\u{301D}'
+        | '\u{FF08}'
+        | '\u{FF3B}'
+        | '\u{FF5B}'
+        | '\u{FF62}' => Class::CjkOpen,
+        ')' | ']' | '}' | '!' | '?' | '%' | '\u{2030}' | '\u{00B0}' | '\u{2032}' | '\u{2033}'
+        | '\u{00BB}' | '\u{203A}' | '\u{2019}' | '\u{201D}' => Class::AsciiClose,
+        '\u{3001}'..='\u{3002}'
+        | '\u{3005}'
+        | '\u{3009}'
+        | '\u{300B}'
+        | '\u{300D}'
+        | '\u{300F}'
+        | '\u{3011}'
+        | '\u{3015}'
+        | '\u{3017}'
+        | '\u{3019}'
+        | '\u{301B}'
+        | '\u{301C}'
+        | '\u{301E}'..='\u{301F}'
+        | '\u{3041}'
+        | '\u{3043}'
+        | '\u{3045}'
+        | '\u{3047}'
+        | '\u{3049}'
+        | '\u{3063}'
+        | '\u{3083}'
+        | '\u{3085}'
+        | '\u{3087}'
+        | '\u{308E}'
+        | '\u{3095}'..='\u{3096}'
+        | '\u{309B}'..='\u{309E}'
+        | '\u{30A1}'
+        | '\u{30A3}'
+        | '\u{30A5}'
+        | '\u{30A7}'
+        | '\u{30A9}'
+        | '\u{30C3}'
+        | '\u{30E3}'
+        | '\u{30E5}'
+        | '\u{30E7}'
+        | '\u{30EE}'
+        | '\u{30F5}'..='\u{30F6}'
+        | '\u{30FB}'..='\u{30FC}'
+        | '\u{30FD}'..='\u{30FE}'
+        | '\u{FF01}'
+        | '\u{FF09}'
+        | '\u{FF0C}'..='\u{FF0E}'
+        | '\u{FF1A}'..='\u{FF1B}'
+        | '\u{FF1F}'
+        | '\u{FF3D}'
+        | '\u{FF5D}'
+        | '\u{FF61}'
+        | '\u{FF63}'..='\u{FF65}' => Class::CjkClose,
+        ',' | '.' | ':' | ';' => Class::Infix,
+        '-' | '\u{00AD}' | '\u{2010}' | '\u{2013}' | '\u{2014}' => Class::Hyphen,
+        '/' => Class::Slash,
+        '0'..='9' => Class::Digit,
+        c if is_ideograph_or_emoji(c) => Class::Ideograph,
+        _ => Class::Word,
+    }
+}
+
+fn is_ideograph_or_emoji(c: char) -> bool {
+    matches!(
+        c as u32,
+        // CJK radicals, symbols, punctuation (open/close already handled above), Hiragana, Katakana,
+        // Bopomofo, Hangul compatibility, Kanbun, CJK strokes, Extension A, Unified Ideographs.
+        0x2E80..=0x2FFF
+            | 0x3000..=0x30FF
+            | 0x3100..=0x31EF
+            | 0x3200..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xAC00..=0xD7AF
+            | 0xF900..=0xFAFF
+            | 0xFE30..=0xFE6F
+            | 0xFF00..=0xFF60
+            | 0xFF66..=0xFF9F
+            | 0xFFE0..=0xFFE6
+            | 0x20000..=0x2FA1F
+            // Dingbats, Misc Symbols, Emoji blocks.
+            | 0x2600..=0x27BF
+            | 0x1F000..=0x1FAFF
+    )
+}
+
+/// Whether a line may break between a grapheme of class `prev` and one of class `next`.
+fn can_break(prev: Class, next: Class) -> bool {
+    // Never break before spaces, ZWSP, glue, or closing/infix punctuation.
+    if matches!(
+        next,
+        Class::Space | Class::Zwsp | Class::Glue | Class::AsciiClose | Class::CjkClose | Class::Infix
+    ) {
+        return false;
+    }
+    // Never break after glue or opening punctuation.
+    if matches!(prev, Class::Glue | Class::AsciiOpen | Class::CjkOpen) {
+        return false;
+    }
+    // Always break after spaces or ZWSP (next is already known not to be Space/Zwsp/Glue/Close).
+    if matches!(prev, Class::Space | Class::Zwsp) {
+        return true;
+    }
+    match prev {
+        Class::Hyphen => !matches!(next, Class::Digit | Class::Hyphen),
+        Class::Slash => !matches!(next, Class::Digit | Class::Slash),
+        Class::CjkClose => !matches!(next, Class::Hyphen | Class::Slash),
+        Class::Ideograph => !matches!(next, Class::Hyphen),
+        Class::Word | Class::Digit => matches!(next, Class::Ideograph | Class::CjkOpen),
+        Class::AsciiClose => matches!(next, Class::Ideograph | Class::CjkOpen | Class::AsciiOpen),
+        Class::Infix => matches!(next, Class::Ideograph | Class::CjkOpen),
+        Class::Space | Class::Zwsp | Class::Glue | Class::AsciiOpen | Class::CjkOpen => false,
+    }
+}
+
+pub(super) struct Breaks<'a> {
+    len: usize,
+    graphemes: GraphemeIndices<'a>,
+    /// End byte offset and class of the previous grapheme cluster.
+    prev: Option<(usize, Class)>,
+    done: bool,
 }
 
 impl Iterator for Breaks<'_> {
     type Item = usize;
 
     fn next(&mut self) -> Option<usize> {
-        match self {
-            Breaks::Rules(rules) => rules.next(),
-            #[cfg(feature = "word-break")]
-            Breaks::Known(known, at) => {
-                let found = known.get(*at)?;
-                *at += 1;
-                Some(*found as usize)
-            }
-        }
-    }
-}
-
-#[cfg(feature = "word-break")]
-mod dictionary {
-    use std::cell::RefCell;
-    use std::collections::HashMap;
-    use std::rc::Rc;
-
-    use icu_segmenter::LineSegmenter;
-    use icu_segmenter::options::LineBreakOptions;
-
-    /// Paragraphs remembered per thread, so that one shown every frame is segmented once.
-    const REMEMBERED: usize = 256;
-
-    /// Returns whether `c` belongs to a script written without spaces between words.
-    fn spaceless(c: char) -> bool {
-        matches!(c as u32,
-            // Thai and Lao.
-            0x0E00..0x0F00
-            // Myanmar and its extensions.
-            | 0x1000..0x10A0 | 0xA9E0..0xAA00 | 0xAA60..0xAA80
-            // Khmer.
-            | 0x1780..0x1800 | 0x19E0..0x1A00)
-    }
-
-    /// The breaks of a paragraph with such scripts, found with their dictionaries; `None` for
-    /// other paragraphs, which the rules alone break.
-    pub(super) fn breaks(paragraph: &str) -> Option<Rc<[u32]>> {
-        // Every such character starts with one of these bytes in UTF-8: most text has neither.
-        if !paragraph.bytes().any(|b| matches!(b, 0xE0 | 0xE1 | 0xEA))
-            || !paragraph.chars().any(spaceless)
-        {
+        if self.done {
             return None;
         }
-        thread_local! {
-            static SEGMENTER: icu_segmenter::LineSegmenterBorrowed<'static> =
-                LineSegmenter::new_dictionary(LineBreakOptions::default());
-            static KNOWN: RefCell<HashMap<Box<str>, Rc<[u32]>>> = RefCell::new(HashMap::new());
-        }
-        if let Some(known) = KNOWN.with_borrow(|known| known.get(paragraph).cloned()) {
-            return Some(known);
-        }
-        let offsets: Rc<[u32]> = SEGMENTER.with(|segmenter| {
-            segmenter
-                .segment_str(paragraph)
-                .map(|at| at as u32)
-                .collect()
-        });
-        KNOWN.with_borrow_mut(|known| {
-            if known.len() >= REMEMBERED {
-                known.clear();
+        for (at, g) in self.graphemes.by_ref() {
+            let next_class = classify(g);
+            let prev = self.prev.replace((at + g.len(), next_class));
+            if let Some((prev_end, prev_class)) = prev
+                && can_break(prev_class, next_class)
+            {
+                return Some(prev_end);
             }
-            known.insert(paragraph.into(), Rc::clone(&offsets));
-        });
-        Some(offsets)
+        }
+        self.done = true;
+        Some(self.len)
     }
 }

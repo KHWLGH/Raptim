@@ -1,6 +1,7 @@
 //! Windows and the event loop: turns system events into [`Input`](crate::Input) and draws on
 //! demand. Each window has its own interface state; the app and glyph cache are shared.
 
+#[cfg(feature = "file-dialog")]
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -15,6 +16,7 @@ use super::view::{Shared, Style, Surface, View};
 use super::{App, AppControl, Error, Options, Requests, ShowRequest, Waker};
 use crate::action::Keymap;
 use crate::context::Context;
+#[cfg(feature = "file-dialog")]
 use crate::id::Id;
 use crate::input::CursorIcon;
 use crate::platform::{self, Instant, MOBILE, Native, NativeHooks};
@@ -28,8 +30,10 @@ pub(super) enum Event {
     /// Linux and other Unix desktops, and the registry on Windows).
     Settings,
     /// A file dialog closed: window, the request that opened it, and the selected paths.
+    #[cfg(feature = "file-dialog")]
     FileDialog(Window, Arc<Id>, Option<Vec<PathBuf>>),
     /// A drag out of a window ended.
+    #[cfg(feature = "drag-out")]
     DragOut(Window, crate::DragEnd),
     /// The user quit the application (macOS).
     Quit,
@@ -65,6 +69,14 @@ pub(super) struct Runner<A: App> {
     waker: Waker,
     /// `App::update` ran at startup.
     started: bool,
+    /// Whether to spawn the native system-appearance watcher thread on resume.
+    native_appearance_watch: bool,
+    /// Deadline scheduled by [`AppControl::wake_at`] for the next `App::update`.
+    app_wake: Option<Instant>,
+    /// Tracks windows that already rendered inside the current `App::update`/`apply` pass so
+    /// `Event::Wake` and timer wakeups do not queue a redundant Frame 2 redraw.
+    in_update: bool,
+    drawn_in_update: Vec<Window>,
     shared: Shared,
     /// The main window's fonts. Later renderers share the first one's.
     fonts: FontSet,
@@ -101,9 +113,12 @@ impl<A: App> Runner<A> {
                 let _ = wake.send_event(Event::Redraw);
             });
         }
+        let native_appearance_watch = options.native_appearance_watch;
         let shared = Shared {
             proxy,
+            #[cfg(feature = "cpui-trace")]
             trace: std::env::var_os("CPUI_TRACE").is_some(),
+            #[cfg(feature = "cpui-trace")]
             started: Instant::now(),
             app_id: options.app_id.take(),
         };
@@ -137,6 +152,10 @@ impl<A: App> Runner<A> {
             app_frames: Vec::new(),
             waker,
             started: false,
+            native_appearance_watch,
+            app_wake: None,
+            in_update: false,
+            drawn_in_update: Vec::new(),
             shared,
             fonts,
             style,
@@ -183,6 +202,23 @@ impl<A: App> Runner<A> {
         for view in &mut self.views {
             view.ctx.set_windows(view.key, &self.windows);
         }
+    }
+
+    /// Runs `App::update`, applies its requests, and redraws only visible windows that did not
+    /// already draw during `apply` (avoiding a redundant Frame 2 after `draw_first`).
+    fn run_update_and_redraw(&mut self, event_loop: &ActiveEventLoop, reopened: bool) {
+        self.drawn_in_update.clear();
+        self.in_update = true;
+        self.update(event_loop, reopened);
+        self.in_update = false;
+        if !event_loop.exiting() {
+            for view in &self.views {
+                if view.visible && !self.drawn_in_update.contains(&view.key) {
+                    view.redraw();
+                }
+            }
+        }
+        self.drawn_in_update.clear();
     }
 
     /// Runs `App::update`, then carries out what it asked for.
@@ -236,6 +272,9 @@ impl<A: App> Runner<A> {
 
     /// Carries out what a frame or `App::update` asked for. Returns whether a window closed.
     fn apply(&mut self, event_loop: &ActiveEventLoop, requests: Requests) -> bool {
+        if let Some(when) = requests.wake_at {
+            self.app_wake = when;
+        }
         if requests.quit {
             event_loop.exit();
             return false;
@@ -418,7 +457,9 @@ impl<A: App> Runner<A> {
         });
         // Windows share the fonts, which the first window gives the settings before drawing.
         (renderer.font_system()).set_desktop_settings(platform::desktop_text(&window));
-        platform::attach_badge(&window);
+        if !self.views[index].options.skip_taskbar {
+            platform::attach_badge(&window);
+        }
         let hooks = NativeHooks {
             drop_target: self.views[index].options.native_drop_target,
             frame_hooks: self.views[index].options.native_frame_hooks,
@@ -436,10 +477,10 @@ impl<A: App> Runner<A> {
         let view = &mut self.views[index];
         view.transparent = renderer.is_transparent();
         view.surface = Some(Surface {
-            window,
-            renderer,
             native,
             access,
+            renderer,
+            window,
         });
         if view.has_sizing_frame(view.transparent)
             && let Some(window) = view.window()
@@ -497,9 +538,9 @@ impl<A: App> Runner<A> {
     /// Reads native input that arrived between frames, for either redraw source.
     fn redraw_frame(&mut self, event_loop: &ActiveEventLoop, index: usize, app_frame: bool) {
         let view = &mut self.views[index];
-        platform::take_text(&mut view.ctx.input, self.shared.trace);
+        platform::take_text(&mut view.ctx.input, self.shared.trace());
         view.read_touchpad();
-        #[cfg(any(windows, target_os = "macos"))]
+        #[cfg(all(feature = "native-drop-target", any(windows, target_os = "macos")))]
         view.read_drops();
         self.frame(event_loop, index, app_frame);
     }
@@ -511,10 +552,14 @@ impl<A: App> Runner<A> {
         let parent_shown =
             parent.is_none_or(|parent| self.views.iter().any(|v| v.key == parent && v.shown));
         let view = &mut self.views[index];
+        let key = view.key;
         let was_shown = view.shown;
         let Some(output) = view.frame(&mut self.app, &self.shared, parent_shown, app_frame) else {
             return;
         };
+        if self.in_update && !self.drawn_in_update.contains(&key) {
+            self.drawn_in_update.push(key);
+        }
         let shown = !was_shown && view.shown;
         // The screens are watched once the app reads them.
         if !self.screens_watched && view.ctx.monitors.get().is_some() {
@@ -560,10 +605,13 @@ impl<A: App> Runner<A> {
             self.badge = badge;
             let theme = self.views[index].ctx.theme();
             let (fill, ink) = (theme.danger, theme.danger_foreground);
-            let windows = self.views.iter().filter_map(|v| v.window().map(|w| &**w));
+            let windows = self
+                .views
+                .iter()
+                .filter(|v| !v.options.skip_taskbar)
+                .filter_map(|v| v.window().map(|w| &**w));
             platform::set_badge(windows, self.badge.as_deref(), fill, ink);
         }
-        let key = self.views[index].key;
         let requests = Requests {
             open: output.open_windows,
             close: output.close_window.then_some(key).into_iter().collect(),
@@ -575,6 +623,7 @@ impl<A: App> Runner<A> {
                 .collect(),
             focus: Vec::new(),
             minimize: Vec::new(),
+            wake_at: None,
             quit: output.quit,
         };
         if self.apply(event_loop, requests) {
@@ -612,6 +661,7 @@ impl<A: App> Runner<A> {
         if MOBILE {
             return;
         }
+        #[cfg(feature = "cpui-trace")]
         if self.shared.trace {
             eprintln!("cpui: window opened, {} open", self.views.len() + 1);
         }
@@ -624,8 +674,15 @@ impl<A: App> Runner<A> {
             eprintln!("cpui: cannot open the window: {}", error.0);
             self.views.remove(index);
             self.sync_windows();
+        } else {
+            // The newly created window already drew its first frame (if visible); only redraw
+            // other open windows that may reflect `ui.windows()`.
+            for (i, other) in self.views.iter().enumerate() {
+                if i != index {
+                    other.redraw();
+                }
+            }
         }
-        self.redraw_all();
     }
 
     /// Asks each window in turn, as closing it would, and exits if all agree. One that refuses
@@ -671,6 +728,7 @@ impl<A: App> Runner<A> {
                 self.views.remove(index);
             }
         }
+        #[cfg(feature = "cpui-trace")]
         if self.shared.trace {
             eprintln!("cpui: window closed, {} open", self.views.len());
         }
@@ -741,11 +799,10 @@ pub(super) fn closing(windows: &[(Window, Option<Window>)], window: Window) -> V
 
 impl<A: App> ApplicationHandler<Event> for Runner<A> {
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: Event) {
-        let trace = self.shared.trace;
+        let trace = self.shared.trace();
         match event {
             Event::Wake => {
-                self.update(event_loop, false);
-                self.redraw_all();
+                self.run_update_and_redraw(event_loop, false);
             }
             #[cfg(target_os = "android")]
             Event::Redraw => self.redraw_all(),
@@ -763,11 +820,13 @@ impl<A: App> ApplicationHandler<Event> for Runner<A> {
                     }
                 }
             }
+            #[cfg(feature = "file-dialog")]
             Event::FileDialog(key, request, paths) => {
                 if let Some(view) = self.views.iter_mut().find(|v| v.key == key) {
                     view.file_dialog_closed(&request, paths, trace);
                 }
             }
+            #[cfg(feature = "drag-out")]
             Event::DragOut(key, end) => {
                 if let Some(view) = self.views.iter_mut().find(|v| v.key == key) {
                     view.drag_out_ended(end);
@@ -797,10 +856,12 @@ impl<A: App> ApplicationHandler<Event> for Runner<A> {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         self.shared.mark("event loop running");
         // Read the appearance before creating windows, for the right first theme.
-        let proxy = self.shared.proxy.clone();
-        platform::watch_appearance(move || {
-            let _ = proxy.send_event(Event::Settings);
-        });
+        if self.native_appearance_watch {
+            let proxy = self.shared.proxy.clone();
+            platform::watch_appearance(move || {
+                let _ = proxy.send_event(Event::Settings);
+            });
+        }
         let (quit, reopen) = (self.shared.proxy.clone(), self.shared.proxy.clone());
         platform::handle_app_events(
             move || {
@@ -833,11 +894,12 @@ impl<A: App> ApplicationHandler<Event> for Runner<A> {
         let Some(index) = self.find(id) else {
             return;
         };
-        let trace = self.shared.trace;
+        let trace = self.shared.trace();
         let view = &mut self.views[index];
         if let Some(surface) = &mut view.surface {
             surface.access.process_event(&surface.window, &event);
         }
+        #[cfg(feature = "cpui-trace")]
         if trace && !matches!(event, WindowEvent::RedrawRequested) {
             match &event {
                 WindowEvent::Touch(t) => {
@@ -875,11 +937,22 @@ impl<A: App> ApplicationHandler<Event> for Runner<A> {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         #[cfg(windows)]
         self.draw_app_frames(event_loop);
-        let now = Instant::now();
+        let mut now = Instant::now();
+        if self.app_wake.is_some_and(|at| now >= at) {
+            self.app_wake = None;
+            self.run_update_and_redraw(event_loop, false);
+            if event_loop.exiting() {
+                return;
+            }
+            #[cfg(windows)]
+            self.draw_app_frames(event_loop);
+            now = Instant::now();
+        }
         let wake = self
             .views
             .iter_mut()
             .filter_map(|view| view.poll(now))
+            .chain(self.app_wake)
             .min();
         event_loop.set_control_flow(wake.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }

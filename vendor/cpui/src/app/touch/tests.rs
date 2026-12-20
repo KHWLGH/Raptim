@@ -199,6 +199,7 @@ impl<A: App> TouchDriver<A> {
         self.frame(0)
     }
 
+    #[cfg(feature = "touch-select")]
     fn menu_button(&self, label: &str) -> (f32, f32) {
         let nodes = self.ctx.accessibility().nodes;
         let (_, node) = nodes
@@ -309,6 +310,7 @@ fn grabbed_slider_responds_immediately_on_touch_down() {
     );
 }
 
+#[cfg(feature = "touch-select")]
 #[test]
 fn long_press_edit_menu_works_with_deferred_touch_press() {
     let mut d = TouchDriver::new();

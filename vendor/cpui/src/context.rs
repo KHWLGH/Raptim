@@ -27,6 +27,7 @@ use crate::action::{ActionKey, Keymap};
 use crate::app::{App, Appearance, Options, TextScale, Waker};
 use crate::edit::{Cursor, History};
 use crate::element::{Cmd, Content, ReplayPath};
+#[cfg(feature = "file-dialog")]
 use crate::file_dialog::FileDialog;
 use crate::id::{Id, IdMap, IdSet};
 use crate::inertia::Inertia;
@@ -288,6 +289,7 @@ pub struct FrameOutput {
     /// Copied or cut text for the system clipboard.
     pub clipboard: Option<String>,
     /// A copied image for the system clipboard, instead of text.
+    #[cfg(feature = "clipboard-image")]
     pub clipboard_image: Option<crate::ClipboardImage>,
     /// New window title, sent only when it changes.
     pub title: Option<String>,
@@ -321,6 +323,7 @@ pub struct FrameOutput {
     /// Hand the pointer, which is held down, to the system to drag this out of the window to
     /// another program, until it is released. Report how it ended in
     /// [`Input::drag_ended`](crate::Input::drag_ended).
+    #[cfg(feature = "drag-out")]
     pub drag_out: Option<crate::DragOut>,
     /// Do what a double click on the title bar does: zoom, minimize or nothing on macOS, as set in
     /// System Settings, and maximize or restore elsewhere.
@@ -331,6 +334,7 @@ pub struct FrameOutput {
     /// [`Input::file_dialog`](crate::Input::file_dialog), none if cancelled, or the id in
     /// [`Input::file_dialog_unavailable`](crate::Input::file_dialog_unavailable) if it cannot be
     /// shown.
+    #[cfg(feature = "file-dialog")]
     pub file_dialog: Option<(Id, FileDialog)>,
     /// Windows to open. Bring already open ones to the front.
     pub open_windows: Vec<(Window, Options)>,
@@ -479,9 +483,11 @@ pub struct Context {
     last_press: Option<(Instant, (f32, f32))>,
     /// Text or an image copied this frame; copying one drops the other.
     pub(crate) clipboard: Option<String>,
+    #[cfg(feature = "clipboard-image")]
     pub(crate) clipboard_image: Option<crate::ClipboardImage>,
     /// Writes an image to the system clipboard. Set once an image is copied, so that apps that
     /// copy none link none of it, nor the PNG decoder Windows needs.
+    #[cfg(feature = "clipboard-image")]
     pub(crate) write_image: Option<fn(&crate::ClipboardImage)>,
     pub(crate) title: Shown,
     pub(crate) quit: bool,
@@ -509,15 +515,19 @@ pub struct Context {
     pub(crate) attention: Option<Option<Attention>>,
     pub(crate) badge: Shown,
     pub(crate) drag_window: bool,
+    #[cfg(feature = "drag-out")]
     pub(crate) drag_out: Option<crate::DragOut>,
     /// The widget a drag out of the window started from, until it reports how it ended.
+    #[cfg(feature = "drag-out")]
     pub(crate) drag_out_source: Option<Id>,
     /// A drag out ended before this frame, so the widget it started from has had its say.
+    #[cfg(feature = "drag-out")]
     pub(crate) drag_out_over: bool,
     /// The press that is held moves the window once the pointer goes further than a click moves.
     pub(crate) moves_window: bool,
     pub(crate) window_menu: Option<(f32, f32)>,
     pub(crate) title_bar_double_click: bool,
+    #[cfg(feature = "file-dialog")]
     pub(crate) file_dialog: Option<(Id, FileDialog)>,
     pub(crate) window: Window,
     pub(crate) windows: Vec<Window>,
@@ -597,12 +607,16 @@ pub struct Context {
     /// Byte ranges in `strings` of wrapped text lines.
     pub(crate) lines: Vec<(u32, u32)>,
     /// Runs of paragraphs of styled text, in declaration order.
+    #[cfg(feature = "rich-text")]
     pub(crate) runs: Vec<crate::rich::Run>,
     /// Links and tags in such paragraphs: id and index in `runs`.
+    #[cfg(feature = "rich-text")]
     pub(crate) links: Vec<(Id, u32)>,
     /// What the lines of such paragraphs draw, line by line.
+    #[cfg(feature = "rich-text")]
     pub(crate) pieces: Vec<crate::rich::Piece>,
     /// Scratch: the parts of a line in one direction, in visual order.
+    #[cfg(feature = "rich-text")]
     pub(crate) line_order: Vec<(u32, u32, bool)>,
     /// Keys used this frame, checked for duplicates in debug builds.
     keys: IdSet<Id>,
@@ -775,9 +789,12 @@ pub struct Context {
     pub(crate) insets: crate::style::Edges,
     /// Integrated title-bar safe-area insets.
     pub(crate) title_bar_insets: crate::window::TitleBarInsets,
+    #[cfg(feature = "toasts")]
     pub(crate) toasts: Vec<crate::ui::toast::Entry>,
+    #[cfg(feature = "toasts")]
     pub(crate) toast_position: crate::ui::toast::ToastPosition,
     /// How far the app's own bars reach in from each edge; see [`Ui::set_toast_insets`].
+    #[cfg(feature = "toasts")]
     pub(crate) toast_insets: crate::style::Edges,
     /// Pass count. Also varies the hash of always-redrawn custom areas.
     pub(crate) frames: u64,
@@ -886,7 +903,9 @@ impl Context {
             clicks: 0,
             last_press: None,
             clipboard: None,
+            #[cfg(feature = "clipboard-image")]
             clipboard_image: None,
+            #[cfg(feature = "clipboard-image")]
             write_image: None,
             title: Shown::default(),
             quit: false,
@@ -907,12 +926,16 @@ impl Context {
             attention: None,
             badge: Shown::default(),
             drag_window: false,
+            #[cfg(feature = "drag-out")]
             drag_out: None,
+            #[cfg(feature = "drag-out")]
             drag_out_source: None,
+            #[cfg(feature = "drag-out")]
             drag_out_over: false,
             moves_window: false,
             window_menu: None,
             title_bar_double_click: false,
+            #[cfg(feature = "file-dialog")]
             file_dialog: None,
             window: Window::MAIN,
             windows: vec![Window::MAIN],
@@ -956,9 +979,13 @@ impl Context {
             paths: cpui_render::PathList::default(),
             replay_path: None,
             lines: Vec::new(),
+            #[cfg(feature = "rich-text")]
             runs: Vec::new(),
+            #[cfg(feature = "rich-text")]
             links: Vec::new(),
+            #[cfg(feature = "rich-text")]
             pieces: Vec::new(),
+            #[cfg(feature = "rich-text")]
             line_order: Vec::new(),
             keys: IdSet::default(),
             warned: IdSet::default(),
@@ -1044,8 +1071,11 @@ impl Context {
             painted_with: None,
             insets: crate::style::Edges::default(),
             title_bar_insets: crate::window::TitleBarInsets::default(),
+            #[cfg(feature = "toasts")]
             toasts: Vec::new(),
+            #[cfg(feature = "toasts")]
             toast_position: Default::default(),
+            #[cfg(feature = "toasts")]
             toast_insets: crate::style::Edges::default(),
             frames: 0,
             opacities: Vec::new(),
@@ -1262,6 +1292,7 @@ impl Context {
                 false => self.cursor,
             },
             clipboard: self.clipboard.take(),
+            #[cfg(feature = "clipboard-image")]
             clipboard_image: self.clipboard_image.take(),
             title: self.title.take_change().flatten(),
             fullscreen: self.fullscreen.take(),
@@ -1275,10 +1306,12 @@ impl Context {
             attention: self.attention.take(),
             badge: self.badge.take_change(),
             drag_window: std::mem::take(&mut self.drag_window),
+            #[cfg(feature = "drag-out")]
             drag_out: self.drag_out.take(),
             window_menu: self.window_menu.take(),
             title_bar_double_click: std::mem::take(&mut self.title_bar_double_click),
             quit: std::mem::take(&mut self.quit),
+            #[cfg(feature = "file-dialog")]
             file_dialog: self.file_dialog.take(),
             open_windows: std::mem::take(&mut self.open_windows),
             close_window: std::mem::take(&mut self.close_window),
@@ -1421,10 +1454,15 @@ impl Context {
             || !input.shortcuts.is_empty()
             || !input.dropped.is_empty()
             || input.dropped_text.is_some()
-            || input.drag_ended.is_some()
-            || input.file_dialog.is_some()
-            || input.file_dialog_unavailable.is_some()
             || input.pinch.is_some();
+        #[cfg(feature = "drag-out")]
+        {
+            self.settle |= input.drag_ended.is_some();
+        }
+        #[cfg(feature = "file-dialog")]
+        {
+            self.settle |= input.file_dialog.is_some() || input.file_dialog_unavailable.is_some();
+        }
         self.last_pointer = input.pointer;
         // Press and release in one frame: release first if still held, else it is a full click.
         let release_first = input.pressed && input.released && input.down;
@@ -1515,8 +1553,11 @@ impl Context {
         self.opaque.clear();
         self.cmds.clear();
         self.paths.clear();
-        self.runs.clear();
-        self.links.clear();
+        #[cfg(feature = "rich-text")]
+        {
+            self.runs.clear();
+            self.links.clear();
+        }
         self.input_lines.clear();
         self.input_highlights.clear();
         self.disabled_items.clear();
@@ -1539,7 +1580,9 @@ impl Context {
             .open(Style::column().w(w).h(h).padding(self.insets));
         self.elements.push(Content::Box);
         app.ui(&mut Ui::new(self, renderer));
+        #[cfg(feature = "toasts")]
         Ui::new(self, renderer).toasts();
+        #[cfg(feature = "touch-select")]
         Ui::new(self, renderer).touch_selection();
         Ui::new(self, renderer).text_menu();
         if self.input.pressed && !self.focus_claimed {

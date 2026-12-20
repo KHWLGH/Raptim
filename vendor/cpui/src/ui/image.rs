@@ -91,6 +91,7 @@ impl Bitmap {
     /// assert_eq!(bitmap.size(), (1, 1));
     /// assert!(Bitmap::from_png(b"not a png").is_err());
     /// ```
+    #[cfg(feature = "png")]
     pub fn from_png(bytes: &[u8]) -> Result<Bitmap, ImageError> {
         let (width, height, rgba) = png_rgba(bytes).map_err(|e| ImageError(e.into()))?;
         Bitmap::from_rgba(width, height, rgba)
@@ -241,6 +242,7 @@ impl Bitmap {
 }
 
 /// Decodes a PNG to its size and 8-bit RGBA, up to 256 MB decoded.
+#[cfg(feature = "png")]
 pub(crate) fn png_rgba(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), &'static str> {
     cpui_render::png::decode(bytes, 64 * 1024 * 1024)
 }

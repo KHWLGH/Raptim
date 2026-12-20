@@ -404,7 +404,11 @@ impl Context {
         self.moves_window = false;
         self.drag_window = false;
         // A drag out to another program goes on: the focus went with it.
-        if self.drag_out.is_none() {
+        #[cfg(feature = "drag-out")]
+        let dragging_out = self.drag_out.is_some();
+        #[cfg(not(feature = "drag-out"))]
+        let dragging_out = false;
+        if !dragging_out {
             self.drag = None;
             self.pending_drag = None;
         }
