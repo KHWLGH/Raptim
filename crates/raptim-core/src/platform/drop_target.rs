@@ -1,5 +1,5 @@
 //! One OLE target per application HWND. Only Drop reads data; hovering never imports.
-use super::native_handle;
+use super::{NativeWindow, hwnd_from_native};
 use crate::importing::ExternalDrop;
 use std::{cell::Cell, path::PathBuf, rc::Rc};
 use windows::{
@@ -252,10 +252,10 @@ pub struct Registration {
 }
 impl Registration {
     pub fn new(
-        window: &slint::Window,
+        window: NativeWindow,
         listener: impl Fn(DropEvent) + 'static,
     ) -> windows::core::Result<Self> {
-        let hwnd = native_handle(window).ok_or_else(|| windows::core::Error::from(E_HANDLE))?;
+        let hwnd = hwnd_from_native(window).ok_or_else(|| windows::core::Error::from(E_HANDLE))?;
         unsafe {
             OleInitialize(None)?;
         }

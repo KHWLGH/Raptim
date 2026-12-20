@@ -1,11 +1,9 @@
-use crate::model::{SystemAction, Target};
-use slint::Image;
-use std::cell::OnceCell;
+use crate::model::SystemAction;
 
-fn artwork(action: SystemAction) -> &'static [u8] {
+pub fn artwork(action: SystemAction) -> &'static [u8] {
     macro_rules! svg {
         ($name:literal) => {
-            include_bytes!(concat!("../../ui/icons/system/", $name, ".svg"))
+            include_bytes!(concat!("../../../../ui/icons/system/", $name, ".svg"))
         };
     }
     match action {
@@ -54,49 +52,18 @@ fn artwork(action: SystemAction) -> &'static [u8] {
     }
 }
 
-pub fn system_action_icon(action: SystemAction) -> Image {
-    thread_local! {
-        static ICONS: [OnceCell<Image>; SystemAction::ALL.len()] = const {
-            [const { OnceCell::new() }; SystemAction::ALL.len()]
-        };
-    }
-    ICONS.with(|icons| {
-        icons[action.index()]
-            .get_or_init(|| Image::load_from_svg_data(artwork(action)).unwrap_or_default())
-            .clone()
-    })
-}
-
-pub fn target_icon(target: &Target, custom: Image) -> Image {
-    match target {
-        Target::SystemAction { action } if custom.size().width == 0 => system_action_icon(*action),
-        _ => custom,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn every_system_action_has_distinct_decodable_artwork() {
+    fn every_system_action_has_distinct_svg_artwork() {
         let mut seen = std::collections::HashSet::new();
         for &action in SystemAction::ALL {
-            assert!(seen.insert(artwork(action)), "{action:?}");
-            assert!(system_action_icon(action).size().width > 0, "{action:?}");
+            let svg = artwork(action);
+            assert!(seen.insert(svg), "{action:?}");
+            let text = std::str::from_utf8(svg).expect("SVG artwork must be UTF-8");
+            assert!(text.contains("<svg"), "{action:?}");
         }
-    }
-
-    #[test]
-    fn custom_icon_overrides_the_current_action_until_reset() {
-        let target = Target::SystemAction {
-            action: SystemAction::Calculator,
-        };
-        let custom = system_action_icon(SystemAction::Notepad);
-        assert_eq!(target_icon(&target, custom.clone()), custom);
-        assert_eq!(
-            target_icon(&target, Image::default()),
-            system_action_icon(SystemAction::Calculator)
-        );
     }
 }

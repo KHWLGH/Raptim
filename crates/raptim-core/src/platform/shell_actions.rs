@@ -374,10 +374,10 @@ unsafe extern "system" fn shell_proc(
         DefSubclassProc(hwnd, msg, wp, lp)
     }
 }
-pub fn shell_context_menu(window: &slint::Window, path: &Path) -> Result<(), String> {
+pub fn shell_context_menu(window: NativeWindow, path: &Path) -> Result<(), String> {
     let _com = ComGuard::new()?;
-    let hwnd =
-        native_handle(window).ok_or_else(|| crate::i18n::t("窗口未就绪", "Window is not ready"))?;
+    let hwnd = hwnd_from_native(window)
+        .ok_or_else(|| crate::i18n::t("窗口未就绪", "Window is not ready"))?;
     unsafe {
         let mut pidl = std::ptr::null_mut();
         SHParseDisplayName(

@@ -206,15 +206,26 @@ fn romanize_token(token: &str, token_lower_len: usize, scratch: &mut BuildScratc
     }
 }
 
-pub fn highlight(text: &str, query: &str) -> crate::SearchHighlight {
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SearchHighlight {
+    pub before: String,
+    pub hit: String,
+    pub after: String,
+}
+
+pub fn highlight_parts<'a>(text: &'a str, query: &str) -> Option<(&'a str, &'a str, &'a str)> {
+    literal_match(text, query)
+}
+
+pub fn highlight(text: &str, query: &str) -> SearchHighlight {
     if let Some((before, hit, after)) = literal_match(text, query) {
-        crate::SearchHighlight {
+        SearchHighlight {
             before: before.into(),
             hit: hit.into(),
             after: after.into(),
         }
     } else {
-        Default::default()
+        SearchHighlight::default()
     }
 }
 

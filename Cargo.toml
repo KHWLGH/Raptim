@@ -1,3 +1,8 @@
+[workspace]
+members = ["crates/raptim-core"]
+default-members = [".", "crates/raptim-core"]
+resolver = "3"
+
 [package]
 name = "raptim"
 version = "0.2.3"
@@ -10,6 +15,7 @@ repository = "https://github.com/KHWLGH/Raptim"
 build = "build.rs"
 
 [dependencies]
+raptim-core = { path = "crates/raptim-core" }
 slint = { version = "=1.18.0", default-features = false, features = ["std", "renderer-software", "compat-1-2", "accessibility", "unstable-winit-030"] }
 # Small, version-pinned repaint bridge; see src/windowing.rs.
 i-slint-core = { version = "=1.18.0", default-features = false }

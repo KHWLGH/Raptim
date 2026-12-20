@@ -522,7 +522,7 @@ impl App {
                     .into_iter()
                     .map(|p| PeIconOption {
                         index: p.index,
-                        image: slint::Image::from_rgba8(p.pixels),
+                        image: raptim::icons::to_slint_image(&p.pixels),
                     })
                     .collect();
                 let first_selected = options.first().map_or(-1, |o| o.index);

@@ -1,5 +1,5 @@
 use crate::model::{Error, Result};
-mod system;
+pub mod system;
 use std::{
     collections::VecDeque,
     io::{Cursor, Read, Seek, SeekFrom},
@@ -7,11 +7,10 @@ use std::{
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
     sync::{Arc, Condvar, Mutex},
 };
-pub use system::{system_action_icon, target_icon};
 
 /// Tiles render at most 48 logical pixels, so 128 covers 200%+ DPI without carrying a
 /// full-size bitmap per entry in memory. Older databases still hold 256px blobs.
-const STORE_MAX: u32 = 128;
+pub const STORE_MAX: u32 = 128;
 
 /// Selects the target physical display edge for an icon at the given logical size and DPI scale.
 pub fn target_physical_edge(logical_px: u32, scale_factor: f32) -> u32 {
@@ -786,10 +785,54 @@ pub fn extract_pe_icon_encoded(path: &Path, icon_index: i32) -> Result<Vec<u8>> 
     encode(image)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DecodedRgba {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Arc<[u8]>,
+}
+
+impl Default for DecodedRgba {
+    fn default() -> Self {
+        Self {
+            width: 0,
+            height: 0,
+            rgba: Arc::from([]),
+        }
+    }
+}
+
+impl DecodedRgba {
+    pub fn empty() -> Self {
+        Self::default()
+    }
+
+    pub fn from_rgba_vec(width: u32, height: u32, rgba: Vec<u8>) -> Self {
+        debug_assert_eq!(rgba.len(), width as usize * height as usize * 4);
+        Self {
+            width,
+            height,
+            rgba: Arc::from(rgba),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.width == 0 || self.height == 0 || self.rgba.is_empty()
+    }
+
+    pub fn byte_len(&self) -> usize {
+        self.rgba.len()
+    }
+
+    pub fn dimensions(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+}
+
 #[derive(Clone)]
 pub struct PeIconPreview {
     pub index: i32,
-    pub pixels: PixelBuffer,
+    pub pixels: DecodedRgba,
 }
 
 /// Extracts scaled RGBA previews for all icon groups in a PE file (including `.mun` companions).
@@ -893,7 +936,6 @@ struct Job {
     generation: u64,
     data: Vec<u8>,
 }
-type PixelBuffer = slint::SharedPixelBuffer<slint::Rgba8Pixel>;
 
 #[derive(Default)]
 struct JobQueue {
@@ -903,9 +945,9 @@ struct JobQueue {
 
 type SharedQueue = Arc<(Mutex<JobQueue>, Condvar)>;
 
-fn to_pixel_buffer(img: image::RgbaImage) -> PixelBuffer {
+fn to_decoded_rgba(img: image::RgbaImage) -> DecodedRgba {
     let (width, height) = img.dimensions();
-    PixelBuffer::clone_from_slice(img.as_raw(), width, height)
+    DecodedRgba::from_rgba_vec(width, height, img.into_raw())
 }
 
 struct Decoded {
@@ -913,13 +955,13 @@ struct Decoded {
     key: u64,
     edge: u32,
     generation: u64,
-    image: Option<PixelBuffer>,
-    ghost: Option<PixelBuffer>,
+    image: Option<DecodedRgba>,
+    ghost: Option<DecodedRgba>,
 }
 struct Cached {
     key: u64,
-    image: slint::Image,
-    ghost: slint::Image,
+    image: DecodedRgba,
+    ghost: DecodedRgba,
     size: usize,
     touched: u64,
 }
@@ -936,10 +978,10 @@ fn resample_premultiplied(
     image: &image::RgbaImage,
     target_width: u32,
     target_height: u32,
-) -> PixelBuffer {
+) -> DecodedRgba {
     let (source_width, source_height) = image.dimensions();
     if source_width == 0 || source_height == 0 || target_width == 0 || target_height == 0 {
-        return PixelBuffer::new(0, 0);
+        return DecodedRgba::empty();
     }
     let mut premul =
         image::ImageBuffer::<image::Rgba<u16>, Vec<u16>>::new(source_width, source_height);
@@ -957,32 +999,36 @@ fn resample_premultiplied(
             image::imageops::FilterType::CatmullRom
         };
     let resized = image::imageops::resize(&premul, target_width, target_height, filter);
-    let mut output = PixelBuffer::new(target_width, target_height);
-    let output_pixels = output.make_mut_slice();
-    for (dst, src) in output_pixels.iter_mut().zip(resized.pixels()) {
+    let mut output = vec![0u8; target_width as usize * target_height as usize * 4];
+    for (dst, src) in output
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(resized.pixels())
+    {
         let [r16, g16, b16, a16] = src.0;
         let a8 = ((u32::from(a16) + 128) / 257).min(255) as u8;
         *dst = if a8 == 0 {
-            slint::Rgba8Pixel::new(0, 0, 0, 0)
+            [0, 0, 0, 0]
         } else {
             let unpremul = |c16: u16| -> u8 {
                 ((u32::from(c16) * 255 + u32::from(a16) / 2) / u32::from(a16)).min(255) as u8
             };
-            slint::Rgba8Pixel::new(unpremul(r16), unpremul(g16), unpremul(b16), a8)
+            [unpremul(r16), unpremul(g16), unpremul(b16), a8]
         };
     }
-    output
+    DecodedRgba::from_rgba_vec(target_width, target_height, output)
 }
 
-pub fn downscale_for_display(image: image::RgbaImage, target_edge: u32) -> PixelBuffer {
+pub fn downscale_for_display(image: image::RgbaImage, target_edge: u32) -> DecodedRgba {
     let target_edge = target_edge.clamp(1, STORE_MAX);
     let (source_width, source_height) = image.dimensions();
     if source_width == 0 || source_height == 0 {
-        return to_pixel_buffer(image);
+        return to_decoded_rgba(image);
     }
     let (target_width, target_height) = target_dimensions(source_width, source_height, target_edge);
     if (source_width, source_height) == (target_width, target_height) {
-        to_pixel_buffer(image)
+        to_decoded_rgba(image)
     } else {
         resample_premultiplied(&image, target_width, target_height)
     }
@@ -1109,14 +1155,21 @@ impl Cache {
             }
         }
     }
-    pub fn get_for(&self, id: i64, edge: u32) -> (slint::Image, slint::Image) {
+    pub fn target_edge(&self) -> u32 {
+        self.target_edge
+    }
+    pub fn contains_pair(&self, id: i64, edge: u32) -> bool {
+        let edge = edge.clamp(16, STORE_MAX);
+        self.entries.contains_key(&(id, edge))
+    }
+    pub fn get_for(&self, id: i64, edge: u32) -> (DecodedRgba, DecodedRgba) {
         let edge = edge.clamp(16, STORE_MAX);
         self.entries
             .get(&(id, edge))
             .map(|e| (e.image.clone(), e.ghost.clone()))
             .unwrap_or_default()
     }
-    pub fn get(&self, id: i64) -> (slint::Image, slint::Image) {
+    pub fn get(&self, id: i64) -> (DecodedRgba, DecodedRgba) {
         self.get_for(id, self.target_edge)
     }
     fn remove_pair(&mut self, id: i64, edge: u32) {
@@ -1161,16 +1214,10 @@ impl Cache {
             {
                 continue;
             }
-            let size = result.image.as_ref().map_or(0, |buf| buf.as_bytes().len())
-                + result.ghost.as_ref().map_or(0, |buf| buf.as_bytes().len());
-            let image = result
-                .image
-                .map(slint::Image::from_rgba8)
-                .unwrap_or_default();
-            let ghost = result
-                .ghost
-                .map(slint::Image::from_rgba8)
-                .unwrap_or_else(|| image.clone());
+            let size = result.image.as_ref().map_or(0, DecodedRgba::byte_len)
+                + result.ghost.as_ref().map_or(0, DecodedRgba::byte_len);
+            let image = result.image.unwrap_or_default();
+            let ghost = result.ghost.unwrap_or_else(|| image.clone());
             self.remove_pair(result.id, edge);
             self.entries.insert(
                 (result.id, edge),
@@ -1247,12 +1294,10 @@ fn icon_worker(
                 let (tw, th) = target_dimensions(source_width, source_height, target_edge);
                 (tw > 48 || th > 48).then(|| {
                     if (source_width, source_height) == (36, 36) {
-                        PixelBuffer::clone_from_slice(image.as_raw(), 36, 36)
+                        DecodedRgba::from_rgba_vec(36, 36, image.as_raw().to_vec())
                     } else {
-                        {
-                            let (w, h) = target_dimensions(source_width, source_height, 36);
-                            resample_premultiplied(&image, w, h)
-                        }
+                        let (w, h) = target_dimensions(source_width, source_height, 36);
+                        resample_premultiplied(&image, w, h)
                     }
                 })
             } else {
@@ -1301,11 +1346,8 @@ impl Drop for Cache {
     }
 }
 
-pub fn display(bytes: &[u8]) -> slint::Image {
-    decode(bytes)
-        .map(to_pixel_buffer)
-        .map(slint::Image::from_rgba8)
-        .unwrap_or_default()
+pub fn decode_rgba(bytes: &[u8]) -> Option<DecodedRgba> {
+    decode(bytes).map(to_decoded_rgba)
 }
 #[cfg(test)]
 mod cache_tests {
@@ -1403,34 +1445,45 @@ mod cache_tests {
         );
         assert_eq!(changed, [7]);
         assert_eq!(cache.entries[&(7, 48)].size, 48 * 48 * 4);
-        assert_eq!(cache.get(7).0.size(), cache.get(7).1.size());
+        assert_eq!(cache.get(7).0.dimensions(), cache.get(7).1.dimensions());
     }
 
     #[test]
     fn display_downscale_preserves_dimensions_aspect_alpha_and_solid_pixels() {
         let solid = image::RgbaImage::from_pixel(128, 128, image::Rgba([31, 72, 119, 143]));
         let square = downscale_for_display(solid, 48);
-        assert_eq!((square.width(), square.height()), (48, 48));
+        assert_eq!(square.dimensions(), (48, 48));
         assert!(
             square
-                .as_slice()
+                .rgba
+                .as_chunks::<4>()
+                .0
                 .iter()
-                .all(|pixel| *pixel == slint::Rgba8Pixel::new(31, 72, 119, 143))
+                .all(|pixel| *pixel == [31, 72, 119, 143])
         );
 
         let wide = image::RgbaImage::from_pixel(256, 64, image::Rgba([10, 20, 30, 80]));
         let clamped = downscale_for_display(wide, 48);
-        assert_eq!((clamped.width(), clamped.height()), (48, 12));
-        assert!(clamped.as_slice().iter().all(|pixel| pixel.a == 80));
+        assert_eq!(clamped.dimensions(), (48, 12));
+        assert!(
+            clamped
+                .rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|pixel| pixel[3] == 80)
+        );
 
         let small = image::RgbaImage::from_pixel(32, 32, image::Rgba([50, 100, 150, 200]));
         let upscaled = downscale_for_display(small, 43);
-        assert_eq!((upscaled.width(), upscaled.height()), (43, 43));
+        assert_eq!(upscaled.dimensions(), (43, 43));
         assert!(
             upscaled
-                .as_slice()
+                .rgba
+                .as_chunks::<4>()
+                .0
                 .iter()
-                .all(|pixel| *pixel == slint::Rgba8Pixel::new(50, 100, 150, 200))
+                .all(|pixel| *pixel == [50, 100, 150, 200])
         );
     }
 
@@ -1447,15 +1500,15 @@ mod cache_tests {
                 }
             }
             let out = downscale_for_display(img, dst_edge);
-            assert_eq!((out.width(), out.height()), (dst_edge, dst_edge));
+            assert_eq!(out.dimensions(), (dst_edge, dst_edge));
             let mut semi_transparent = 0usize;
-            for px in out.as_slice() {
-                if px.a == 0 {
-                    assert_eq!(*px, slint::Rgba8Pixel::new(0, 0, 0, 0));
-                } else if px.a < 255 {
+            for px in out.rgba.as_chunks::<4>().0 {
+                if px[3] == 0 {
+                    assert_eq!(*px, [0, 0, 0, 0]);
+                } else if px[3] < 255 {
                     semi_transparent += 1;
                     assert!(
-                        px.r >= 245 && px.g >= 245 && px.b >= 245,
+                        px[0] >= 245 && px[1] >= 245 && px[2] >= 245,
                         "expected bright white semi-transparent pixel at {src_edge}->{dst_edge}, got {px:?}"
                     );
                 }
@@ -1514,12 +1567,12 @@ mod cache_tests {
         let (img43, ghost43) = cache.get_for(7, 43);
         let (img29, ghost29) = cache.get_for(7, 29);
         let (img72, ghost72) = cache.get_for(7, 72);
-        assert_eq!((img43.size().width, img43.size().height), (43, 22));
-        assert_eq!((ghost43.size().width, ghost43.size().height), (43, 22));
-        assert_eq!((img29.size().width, img29.size().height), (29, 15));
-        assert_eq!((ghost29.size().width, ghost29.size().height), (29, 15));
-        assert_eq!((img72.size().width, img72.size().height), (72, 36));
-        assert_eq!((ghost72.size().width, ghost72.size().height), (36, 18));
+        assert_eq!(img43.dimensions(), (43, 22));
+        assert_eq!(ghost43.dimensions(), (43, 22));
+        assert_eq!(img29.dimensions(), (29, 15));
+        assert_eq!(ghost29.dimensions(), (29, 15));
+        assert_eq!(img72.dimensions(), (72, 36));
+        assert_eq!(ghost72.dimensions(), (36, 18));
         assert!(cache.touch_or_pending_for(7, key, 43));
         assert!(cache.touch_or_pending_for(7, key, 29));
         assert!(cache.touch_or_pending_for(7, key, 72));
@@ -1530,9 +1583,9 @@ mod cache_tests {
         cache.remove_all(&7);
         assert!(cache.entries.is_empty());
         assert_eq!(cache.bytes, 0);
-        assert_eq!(cache.get_for(7, 43).0.size().width, 0);
-        assert_eq!(cache.get_for(7, 29).0.size().width, 0);
-        assert_eq!(cache.get_for(7, 72).0.size().width, 0);
+        assert_eq!(cache.get_for(7, 43).0.width, 0);
+        assert_eq!(cache.get_for(7, 29).0.width, 0);
+        assert_eq!(cache.get_for(7, 72).0.width, 0);
 
         for (id, edge, touched) in [(1, 43, 1), (2, 29, 2)] {
             cache.entries.insert(
@@ -1628,8 +1681,8 @@ mod cache_tests {
         );
         assert_eq!(changed, [7]);
         let (img, ghost) = cache.get(7);
-        assert_eq!((img.size().width, img.size().height), (48, 48));
-        assert_eq!(img.size(), ghost.size());
+        assert_eq!(img.dimensions(), (48, 48));
+        assert_eq!(img.dimensions(), ghost.dimensions());
     }
 
     #[test]
@@ -1709,7 +1762,7 @@ mod cache_tests {
 
     #[test]
     fn bundled_ico_decodes_at_full_resolution() {
-        let icon = decode_best_ico(include_bytes!("../ui/icons/raptim.ico")).unwrap();
+        let icon = decode_best_ico(include_bytes!("../../../ui/icons/raptim.ico")).unwrap();
         assert_eq!(icon.dimensions(), (256, 256));
     }
 
