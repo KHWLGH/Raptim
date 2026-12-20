@@ -1,11 +1,33 @@
-//! Modular EditorWindow view (M2 functional shell; ready for Wave 3 full editor expansion).
+//! Full M4 EditorWindow view: Fluent chrome, all 8 `Target` kinds, expandable Group -> Category
+//! tree (rejecting read-only linked-folder subcategories), grouped 42-item `SystemAction` picker
+//! with live vector previews, searchable AUMID installed-app picker, async PE icon library
+//! gallery, keystroke modifier/paste parser, URL auto-switch + post-save favicon fetch, unified
+//! `Store` validation & `dup_key` parity, and unsaved-changes discard protection.
 
-use crate::state::{AppEvent, CpuiApp, UiCommand};
+mod logic;
+mod modals;
+
+use crate::state::{AppEvent, CpuiApp};
 use crate::theme::FluentPalette;
-use cpui::{Bitmap, IconName, Key, Sizing, Ui};
-use raptim_core::i18n;
+use cpui::{Bitmap, CursorIcon, IconName, Key, KeyCode, Sizing, Ui};
+use logic::{
+    PeIconItem, TreeKeyStep, build_category_tree_nodes, build_entry_draft_unchecked,
+    detect_target_kind_for_path, first_regular_category, is_default_system_action_name,
+    is_editor_dirty, is_supported_drop_icon_file, is_valid_editable_category, keystroke_value,
+    kind_accent_color, kind_fallback_icon, kind_options, maybe_auto_switch_url,
+    merge_keystroke_text, prepare_entry_for_save, resolve_icon_initial_dir, resolve_target_pe_path,
+    should_extract_local_icon, should_fetch_url_favicon, show_mode_options, step_category_tree,
+    system_icon_dll,
+};
+use raptim_core::{
+    hotkey::{self, KeystrokeInput},
+    i18n, icons,
+    model::{Entry, ShowMode, SystemAction, Target, normalize_url, validate_name},
+    paths, platform,
+};
+use std::{collections::HashSet, path::PathBuf};
 
-/// Editor child window state (owned by `views/editor_view.rs` for Wave 3 expansion).
+/// Editor child window state (all pre-existing `pub` fields preserved for `state.rs`/`dock_loop.rs`).
 #[derive(Default)]
 #[allow(dead_code)]
 pub struct EditorState {
@@ -23,141 +45,2346 @@ pub struct EditorState {
     pub discard_confirm: bool,
     pub icon_bytes: Vec<u8>,
     pub icon_bitmap: Option<Bitmap>,
+
+    // Typed target fields & hydration snapshot (hydrated on `generation != hydrated_generation`)
+    hydrated_generation: u64,
+    original: Option<Entry>,
+    position: i64,
+    arguments: String,
+    working_dir: String,
+    elevated: bool,
+    show_mode: i32,
+    system_action_index: i32,
+    key_ctrl: bool,
+    key_alt: bool,
+    key_shift: bool,
+    key_win: bool,
+    key_input: String,
+
+    // Async icon extraction & save state
+    icon_attempted: bool,
+    icon_pending: bool,
+    icon_epoch: u64,
+    saving: bool,
+
+    // Expandable Category Tree overlay
+    collection_open: bool,
+    collection_expanded: HashSet<i64>,
+    collection_cursor: usize,
+
+    // Grouped SystemAction picker overlay
+    action_picker_open: bool,
+    action_filter: String,
+    focus_action_filter_next: bool,
+
+    // Installed AUMID app picker overlay
+    picker_open: bool,
+    picker_loading: bool,
+    picker_epoch: u64,
+    picker_filter: String,
+    picker_selected_aumid: String,
+    picker_selected_name: String,
+    installed_apps: Vec<(String, String)>,
+    focus_picker_filter_next: bool,
+
+    // PE Icon Library gallery overlay
+    icon_picker_open: bool,
+    icon_picker_loading: bool,
+    icon_picker_epoch: u64,
+    icon_picker_source: Option<PathBuf>,
+    icon_picker_error: String,
+    icon_picker_items: Vec<PeIconItem>,
+    icon_picker_selected: i32,
+    icon_picker_reset_scroll: bool,
+
+    // Deferred focus requests
+    focus_name_next: bool,
+    focus_key_input_next: bool,
 }
 
-pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
-    let dark = ui.theme().is_dark();
-    let palette = FluentPalette::for_mode(dark, ui.zoom());
-
-    if ui.key_pressed(Key::Escape) && ui.input().preedit.is_empty() {
-        app.events.send(AppEvent::UiCommand(UiCommand::CloseEditor));
-        return;
+impl EditorState {
+    fn any_overlay_open(&self) -> bool {
+        self.discard_confirm
+            || self.collection_open
+            || self.action_picker_open
+            || self.icon_picker_open
+            || self.picker_open
     }
 
-    let title = if app.editor_state.editing_id == 0 {
-        i18n::t("添加项目", "Add Item")
+    fn reset_transient_overlays(&mut self) {
+        self.discard_confirm = false;
+        self.collection_open = false;
+        self.collection_expanded.clear();
+        self.collection_cursor = 0;
+        self.action_picker_open = false;
+        self.action_filter.clear();
+        self.focus_action_filter_next = false;
+        self.picker_open = false;
+        self.picker_loading = false;
+        self.picker_epoch = self.picker_epoch.wrapping_add(1);
+        self.picker_filter.clear();
+        self.picker_selected_aumid.clear();
+        self.picker_selected_name.clear();
+        self.installed_apps.clear();
+        self.installed_apps.shrink_to_fit();
+        self.focus_picker_filter_next = false;
+        self.icon_picker_open = false;
+        self.icon_picker_loading = false;
+        self.icon_picker_epoch = self.icon_picker_epoch.wrapping_add(1);
+        self.icon_picker_source = None;
+        self.icon_picker_error.clear();
+        self.icon_picker_items.clear();
+        self.icon_picker_items.shrink_to_fit();
+        self.icon_picker_selected = -1;
+        self.icon_picker_reset_scroll = false;
+        self.icon_epoch = self.icon_epoch.wrapping_add(1);
+        self.icon_pending = false;
+        self.icon_attempted = false;
+        self.saving = false;
+        self.focus_key_input_next = false;
+    }
+}
+
+/// Hydrates full typed target fields and original dirty-tracking snapshot whenever
+/// `dock_loop.rs::open_editor` bumps `editor_state.generation`.
+fn hydrate_if_needed(app: &mut CpuiApp) {
+    if app.editor_state.hydrated_generation == app.editor_state.generation {
+        return;
+    }
+    app.editor_state.hydrated_generation = app.editor_state.generation;
+    app.editor_state.reset_transient_overlays();
+    app.editor_state.error.clear();
+    app.editor_state.focus_name_next = true;
+
+    let editing_id = app.editor_state.editing_id;
+    let existing = if editing_id != 0 {
+        app.entries.iter().find(|e| e.id == editing_id).cloned()
     } else {
-        i18n::t("编辑项目", "Edit Item")
+        None
     };
+
+    if let Some(entry) = existing {
+        app.editor_state.position = entry.position;
+        app.editor_state.arguments.clear();
+        app.editor_state.working_dir.clear();
+        app.editor_state.elevated = false;
+        app.editor_state.show_mode = 0;
+        app.editor_state.system_action_index = 0;
+        app.editor_state.key_ctrl = false;
+        app.editor_state.key_alt = false;
+        app.editor_state.key_shift = false;
+        app.editor_state.key_win = false;
+        app.editor_state.key_input.clear();
+
+        match &entry.target {
+            Target::Program {
+                path,
+                arguments,
+                working_dir,
+                elevated,
+                show,
+            } => {
+                app.editor_state.target = path.clone();
+                app.editor_state.arguments = arguments.clone();
+                app.editor_state.working_dir = working_dir.clone();
+                app.editor_state.elevated = *elevated;
+                app.editor_state.show_mode = show.index();
+            }
+            Target::File { path } | Target::Folder { path } => {
+                app.editor_state.target = path.clone();
+            }
+            Target::Url { url } => {
+                app.editor_state.target = url.clone();
+            }
+            Target::Shortcut { path, show } => {
+                app.editor_state.target = path.clone();
+                app.editor_state.show_mode = show.index();
+            }
+            Target::App { aumid } => {
+                app.editor_state.target = aumid.clone();
+            }
+            Target::SystemAction { action } => {
+                app.editor_state.target = action.code().to_string();
+                app.editor_state.system_action_index = action.index() as i32;
+            }
+            Target::Keystroke { keys } => {
+                let parsed = KeystrokeInput::from_keys(keys);
+                app.editor_state.key_ctrl = parsed.ctrl;
+                app.editor_state.key_alt = parsed.alt;
+                app.editor_state.key_shift = parsed.shift;
+                app.editor_state.key_win = parsed.win;
+                app.editor_state.key_input = parsed.primary;
+                app.editor_state.target = keys.clone();
+            }
+        }
+        // Only keep custom icon bitmap when real custom icon bytes exist; SystemAction falls back
+        // to live `icon_store.get_system_action_bitmap` during render so switching action updates it.
+        app.editor_state.icon_bitmap = crate::icons::display_bitmap(&app.editor_state.icon_bytes);
+        let snapshot = build_entry_draft_unchecked(&app.editor_state);
+        app.editor_state.original = Some(snapshot);
+
+        if app.settings.is_linked_category(entry.collection_id) {
+            app.editor_state.error = i18n::t(
+                "关联文件夹分类为只读镜像，不支持编辑项目",
+                "Linked folder categories are read-only mirrors; items cannot be edited.",
+            )
+            .into();
+        } else if !matches!(app.editor_state.kind, 3 | 6 | 7)
+            && app.editor_state.icon_bytes.is_empty()
+            && !app.editor_state.target.trim().is_empty()
+        {
+            extract_local_icon_preview(app, true);
+        }
+    } else {
+        app.editor_state.editing_id = 0;
+        app.editor_state.position = app.entries.len() as i64;
+        app.editor_state.arguments.clear();
+        app.editor_state.working_dir.clear();
+        app.editor_state.elevated = false;
+        app.editor_state.show_mode = ShowMode::Normal.index();
+        app.editor_state.system_action_index = 0;
+        app.editor_state.key_ctrl = false;
+        app.editor_state.key_alt = false;
+        app.editor_state.key_shift = false;
+        app.editor_state.key_win = false;
+        app.editor_state.key_input.clear();
+        app.editor_state.icon_bytes.clear();
+        app.editor_state.icon_bitmap = None;
+
+        if !is_valid_editable_category(
+            &app.collections,
+            &app.settings,
+            app.editor_state.collection_id,
+        ) {
+            if let Some(fallback) = first_regular_category(&app.collections, &app.settings) {
+                app.editor_state.collection_id = fallback;
+            } else {
+                app.editor_state.error = i18n::t(
+                    "所有子分类均已关联文件夹，请先新建普通子分类",
+                    "All subcategories are linked to folders; create a regular category first.",
+                )
+                .into();
+            }
+        }
+        let snapshot = build_entry_draft_unchecked(&app.editor_state);
+        app.editor_state.original = Some(snapshot);
+    }
+
+    app.editor_state.dirty = false;
+}
+
+/// Main EditorWindow render entry point called from `views::render_window`.
+pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
+    hydrate_if_needed(app);
+
+    let dark = ui.theme().is_dark();
+    let palette = FluentPalette::for_mode(dark, ui.zoom());
+    let editing = app.editor_state.editing_id != 0;
+    let title = if editing {
+        i18n::t("编辑项目", "Edit Item")
+    } else {
+        i18n::t("添加项目", "Add Item")
+    };
+    ui.set_title(title);
+
+    app.editor_state.dirty = is_editor_dirty(&app.editor_state);
+
+    let composing = !ui.input().preedit.is_empty();
+    let any_overlay = app.editor_state.any_overlay_open();
+
+    // Handle drag-and-drop of an image or PE icon container onto the editor window.
+    if !any_overlay && !app.editor_state.saving && !app.file_dialog_open() {
+        let dropped = ui
+            .dropped_files()
+            .iter()
+            .find(|p| is_supported_drop_icon_file(p))
+            .cloned();
+        if let Some(path) = dropped {
+            let preview_edge = icons::target_physical_edge(32, ui.scale_factor()).clamp(32, 64);
+            apply_icon_file(app, path, preview_edge, true);
+        }
+    }
+
+    // Handle keyboard shortcuts before widget rendering so Ctrl+Enter never inserts a newline
+    // in the multiline Notes field and modal overlays consume Esc / arrows cleanly.
+    if !composing {
+        let ctrl_enter = ui
+            .input()
+            .shortcuts
+            .iter()
+            .any(|s| s.key == KeyCode::Named(Key::Enter) && s.mods.ctrl && !s.mods.alt);
+        if ctrl_enter && !any_overlay && !app.editor_state.saving && !app.file_dialog_open() {
+            ui.take_key(Key::Enter);
+            save_editor(app);
+        }
+
+        if app.editor_state.collection_open {
+            if ui.take_key(Key::Escape) {
+                app.editor_state.collection_open = false;
+                app.editor_state.focus_name_next = true;
+            } else if ui.take_key(Key::Up) {
+                step_category_modal_key(app, -1);
+            } else if ui.take_key(Key::Down) {
+                step_category_modal_key(app, 1);
+            } else if ui.take_key(Key::Right) {
+                step_category_modal_key(app, 2);
+            } else if ui.take_key(Key::Left) {
+                step_category_modal_key(app, -2);
+            } else if ui.take_key(Key::Enter) {
+                step_category_modal_key(app, 0);
+            }
+        } else if app.editor_state.any_overlay_open() {
+            if ui.take_key(Key::Escape) {
+                close_top_overlay(app);
+            }
+        } else if ui.key_pressed(Key::Escape) {
+            ui.take_key(Key::Escape);
+            request_cancel(app);
+        }
+    }
+
+    let any_overlay = app.editor_state.any_overlay_open();
+    let label_width = if i18n::is_en() { 84.0 } else { 62.0 };
+    let icon_edge = icons::target_physical_edge(24, ui.scale_factor());
+    let pe_preview_edge = icons::target_physical_edge(32, ui.scale_factor()).clamp(32, 64);
+
+    // Pre-fetch SystemAction bitmap before borrowing `&mut app.editor_state` inside closures.
+    let current_sys_action = SystemAction::from_index(app.editor_state.system_action_index);
+    let system_action_preview_bmp = (app.editor_state.kind == 6).then(|| {
+        app.icon_store
+            .get_system_action_bitmap(current_sys_action, icon_edge)
+    });
+    let system_action_row_bmp = (app.editor_state.kind == 6).then(|| {
+        let small_edge = icons::target_physical_edge(18, ui.scale_factor());
+        app.icon_store
+            .get_system_action_bitmap(current_sys_action, small_edge)
+    });
+
+    let category_valid = is_valid_editable_category(
+        &app.collections,
+        &app.settings,
+        app.editor_state.collection_id,
+    );
+    let category_is_linked = app
+        .settings
+        .is_linked_category(app.editor_state.collection_id);
+    let category_display = {
+        let name = app.collection_name(app.editor_state.collection_id);
+        if name.is_empty() {
+            i18n::t("请选择分类", "Choose category").to_string()
+        } else if category_is_linked {
+            format!("{name} ({})", i18n::t("只读关联目录", "Read-only linked"))
+        } else {
+            name.to_string()
+        }
+    };
+
+    let mut action_cancel = false;
+    let mut action_save = false;
+    let mut action_browse_icon = false;
+    let mut action_open_icon_library = false;
+    let mut action_default_icon = false;
+    let mut action_open_category = false;
+    let mut action_open_system_action = false;
+    let mut action_browse_target = false;
+    let mut action_browse_working_dir = false;
+    let mut action_open_app_picker = false;
+    let mut action_convert_path: Option<bool> = None;
+    let mut kind_changed_to: Option<i32> = None;
+    let mut target_edited = false;
+    let mut keystroke_edited = false;
+    let mut keystroke_realigned = false;
 
     ui.column()
         .fill()
-        .bg(palette.canvas)
+        .bg(palette.navigation)
         .border(palette.hairline, palette.stroke)
+        .disabled(any_overlay)
         .children(|ui| {
-            // Draggable child window titlebar
+            // Custom Fluent draggable titlebar
             ui.row()
                 .w_fill()
                 .h(36)
-                .pl(12)
-                .pr(6)
-                .gap(4)
+                .pl(14)
+                .pr(8)
+                .gap(8)
                 .items_center()
                 .drag_window()
                 .children(|ui| {
                     ui.text(title)
                         .font_semibold()
-                        .text_size(13)
+                        .text_size(14)
                         .text_color(palette.foreground)
                         .w_fill()
                         .truncate();
-                    let close = i18n::t("关闭", "Close");
+                    let close_label = i18n::t("关闭", "Close");
                     if ui
-                        .button(close)
+                        .button(close_label)
                         .icon(IconName::Close)
                         .icon_only()
                         .ghost()
                         .small()
                         .tab_stop(false)
-                        .tooltip(close)
+                        .tooltip(close_label)
                         .clicked()
                     {
-                        app.events.send(AppEvent::UiCommand(UiCommand::CloseEditor));
+                        action_cancel = true;
                     }
                 });
             ui.row().w_fill().h(palette.hairline).bg(palette.stroke);
 
-            ui.scroll().fill().p(16).gap(12).children(|ui| {
-                ui.column().w_fill().gap(4).children(|ui| {
-                    ui.text(i18n::t("名称", "Name"))
-                        .text_size(12)
-                        .text_color(palette.muted);
-                    if ui
-                        .text_input(&mut app.editor_state.name)
-                        .placeholder(i18n::t("显示名称", "Display name"))
+            // Single scrollable body
+            ui.scroll()
+                .fill()
+                .px(14)
+                .py(10)
+                .gap(10)
+                .scrollbar_gutter()
+                .children(|ui| {
+                    let saving = app.editor_state.saving;
+
+                    // ---------------------------------------------------------
+                    // Card 1: Basic Info
+                    // ---------------------------------------------------------
+                    render_card(ui, &palette, i18n::t("基本信息", "Basics"), |ui| {
+                        // Name row
+                        field_row(ui, &palette, label_width, i18n::t("名称", "Name"), |ui| {
+                            let resp = ui
+                                .text_input(&mut app.editor_state.name)
+                                .placeholder(i18n::t("项目名称", "Item name"))
+                                .disabled(saving)
+                                .w_fill()
+                                .response();
+                            if std::mem::take(&mut app.editor_state.focus_name_next) {
+                                ui.focus(&resp);
+                            }
+                            if resp.changed() {
+                                app.editor_state.error.clear();
+                            }
+                            if resp.submitted() && !composing && !any_overlay && !saving {
+                                action_save = true;
+                            }
+                        });
+
+                        // Icon row
+                        field_row(ui, &palette, label_width, i18n::t("图标", "Icon"), |ui| {
+                            ui.row().w_fill().gap(6).items_center().children(|ui| {
+                                // Crisp icon preview box
+                                ui.column()
+                                    .size(32, 32)
+                                    .center()
+                                    .bg(palette.navigation)
+                                    .border(palette.hairline, palette.subtle_stroke)
+                                    .rounded(palette.radius_sm)
+                                    .children(|ui| {
+                                        if !app.editor_state.icon_bytes.is_empty()
+                                            && let Some(bmp) = &app.editor_state.icon_bitmap
+                                        {
+                                            ui.image(bmp).size(24, 24);
+                                        } else if let Some(bmp) = &system_action_preview_bmp {
+                                            ui.image(bmp).size(24, 24);
+                                        } else {
+                                            ui.icon(kind_fallback_icon(app.editor_state.kind))
+                                                .size(20)
+                                                .text_color(kind_accent_color(
+                                                    app.editor_state.kind,
+                                                    &palette,
+                                                ));
+                                        }
+                                    });
+
+                                if ui
+                                    .button(i18n::t("选择文件", "Choose file"))
+                                    .outline()
+                                    .w_fill()
+                                    .disabled(saving)
+                                    .clicked()
+                                {
+                                    action_browse_icon = true;
+                                }
+                                if ui
+                                    .button(i18n::t("图标库", "Icon library"))
+                                    .outline()
+                                    .w_fill()
+                                    .disabled(saving)
+                                    .clicked()
+                                {
+                                    action_open_icon_library = true;
+                                }
+                                if ui
+                                    .button(i18n::t("默认图标", "Default icon"))
+                                    .outline()
+                                    .w_fill()
+                                    .disabled(
+                                        saving
+                                            || (app.editor_state.icon_bytes.is_empty()
+                                                && app.editor_state.kind >= 6),
+                                    )
+                                    .clicked()
+                                {
+                                    action_default_icon = true;
+                                }
+                            });
+                        });
+
+                        // Target kind selector (all 8 kinds)
+                        field_row(ui, &palette, label_width, i18n::t("类型", "Type"), |ui| {
+                            let options = kind_options();
+                            if ui
+                                .select(&mut app.editor_state.kind, &options)
+                                .w_fill()
+                                .disabled(saving)
+                                .changed()
+                            {
+                                kind_changed_to = Some(app.editor_state.kind);
+                            }
+                        });
+
+                        // Expandable Category Tree selector button
+                        field_row(
+                            ui,
+                            &palette,
+                            label_width,
+                            i18n::t("所属分类", "Category"),
+                            |ui| {
+                                let border = if !category_valid {
+                                    palette.danger
+                                } else {
+                                    palette.stroke
+                                };
+                                let (_, cat_resp) = ui
+                                    .row()
+                                    .w_fill()
+                                    .h(28)
+                                    .px(10)
+                                    .gap(8)
+                                    .items_center()
+                                    .bg(palette.elevated)
+                                    .border(palette.hairline, border)
+                                    .rounded(palette.radius_sm)
+                                    .hover(|s| s.bg(palette.hover))
+                                    .children_with_response(|ui| {
+                                        ui.text(&category_display)
+                                            .text_size(13)
+                                            .text_color(if !category_valid {
+                                                palette.danger
+                                            } else {
+                                                palette.foreground
+                                            })
+                                            .w_fill()
+                                            .truncate();
+                                        ui.icon(IconName::ChevronRight)
+                                            .size(13)
+                                            .text_color(palette.muted);
+                                    });
+                                if cat_resp.hovered() {
+                                    ui.set_cursor(CursorIcon::Pointer);
+                                }
+                                if cat_resp.clicked() && !saving {
+                                    action_open_category = true;
+                                }
+                            },
+                        );
+                    });
+
+                    // ---------------------------------------------------------
+                    // Card 2: Target-Specific Fields (All 8 Kinds)
+                    // ---------------------------------------------------------
+                    let target_card_title = match app.editor_state.kind {
+                        0 | 4 => i18n::t("目标与启动", "Target & launch"),
+                        _ => i18n::t("目标", "Target"),
+                    };
+                    render_card(ui, &palette, target_card_title, |ui| {
+                        let kind = app.editor_state.kind;
+                        match kind {
+                            6 => {
+                                // SystemAction grouped selector with live icon preview
+                                field_row(
+                                    ui,
+                                    &palette,
+                                    label_width,
+                                    i18n::t("系统功能", "Action"),
+                                    |ui| {
+                                        let label = current_sys_action.dropdown_label();
+                                        let (_, resp) = ui
+                                            .row()
+                                            .w_fill()
+                                            .h(28)
+                                            .px(10)
+                                            .gap(8)
+                                            .items_center()
+                                            .bg(palette.elevated)
+                                            .border(palette.hairline, palette.stroke)
+                                            .rounded(palette.radius_sm)
+                                            .hover(|s| s.bg(palette.hover))
+                                            .children_with_response(|ui| {
+                                                if let Some(bmp) = &system_action_row_bmp {
+                                                    ui.image(bmp).size(18, 18);
+                                                }
+                                                ui.text(&label)
+                                                    .text_size(13)
+                                                    .text_color(palette.foreground)
+                                                    .w_fill()
+                                                    .truncate();
+                                                if current_sys_action.is_destructive() {
+                                                    ui.badge(i18n::t("需确认", "Confirm"))
+                                                        .warning();
+                                                }
+                                                ui.icon(IconName::ChevronDown)
+                                                    .size(13)
+                                                    .text_color(palette.muted);
+                                            });
+                                        if resp.hovered() {
+                                            ui.set_cursor(CursorIcon::Pointer);
+                                        }
+                                        if resp.clicked() && !saving {
+                                            action_open_system_action = true;
+                                        }
+                                    },
+                                );
+                            }
+                            7 => {
+                                // Keystroke: 4 modifier toggle buttons + main key input (no hook!)
+                                field_row(
+                                    ui,
+                                    &palette,
+                                    label_width,
+                                    i18n::t("修饰键", "Modifiers"),
+                                    |ui| {
+                                        ui.grid_cols(4).gap(6).children(|ui| {
+                                            for (label, flag) in [
+                                                ("Win", &mut app.editor_state.key_win),
+                                                ("Ctrl", &mut app.editor_state.key_ctrl),
+                                                ("Alt", &mut app.editor_state.key_alt),
+                                                ("Shift", &mut app.editor_state.key_shift),
+                                            ] {
+                                                let btn = if *flag {
+                                                    ui.button(label).primary()
+                                                } else {
+                                                    ui.button(label).outline()
+                                                };
+                                                if btn.w_fill().disabled(saving).clicked() {
+                                                    *flag = !*flag;
+                                                    app.editor_state.error.clear();
+                                                    app.editor_state.focus_key_input_next = true;
+                                                }
+                                            }
+                                        });
+                                    },
+                                );
+                                field_row(
+                                    ui,
+                                    &palette,
+                                    label_width,
+                                    i18n::t("主键", "Key"),
+                                    |ui| {
+                                        let key_resp = ui
+                                            .text_input(&mut app.editor_state.key_input)
+                                            .placeholder(i18n::t(
+                                                "例如 D、F12、Space，或粘贴 Ctrl+Shift+S",
+                                                "e.g. D, F12, Space, or paste Ctrl+Shift+S",
+                                            ))
+                                            .disabled(saving)
+                                            .w_fill()
+                                            .response();
+                                        if std::mem::take(
+                                            &mut app.editor_state.focus_key_input_next,
+                                        ) {
+                                            ui.focus(&key_resp);
+                                        }
+                                        if key_resp.changed() {
+                                            keystroke_edited = true;
+                                            if merge_keystroke_text(
+                                                &mut app.editor_state.key_ctrl,
+                                                &mut app.editor_state.key_alt,
+                                                &mut app.editor_state.key_shift,
+                                                &mut app.editor_state.key_win,
+                                                &mut app.editor_state.key_input,
+                                                composing,
+                                            ) {
+                                                let end = app.editor_state.key_input.len();
+                                                ui.select_text(&key_resp, end..end);
+                                                keystroke_realigned = true;
+                                            }
+                                        }
+                                        if key_resp.submitted()
+                                            && !composing
+                                            && !any_overlay
+                                            && !saving
+                                        {
+                                            action_save = true;
+                                        }
+                                    },
+                                );
+                                // Live keystroke preview & reserved-combo warning
+                                let preview = keystroke_value(
+                                    app.editor_state.key_ctrl,
+                                    app.editor_state.key_alt,
+                                    app.editor_state.key_shift,
+                                    app.editor_state.key_win,
+                                    &app.editor_state.key_input,
+                                );
+                                if !preview.is_empty() {
+                                    ui.row()
+                                        .w_fill()
+                                        .pl(label_width + 10.0)
+                                        .gap(6)
+                                        .items_center()
+                                        .children(|ui| match hotkey::parse_keystroke(&preview) {
+                                            Ok(sc) => {
+                                                ui.badge(&sc.label).primary();
+                                                ui.text(i18n::t(
+                                                    "可直接输入或粘贴组合键（不拦截实体按键）",
+                                                    "Type or paste combo text (no keyboard hook)",
+                                                ))
+                                                .text_size(11)
+                                                .text_color(palette.muted)
+                                                .w_fill()
+                                                .truncate();
+                                            }
+                                            Err(err) => {
+                                                ui.text(&err)
+                                                    .text_size(11)
+                                                    .text_color(palette.danger);
+                                            }
+                                        });
+                                }
+                            }
+                            _ => {
+                                // Program (0), File (1), Folder (2), Url (3), Shortcut (4), App (5)
+                                let target_label = match kind {
+                                    3 => i18n::t("网址", "URL"),
+                                    5 => i18n::t("应用标识", "App ID"),
+                                    _ => i18n::t("目标路径", "Target path"),
+                                };
+                                let placeholder = match kind {
+                                    3 => i18n::t(
+                                        "https://example.com 或 example.com",
+                                        "https://example.com or example.com",
+                                    ),
+                                    4 => i18n::t(
+                                        "选择或输入 .lnk 快捷方式路径",
+                                        "Choose or enter .lnk shortcut path",
+                                    ),
+                                    5 => i18n::t(
+                                        "输入 AUMID 或从已安装应用选择",
+                                        "Enter AUMID or choose from installed apps",
+                                    ),
+                                    _ => i18n::t("选择或输入目标", "Choose or enter target"),
+                                };
+                                field_row(ui, &palette, label_width, target_label, |ui| {
+                                    ui.row().w_fill().gap(6).items_center().children(|ui| {
+                                        let t_resp = ui
+                                            .text_input(&mut app.editor_state.target)
+                                            .placeholder(placeholder)
+                                            .disabled(saving)
+                                            .w_fill()
+                                            .response();
+                                        if t_resp.hovered()
+                                            && !app.editor_state.target.trim().is_empty()
+                                        {
+                                            ui.tooltip(&t_resp, &app.editor_state.target);
+                                        }
+                                        if t_resp.changed() {
+                                            target_edited = true;
+                                        }
+                                        if t_resp.submitted()
+                                            && !composing
+                                            && !any_overlay
+                                            && !saving
+                                        {
+                                            action_save = true;
+                                        }
+                                        if kind == 5 {
+                                            let pick_tip = i18n::t(
+                                                "从已安装应用选择",
+                                                "Choose from installed apps",
+                                            );
+                                            if ui
+                                                .button(i18n::t("应用列表", "Installed"))
+                                                .icon(IconName::Sparkle)
+                                                .outline()
+                                                .disabled(saving)
+                                                .tooltip(pick_tip)
+                                                .clicked()
+                                            {
+                                                action_open_app_picker = true;
+                                            }
+                                        } else if kind != 3 {
+                                            let browse_tip = if kind == 2 {
+                                                i18n::t("选择文件夹…", "Browse folder…")
+                                            } else {
+                                                i18n::t("浏览目标…", "Browse…")
+                                            };
+                                            if ui
+                                                .button(i18n::t("浏览…", "Browse…"))
+                                                .icon(IconName::Folder)
+                                                .outline()
+                                                .disabled(saving)
+                                                .tooltip(browse_tip)
+                                                .clicked()
+                                            {
+                                                action_browse_target = true;
+                                            }
+                                        }
+                                    });
+                                });
+
+                                // Normalized URL preview hint for Url targets
+                                if kind == 3 && !app.editor_state.target.trim().is_empty() {
+                                    let raw = app.editor_state.target.trim();
+                                    ui.row().w_fill().pl(label_width + 10.0).children(|ui| {
+                                        if let Some(norm) = normalize_url(raw) {
+                                            if norm != raw {
+                                                ui.text(format!("-> {norm}"))
+                                                    .text_size(11)
+                                                    .text_color(palette.muted)
+                                                    .w_fill()
+                                                    .truncate();
+                                            }
+                                        } else {
+                                            ui.text(i18n::t(
+                                                "网址仅支持 http:// 或 https://（可省略协议）",
+                                                "URLs support http:// or https:// (scheme optional)",
+                                            ))
+                                            .text_size(11)
+                                            .text_color(palette.danger);
+                                        }
+                                    });
+                                }
+
+                                // Path conversion row for local path targets (0, 1, 2, 4)
+                                if matches!(kind, 0 | 1 | 2 | 4) {
+                                    field_row(
+                                        ui,
+                                        &palette,
+                                        label_width,
+                                        i18n::t("路径转换", "Path format"),
+                                        |ui| {
+                                            ui.row().w_fill().gap(6).children(|ui| {
+                                                if ui
+                                                    .button(i18n::t("转为相对路径", "To relative"))
+                                                    .outline()
+                                                    .w_fill()
+                                                    .disabled(saving)
+                                                    .clicked()
+                                                {
+                                                    action_convert_path = Some(true);
+                                                }
+                                                if ui
+                                                    .button(i18n::t("转为绝对路径", "To absolute"))
+                                                    .outline()
+                                                    .w_fill()
+                                                    .disabled(saving)
+                                                    .clicked()
+                                                {
+                                                    action_convert_path = Some(false);
+                                                }
+                                            });
+                                        },
+                                    );
+                                }
+
+                                // Program-specific fields: Arguments & Working Directory
+                                if kind == 0 {
+                                    field_row(
+                                        ui,
+                                        &palette,
+                                        label_width,
+                                        i18n::t("启动参数", "Arguments"),
+                                        |ui| {
+                                            let arg_resp = ui
+                                                .text_input(&mut app.editor_state.arguments)
+                                                .placeholder(i18n::t(
+                                                    "可选命令行参数",
+                                                    "Optional launch flags",
+                                                ))
+                                                .disabled(saving)
+                                                .w_fill()
+                                                .response();
+                                            if arg_resp.submitted()
+                                                && !composing
+                                                && !any_overlay
+                                                && !saving
+                                            {
+                                                action_save = true;
+                                            }
+                                        },
+                                    );
+                                    field_row(
+                                        ui,
+                                        &palette,
+                                        label_width,
+                                        i18n::t("工作目录", "Working dir"),
+                                        |ui| {
+                                            ui.row().w_fill().gap(6).items_center().children(
+                                                |ui| {
+                                                    let wd_resp = ui
+                                                        .text_input(
+                                                            &mut app.editor_state.working_dir,
+                                                        )
+                                                        .placeholder(i18n::t(
+                                                            "留空默认目标所在目录",
+                                                            "Default: target folder",
+                                                        ))
+                                                        .disabled(saving)
+                                                        .w_fill()
+                                                        .response();
+                                                    if wd_resp.submitted()
+                                                        && !composing
+                                                        && !any_overlay
+                                                        && !saving
+                                                    {
+                                                        action_save = true;
+                                                    }
+                                                    let wd_tip = i18n::t(
+                                                        "选择工作目录…",
+                                                        "Browse folder…",
+                                                    );
+                                                    if ui
+                                                        .button(wd_tip)
+                                                        .icon(IconName::Folder)
+                                                        .icon_only()
+                                                        .outline()
+                                                        .disabled(saving)
+                                                        .tooltip(wd_tip)
+                                                        .clicked()
+                                                    {
+                                                        action_browse_working_dir = true;
+                                                    }
+                                                },
+                                            );
+                                        },
+                                    );
+                                }
+
+                                // Window mode (Program & Shortcut)
+                                if kind == 0 || kind == 4 {
+                                    field_row(
+                                        ui,
+                                        &palette,
+                                        label_width,
+                                        i18n::t("打开方式", "Window mode"),
+                                        |ui| {
+                                            let modes = show_mode_options();
+                                            ui.segmented(&mut app.editor_state.show_mode)
+                                                .w_fill()
+                                                .aria_label(i18n::t("打开方式", "Window mode"))
+                                                .children(|group| {
+                                                    for (idx, label) in modes {
+                                                        group.item(idx, label).disabled(saving);
+                                                    }
+                                                });
+                                        },
+                                    );
+                                }
+
+                                // Run as administrator (Program only)
+                                if kind == 0 {
+                                    ui.row()
+                                        .w_fill()
+                                        .h(palette.hairline)
+                                        .bg(palette.subtle_stroke);
+                                    ui.row()
+                                        .w_fill()
+                                        .h(28)
+                                        .items_center()
+                                        .justify_between()
+                                        .children(|ui| {
+                                            ui.text(i18n::t(
+                                                "以管理员身份运行",
+                                                "Run as administrator",
+                                            ))
+                                            .text_size(13)
+                                            .text_color(palette.foreground);
+                                            ui.switch(&mut app.editor_state.elevated, "")
+                                                .aria_label(i18n::t(
+                                                    "以管理员身份运行",
+                                                    "Run as administrator",
+                                                ))
+                                                .disabled(saving);
+                                        });
+                                }
+                            }
+                        }
+                    });
+
+                    // ---------------------------------------------------------
+                    // Card 3: Search & Notes (Aliases + Multiline Notes)
+                    // ---------------------------------------------------------
+                    render_card(ui, &palette, i18n::t("搜索与备注", "Search & notes"), |ui| {
+                        field_row(ui, &palette, label_width, i18n::t("别名", "Aliases"), |ui| {
+                            let alias_resp = ui
+                                .text_input(&mut app.editor_state.aliases)
+                                .placeholder(i18n::t(
+                                    "搜索关键词，用逗号或空格分隔",
+                                    "Keywords for search (comma or space separated)",
+                                ))
+                                .disabled(saving)
+                                .w_fill()
+                                .response();
+                            if alias_resp.submitted() && !composing && !any_overlay && !saving {
+                                action_save = true;
+                            }
+                        });
+                        ui.row().w_fill().gap(10).items_start().children(|ui| {
+                            ui.row()
+                                .w(label_width)
+                                .h(28)
+                                .items_center()
+                                .children(|ui| {
+                                    ui.text(i18n::t("备注", "Notes"))
+                                        .text_size(13)
+                                        .text_color(palette.foreground);
+                                });
+                            ui.textarea(&mut app.editor_state.notes)
+                                .placeholder(i18n::t("可选说明或备注", "Optional notes"))
+                                .multiline(3)
+                                .h(68)
+                                .disabled(saving)
+                                .w_fill();
+                        });
+                    });
+                });
+
+            // Inline error banner above sticky footer
+            if !app.editor_state.error.is_empty() {
+                ui.row().w_fill().px(14).pb(8).children(|ui| {
+                    ui.row()
                         .w_fill()
-                        .changed()
-                    {
-                        app.editor_state.dirty = true;
-                    }
+                        .px(10)
+                        .py(6)
+                        .bg(palette.elevated)
+                        .border(palette.hairline, palette.danger)
+                        .rounded(palette.radius_sm)
+                        .children(|ui| {
+                            ui.text(&app.editor_state.error)
+                                .text_size(12)
+                                .text_color(palette.danger)
+                                .w_fill();
+                        });
                 });
+            }
 
-                ui.column().w_fill().gap(4).children(|ui| {
-                    ui.text(i18n::t("目标路径或网址", "Target Path or URL"))
-                        .text_size(12)
-                        .text_color(palette.muted);
-                    if ui
-                        .text_input(&mut app.editor_state.target)
-                        .placeholder(i18n::t(
-                            "文件路径、目录或 https://…",
-                            "File path, folder or https://…",
-                        ))
-                        .w_fill()
-                        .changed()
-                    {
-                        app.editor_state.dirty = true;
-                    }
-                });
-
-                ui.column().w_fill().gap(4).children(|ui| {
-                    ui.text(i18n::t("别名", "Aliases"))
-                        .text_size(12)
-                        .text_color(palette.muted);
-                    if ui
-                        .text_input(&mut app.editor_state.aliases)
-                        .placeholder(i18n::t("空格或逗号分隔", "Space or comma separated"))
-                        .w_fill()
-                        .changed()
-                    {
-                        app.editor_state.dirty = true;
-                    }
-                });
-
-                ui.column().w_fill().gap(4).children(|ui| {
-                    ui.text(i18n::t("备注", "Notes"))
-                        .text_size(12)
-                        .text_color(palette.muted);
-                    if ui.textarea(&mut app.editor_state.notes).w_fill().changed() {
-                        app.editor_state.dirty = true;
-                    }
-                });
-
-                if !app.editor_state.error.is_empty() {
-                    ui.text(&app.editor_state.error)
-                        .text_size(12)
-                        .text_color(palette.danger);
-                }
-            });
-
+            // Sticky bottom footer
             ui.row()
                 .w_fill()
                 .h(palette.hairline)
                 .bg(palette.subtle_stroke);
             ui.row()
                 .w_fill()
-                .px(16)
-                .py(10)
+                .px(14)
+                .py(8)
                 .gap(8)
+                .items_center()
                 .justify_end()
                 .bg(palette.navigation)
                 .children(|ui| {
                     ui.row().w(Sizing::FILL);
-                    if ui.button(i18n::t("取消", "Cancel")).outline().clicked() {
-                        app.events.send(AppEvent::UiCommand(UiCommand::CloseEditor));
+                    if ui
+                        .button(i18n::t("取消", "Cancel"))
+                        .outline()
+                        .w(76)
+                        .clicked()
+                    {
+                        action_cancel = true;
                     }
-                    if ui.button(i18n::t("保存", "Save")).primary().clicked() {
-                        app.events.send(AppEvent::UiCommand(UiCommand::SaveEditor));
+                    let primary_label = if app.editor_state.saving {
+                        i18n::t("正在保存…", "Saving…")
+                    } else if editing {
+                        i18n::t("保存", "Save")
+                    } else {
+                        i18n::t("添加", "Add")
+                    };
+                    if ui
+                        .button(primary_label)
+                        .primary()
+                        .w(76)
+                        .disabled(app.editor_state.saving)
+                        .clicked()
+                    {
+                        action_save = true;
                     }
                 });
         });
+
+    // Apply form reactions collected during render
+    if let Some(new_kind) = kind_changed_to {
+        app.editor_state.error.clear();
+        app.editor_state.icon_attempted = false;
+        if new_kind == 6 {
+            let action = SystemAction::from_index(app.editor_state.system_action_index);
+            select_system_action(app, action);
+        }
+    }
+    if target_edited {
+        app.editor_state.error.clear();
+        app.editor_state.icon_attempted = false;
+        if !composing {
+            let _ = maybe_auto_switch_url(
+                editing,
+                &mut app.editor_state.kind,
+                &app.editor_state.target,
+            );
+        }
+    }
+    if keystroke_edited || keystroke_realigned {
+        app.editor_state.error.clear();
+    }
+    if let Some(relative) = action_convert_path {
+        convert_editor_path(app, relative);
+    }
+    if action_browse_icon {
+        start_browse_icon(app, pe_preview_edge);
+    } else if action_open_icon_library {
+        open_icon_picker(app, pe_preview_edge);
+    } else if action_default_icon {
+        reset_to_default_icon(app);
+    } else if action_open_category {
+        open_category_picker(app);
+    } else if action_open_system_action {
+        app.editor_state.action_filter.clear();
+        app.editor_state.action_picker_open = true;
+        app.editor_state.focus_action_filter_next = true;
+    } else if action_browse_target {
+        start_browse_target(app);
+    } else if action_browse_working_dir {
+        start_browse_working_dir(app);
+    } else if action_open_app_picker {
+        open_app_picker(app);
+    } else if action_save {
+        save_editor(app);
+    } else if action_cancel {
+        request_cancel(app);
+    }
+
+    // Recompute dirty state after mutations so overlays see exact dirty status.
+    app.editor_state.dirty = is_editor_dirty(&app.editor_state);
+
+    // Render active modal overlay on top of full-window scrim.
+    if app.editor_state.any_overlay_open() {
+        modals::render_active_modal(app, ui, &palette);
+    }
+}
+
+fn render_card(
+    ui: &mut Ui<'_>,
+    palette: &FluentPalette,
+    title: &str,
+    content: impl FnOnce(&mut Ui<'_>),
+) {
+    ui.column()
+        .w_fill()
+        .p(12)
+        .gap(8)
+        .bg(palette.surface)
+        .border(palette.hairline, palette.subtle_stroke)
+        .rounded(palette.radius_lg)
+        .children(|ui| {
+            ui.text(title)
+                .font_semibold()
+                .text_size(12)
+                .text_color(palette.muted);
+            content(ui);
+        });
+}
+
+fn field_row(
+    ui: &mut Ui<'_>,
+    palette: &FluentPalette,
+    label_width: f32,
+    label: &str,
+    control: impl FnOnce(&mut Ui<'_>),
+) {
+    ui.row()
+        .w_fill()
+        .min_h(28)
+        .gap(10)
+        .items_center()
+        .children(|ui| {
+            ui.text(label)
+                .text_size(13)
+                .text_color(palette.foreground)
+                .w(label_width)
+                .truncate();
+            control(ui);
+        });
+}
+
+// =============================================================================
+// Editor Actions, Dialogs, Icon Extraction & Save / Cancel Flow
+// =============================================================================
+
+fn close_top_overlay(app: &mut CpuiApp) {
+    if app.editor_state.discard_confirm {
+        app.editor_state.discard_confirm = false;
+        app.editor_state.focus_name_next = true;
+    } else if app.editor_state.collection_open {
+        app.editor_state.collection_open = false;
+        app.editor_state.focus_name_next = true;
+    } else if app.editor_state.action_picker_open {
+        app.editor_state.action_picker_open = false;
+    } else if app.editor_state.icon_picker_open {
+        close_icon_picker(app);
+    } else if app.editor_state.picker_open {
+        close_app_picker(app);
+    }
+}
+
+fn request_cancel(app: &mut CpuiApp) {
+    if app.file_dialog_open() {
+        app.status(i18n::t(
+            "请先关闭文件选择窗口",
+            "Please close the file dialog first",
+        ));
+        return;
+    }
+    if app.editor_state.any_overlay_open() {
+        close_top_overlay(app);
+        return;
+    }
+    if is_editor_dirty(&app.editor_state) {
+        app.editor_state.discard_confirm = true;
+    } else {
+        close_editor_clean(app);
+    }
+}
+
+pub(super) fn close_editor_clean(app: &mut CpuiApp) {
+    app.editor_state.reset_transient_overlays();
+    app.editor_state.original = None;
+    app.editor_state.dirty = false;
+    app.defer_control(|app, ctrl| {
+        app.close_editor(ctrl);
+    });
+}
+
+pub(super) fn select_system_action(app: &mut CpuiApp, action: SystemAction) {
+    app.editor_state.system_action_index = action.index() as i32;
+    app.editor_state.target = action.code().to_string();
+    if is_default_system_action_name(&app.editor_state.name) {
+        app.editor_state.name = action.label().to_string();
+    }
+    app.editor_state.error.clear();
+}
+
+fn open_category_picker(app: &mut CpuiApp) {
+    app.editor_state.collection_expanded.clear();
+    let current_id = app.editor_state.collection_id;
+    if let Some(cat) = app.collections.iter().find(|c| c.id == current_id) {
+        if let Some(parent) = cat.parent_id {
+            app.editor_state.collection_expanded.insert(parent);
+        } else {
+            app.editor_state.collection_expanded.insert(cat.id);
+        }
+    } else if let Some(first_group) = app.collections.iter().find(|c| c.parent_id.is_none()) {
+        app.editor_state.collection_expanded.insert(first_group.id);
+    }
+    let nodes = build_category_tree_nodes(
+        &app.collections,
+        &app.settings,
+        &app.editor_state.collection_expanded,
+    );
+    app.editor_state.collection_cursor = nodes.iter().position(|n| n.id == current_id).unwrap_or(0);
+    app.editor_state.collection_open = true;
+}
+
+pub(super) fn toggle_category_group(app: &mut CpuiApp, group_id: i64) {
+    if !app.editor_state.collection_expanded.remove(&group_id) {
+        app.editor_state.collection_expanded.insert(group_id);
+    }
+    let nodes = build_category_tree_nodes(
+        &app.collections,
+        &app.settings,
+        &app.editor_state.collection_expanded,
+    );
+    if !nodes.is_empty() {
+        app.editor_state.collection_cursor =
+            app.editor_state.collection_cursor.min(nodes.len() - 1);
+    }
+}
+
+pub(super) fn select_category(app: &mut CpuiApp, category_id: i64) {
+    if app.settings.is_linked_category(category_id) {
+        app.editor_state.error = i18n::t(
+            "关联文件夹分类为只读镜像，不能选择该分类",
+            "Linked folder categories are read-only mirrors and cannot be selected.",
+        )
+        .into();
+        return;
+    }
+    if !is_valid_editable_category(&app.collections, &app.settings, category_id) {
+        return;
+    }
+    app.editor_state.collection_id = category_id;
+    app.editor_state.collection_open = false;
+    app.editor_state.error.clear();
+    app.editor_state.focus_name_next = true;
+}
+
+fn step_category_modal_key(app: &mut CpuiApp, direction: i32) {
+    let nodes = build_category_tree_nodes(
+        &app.collections,
+        &app.settings,
+        &app.editor_state.collection_expanded,
+    );
+    let Some(step) = step_category_tree(&nodes, app.editor_state.collection_cursor, direction)
+    else {
+        return;
+    };
+    match step {
+        TreeKeyStep::Cursor(next) => app.editor_state.collection_cursor = next,
+        TreeKeyStep::ToggleGroup(group_id) => toggle_category_group(app, group_id),
+        TreeKeyStep::ActivateLeaf(cat_id) => select_category(app, cat_id),
+    }
+}
+
+fn convert_editor_path(app: &mut CpuiApp, relative: bool) {
+    let draft = build_entry_draft_unchecked(&app.editor_state);
+    match paths::convert_target(&draft.target, &app.data_dir, relative) {
+        Ok(converted) => {
+            app.editor_state.target = converted.value().to_string();
+            if let Target::Program { working_dir, .. } = converted {
+                app.editor_state.working_dir = working_dir;
+            }
+            app.editor_state.error.clear();
+        }
+        Err(e) => {
+            app.editor_state.error = e.to_string();
+        }
+    }
+}
+
+fn reset_to_default_icon(app: &mut CpuiApp) {
+    app.editor_state.icon_epoch = app.editor_state.icon_epoch.wrapping_add(1);
+    app.editor_state.icon_pending = false;
+    app.editor_state.icon_bytes.clear();
+    app.editor_state.icon_bitmap = None;
+    app.editor_state.icon_attempted = false;
+    app.editor_state.error.clear();
+}
+
+/// Extracts a local file/app icon preview asynchronously (NEVER hits the network).
+fn extract_local_icon_preview(app: &mut CpuiApp, is_initial_hydrate: bool) {
+    let kind = app.editor_state.kind;
+    if matches!(kind, 3 | 6 | 7) {
+        return;
+    }
+    let requested_target = app.editor_state.target.clone();
+    let trimmed = requested_target.trim().trim_matches('"').to_string();
+    if trimmed.is_empty() {
+        return;
+    }
+    let target = match kind {
+        5 => Target::App { aumid: trimmed },
+        _ => Target::File { path: trimmed },
+    };
+
+    app.editor_state.icon_epoch = app.editor_state.icon_epoch.wrapping_add(1);
+    app.editor_state.icon_pending = true;
+    app.editor_state.icon_attempted = true;
+    let epoch = app.editor_state.icon_epoch;
+    let generation = app.editor_state.generation;
+    let base = app.data_dir.clone();
+    let sink = app.events.clone();
+    std::thread::spawn(move || {
+        let icon = platform::icon_for(&target, &base);
+        sink.send(AppEvent::Callback(Box::new(move |app| {
+            if !app.editor_state.open
+                || app.editor_state.generation != generation
+                || app.editor_state.icon_epoch != epoch
+            {
+                return;
+            }
+            app.editor_state.icon_pending = false;
+            if matches!(app.editor_state.kind, 3 | 6 | 7)
+                || app.editor_state.target != requested_target
+            {
+                app.editor_state.icon_attempted = false;
+                return;
+            }
+            let was_clean = is_initial_hydrate && !is_editor_dirty(&app.editor_state);
+            app.editor_state.icon_bitmap = crate::icons::display_bitmap(&icon);
+            app.editor_state.icon_bytes = icon;
+            if was_clean && let Some(orig) = &mut app.editor_state.original {
+                orig.icon = app.editor_state.icon_bytes.clone();
+            }
+            app.editor_state.dirty = is_editor_dirty(&app.editor_state);
+        })));
+    });
+}
+
+fn start_browse_target(app: &mut CpuiApp) {
+    let kind = app.editor_state.kind;
+    let generation = app.editor_state.generation;
+    let is_folder = kind == 2;
+    let is_shortcut = kind == 4;
+    let shortcut_filter_label = i18n::t("快捷方式", "Shortcuts").to_string();
+    let all_files_label = i18n::t("所有文件", "All files").to_string();
+
+    app.run_file_dialog(
+        move || {
+            if is_folder {
+                platform::pick_folder()
+            } else if is_shortcut {
+                platform::pick_file_with_filters(
+                    None,
+                    &[
+                        (shortcut_filter_label.as_str(), &["lnk", "url"]),
+                        (all_files_label.as_str(), &["*"]),
+                    ],
+                )
+            } else {
+                platform::pick_file(None)
+            }
+        },
+        move |app, picked| {
+            let Some(path) = picked else {
+                return;
+            };
+            if !app.editor_state.open || app.editor_state.generation != generation {
+                return;
+            }
+            let editing = app.editor_state.editing_id != 0;
+            app.editor_state.target = path.to_string_lossy().into_owned();
+            if app.editor_state.name.trim().is_empty()
+                && let Some(stem) = path.file_stem()
+            {
+                app.editor_state.name = stem.to_string_lossy().into_owned();
+            }
+            app.editor_state.kind =
+                detect_target_kind_for_path(&path, editing, app.editor_state.kind);
+            app.editor_state.error.clear();
+            app.editor_state.icon_attempted = false;
+            extract_local_icon_preview(app, false);
+        },
+    );
+}
+
+fn start_browse_working_dir(app: &mut CpuiApp) {
+    let generation = app.editor_state.generation;
+    app.run_file_dialog(platform::pick_folder, move |app, picked| {
+        let Some(path) = picked else {
+            return;
+        };
+        if !app.editor_state.open || app.editor_state.generation != generation {
+            return;
+        }
+        app.editor_state.working_dir = path.to_string_lossy().into_owned();
+        app.editor_state.error.clear();
+    });
+}
+
+fn start_browse_icon(app: &mut CpuiApp, preview_edge: u32) {
+    let generation = app.editor_state.generation;
+    let initial_dir = resolve_icon_initial_dir(
+        app.editor_state.kind,
+        &app.editor_state.target,
+        app.editor_state.icon_picker_source.as_deref(),
+        &app.data_dir,
+    );
+    let label_both = i18n::t("图标与程序", "Icons & Programs").to_string();
+    let label_images = i18n::t("图片与图标", "Images & Icons").to_string();
+    let label_pe = i18n::t("程序与图标库", "Programs & Icon Libraries").to_string();
+
+    app.run_file_dialog(
+        move || {
+            platform::pick_file_with_filters(
+                initial_dir.as_deref(),
+                &[
+                    (
+                        label_both.as_str(),
+                        &[
+                            "png", "jpg", "jpeg", "ico", "exe", "dll", "icl", "cpl", "scr", "ocx",
+                            "mun",
+                        ],
+                    ),
+                    (label_images.as_str(), &["png", "jpg", "jpeg", "ico"]),
+                    (
+                        label_pe.as_str(),
+                        &["exe", "dll", "icl", "cpl", "scr", "ocx", "mun"],
+                    ),
+                ],
+            )
+        },
+        move |app, picked| {
+            let Some(path) = picked else {
+                return;
+            };
+            if !app.editor_state.open || app.editor_state.generation != generation {
+                return;
+            }
+            let auto_apply_single = !app.editor_state.icon_picker_open;
+            apply_icon_file(app, path, preview_edge, auto_apply_single);
+        },
+    );
+}
+
+pub(super) fn start_browse_pe_source(app: &mut CpuiApp, preview_edge: u32) {
+    let generation = app.editor_state.generation;
+    let initial_dir = resolve_icon_initial_dir(
+        app.editor_state.kind,
+        &app.editor_state.target,
+        app.editor_state.icon_picker_source.as_deref(),
+        &app.data_dir,
+    );
+    let label_pe = i18n::t("程序与图标库", "Programs & Icon Libraries").to_string();
+
+    app.run_file_dialog(
+        move || {
+            platform::pick_file_with_filters(
+                initial_dir.as_deref(),
+                &[(
+                    label_pe.as_str(),
+                    &["exe", "dll", "icl", "cpl", "scr", "ocx", "mun", "ico"],
+                )],
+            )
+        },
+        move |app, picked| {
+            let Some(path) = picked else {
+                return;
+            };
+            if !app.editor_state.open || app.editor_state.generation != generation {
+                return;
+            }
+            apply_icon_file(app, path, preview_edge, false);
+        },
+    );
+}
+
+fn apply_icon_file(app: &mut CpuiApp, path: PathBuf, preview_edge: u32, auto_apply_single: bool) {
+    if icons::is_pe_icon_container(&path) {
+        load_pe_icons(app, path, preview_edge, auto_apply_single);
+        return;
+    }
+
+    app.editor_state.icon_epoch = app.editor_state.icon_epoch.wrapping_add(1);
+    app.editor_state.icon_pending = true;
+    let epoch = app.editor_state.icon_epoch;
+    let generation = app.editor_state.generation;
+    let sink = app.events.clone();
+    std::thread::spawn(move || {
+        let result = icons::from_file(&path).map_err(|e| e.to_string());
+        sink.send(AppEvent::Callback(Box::new(move |app| {
+            if !app.editor_state.open
+                || app.editor_state.generation != generation
+                || app.editor_state.icon_epoch != epoch
+            {
+                return;
+            }
+            app.editor_state.icon_pending = false;
+            match result {
+                Ok(bytes) => {
+                    app.editor_state.icon_bitmap = crate::icons::display_bitmap(&bytes);
+                    app.editor_state.icon_bytes = bytes;
+                    app.editor_state.icon_attempted = true;
+                    app.editor_state.error.clear();
+                    if app.editor_state.icon_picker_open {
+                        close_icon_picker(app);
+                    }
+                }
+                Err(err) => {
+                    app.editor_state.error = err;
+                }
+            }
+        })));
+    });
+}
+
+fn open_icon_picker(app: &mut CpuiApp, preview_edge: u32) {
+    let initial = resolve_target_pe_path(
+        app.editor_state.kind,
+        &app.editor_state.target,
+        &app.data_dir,
+    )
+    .unwrap_or_else(|| system_icon_dll("shell32.dll"));
+    load_pe_icons(app, initial, preview_edge, false);
+}
+
+pub(super) fn load_pe_icons(
+    app: &mut CpuiApp,
+    path: PathBuf,
+    preview_edge: u32,
+    auto_apply_single: bool,
+) {
+    app.editor_state.icon_picker_epoch = app.editor_state.icon_picker_epoch.wrapping_add(1);
+    app.editor_state.icon_picker_source = Some(path.clone());
+    app.editor_state.icon_picker_error.clear();
+    app.editor_state.icon_picker_selected = -1;
+    app.editor_state.icon_picker_items.clear();
+    app.editor_state.icon_picker_loading = true;
+    app.editor_state.icon_picker_open = true;
+    app.editor_state.icon_picker_reset_scroll = true;
+
+    let epoch = app.editor_state.icon_picker_epoch;
+    let generation = app.editor_state.generation;
+    let sink = app.events.clone();
+    std::thread::spawn(move || {
+        let result =
+            icons::list_pe_icon_previews(&path, preview_edge, 1024).map_err(|e| e.to_string());
+        sink.send(AppEvent::Callback(Box::new(move |app| {
+            if !app.editor_state.open
+                || app.editor_state.generation != generation
+                || app.editor_state.icon_picker_epoch != epoch
+                || !app.editor_state.icon_picker_open
+            {
+                return;
+            }
+            match result {
+                Ok(previews) => {
+                    if auto_apply_single && previews.len() == 1 {
+                        let only_index = previews[0].index;
+                        app.editor_state.icon_picker_source = Some(path);
+                        apply_pe_icon(app, only_index);
+                        return;
+                    }
+                    let items: Vec<PeIconItem> = previews
+                        .into_iter()
+                        .filter_map(|p| {
+                            let bitmap = crate::icons::decoded_to_bitmap(&p.pixels)?;
+                            Some(PeIconItem {
+                                index: p.index,
+                                bitmap,
+                            })
+                        })
+                        .collect();
+                    let first_selected = items.first().map_or(-1, |o| o.index);
+                    app.editor_state.icon_picker_source = Some(path);
+                    app.editor_state.icon_picker_loading = false;
+                    app.editor_state.icon_picker_error.clear();
+                    app.editor_state.icon_picker_selected = first_selected;
+                    app.editor_state.icon_picker_items = items;
+                    app.editor_state.icon_picker_reset_scroll = true;
+                }
+                Err(err) => {
+                    app.editor_state.icon_picker_loading = false;
+                    app.editor_state.icon_picker_error = err;
+                    app.editor_state.icon_picker_items.clear();
+                    app.editor_state.icon_picker_selected = -1;
+                }
+            }
+        })));
+    });
+}
+
+pub(super) fn apply_pe_icon(app: &mut CpuiApp, index: i32) {
+    if index < 0 {
+        return;
+    }
+    let Some(source) = app.editor_state.icon_picker_source.clone() else {
+        return;
+    };
+    app.editor_state.icon_picker_epoch = app.editor_state.icon_picker_epoch.wrapping_add(1);
+    app.editor_state.icon_picker_loading = true;
+    app.editor_state.icon_picker_error.clear();
+    let epoch = app.editor_state.icon_picker_epoch;
+    let generation = app.editor_state.generation;
+    let sink = app.events.clone();
+    std::thread::spawn(move || {
+        let result = icons::extract_pe_icon_encoded(&source, index).map_err(|e| e.to_string());
+        sink.send(AppEvent::Callback(Box::new(move |app| {
+            if !app.editor_state.open
+                || app.editor_state.generation != generation
+                || app.editor_state.icon_picker_epoch != epoch
+            {
+                return;
+            }
+            match result {
+                Ok(bytes) => {
+                    app.editor_state.icon_epoch = app.editor_state.icon_epoch.wrapping_add(1);
+                    app.editor_state.icon_pending = false;
+                    app.editor_state.icon_bitmap = crate::icons::display_bitmap(&bytes);
+                    app.editor_state.icon_bytes = bytes;
+                    app.editor_state.icon_attempted = true;
+                    app.editor_state.error.clear();
+                    close_icon_picker(app);
+                }
+                Err(err) => {
+                    app.editor_state.icon_picker_loading = false;
+                    app.editor_state.icon_picker_error = err;
+                }
+            }
+        })));
+    });
+}
+
+pub(super) fn close_icon_picker(app: &mut CpuiApp) {
+    app.editor_state.icon_picker_epoch = app.editor_state.icon_picker_epoch.wrapping_add(1);
+    app.editor_state.icon_picker_open = false;
+    app.editor_state.icon_picker_loading = false;
+    app.editor_state.icon_picker_error.clear();
+    app.editor_state.icon_picker_selected = -1;
+    app.editor_state.icon_picker_items.clear();
+    app.editor_state.icon_picker_items.shrink_to_fit();
+}
+
+fn open_app_picker(app: &mut CpuiApp) {
+    app.editor_state.picker_epoch = app.editor_state.picker_epoch.wrapping_add(1);
+    app.editor_state.picker_filter.clear();
+    app.editor_state.picker_selected_aumid.clear();
+    app.editor_state.picker_selected_name.clear();
+    app.editor_state.picker_loading = true;
+    app.editor_state.picker_open = true;
+    app.editor_state.focus_picker_filter_next = true;
+
+    let epoch = app.editor_state.picker_epoch;
+    let generation = app.editor_state.generation;
+    let sink = app.events.clone();
+    std::thread::spawn(move || {
+        let apps = platform::installed_apps();
+        sink.send(AppEvent::Callback(Box::new(move |app| {
+            if !app.editor_state.open
+                || app.editor_state.generation != generation
+                || app.editor_state.picker_epoch != epoch
+                || !app.editor_state.picker_open
+            {
+                return;
+            }
+            app.editor_state.installed_apps = apps;
+            app.editor_state.picker_loading = false;
+        })));
+    });
+}
+
+pub(super) fn close_app_picker(app: &mut CpuiApp) {
+    app.editor_state.picker_epoch = app.editor_state.picker_epoch.wrapping_add(1);
+    app.editor_state.picker_open = false;
+    app.editor_state.picker_loading = false;
+}
+
+pub(super) fn confirm_app_picker(app: &mut CpuiApp, aumid: String, name: String) {
+    close_app_picker(app);
+    app.editor_state.target = aumid;
+    if app.editor_state.name.trim().is_empty() {
+        app.editor_state.name = name;
+    }
+    app.editor_state.error.clear();
+    if app.editor_state.icon_bytes.is_empty() {
+        extract_local_icon_preview(app, false);
+    }
+}
+
+fn save_editor(app: &mut CpuiApp) {
+    if app.editor_state.any_overlay_open() || app.editor_state.saving || app.file_dialog_open() {
+        return;
+    }
+    if app.editor_state.icon_pending {
+        app.editor_state.error = i18n::t(
+            "正在读取图标，请稍候保存",
+            "Loading icon; please wait before saving",
+        )
+        .into();
+        return;
+    }
+
+    let entry = match prepare_entry_for_save(
+        &app.editor_state,
+        &app.collections,
+        &app.settings,
+        &app.data_dir,
+    ) {
+        Ok(entry) => entry,
+        Err(err) => {
+            if validate_name(&app.editor_state.name).is_err() && app.editor_state.kind != 7 {
+                app.editor_state.focus_name_next = true;
+            }
+            app.editor_state.error = err;
+            return;
+        }
+    };
+
+    let is_new = entry.id == 0;
+    let fetch_favicon = should_fetch_url_favicon(&entry, app.editor_state.original.as_ref());
+    let extract_local = should_extract_local_icon(&entry);
+
+    match app.store.save_entry(&entry) {
+        Ok(saved_id) => {
+            // Synchronously refresh `entries`, `has_icon`, `icon_revs`, `icon_index`,
+            // `search_dirty` BEFORE spawning background icon workers so no worker can race ahead.
+            if let Err(err) = app.refresh() {
+                app.status(err);
+            }
+
+            if fetch_favicon || extract_local {
+                spawn_post_save_icon_fill(app, saved_id, entry.target.clone());
+            }
+
+            app.status(if is_new {
+                i18n::t("已添加项目", "Item added")
+            } else {
+                i18n::t("已保存项目", "Item saved")
+            });
+
+            app.editor_state.reset_transient_overlays();
+            app.editor_state.original = None;
+            app.editor_state.dirty = false;
+            app.defer_control(|app, ctrl| {
+                app.close_editor(ctrl);
+                app.update_visible_icons(ctrl);
+            });
+        }
+        Err(err) => {
+            app.editor_state.error = err.to_string();
+        }
+    }
+}
+
+/// Fetches a URL favicon (only after explicit save!) or extracts a missing native local/app icon
+/// on a background thread and applies it to the DB & UI via `AppEvent::Callback`.
+fn spawn_post_save_icon_fill(app: &CpuiApp, saved_id: i64, target: Target) {
+    let base = app.data_dir.clone();
+    let epoch = app.data_epoch;
+    let expected_key = target.duplicate_key();
+    let sink = app.events.clone();
+    std::thread::spawn(move || {
+        let icon = platform::icon_for(&target, &base);
+        if icon.is_empty() {
+            return;
+        }
+        sink.send(AppEvent::Callback(Box::new(move |app| {
+            if app.data_epoch != epoch {
+                return;
+            }
+            let usable = app
+                .icon_index
+                .get(&saved_id)
+                .and_then(|slot| app.entries.get(slot.index))
+                .is_some_and(|e| {
+                    !app.has_icon.contains(&saved_id) && e.target.duplicate_key() == expected_key
+                });
+            if usable && app.replace_icon(saved_id, icon) {
+                app.defer_control(|app, ctrl| {
+                    app.update_visible_icons(ctrl);
+                });
+            }
+        })));
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::logic::*;
+    use super::*;
+    use raptim_core::{
+        model::{Collection, LinkedFolder, Settings, ShowMode, SystemAction, Target},
+        storage::Store,
+    };
+    use std::path::Path;
+
+    fn sample_collections() -> Vec<Collection> {
+        vec![
+            Collection {
+                id: 1,
+                parent_id: None,
+                name: "Work".into(),
+                position: 0,
+            },
+            Collection {
+                id: 2,
+                parent_id: Some(1),
+                name: "Apps".into(),
+                position: 0,
+            },
+            Collection {
+                id: 3,
+                parent_id: Some(1),
+                name: "Mirror".into(),
+                position: 1,
+            },
+            Collection {
+                id: 4,
+                parent_id: None,
+                name: "LinkedOnlyGroup".into(),
+                position: 1,
+            },
+            Collection {
+                id: 5,
+                parent_id: Some(4),
+                name: "Mirror2".into(),
+                position: 0,
+            },
+        ]
+    }
+
+    fn sample_settings_with_linked() -> Settings {
+        let mut s = Settings::default();
+        s.linked_folders.push(LinkedFolder {
+            collection_id: 3,
+            path: r"C:\Temp\Mirror".into(),
+        });
+        s.linked_folders.push(LinkedFolder {
+            collection_id: 5,
+            path: r"C:\Temp\Mirror2".into(),
+        });
+        s
+    }
+
+    #[test]
+    fn keystroke_modifier_toggles_and_paste_merging() {
+        let mut ctrl = false;
+        let mut alt = false;
+        let mut shift = false;
+        let mut win = false;
+        let mut primary = String::from("Ctrl+Shift+S");
+
+        // Composing IME must not parse or rewrite input
+        assert!(!merge_keystroke_text(
+            &mut ctrl,
+            &mut alt,
+            &mut shift,
+            &mut win,
+            &mut primary,
+            true
+        ));
+        assert!(!ctrl && !shift && primary == "Ctrl+Shift+S");
+
+        // Non-composing paste merges modifiers and leaves bare primary key
+        assert!(merge_keystroke_text(
+            &mut ctrl,
+            &mut alt,
+            &mut shift,
+            &mut win,
+            &mut primary,
+            false
+        ));
+        assert!(ctrl && shift && !alt && !win);
+        assert_eq!(primary, "S");
+        assert_eq!(
+            keystroke_value(ctrl, alt, shift, win, &primary),
+            "Ctrl+Shift+S"
+        );
+
+        // Merging additional modifiers preserves already-selected toggles without duplication
+        primary = "meta + alt + space".into();
+        assert!(merge_keystroke_text(
+            &mut ctrl,
+            &mut alt,
+            &mut shift,
+            &mut win,
+            &mut primary,
+            false
+        ));
+        assert!(ctrl && alt && shift && win);
+        assert_eq!(primary, "space");
+        assert_eq!(
+            keystroke_value(ctrl, alt, shift, win, &primary),
+            "Ctrl+Alt+Shift+Win+Space"
+        );
+
+        // Standalone single modifier is valid for keystroke items
+        assert_eq!(keystroke_value(false, false, false, true, ""), "Win");
+        assert!(hotkey::parse_keystroke("Win").is_ok());
+    }
+
+    #[test]
+    fn keystroke_validation_rejects_reserved_and_global_hotkey_and_autofills_name() {
+        let cols = sample_collections();
+        let mut settings = Settings {
+            hotkey_enabled: true,
+            hotkey: "Ctrl+Alt+Space".into(),
+            ..Settings::default()
+        };
+        let base = Path::new(r"C:\Raptim");
+
+        // Win+L rejected
+        let mut state = EditorState {
+            collection_id: 2,
+            kind: 7,
+            key_win: true,
+            key_input: "L".into(),
+            ..Default::default()
+        };
+        assert!(prepare_entry_for_save(&state, &cols, &settings, base).is_err());
+
+        // Ctrl+Alt+Delete rejected
+        state.key_win = false;
+        state.key_ctrl = true;
+        state.key_alt = true;
+        state.key_input = "Delete".into();
+        assert!(prepare_entry_for_save(&state, &cols, &settings, base).is_err());
+
+        // Global summon hotkey collision rejected when hotkey_enabled = true
+        state.key_input = "Space".into();
+        assert!(prepare_entry_for_save(&state, &cols, &settings, base).is_err());
+
+        // Allowed once global hotkey is disabled, and blank name auto-fills canonical combo
+        settings.hotkey_enabled = false;
+        let saved = prepare_entry_for_save(&state, &cols, &settings, base).unwrap();
+        assert_eq!(saved.name, "Ctrl+Alt+Space");
+        assert_eq!(
+            saved.target,
+            Target::Keystroke {
+                keys: "Ctrl+Alt+Space".into()
+            }
+        );
+
+        // Editing a keystroke whose name matched its original combo keeps name synced; custom name stays
+        let mut edit_state = EditorState {
+            editing_id: 9,
+            collection_id: 2,
+            name: "Win+D".into(),
+            kind: 7,
+            key_win: true,
+            key_input: "D".into(),
+            ..Default::default()
+        };
+        edit_state.original = Some(build_entry_draft_unchecked(&edit_state));
+        edit_state.key_input = "E".into();
+        let renamed = prepare_entry_for_save(&edit_state, &cols, &settings, base).unwrap();
+        assert_eq!(renamed.name, "Win+E");
+
+        edit_state.name = "My Shortcut".into();
+        let custom = prepare_entry_for_save(&edit_state, &cols, &settings, base).unwrap();
+        assert_eq!(custom.name, "My Shortcut");
+    }
+
+    #[test]
+    fn url_auto_switch_only_in_add_mode_for_path_kinds() {
+        let mut kind = 0;
+        assert!(maybe_auto_switch_url(
+            false,
+            &mut kind,
+            "https://example.com"
+        ));
+        assert_eq!(kind, 3);
+
+        // Case-insensitive http:// on File kind
+        let mut kind = 1;
+        assert!(maybe_auto_switch_url(
+            false,
+            &mut kind,
+            "  HTTP://localhost:8080/test "
+        ));
+        assert_eq!(kind, 3);
+
+        // Does NOT auto-switch in edit mode
+        let mut kind = 0;
+        assert!(!maybe_auto_switch_url(
+            true,
+            &mut kind,
+            "https://example.com"
+        ));
+        assert_eq!(kind, 0);
+
+        // Does NOT auto-switch on invalid URLs (spaces) or non-path kinds
+        let mut kind = 2;
+        assert!(!maybe_auto_switch_url(
+            false,
+            &mut kind,
+            "https://bad url.com"
+        ));
+        assert_eq!(kind, 2);
+
+        let mut kind = 5;
+        assert!(!maybe_auto_switch_url(
+            false,
+            &mut kind,
+            "https://example.com"
+        ));
+        assert_eq!(kind, 5);
+    }
+
+    #[test]
+    fn dirty_snapshot_tracks_all_typed_fields_and_reverts_cleanly() {
+        let mut state = EditorState {
+            editing_id: 42,
+            collection_id: 2,
+            name: "Editor".into(),
+            kind: 0,
+            target: r"C:\Tools\app.exe".into(),
+            arguments: "--fast".into(),
+            working_dir: r"C:\Tools".into(),
+            elevated: false,
+            show_mode: ShowMode::Normal.index(),
+            aliases: "ed".into(),
+            notes: "Initial".into(),
+            position: 1,
+            ..Default::default()
+        };
+        state.original = Some(build_entry_draft_unchecked(&state));
+        assert!(!is_editor_dirty(&state));
+
+        // Modifying each typed field triggers dirty; restoring clears dirty
+        state.arguments.push_str(" --verbose");
+        assert!(is_editor_dirty(&state));
+        state.arguments = "--fast".into();
+        assert!(!is_editor_dirty(&state));
+
+        state.elevated = true;
+        assert!(is_editor_dirty(&state));
+        state.elevated = false;
+        assert!(!is_editor_dirty(&state));
+
+        state.show_mode = ShowMode::Maximized.index();
+        assert!(is_editor_dirty(&state));
+        state.show_mode = ShowMode::Normal.index();
+        assert!(!is_editor_dirty(&state));
+
+        state.working_dir = r"C:\Other".into();
+        assert!(is_editor_dirty(&state));
+        state.working_dir = r"C:\Tools".into();
+        assert!(!is_editor_dirty(&state));
+
+        state.collection_id = 3;
+        assert!(is_editor_dirty(&state));
+        state.collection_id = 2;
+        assert!(!is_editor_dirty(&state));
+
+        state.icon_bytes = vec![1, 2, 3];
+        assert!(is_editor_dirty(&state));
+        state.icon_bytes.clear();
+        assert!(!is_editor_dirty(&state));
+
+        state.notes.push_str("\nline 2");
+        assert!(is_editor_dirty(&state));
+        state.notes = "Initial".into();
+        assert!(!is_editor_dirty(&state));
+    }
+
+    #[test]
+    fn all_eight_target_kinds_validate_serialize_and_enforce_store_dup_key() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = temp.path().join("raptim.db");
+        let mut store = Store::open(&db).unwrap();
+        store.ensure_categories().unwrap();
+        let collections = store.collections().unwrap();
+        let cat_id = collections
+            .iter()
+            .find(|c| c.parent_id.is_some())
+            .unwrap()
+            .id;
+        let settings = Settings::default();
+
+        let cases: Vec<EditorState> = vec![
+            EditorState {
+                collection_id: cat_id,
+                name: "Prog".into(),
+                kind: 0,
+                target: r"C:\Windows\System32\notepad.exe".into(),
+                arguments: "/A".into(),
+                working_dir: r"C:\Windows".into(),
+                elevated: true,
+                show_mode: 1,
+                ..Default::default()
+            },
+            EditorState {
+                collection_id: cat_id,
+                name: "Doc".into(),
+                kind: 1,
+                target: r"C:\Docs\readme.txt".into(),
+                ..Default::default()
+            },
+            EditorState {
+                collection_id: cat_id,
+                name: "Dir".into(),
+                kind: 2,
+                target: r"C:\Docs".into(),
+                ..Default::default()
+            },
+            EditorState {
+                collection_id: cat_id,
+                name: "Site".into(),
+                kind: 3,
+                target: "example.com/docs".into(),
+                ..Default::default()
+            },
+            EditorState {
+                collection_id: cat_id,
+                name: "Link".into(),
+                kind: 4,
+                target: r"C:\Links\tool.lnk".into(),
+                show_mode: 2,
+                ..Default::default()
+            },
+            EditorState {
+                collection_id: cat_id,
+                name: "Calc".into(),
+                kind: 5,
+                target: "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App".into(),
+                ..Default::default()
+            },
+            EditorState {
+                collection_id: cat_id,
+                name: "Lock".into(),
+                kind: 6,
+                system_action_index: SystemAction::LockScreen.index() as i32,
+                ..Default::default()
+            },
+            EditorState {
+                collection_id: cat_id,
+                name: String::new(),
+                kind: 7,
+                key_win: true,
+                key_input: "d".into(),
+                ..Default::default()
+            },
+        ];
+
+        for state in &cases {
+            let entry = prepare_entry_for_save(state, &collections, &settings, temp.path())
+                .expect("valid target kind");
+            if state.kind == 3 {
+                assert_eq!(
+                    entry.target,
+                    Target::Url {
+                        url: "https://example.com/docs".into()
+                    }
+                );
+            }
+            if state.kind == 7 {
+                assert_eq!(entry.name, "Win+D");
+            }
+            store.save_entry(&entry).expect("save first occurrence");
+            // Unified dup_key check rejects saving the same target twice in the same category
+            assert!(store.save_entry(&entry).is_err());
+        }
+
+        // Linked-folder subcategory is rejected before touching Store
+        let linked_cols = sample_collections();
+        let linked_settings = sample_settings_with_linked();
+        let linked_state = EditorState {
+            collection_id: 3,
+            name: "Blocked".into(),
+            kind: 1,
+            target: r"C:\Docs\a.txt".into(),
+            ..Default::default()
+        };
+        assert!(
+            prepare_entry_for_save(&linked_state, &linked_cols, &linked_settings, temp.path())
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn category_tree_excludes_linked_folders_and_navigates_with_keyboard() {
+        let cols = sample_collections();
+        let settings = sample_settings_with_linked();
+        let mut expanded = HashSet::new();
+
+        // Collapsed: only group 1 ("Work") appears; group 4 has only linked folders so omitted
+        let nodes = build_category_tree_nodes(&cols, &settings, &expanded);
+        assert_eq!(nodes.len(), 1);
+        assert_eq!(nodes[0].id, 1);
+
+        // Right arrow expands group 1
+        assert_eq!(
+            step_category_tree(&nodes, 0, 2),
+            Some(TreeKeyStep::ToggleGroup(1))
+        );
+        expanded.insert(1);
+
+        // Expanded: group 1 + non-linked child 2 ("Apps"), linked child 3 excluded
+        let nodes = build_category_tree_nodes(&cols, &settings, &expanded);
+        assert_eq!(nodes.len(), 2);
+        assert_eq!(nodes[1].id, 2);
+        assert_eq!(nodes[1].parent_id, Some(1));
+
+        // Down moves to leaf, Enter selects leaf, Left jumps back to parent group
+        assert_eq!(
+            step_category_tree(&nodes, 0, 1),
+            Some(TreeKeyStep::Cursor(1))
+        );
+        assert_eq!(
+            step_category_tree(&nodes, 1, 0),
+            Some(TreeKeyStep::ActivateLeaf(2))
+        );
+        assert_eq!(
+            step_category_tree(&nodes, 1, -2),
+            Some(TreeKeyStep::Cursor(0))
+        );
+        assert_eq!(
+            step_category_tree(&nodes, 0, -2),
+            Some(TreeKeyStep::ToggleGroup(1))
+        );
+    }
+
+    #[test]
+    fn favicon_and_local_icon_triggers_respect_offline_first_boundary() {
+        let new_url = Entry {
+            id: 0,
+            collection_id: 2,
+            name: "Example".into(),
+            aliases: String::new(),
+            notes: String::new(),
+            target: Target::Url {
+                url: "https://example.com".into(),
+            },
+            icon: Vec::new(),
+            position: 0,
+        };
+        assert!(should_fetch_url_favicon(&new_url, None));
+        assert!(!should_extract_local_icon(&new_url));
+
+        // Editing only notes on an existing iconless URL does NOT re-hit the network
+        let existing_iconless = Entry {
+            id: 10,
+            ..new_url.clone()
+        };
+        let notes_edited = Entry {
+            notes: "Updated".into(),
+            ..existing_iconless.clone()
+        };
+        assert!(!should_fetch_url_favicon(
+            &notes_edited,
+            Some(&existing_iconless)
+        ));
+
+        // Changing the URL or clearing a previous custom icon DOES trigger post-save favicon fetch
+        let url_changed = Entry {
+            target: Target::Url {
+                url: "https://rust-lang.org".into(),
+            },
+            ..existing_iconless.clone()
+        };
+        assert!(should_fetch_url_favicon(
+            &url_changed,
+            Some(&existing_iconless)
+        ));
+
+        let with_custom_icon = Entry {
+            icon: vec![1, 2, 3],
+            ..existing_iconless.clone()
+        };
+        assert!(!should_fetch_url_favicon(
+            &with_custom_icon,
+            Some(&existing_iconless)
+        ));
+        assert!(should_fetch_url_favicon(
+            &existing_iconless,
+            Some(&with_custom_icon)
+        ));
+
+        // Local file with empty icon extracts locally; SystemAction & Keystroke never do
+        let local = Entry {
+            target: Target::File {
+                path: r"C:\a.txt".into(),
+            },
+            ..existing_iconless.clone()
+        };
+        assert!(should_extract_local_icon(&local));
+        let sys = Entry {
+            target: Target::SystemAction {
+                action: SystemAction::LockScreen,
+            },
+            ..existing_iconless
+        };
+        assert!(!should_extract_local_icon(&sys));
+    }
+
+    #[test]
+    fn system_action_groups_cover_all_42_actions_and_filter() {
+        let groups = system_action_groups("");
+        assert_eq!(groups.len(), 5);
+        let total: usize = groups.iter().map(|(_, items)| items.len()).sum();
+        assert_eq!(total, SystemAction::ALL.len());
+        assert_eq!(total, 42);
+
+        let filtered = system_action_groups("lock");
+        assert!(
+            filtered
+                .iter()
+                .flat_map(|(_, items)| items.iter())
+                .any(|&a| a == SystemAction::LockScreen)
+        );
+    }
 }
