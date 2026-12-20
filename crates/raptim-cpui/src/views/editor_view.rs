@@ -9,6 +9,7 @@ mod modals;
 
 use crate::state::{AppEvent, CpuiApp};
 use crate::theme::FluentPalette;
+use crate::ui_helpers;
 use cpui::{Bitmap, CursorIcon, IconName, Key, KeyCode, Sizing, Ui};
 use logic::{
     PeIconItem, TreeKeyStep, build_category_tree_nodes, build_entry_draft_unchecked,
@@ -274,6 +275,7 @@ fn hydrate_if_needed(app: &mut CpuiApp) {
 }
 
 /// Main EditorWindow render entry point called from `views::render_window`.
+#[inline(never)]
 pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
     hydrate_if_needed(app);
 
@@ -1050,27 +1052,12 @@ pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
             // Inline error banner above sticky footer
             if !app.editor_state.error.is_empty() {
                 ui.row().w_fill().px(14).pb(8).children(|ui| {
-                    ui.row()
-                        .w_fill()
-                        .px(10)
-                        .py(6)
-                        .bg(palette.elevated)
-                        .border(palette.hairline, palette.danger)
-                        .rounded(palette.radius_sm)
-                        .children(|ui| {
-                            ui.text(&app.editor_state.error)
-                                .text_size(12)
-                                .text_color(palette.danger)
-                                .w_fill();
-                        });
+                    ui_helpers::error_banner(ui, &palette, &app.editor_state.error);
                 });
             }
 
             // Sticky bottom footer
-            ui.row()
-                .w_fill()
-                .h(palette.hairline)
-                .bg(palette.subtle_stroke);
+            ui_helpers::hairline_h(ui, &palette, palette.subtle_stroke);
             ui.row()
                 .w_fill()
                 .px(14)
@@ -1173,20 +1160,12 @@ fn render_card(
     title: &str,
     content: impl FnOnce(&mut Ui<'_>),
 ) {
-    ui.column()
-        .w_fill()
-        .p(12)
-        .gap(8)
-        .bg(palette.surface)
-        .border(palette.hairline, palette.subtle_stroke)
-        .rounded(palette.radius_lg)
-        .children(|ui| {
-            ui.text(title)
-                .font_semibold()
-                .text_size(12)
-                .text_color(palette.muted);
+    let mut content = Some(content);
+    ui_helpers::editor_card(ui, palette, title, &mut |ui| {
+        if let Some(content) = content.take() {
             content(ui);
-        });
+        }
+    });
 }
 
 fn field_row(
@@ -1196,19 +1175,12 @@ fn field_row(
     label: &str,
     control: impl FnOnce(&mut Ui<'_>),
 ) {
-    ui.row()
-        .w_fill()
-        .min_h(28)
-        .gap(10)
-        .items_center()
-        .children(|ui| {
-            ui.text(label)
-                .text_size(13)
-                .text_color(palette.foreground)
-                .w(label_width)
-                .truncate();
+    let mut control = Some(control);
+    ui_helpers::field_row(ui, palette, label_width, label, &mut |ui| {
+        if let Some(control) = control.take() {
             control(ui);
-        });
+        }
+    });
 }
 
 // =============================================================================

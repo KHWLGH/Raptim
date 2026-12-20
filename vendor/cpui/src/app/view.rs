@@ -574,9 +574,9 @@ impl View {
 
     /// Draws and presents a frame and syncs the window, which shows once the window it is over, if
     /// any, has (`parent_shown`). `None` without a window.
-    pub(super) fn frame<A: App>(
+    pub(super) fn frame(
         &mut self,
-        app: &mut A,
+        app: &mut dyn App,
         shared: &Shared,
         parent_shown: bool,
         app_frame: bool,

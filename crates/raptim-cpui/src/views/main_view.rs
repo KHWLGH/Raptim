@@ -34,14 +34,15 @@ use std::{
     time::{Duration, Instant},
 };
 
-const APP_LOGO_ICO: &[u8] = include_bytes!("../../../../ui/icons/raptim.ico");
+const APP_LOGO_PNG: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/app_logo.png"));
 
 pub(super) type IconBandSig = (u64, i64, i64, bool, usize, usize, u32, usize, u32);
 
-/// Returns the cached app logo `Bitmap` decoded once from `ui/icons/raptim.ico`.
+/// Returns the cached 64x64 app logo `Bitmap` decoded once from the PNG extracted out of
+/// `ui/icons/raptim.ico` at build time.
 pub(super) fn app_logo_bitmap() -> Option<Bitmap> {
     static LOGO: OnceLock<Option<Bitmap>> = OnceLock::new();
-    LOGO.get_or_init(|| display_bitmap(APP_LOGO_ICO)).clone()
+    LOGO.get_or_init(|| display_bitmap(APP_LOGO_PNG)).clone()
 }
 
 /// Which navigation control most recently received focus (for `F2` rename and `Delete`).
@@ -401,6 +402,7 @@ fn dock_insets(edge: Option<Edge>, overhang: f32) -> (f32, f32, f32, f32) {
 }
 
 /// Top-level MainWindow render entry called by `CpuiApp::render`.
+#[inline(never)]
 pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
     let now = Instant::now();
     let dark = ui.theme().is_dark();
@@ -538,6 +540,7 @@ pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
 }
 
 /// Renders the docked edge strip or corner indicator matching `ui/app.slint` lines 1667-1700.
+#[inline(never)]
 fn render_collapsed_edge_overlay(app: &CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
     let Some(edge) = app.main_view.dock_edge else {
         return;

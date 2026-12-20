@@ -291,20 +291,8 @@ impl<N: Num> Widget for Slider<'_, N> {
             value = value_at(x, rect, (lo, hi), step);
         }
         let t = fraction_of(value, lo, hi);
-        let hover = ui.ctx.fade(id, 0, before.hovered || before.pressed, 1.0);
-        let mut response = slider_canvas(ui, width, height).paint(|p| {
-            let (track, accent) = slider_track(p, disabled);
-            let x = thumb_x(t, track.w);
-            p.rounded(Rect { w: x, ..track }, TRACK / 2.0, accent);
-            thumb(p, x, accent, ring, hover);
-        });
-        if let Some(&(_, node)) = ui.ctx.widgets.last() {
-            ui.focus_order(id, node);
-            let access = ui.describe(id, node, accesskit::Role::Slider);
-            let numeric = (value.to_f64(), start, hi.to_f64(), step.map(Num::to_f64));
-            access.numeric = Some(numeric);
-            access.disabled = disabled;
-        }
+        let numeric = (value.to_f64(), start, hi.to_f64(), step.map(Num::to_f64));
+        let mut response = slider_finish(ui, id, before, width, height, disabled, t, ring, numeric);
         // Compare as the stored type, so holding still reports no change.
         response.changed = !value.same(previous);
         if response.changed {
@@ -312,6 +300,34 @@ impl<N: Num> Widget for Slider<'_, N> {
         }
         response
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn slider_finish(
+    ui: &mut Ui<'_>,
+    id: crate::id::Id,
+    before: Response,
+    width: Sizing,
+    height: f32,
+    disabled: bool,
+    t: f32,
+    ring: f32,
+    numeric: (f64, f64, f64, Option<f64>),
+) -> Response {
+    let hover = ui.ctx.fade(id, 0, before.hovered || before.pressed, 1.0);
+    let response = slider_canvas(ui, width, height).paint(|p| {
+        let (track, accent) = slider_track(p, disabled);
+        let x = thumb_x(t, track.w);
+        p.rounded(Rect { w: x, ..track }, TRACK / 2.0, accent);
+        thumb(p, x, accent, ring, hover);
+    });
+    if let Some(&(_, node)) = ui.ctx.widgets.last() {
+        ui.focus_order(id, node);
+        let access = ui.describe(id, node, accesskit::Role::Slider);
+        access.numeric = Some(numeric);
+        access.disabled = disabled;
+    }
+    response
 }
 
 /// A two-thumb slider, declared with [`Ui::range_slider`].

@@ -12,6 +12,7 @@ use super::{
 use crate::icons::fallback_icon;
 use crate::state::{CpuiApp, UiCommand};
 use crate::theme::FluentPalette;
+use crate::ui_helpers::transparent;
 use cpui::{Align, Color, CursorIcon, FontWeight, IconName, Sizing, Ui};
 use raptim_core::{
     i18n,
@@ -28,10 +29,6 @@ pub(super) const HEADER_HEIGHT_PX: i32 = 30;
 const AUTO_SCROLL_ZONE_DIP: f32 = 30.0;
 const AUTO_SCROLL_STEP_DIP: f32 = 10.0;
 const GRID_COL_GAP: f32 = 4.0;
-
-fn transparent() -> Color {
-    Color::hex(0x000000).alpha(0.0)
-}
 
 /// Computes adaptive column count (`>= 2` in grid mode, `1` in list mode) and row height in DIP,
 /// matching `ui/app.slint` and `raptim_core::session::GridLayout`.
@@ -112,6 +109,7 @@ pub(super) fn kind_tint(target: &Target, palette: &FluentPalette) -> Color {
 
 /// Renders an entry's 1:1 physical `Bitmap` icon, built-in `SystemAction` vector bitmap,
 /// or kind-tinted Fluent fallback badge.
+#[inline(never)]
 pub(super) fn render_entry_icon(
     app: &CpuiApp,
     ui: &mut Ui<'_>,
@@ -147,6 +145,7 @@ pub(super) fn render_entry_icon(
 }
 
 /// Attaches the Fluent rich hover tooltip (name + full path/URL + up to 6 lines of notes).
+#[inline(never)]
 pub(super) fn attach_entry_tooltip(
     app: &CpuiApp,
     ui: &mut Ui<'_>,
@@ -277,6 +276,7 @@ fn sync_viewport_icons(
 }
 
 /// Renders the main item browsing area (Grid / Regular List / Compact List, standard or waterfall).
+#[inline(never)]
 pub(super) fn render_entry_area(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
     let scale = ui.scale_factor().max(0.5);
     let icon_logical = app.grid_icon_logical_px();
@@ -1473,6 +1473,7 @@ pub(super) fn handle_entry_pointer_click(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[inline(never)]
 fn render_grid_item(
     app: &CpuiApp,
     ui: &mut Ui<'_>,
@@ -1560,6 +1561,7 @@ fn render_grid_item(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[inline(never)]
 fn render_list_item(
     app: &CpuiApp,
     ui: &mut Ui<'_>,
@@ -1726,6 +1728,7 @@ struct WaterfallHeaderActions<'a> {
     on_ext_hit: &'a mut Option<i64>,
 }
 
+#[inline(never)]
 fn render_waterfall_header_bar(
     app: &mut CpuiApp,
     ui: &mut Ui<'_>,

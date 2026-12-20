@@ -16,14 +16,12 @@ use super::{
 };
 use crate::state::CpuiApp;
 use crate::theme::FluentPalette;
-use cpui::{Color, CursorIcon, IconName, Place, Sizing, Ui};
+use crate::ui_helpers::{self, transparent};
+use cpui::{CursorIcon, IconName, Sizing, Ui};
 use raptim_core::{i18n, icons, model::SystemAction};
 
-fn transparent() -> Color {
-    Color::hex(0).alpha(0.0)
-}
-
 /// Renders the highest-priority active modal overlay on top of a full-window scrim.
+#[inline(never)]
 pub(super) fn render_active_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
     if app.editor_state.discard_confirm {
         render_discard_modal(app, ui, palette);
@@ -47,86 +45,65 @@ fn render_scrim_modal(
     centered_card: bool,
     panel: impl FnOnce(&mut Ui<'_>),
 ) -> bool {
-    let mut scrim = ui.overlay(Place::Fill).bg(palette.scrim).p(inset_px);
-    scrim = if centered_card {
-        scrim.center()
+    let mut panel = Some(panel);
+    let (pad, gap) = if centered_card {
+        (16.0, 12.0)
     } else {
-        scrim.items_stretch().justify_center()
+        (12.0, 8.0)
     };
-    let (_, scrim_resp) = scrim.children_with_response(|ui| {
-        let mut card = ui
-            .column()
-            .bg(palette.elevated)
-            .border(palette.hairline, palette.elevated_stroke)
-            .rounded(palette.radius_lg)
-            .shadow(24, 8, palette.scrim);
-        card = if centered_card {
-            card.w_fill().max_w(380).p(16).gap(12)
-        } else {
-            card.fill().p(12).gap(8)
-        };
-        let _ = card.children_with_response(|ui| {
-            panel(ui);
-        });
-    });
-    scrim_resp.clicked()
+    ui_helpers::scrim_modal(
+        ui,
+        palette,
+        inset_px,
+        centered_card,
+        380.0,
+        pad,
+        gap,
+        &mut |ui| {
+            if let Some(panel) = panel.take() {
+                panel(ui);
+            }
+        },
+    )
 }
 
 fn modal_header(ui: &mut Ui<'_>, palette: &FluentPalette, title: &str) -> bool {
-    let close_label = i18n::t("关闭", "Close");
-    ui.row()
-        .w_fill()
-        .h(28)
-        .gap(8)
-        .items_center()
-        .children(|ui| {
-            ui.text(title)
-                .font_semibold()
-                .text_size(14)
-                .text_color(palette.foreground)
-                .w_fill()
-                .truncate();
-            ui.button(close_label)
-                .icon(IconName::Close)
-                .icon_only()
-                .ghost()
-                .small()
-                .tooltip(close_label)
-                .clicked()
-        })
+    ui_helpers::modal_header(ui, palette, title)
 }
 
+#[inline(never)]
 fn render_discard_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
     let mut keep = false;
     let mut discard = false;
 
     let _ = render_scrim_modal(ui, palette, 18.0, true, |ui| {
-        ui.text(i18n::t("放弃未保存的更改？", "Discard unsaved changes?"))
-            .font_semibold()
-            .text_size(14)
-            .text_color(palette.foreground);
-        ui.text(i18n::t(
-            "关闭后将丢失本次编辑的内容。",
-            "Closing now will discard your edits.",
-        ))
-        .text_size(12)
-        .text_color(palette.muted);
-        ui.row().w_fill().gap(8).justify_end().pt(4).children(|ui| {
-            if ui
-                .button(i18n::t("继续编辑", "Keep editing"))
-                .outline()
-                .clicked()
-            {
-                keep = true;
-            }
-            if ui
-                .button(i18n::t("放弃更改", "Discard"))
-                .primary()
-                .clicked()
-            {
-                discard = true;
-            }
-        });
+        ui_helpers::text_styled(
+            ui,
+            i18n::t("放弃未保存的更改？", "Discard unsaved changes?"),
+            14.0,
+            true,
+            palette.foreground,
+        );
+        ui_helpers::text_styled(
+            ui,
+            i18n::t(
+                "关闭后将丢失本次编辑的内容。",
+                "Closing now will discard your edits.",
+            ),
+            12.0,
+            false,
+            palette.muted,
+        );
+        let (k, d) = ui_helpers::confirm_footer(
+            ui,
+            i18n::t("继续编辑", "Keep editing"),
+            i18n::t("放弃更改", "Discard"),
+            false,
+            false,
+            false,
+        );
+        keep = k;
+        discard = d;
     });
 
     if keep {
@@ -137,6 +114,7 @@ fn render_discard_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPale
     }
 }
 
+#[inline(never)]
 fn render_category_tree_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
     let nodes = build_category_tree_nodes(
         &app.collections,
@@ -301,6 +279,7 @@ fn render_category_tree_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Flue
     }
 }
 
+#[inline(never)]
 fn render_system_action_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
     let current_action = SystemAction::from_index(app.editor_state.system_action_index);
     let icon_edge = icons::target_physical_edge(20, ui.scale_factor());
@@ -413,6 +392,7 @@ fn render_system_action_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Flue
     }
 }
 
+#[inline(never)]
 fn render_app_picker_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
     let mut close = false;
     let mut confirm: Option<(String, String)> = None;
@@ -563,6 +543,7 @@ fn render_app_picker_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentP
     }
 }
 
+#[inline(never)]
 fn render_pe_icon_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
     let target_pe = resolve_target_pe_path(
         app.editor_state.kind,

@@ -254,39 +254,14 @@ impl<'a, V: PartialEq> Segmented<'_, 'a, V> {
     /// ```
     pub fn children(mut self, f: impl FnOnce(&mut SegmentedUi<'_, 'a, '_, V>)) -> bool {
         let ui = self.ui;
-        let t = ui.ctx.theme;
-        let id = ui.next_id(Kind::Container);
-        let key = id.with("segments");
-        let mut segments = match ui.ctx.locals.remove(&key) {
-            Some((kept, _)) => kept.downcast::<Segments>().unwrap_or_default(),
-            None => Box::default(),
-        };
-        std::mem::swap(&mut segments.items, &mut segments.last);
-        segments.items.clear();
-        segments.was_selected = segments.selected.take();
-        segments.target = ui.roving_focus(&segments.last, true);
-        let style = Style::stack().h(self.size.height(&t)).p(INSET);
-        let style = style.bg(t.muted).rounded(t.radius).dimmed(&t, ui.disabled);
-        let node = ui.open(if self.fill { style.w_fill() } else { style }, Content::Box);
-        // Laid out as a widget, for where the card goes; it takes no input itself.
-        ui.ctx.widgets.push((id, node));
-        let at = segments
-            .was_selected
-            .and_then(|item| slide(ui, id, item, INSET, 0.0));
-        if let Some((x, w, h)) = at {
-            ui.leaf(card(&t).w(w).h(h).offset(x, 0), (0.0, 0.0), Content::Box);
-        }
-        let items = ui.ctx.access.len();
-        // Each segment keeps the gap before it, so that one hiding takes its gap along.
-        let row = Style::row().h_fill().items_stretch();
-        ui.open(if self.fill { row.w_fill() } else { row }, Content::Box);
-        let dimmed = ui.disabled;
+        let (id, key, node, items, slides, dimmed, segments) =
+            ui.segmented_begin(self.size, self.fill);
         let mut group = SegmentedUi {
             ui,
             value: &mut self.value,
             size: self.size,
             fill: self.fill,
-            slides: at.is_some(),
+            slides,
             dimmed,
             before: 0.0,
             changed: false,
@@ -299,20 +274,82 @@ impl<'a, V: PartialEq> Segmented<'_, 'a, V> {
             segments,
             ..
         } = group;
-        ui.ctx.tree.close();
-        let frame = ui.ctx.frames;
-        ui.ctx
+        ui.segmented_end(
+            id,
+            key,
+            node,
+            items,
+            segments,
+            self.label,
+            self.aria_description,
+        );
+        changed
+    }
+}
+
+impl Ui<'_> {
+    fn segmented_begin(
+        &mut self,
+        size: Size,
+        fill: bool,
+    ) -> (Id, Id, u32, usize, bool, bool, Box<Segments>) {
+        let t = self.ctx.theme;
+        let id = self.next_id(Kind::Container);
+        let key = id.with("segments");
+        let mut segments = match self.ctx.locals.remove(&key) {
+            Some((kept, _)) => kept.downcast::<Segments>().unwrap_or_default(),
+            None => Box::default(),
+        };
+        std::mem::swap(&mut segments.items, &mut segments.last);
+        segments.items.clear();
+        segments.was_selected = segments.selected.take();
+        segments.target = self.roving_focus(&segments.last, true);
+        let style = Style::stack().h(size.height(&t)).p(INSET);
+        let style = style
+            .bg(t.muted)
+            .rounded(t.radius)
+            .dimmed(&t, self.disabled);
+        let node = self.open(if fill { style.w_fill() } else { style }, Content::Box);
+        // Laid out as a widget, for where the card goes; it takes no input itself.
+        self.ctx.widgets.push((id, node));
+        let at = segments
+            .was_selected
+            .and_then(|item| slide(self, id, item, INSET, 0.0));
+        if let Some((x, w, h)) = at {
+            self.leaf(card(&t).w(w).h(h).offset(x, 0), (0.0, 0.0), Content::Box);
+        }
+        let items = self.ctx.access.len();
+        // Each segment keeps the gap before it, so that one hiding takes its gap along.
+        let row = Style::row().h_fill().items_stretch();
+        self.open(if fill { row.w_fill() } else { row }, Content::Box);
+        let dimmed = self.disabled;
+        (id, key, node, items, at.is_some(), dimmed, segments)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn segmented_end(
+        &mut self,
+        id: Id,
+        key: Id,
+        node: u32,
+        items: usize,
+        segments: Box<Segments>,
+        label: Option<Range<u32>>,
+        aria_description: Option<Range<u32>>,
+    ) {
+        self.ctx.tree.close();
+        let frame = self.ctx.frames;
+        self.ctx
             .locals
             .insert(key, (segments as Box<dyn std::any::Any>, frame));
-        ui.ctx.tree.close();
+        self.ctx.tree.close();
         // The segments are its parts, so that a field names the whole.
-        for access in &mut ui.ctx.access[items..] {
+        for access in &mut self.ctx.access[items..] {
             access.owner.get_or_insert(id);
         }
-        let access = ui.describe(id, node, accesskit::Role::RadioGroup);
-        access.label = self.label.unwrap_or_default();
-        access.description = self.aria_description.unwrap_or_default();
-        changed
+        let access = self.describe(id, node, accesskit::Role::RadioGroup);
+        access.label = label.unwrap_or_default();
+        access.description = aria_description.unwrap_or_default();
     }
 }
 
@@ -435,6 +472,18 @@ impl<V: PartialEq> Element<'_, '_, SegmentedItem<'_, '_, V>> {
     }
 }
 
+struct SegmentedItemSpec {
+    text: Range<u32>,
+    icon: Option<IconSource>,
+    icon_only: bool,
+    badge: Range<u32>,
+    hidden: bool,
+    size: Size,
+    fill: bool,
+    slides: bool,
+    dimmed: bool,
+}
+
 impl<V: PartialEq> Widget for SegmentedItem<'_, '_, V> {
     fn show(self, ui: &mut Ui<'_>) -> Response {
         let SegmentedItem {
@@ -453,36 +502,76 @@ impl<V: PartialEq> Widget for SegmentedItem<'_, '_, V> {
             slides,
             dimmed,
         } = self;
-        let id = ui.next_id(Kind::Button);
-        let mut response = ui.respond(id);
-        // How much of the segment shows, as it hides or shows again.
-        let shown = ui.ctx.animate_slower(id, 2, f32::from(!hidden), REVEAL);
-        if shown <= 0.0 {
-            return response;
-        }
-        let disabled = ui.disabled || hidden;
-        let (focused, ring) = match hidden {
-            true => (false, 0.0),
-            false => ui.take_focus(id, KeySet::ACTIVATE),
+        let selected = **value == choice;
+        let spec = SegmentedItemSpec {
+            text,
+            icon,
+            icon_only,
+            badge,
+            hidden,
+            size,
+            fill,
+            slides,
+            dimmed,
         };
-        let mut selected = **value == choice;
-        let chosen = response.clicked || ui.activated(focused) || segments.target == Some(id);
-        if chosen && !selected && !disabled {
+        let (response, became_selected) = ui.segmented_item_show(selected, before, segments, spec);
+        if became_selected {
             **value = choice;
-            (selected, response.changed) = (true, true);
             *changed = true;
         }
-        let t = ui.ctx.theme;
-        let on = ui.ctx.animate(id, 0, f32::from(selected));
-        let hover = ui.ctx.animate(id, 1, f32::from(response.hovered));
+        response
+    }
+}
+
+impl Ui<'_> {
+    fn segmented_item_show(
+        &mut self,
+        mut selected: bool,
+        before: &mut f32,
+        segments: &mut Segments,
+        spec: SegmentedItemSpec,
+    ) -> (Response, bool) {
+        let SegmentedItemSpec {
+            text,
+            icon,
+            icon_only,
+            badge,
+            hidden,
+            size,
+            fill,
+            slides,
+            dimmed,
+        } = spec;
+        let id = self.next_id(Kind::Button);
+        let mut response = self.respond(id);
+        // How much of the segment shows, as it hides or shows again.
+        let shown = self.ctx.animate_slower(id, 2, f32::from(!hidden), REVEAL);
+        if shown <= 0.0 {
+            return (response, false);
+        }
+        let disabled = self.disabled || hidden;
+        let (focused, ring) = match hidden {
+            true => (false, 0.0),
+            false => self.take_focus(id, KeySet::ACTIVATE),
+        };
+        let mut became_selected = false;
+        let chosen = response.clicked || self.activated(focused) || segments.target == Some(id);
+        if chosen && !selected && !disabled {
+            selected = true;
+            response.changed = true;
+            became_selected = true;
+        }
+        let t = self.ctx.theme;
+        let on = self.ctx.animate(id, 0, f32::from(selected));
+        let hover = self.ctx.animate(id, 1, f32::from(response.hovered));
         let (height, font) = (size.height(&t), size.font(&t));
         let icon_only = icon_only && icon.is_some();
         debug_assert!(
-            !icon_only || ui.tooltip_pending,
+            !icon_only || self.tooltip_pending,
             "an icon-only segment needs a tooltip"
         );
         let (px, gap) = (size.padding(&t) * 10.0 / 14.0, t.spacing * 0.75);
-        let faded = if ui.disabled && !dimmed {
+        let faded = if self.disabled && !dimmed {
             t.disabled_opacity
         } else {
             1.0
@@ -496,7 +585,7 @@ impl<V: PartialEq> Widget for SegmentedItem<'_, '_, V> {
             .opacity(faded * shown);
         let space = INSET * shown.min(*before);
         if space > 0.0 {
-            ui.leaf(Style::default().w(space), (0.0, 0.0), Content::Box);
+            self.leaf(Style::default().w(space), (0.0, 0.0), Content::Box);
         }
         *before = before.max(shown);
         // A square, unless a badge follows the icon.
@@ -517,12 +606,12 @@ impl<V: PartialEq> Widget for SegmentedItem<'_, '_, V> {
                     let label = if icon_only {
                         0.0
                     } else {
-                        ui.measure(text.clone(), font)
+                        self.measure(text.clone(), font)
                     };
                     let mark = if badge.is_empty() {
                         0.0
                     } else {
-                        ui.measure(badge.clone(), t.font_size_sm)
+                        self.measure(badge.clone(), t.font_size_sm)
                     };
                     let parts = [icon, label, mark].iter().filter(|&&w| w > 0.0).count();
                     2.0 * px + icon + label + mark + gap * parts.saturating_sub(1) as f32
@@ -537,41 +626,41 @@ impl<V: PartialEq> Widget for SegmentedItem<'_, '_, V> {
                 .bg(t.surface.alpha(on))
                 .shadow(4, 1, t.shadow.alpha(t.shadow.a * on));
         }
-        let node = ui.open(style, Content::Box);
+        let node = self.open(style, Content::Box);
         if selected {
             segments.selected = Some(id);
         }
         if !disabled {
-            ui.ctx.widgets.push((id, node));
+            self.ctx.widgets.push((id, node));
             // One Tab stop: the chosen segment, else the first, of those that can take focus.
             let kept = segments
                 .was_selected
                 .filter(|id| segments.last.contains(id));
             let stop = kept.or(segments.last.first().copied());
             let first = stop.is_none() && segments.items.is_empty();
-            ui.focus_item(id, node, focused || stop == Some(id) || first);
+            self.focus_item(id, node, focused || stop == Some(id) || first);
             segments.items.push(id);
         } else if !hidden {
-            ui.focus_order(id, node);
+            self.focus_order(id, node);
         }
         let color = t.muted_foreground.mix(t.foreground, hover.max(on));
         if let Some(icon) = icon {
-            ui.icon_slot(&icon, font + 2.0, color);
+            self.icon_slot(&icon, font + 2.0, color);
         }
         if !icon_only {
-            ui.text_leaf_range(text.clone(), font, color, false);
+            self.text_leaf_range(text.clone(), font, color, false);
         }
         if !badge.is_empty() {
-            ui.text_leaf_range(badge.clone(), t.font_size_sm, t.muted_foreground, false);
+            self.text_leaf_range(badge.clone(), t.font_size_sm, t.muted_foreground, false);
         }
-        ui.ctx.tree.close();
+        self.ctx.tree.close();
         if hidden {
-            return response;
+            return (response, became_selected);
         }
-        let access = ui.describe(id, node, accesskit::Role::RadioButton);
+        let access = self.describe(id, node, accesskit::Role::RadioButton);
         (access.label, access.toggled) = (text, Some(selected));
         access.description = badge;
         access.disabled = disabled;
-        response
+        (response, became_selected)
     }
 }

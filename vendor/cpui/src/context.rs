@@ -1116,10 +1116,10 @@ impl Context {
         changed
     }
 
-    pub(crate) fn draw<A: App>(
+    pub(crate) fn draw(
         &mut self,
         renderer: &mut Renderer,
-        app: &mut A,
+        app: &mut dyn App,
         app_frame: bool,
     ) -> FrameOutput {
         let start = self.timing.then(Instant::now);
@@ -1188,10 +1188,10 @@ impl Context {
 
     /// Rebuilds the interface until it is stable, and returns the input method area with how
     /// long routing the input took.
-    fn run_passes<A: App>(
+    fn run_passes(
         &mut self,
         renderer: &mut Renderer,
-        app: &mut A,
+        app: &mut dyn App,
     ) -> (Option<Rect>, Duration) {
         // Input that has to follow a key's effect waits for a later pass, as do requests from
         // assistive technology after the first.
@@ -1291,7 +1291,7 @@ impl Context {
     }
 
     /// Returns the input method candidate area.
-    fn pass<A: App>(&mut self, renderer: &Renderer, app: &mut A) -> Option<Rect> {
+    fn pass(&mut self, renderer: &Renderer, app: &mut dyn App) -> Option<Rect> {
         self.frames += 1;
         self.labels
             .begin(renderer.font_system().revision(), self.frames);
@@ -1485,7 +1485,7 @@ impl Context {
         }
     }
 
-    fn build<A: App>(&mut self, renderer: &Renderer, app: &mut A) {
+    fn build(&mut self, renderer: &Renderer, app: &mut dyn App) {
         self.tree.clear();
         self.elements.clear();
         self.strings.clear();

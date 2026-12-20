@@ -9,7 +9,8 @@ use super::{
 use crate::shell;
 use crate::state::{AppEvent, CpuiApp, DialogKind, UiCommand};
 use crate::theme::FluentPalette;
-use cpui::{Bitmap, Color, CursorIcon, FontWeight, IconName, Sizing, Ui};
+use crate::ui_helpers::transparent;
+use cpui::{Bitmap, CursorIcon, FontWeight, IconName, Sizing, Ui};
 use raptim_core::{
     diagnostics, i18n,
     menus::{self, MenuContext, MenuDestination, MenuEntry, MenuNode, Region},
@@ -21,10 +22,6 @@ use std::time::{Duration, Instant};
 
 const SPRING_LOAD_MS: u64 = 350;
 
-fn transparent() -> Color {
-    Color::hex(0x000000).alpha(0.0)
-}
-
 fn movement(ids: &[i64], id: i64) -> (bool, bool) {
     match ids.iter().position(|other| *other == id) {
         Some(index) => (index > 0, index + 1 < ids.len()),
@@ -33,6 +30,7 @@ fn movement(ids: &[i64], id: i64) -> (bool, bool) {
 }
 
 /// Renders the custom Fluent titlebar (app icon, draggable blank caption, right icon controls).
+#[inline(never)]
 pub(super) fn render_titlebar(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
     let logo: Option<Bitmap> = app_logo_bitmap();
 
@@ -173,6 +171,7 @@ pub(super) fn render_titlebar(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Flue
     });
 }
 
+#[inline(never)]
 fn titlebar_icon_btn(
     ui: &mut Ui<'_>,
     icon: IconName,
@@ -230,6 +229,7 @@ fn titlebar_icon_btn(
 }
 
 /// Renders the horizontal scrollable Group Tab Bar + `+` new group button.
+#[inline(never)]
 pub(super) fn render_group_tabs(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
     let groups: Vec<(i64, String)> = app
         .collections
@@ -603,6 +603,7 @@ pub(super) fn render_group_tabs(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fl
 }
 
 /// Renders the vertical Left Category Rail (standard mode when `!settings.hide_category_rail`).
+#[inline(never)]
 pub(super) fn render_category_rail(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
     let categories: Vec<(i64, String, bool, String)> = app
         .collections

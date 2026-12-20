@@ -189,21 +189,25 @@ impl<'u, 'a> Tooltip<'u, 'a> {
     /// # });
     /// ```
     pub fn children<R>(self, f: impl FnOnce(&mut Ui<'a>) -> R) -> Option<R> {
+        let mut f = Some(f);
+        let mut out = None;
         // Shown here, not when dropped.
-        std::mem::ManuallyDrop::new(self).show(Style::column().gap(2), |ui| {
+        std::mem::ManuallyDrop::new(self).show_dyn(Style::column().gap(2), &mut |ui| {
             let theme = ui.ctx.theme.on_tooltip();
-            ui.with_theme(theme, |ui| {
+            ui.with_theme_dyn(theme, &mut |ui| {
                 ui.text_size = Some(ui.ctx.theme.font_size_sm);
                 let outer = std::mem::replace(&mut ui.disabled, true);
-                let result = f(ui);
+                if let Some(f) = f.take() {
+                    out = Some(f(ui));
+                }
                 ui.disabled = outer;
-                result
-            })
-        })
+            });
+        });
+        out
     }
 
-    fn show<R>(&mut self, style: Style, f: impl FnOnce(&mut Ui<'a>) -> R) -> Option<R> {
-        self.ui.tooltip_layer(
+    fn show_dyn(&mut self, style: Style, f: &mut dyn FnMut(&mut Ui<'a>)) -> bool {
+        self.ui.tooltip_layer_dyn(
             (&self.target, self.focus_trigger.as_ref()),
             self.text.clone(),
             (self.side, self.align, self.delay),
@@ -217,9 +221,9 @@ impl Drop for Tooltip<'_, '_> {
     fn drop(&mut self) {
         if !std::thread::panicking() {
             let (text, key) = (self.text.clone(), self.key);
-            self.show(Style::row().gap(8), |ui| {
+            self.show_dyn(Style::row().gap(8), &mut |ui| {
                 let t = ui.ctx.theme;
-                ui.text_from(text)
+                ui.text_from(text.clone())
                     .text_sm()
                     .text_color(t.tooltip_foreground);
                 if let Some(key) = key {
@@ -245,16 +249,16 @@ impl<'a> Ui<'a> {
 
     /// The tooltip of `target`, described to assistive technology by `text`, laid out by `style`
     /// around what `f` declares while it shows; `place` is its side, alignment and delay.
-    fn tooltip_layer<R>(
+    fn tooltip_layer_dyn(
         &mut self,
         (target, focus_trigger): (&Response, Option<&Response>),
         text: Range<u32>,
         (side, align, delay): (Side, Align, Option<Duration>),
         style: Style,
-        f: impl FnOnce(&mut Ui<'a>) -> R,
-    ) -> Option<R> {
+        f: &mut dyn FnMut(&mut Ui<'a>),
+    ) -> bool {
         if self.inert && focus_trigger.is_some() {
-            return None;
+            return false;
         }
         let control = focus_trigger.unwrap_or(target);
         if focus_trigger.is_some()
@@ -317,8 +321,11 @@ impl<'a> Ui<'a> {
         }
         let shown = self.float_shown(closer, open);
         if shown <= 0.0 {
-            return None;
+            return false;
         }
+        let Some(anchor) = anchor else {
+            return false;
+        };
         let t = self.ctx.theme;
         let style = style
             .max_w(t.wider(TOOLTIP_WIDTH))
@@ -327,17 +334,17 @@ impl<'a> Ui<'a> {
             .rounded(t.radius_sm)
             .opacity(shown);
         let place = Place::Anchored {
-            anchor: anchor?,
+            anchor,
             side,
             align,
         };
-        let (result, id, node) = self.float_layer(place.following(target.id), style, false, f);
+        let (id, node) = self.float_layer_dyn(place.following(target.id), style, false, f);
         if open {
             // Over everything, it takes Escape first, as in a dialog.
             self.ctx.register_closer_at(closer, node);
             self.describe(id, node, accesskit::Role::Tooltip);
         }
-        Some(result)
+        true
     }
 
     /// A popover below `trigger`, toggled by clicking it. [`side`](Popover::side) and
@@ -887,12 +894,23 @@ impl<'a> Ui<'a> {
     /// Runs `f`, which declares a panel. Once closed, while it fades out, nothing in it takes
     /// input or focus or is told to assistive technology, and focus left in it is gone.
     pub(crate) fn inert_unless<R>(&mut self, open: bool, f: impl FnOnce(&mut Ui<'a>) -> R) -> R {
+        let mut f = Some(f);
+        let mut out = None;
+        self.inert_unless_dyn(open, &mut |ui| {
+            if let Some(f) = f.take() {
+                out = Some(f(ui));
+            }
+        });
+        super::unwrap_callback(out)
+    }
+
+    pub(crate) fn inert_unless_dyn(&mut self, open: bool, f: &mut dyn FnMut(&mut Ui<'a>)) {
         let ctx = &mut *self.ctx;
         let before = (ctx.widgets.len(), ctx.focusables.len(), ctx.access.len());
         let focus = if open { ctx.focus } else { ctx.focus.take() };
         let inert = self.inert;
         self.inert |= !open;
-        let result = f(self);
+        f(self);
         self.inert = inert;
         if !open {
             let ctx = &mut *self.ctx;
@@ -904,7 +922,6 @@ impl<'a> Ui<'a> {
             ctx.access.truncate(before.2);
             ctx.focus = if inside { None } else { focus };
         }
-        result
     }
 
     /// The panel of a dialog `width` wide: in the middle of the window, fading and rising in

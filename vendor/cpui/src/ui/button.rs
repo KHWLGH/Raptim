@@ -354,10 +354,10 @@ impl Element<'_, '_, Button> {
         let action = ActionKey::of(action);
         let key = self.ui.ctx.keymap().first_key(action);
         let enabled = self.ui.ctx.action_enabled(action);
-        if key.is_some() && self.tooltip.is_none() {
-            self.tooltip = Some(self.spec().text.clone());
+        if key.is_some() && self.meta.tooltip.is_none() {
+            self.meta.tooltip = Some(self.spec().text.clone());
         }
-        self.tooltip_key = key;
+        self.meta.tooltip_key = key;
         self.with(|b| b.action = Some((action, key)))
             .disabled(!enabled)
     }
