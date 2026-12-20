@@ -1,0 +1,1110 @@
+//! Settings business logic: hotkey capture & conflict validation, atomic settings commit with
+//! rollback, independent topmost persistence, atomic backup restore, update checks, and lazy
+//! offline legal text helpers.
+
+use crate::state::{AppEvent, CpuiApp};
+use crate::views::tools_view;
+use cpui::{AppControl, Key, KeyCode, Shortcut};
+use raptim_core::{
+    diagnostics, hotkey, i18n,
+    model::{Settings, Target},
+    paths,
+    platform::{self, HookConfig, UpdateStatus},
+    policy::{Protection, ShowSource},
+    storage,
+};
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
+
+pub const SAVED_INDICATOR_DURATION: Duration = Duration::from_millis(1600);
+pub const UPDATE_NOTICE_DURATION: Duration = Duration::from_secs(15);
+pub const MAX_PROTECTED_APPS: usize = 100;
+
+pub const URL_RUST: &str = "https://www.rust-lang.org/";
+pub const URL_CPUI: &str = "https://cpui.io/";
+pub const URL_REPO: &str = "https://github.com/KHWLGH/Raptim";
+pub const URL_ISSUES: &str = "https://github.com/KHWLGH/Raptim/issues";
+pub const URL_CHANGELOG: &str = "https://github.com/KHWLGH/Raptim/blob/main/CHANGELOG.md";
+
+const LICENSE_TEXT: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../LICENSE"));
+const THIRD_PARTY_NOTICES_TEXT: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../THIRD_PARTY_NOTICES.md"
+));
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingErrorTarget {
+    Status,
+    Hotkey,
+    PinShortcut,
+    ProtectedApps,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CaptureAction {
+    Ignore,
+    Cancel,
+    Captured(String),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct NoticeEntry {
+    pub name: &'static str,
+    pub version: &'static str,
+    pub license: &'static str,
+    pub detail_zh: &'static str,
+    pub detail_en: &'static str,
+}
+
+pub fn license_text() -> &'static str {
+    LICENSE_TEXT
+}
+
+pub fn third_party_notices_text() -> &'static str {
+    THIRD_PARTY_NOTICES_TEXT
+}
+
+pub fn rust_version() -> &'static str {
+    option_env!("RAPTIM_RUST_VERSION").unwrap_or("1.92+")
+}
+
+pub fn environment_summary() -> String {
+    format!(
+        "Raptim {} | Rust {} | CPUI 0.4.0 (Software) | SQLite WAL | Windows ({})",
+        env!("CARGO_PKG_VERSION"),
+        rust_version(),
+        std::env::consts::ARCH
+    )
+}
+
+pub fn third_party_entries() -> &'static [NoticeEntry] {
+    &[
+        NoticeEntry {
+            name: "cpui / cpui-render / cpui-icons",
+            version: "0.4.0",
+            license: "Apache-2.0",
+            detail_zh: "纯 CPU 渲染即时模式界面框架与矢量图标集",
+            detail_en: "CPU-rendered immediate-mode UI framework and vector icons",
+        },
+        NoticeEntry {
+            name: "rusqlite",
+            version: "0.37.0",
+            license: "MIT",
+            detail_zh: "SQLite 存储封装，内置 SQLite 源码编译与在线备份",
+            detail_en: "SQLite wrapper with bundled SQLite source and online backup",
+        },
+        NoticeEntry {
+            name: "windows / windows-core",
+            version: "0.62.2",
+            license: "MIT OR Apache-2.0",
+            detail_zh: "Win32 窗口、Shell、拖放、热键、托盘与网络接口",
+            detail_en: "Win32 windowing, Shell, drag-and-drop, hotkeys, tray, and HTTP bindings",
+        },
+        NoticeEntry {
+            name: "image",
+            version: "0.25.10",
+            license: "MIT OR Apache-2.0",
+            detail_zh: "PNG、JPEG 与 ICO 图标的解码、缩放与编码",
+            detail_en: "PNG, JPEG, and ICO image decoding, scaling, and encoding",
+        },
+        NoticeEntry {
+            name: "Lucide",
+            version: "0.468.0",
+            license: "ISC",
+            detail_zh: "系统功能矢量图标来源",
+            detail_en: "System Action vector icons",
+        },
+        NoticeEntry {
+            name: "pinyin",
+            version: "0.10.0",
+            license: "MIT",
+            detail_zh: "离线中文全拼与首字母搜索",
+            detail_en: "Offline Chinese Pinyin and initial-letter search",
+        },
+        NoticeEntry {
+            name: "base64",
+            version: "0.23.1",
+            license: "MIT OR Apache-2.0",
+            detail_zh: "旧 JSON 备份的图标 Base64 兼容",
+            detail_en: "Base64 icons in legacy JSON backups",
+        },
+        NoticeEntry {
+            name: "serde / serde_json",
+            version: "1.0.229 / 1.0.151",
+            license: "MIT OR Apache-2.0",
+            detail_zh: "配置、本机窗口状态与旧 JSON 备份的序列化",
+            detail_en: "Serialization for settings, window state, and legacy JSON backups",
+        },
+        NoticeEntry {
+            name: "url",
+            version: "2.5.8",
+            license: "MIT OR Apache-2.0",
+            detail_zh: "网址解析与网页图标地址拼接",
+            detail_en: "URL parsing and favicon URL resolution",
+        },
+        NoticeEntry {
+            name: "thiserror",
+            version: "2.0.20",
+            license: "MIT OR Apache-2.0",
+            detail_zh: "错误类型定义",
+            detail_en: "Error type derivation",
+        },
+        NoticeEntry {
+            name: "raw-window-handle",
+            version: "0.6.2",
+            license: "MIT OR Apache-2.0 OR Zlib",
+            detail_zh: "获取窗口底层 Win32 HWND 句柄",
+            detail_en: "Raw Win32 HWND handle access",
+        },
+    ]
+}
+
+/// Converts a CPUI key event plus native Windows modifier bitmask into a capture action.
+///
+/// `native_mods` bit layout matches `raptim_core::platform::key_modifiers()`:
+/// bit 1 = Alt, bit 2 = Ctrl, bit 4 = Shift, bit 8 = Win.
+pub fn capture_shortcut(shortcut: Shortcut, native_mods: u32) -> CaptureAction {
+    let key_token: String = match shortcut.key {
+        KeyCode::Named(Key::Escape) => return CaptureAction::Cancel,
+        KeyCode::Named(Key::Space) | KeyCode::Char(' ') => "Space".into(),
+        KeyCode::Named(Key::Tab) => "Tab".into(),
+        KeyCode::Named(Key::Enter) => "Enter".into(),
+        KeyCode::Named(Key::Insert) => "Insert".into(),
+        KeyCode::Named(Key::Delete) => "Delete".into(),
+        KeyCode::Named(Key::Home) => "Home".into(),
+        KeyCode::Named(Key::End) => "End".into(),
+        KeyCode::Named(Key::PageUp) => "PageUp".into(),
+        KeyCode::Named(Key::PageDown) => "PageDown".into(),
+        KeyCode::Named(Key::Backspace) => "Backspace".into(),
+        KeyCode::Named(Key::Up) => "Up".into(),
+        KeyCode::Named(Key::Down) => "Down".into(),
+        KeyCode::Named(Key::Left) => "Left".into(),
+        KeyCode::Named(Key::Right) => "Right".into(),
+        KeyCode::Named(Key::F1) => "F1".into(),
+        KeyCode::Named(Key::F2) => "F2".into(),
+        KeyCode::Named(Key::F3) => "F3".into(),
+        KeyCode::Named(Key::F4) => "F4".into(),
+        KeyCode::Named(Key::F5) => "F5".into(),
+        KeyCode::Named(Key::F6) => "F6".into(),
+        KeyCode::Named(Key::F7) => "F7".into(),
+        KeyCode::Named(Key::F8) => "F8".into(),
+        KeyCode::Named(Key::F9) => "F9".into(),
+        KeyCode::Named(Key::F10) => "F10".into(),
+        KeyCode::Named(Key::F11) => "F11".into(),
+        KeyCode::Named(Key::F12) => "F12".into(),
+        KeyCode::Char(c) if c.is_ascii_alphanumeric() => c.to_ascii_uppercase().to_string(),
+        KeyCode::Char(c)
+            if matches!(
+                c,
+                '`' | '-' | '=' | '[' | ']' | '\\' | ';' | '\'' | ',' | '.' | '/'
+            ) =>
+        {
+            c.to_string()
+        }
+        _ => return CaptureAction::Ignore,
+    };
+
+    let mut parts = Vec::with_capacity(5);
+    if shortcut.mods.ctrl || (native_mods & 2 != 0) {
+        parts.push("Ctrl".to_string());
+    }
+    if shortcut.mods.alt || (native_mods & 1 != 0) {
+        parts.push("Alt".to_string());
+    }
+    if shortcut.mods.shift || (native_mods & 4 != 0) {
+        parts.push("Shift".to_string());
+    }
+    if native_mods & 8 != 0 {
+        parts.push("Win".to_string());
+    }
+    parts.push(key_token);
+    CaptureAction::Captured(parts.join("+"))
+}
+
+/// Validates a captured shortcut string for either the global hotkey or the local pin shortcut.
+pub fn validate_captured_shortcut(
+    raw: &str,
+    is_pin: bool,
+    current_settings: &Settings,
+) -> Result<String, String> {
+    if is_pin {
+        let pin = hotkey::parse_pin_shortcut(raw)?;
+        let global = hotkey::parse(&current_settings.hotkey)
+            .ok()
+            .filter(|_| current_settings.hotkey_enabled);
+        if let Some(conflict) = hotkey::pin_conflict(&pin, global.as_ref()) {
+            return Err(conflict.into());
+        }
+        Ok(pin.label)
+    } else {
+        let global = hotkey::parse(raw)?;
+        if current_settings.pin_shortcut_enabled
+            && let Ok(pin) = hotkey::parse_pin_shortcut(&current_settings.pin_shortcut)
+            && hotkey::pin_conflict(&pin, Some(&global)).is_some()
+        {
+            return Err(i18n::t(
+                "与当前临时固定快捷键冲突，请先修改或关闭临时固定快捷键",
+                "Conflicts with the active pin shortcut; change or disable pin shortcut first.",
+            )
+            .into());
+        }
+        Ok(global.label)
+    }
+}
+
+/// Checks cross-field hotkey/pin conflicts before persisting a `Settings` draft.
+///
+/// Returns `Err((global_error, pin_error))` when enabling or changing either shortcut creates a
+/// conflict with the other or with a reserved launcher shortcut.
+pub fn check_pin_hotkey_conflict(
+    draft: &Settings,
+    current: &Settings,
+) -> Result<(), (Option<String>, String)> {
+    let relevant_change = draft.pin_shortcut != current.pin_shortcut
+        || !current.pin_shortcut_enabled
+        || draft.hotkey != current.hotkey
+        || draft.hotkey_enabled != current.hotkey_enabled;
+    if !draft.pin_shortcut_enabled || !relevant_change {
+        return Ok(());
+    }
+    if let Ok(pin) = hotkey::parse_pin_shortcut(&draft.pin_shortcut)
+        && let Some(error) = hotkey::pin_conflict(
+            &pin,
+            hotkey::parse(&draft.hotkey)
+                .ok()
+                .filter(|_| draft.hotkey_enabled)
+                .as_ref(),
+        )
+    {
+        let global_changed =
+            draft.hotkey != current.hotkey || draft.hotkey_enabled != current.hotkey_enabled;
+        let global_err = global_changed.then(|| {
+            i18n::t(
+                "请先解决临时固定快捷键冲突",
+                "Resolve the pin shortcut conflict first.",
+            )
+            .to_string()
+        });
+        return Err((global_err, error.to_string()));
+    }
+    Ok(())
+}
+
+/// Normalizes, validates, deduplicates, and checks the 100-item cap for a new strict protected app.
+pub fn prepare_protected_app_addition(
+    existing: &[String],
+    raw: &str,
+    data_dir: &Path,
+) -> Result<Option<String>, String> {
+    let normalize = |path: &str| -> String {
+        path.trim()
+            .trim_matches('"')
+            .replace('/', "\\")
+            .to_lowercase()
+    };
+    let trimmed = raw.trim().trim_matches('"').to_string();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let resolved = if (Target::File {
+        path: trimmed.clone(),
+    })
+    .validate()
+    .is_ok()
+    {
+        paths::absolute(&trimmed, data_dir)
+            .to_string_lossy()
+            .into_owned()
+    } else {
+        trimmed
+    };
+    if existing
+        .iter()
+        .any(|item| normalize(item) == normalize(&resolved))
+    {
+        return Err(i18n::t(
+            "该程序已在保护列表中",
+            "This program is already in the list",
+        )
+        .into());
+    }
+    if existing.len() >= MAX_PROTECTED_APPS {
+        return Err(i18n::t(
+            "严格保护程序最多 100 项",
+            "At most 100 strict protected apps allowed",
+        )
+        .into());
+    }
+    Ok(Some(resolved))
+}
+
+pub fn edge_reveal_preset_index(settings: &Settings) -> usize {
+    if !settings.edge_hover_reveal {
+        4
+    } else if settings.edge_reveal_delay_ms <= 24 {
+        0
+    } else if settings.edge_reveal_delay_ms <= 150 {
+        1
+    } else if settings.edge_reveal_delay_ms <= 300 {
+        2
+    } else {
+        3
+    }
+}
+
+pub fn apply_edge_reveal_preset(draft: &mut Settings, preset: usize) {
+    if preset == 4 {
+        draft.edge_hover_reveal = false;
+    } else {
+        draft.edge_hover_reveal = true;
+        draft.edge_reveal_delay_ms = match preset {
+            0 => 24,
+            1 => 120,
+            2 => 240,
+            _ => 400,
+        };
+    }
+}
+
+pub fn sync_tray_tooltip(app: &CpuiApp) {
+    let tooltip = if app.settings.hotkey_enabled {
+        format!("Raptim · {}", app.settings.hotkey)
+    } else if app.settings.middle_click_summon {
+        format!("Raptim · {}", i18n::t("鼠标中键", "Middle-click"))
+    } else {
+        "Raptim".to_string()
+    };
+    app.tray.set_tooltip(&tooltip);
+}
+
+pub fn refresh_autostart_warning(app: &mut CpuiApp) {
+    app.settings_state.autostart_warning =
+        platform::autostart_mismatch(&app.data_dir, app.settings.autostart).unwrap_or_default();
+}
+
+pub fn refresh_error_log_flag(app: &mut CpuiApp) {
+    app.settings_state.has_error_log = diagnostics::error_log_path().is_some_and(|p| p.exists());
+}
+
+fn hook_config_for(app: &CpuiApp, settings: &Settings) -> HookConfig {
+    HookConfig {
+        enabled: settings.middle_click_summon && app.policy.hotkey_enabled(),
+        long_press: settings.middle_click_long_press,
+        desktop_taskbar_only: settings.middle_click_scope
+            == Settings::MIDDLE_CLICK_SCOPE_DESKTOP_TASKBAR,
+    }
+}
+
+/// Validates and commits a modified `Settings` draft with atomic rollback of global hotkey,
+/// mouse hook, and Windows `Run` autostart registry state on any error.
+pub fn commit_settings(
+    app: &mut CpuiApp,
+    ctrl: &mut AppControl<'_>,
+    mut draft: Settings,
+    error_target: SettingErrorTarget,
+    force_hotkey_retry: bool,
+) {
+    if let Err((global_err, pin_err)) = check_pin_hotkey_conflict(&draft, &app.settings) {
+        if let Some(err) = global_err {
+            app.settings_state.hotkey_error = err;
+        }
+        app.settings_state.pin_shortcut_error = pin_err;
+        return;
+    }
+
+    if let Err(e) = storage::validate_settings(&draft) {
+        let msg = e.to_string();
+        match error_target {
+            SettingErrorTarget::ProtectedApps => app.settings_state.protected_error = msg,
+            SettingErrorTarget::Hotkey => app.settings_state.hotkey_error = msg,
+            SettingErrorTarget::PinShortcut => app.settings_state.pin_shortcut_error = msg,
+            SettingErrorTarget::Status => app.settings_state.status = msg,
+        }
+        return;
+    }
+
+    paths::resolve_protected_apps(&mut draft, &app.data_dir);
+    if error_target == SettingErrorTarget::ProtectedApps {
+        app.settings_state.protected_error.clear();
+    }
+
+    let hotkey_changed = force_hotkey_retry
+        || draft.hotkey_enabled != app.settings.hotkey_enabled
+        || draft.hotkey != app.settings.hotkey
+        || (draft.hotkey_enabled && app.policy.hotkey_enabled() && !app.hotkey.is_registered());
+    let hook_changed = draft.middle_click_summon != app.settings.middle_click_summon
+        || draft.middle_click_long_press != app.settings.middle_click_long_press
+        || draft.middle_click_scope != app.settings.middle_click_scope;
+
+    if draft == app.settings && !hotkey_changed && !hook_changed {
+        app.settings_state.status.clear();
+        return;
+    }
+
+    if hotkey_changed {
+        if draft.hotkey_enabled {
+            if let Err(error) = app
+                .hotkey
+                .configure(&draft.hotkey, app.policy.hotkey_enabled())
+            {
+                app.settings_state.hotkey_error = error;
+                return;
+            }
+        } else {
+            app.hotkey.set_enabled(&draft.hotkey, false);
+            app.settings_state.recording_hotkey = false;
+        }
+    }
+
+    if hook_changed {
+        let next_hook = hook_config_for(app, &draft);
+        if let Err(error) = app.mouse_hook.configure_checked(next_hook) {
+            if hotkey_changed {
+                let _ = app.hotkey.configure(
+                    &app.settings.hotkey,
+                    app.settings.hotkey_enabled && app.policy.hotkey_enabled(),
+                );
+            }
+            app.settings_state.status = error;
+            return;
+        }
+    }
+
+    let autostart_changed = draft.autostart != app.settings.autostart;
+    if autostart_changed && let Err(error) = platform::set_autostart(draft.autostart, &app.data_dir)
+    {
+        if hotkey_changed {
+            let _ = app.hotkey.configure(
+                &app.settings.hotkey,
+                app.settings.hotkey_enabled && app.policy.hotkey_enabled(),
+            );
+        }
+        if hook_changed {
+            let _ = app
+                .mouse_hook
+                .configure_checked(hook_config_for(app, &app.settings));
+        }
+        app.settings_state.status = error;
+        refresh_autostart_warning(app);
+        return;
+    }
+
+    match app.store.save_settings(&draft) {
+        Ok(()) => {
+            let previous = std::mem::replace(&mut app.settings, draft);
+            app.reconcile_settings(&previous, ctrl);
+            sync_tray_tooltip(app);
+            refresh_autostart_warning(app);
+            app.settings_state.hotkey_error.clear();
+            app.settings_state.pin_shortcut_error.clear();
+            app.settings_state.protected_error.clear();
+            app.settings_state.status.clear();
+            app.settings_state.ui_scale_draft = None;
+            app.settings_state.mark_saved();
+        }
+        Err(e) => {
+            if hotkey_changed {
+                let _ = app.hotkey.configure(
+                    &app.settings.hotkey,
+                    app.settings.hotkey_enabled && app.policy.hotkey_enabled(),
+                );
+            }
+            if hook_changed {
+                let _ = app
+                    .mouse_hook
+                    .configure_checked(hook_config_for(app, &app.settings));
+            }
+            if autostart_changed {
+                let _ = platform::set_autostart(app.settings.autostart, &app.data_dir);
+            }
+            refresh_autostart_warning(app);
+            app.settings_state.status = e.to_string();
+        }
+    }
+}
+
+/// Persists `always_on_top` independently in `local_state` and updates native Win32 topmost Z-order
+/// via `platform::topmost` (NEVER `winit::set_window_level`).
+pub fn apply_keep_topmost(app: &mut CpuiApp, ctrl: &mut AppControl<'_>, keep_topmost: bool) {
+    app.save_window(true, ctrl);
+    match app.store.save_always_on_top(keep_topmost) {
+        Ok(state) => {
+            app.saved_window = state;
+            app.window_candidate = None;
+            app.apply_main_topmost(
+                app.wants_topmost()
+                    || (app.policy.protection() == Protection::Normal && app.phase.is_collapsed()),
+                ctrl,
+            );
+            app.settings_state.status.clear();
+            app.settings_state.mark_saved();
+        }
+        Err(e) => {
+            app.settings_state.status = e.to_string();
+        }
+    }
+}
+
+/// Atomically restores the prepared backup in `app.pending_import`, preserving local window state
+/// (`local_state`) and reconciling all runtime subsystems.
+pub fn apply_restore(app: &mut CpuiApp, ctrl: &mut AppControl<'_>) -> Result<(), String> {
+    if app.file_dialog_open() {
+        return Err(i18n::t("请先关闭文件选择窗口", "Please close the file dialog first").into());
+    }
+    if app.importing || !app.pending_files.is_empty() || app.main_view.busy {
+        return Err(i18n::t(
+            "请先等待文件收录完成，再恢复数据",
+            "Wait for file import to finish before restoring data",
+        )
+        .into());
+    }
+    if app.editor_state.open {
+        return Err(i18n::t(
+            "请先保存或取消项目编辑",
+            "Save or discard the current item edit first",
+        )
+        .into());
+    }
+    let Some(data) = app.pending_import.as_ref() else {
+        app.settings_state.restore_confirm = false;
+        return Ok(());
+    };
+    let old_hotkey = app.settings.hotkey.clone();
+    let old_hotkey_enabled = app.settings.hotkey_enabled;
+    app.hotkey
+        .configure(
+            &data.settings().hotkey,
+            data.settings().hotkey_enabled && app.policy.hotkey_enabled(),
+        )
+        .map_err(|e| e.to_string())?;
+    if let Err(error) = data.apply(&mut app.store) {
+        let _ = app.hotkey.configure(
+            &old_hotkey,
+            old_hotkey_enabled && app.policy.hotkey_enabled(),
+        );
+        return Err(error.to_string());
+    }
+
+    app.data_epoch += 1;
+    let _ = app.store.discard_undo();
+    app.recent.clear();
+    app.browsing.collapsed.clear();
+    app.browsing.selected.clear();
+    app.browsing.group_categories.clear();
+
+    // Close and clean all tool overlays & transient main-window modals.
+    tools_view::close_all_and_cleanup(app);
+    app.main_view.confirm_delete = None;
+    app.main_view.confirm_action = None;
+    app.main_view.relocate_notice = None;
+    app.main_view.inline_kind = 0;
+    app.main_view.inline_error.clear();
+    app.main_view.drop_hover = false;
+    app.main_view.batch_mode = false;
+    app.main_view.selected_id = 0;
+    app.dismiss_search_state(ctrl);
+    app.restore_dock_after_launch = None;
+
+    let previous_settings = app.settings.clone();
+    app.settings = app.store.settings().map_err(|e| e.to_string())?;
+    paths::resolve_protected_apps(&mut app.settings, &app.data_dir);
+    app.refresh().map_err(|e| e.to_string())?;
+    app.reconcile_settings(&previous_settings, ctrl);
+    sync_tray_tooltip(app);
+    refresh_autostart_warning(app);
+    platform::invalidate_system_dark_mode();
+    app.apply_theme(ctrl);
+
+    app.pending_import = None;
+    app.settings_state.restore_confirm = false;
+    app.linked_sync_inflight.clear();
+    app.linked_sync_last.clear();
+    app.linked_sync_gen.clear();
+    app.sync_all_linked_categories();
+
+    app.settings_state.status = i18n::t("已恢复", "Restored").into();
+    app.settings_state.mark_saved();
+    app.evaluate(ctrl);
+    Ok(())
+}
+
+pub fn cancel_restore(app: &mut CpuiApp) {
+    app.restore_generation = app.restore_generation.wrapping_add(1);
+    app.pending_import = None;
+    app.settings_state.restore_confirm = false;
+    app.settings_state.status.clear();
+}
+
+pub fn dismiss_update_notice(app: &mut CpuiApp, cancel_in_flight: bool) {
+    if cancel_in_flight {
+        app.settings_state.update_check_generation =
+            app.settings_state.update_check_generation.wrapping_add(1);
+        app.settings_state.checking_update = false;
+    }
+    app.settings_state.update_version.clear();
+    app.settings_state.update_release_url = None;
+    app.settings_state.update_notice_expires = None;
+}
+
+pub fn start_update_check(app: &mut CpuiApp) {
+    if app.settings_state.checking_update {
+        return;
+    }
+    dismiss_update_notice(app, true);
+    let generation = app.settings_state.update_check_generation;
+    app.settings_state.checking_update = true;
+    app.settings_state.status.clear();
+    let sink = app.events.clone();
+    std::thread::spawn(move || {
+        let status = platform::check_github_release(env!("CARGO_PKG_VERSION"));
+        sink.send(AppEvent::Callback(Box::new(move |app| {
+            finish_update_check(app, generation, status);
+        })));
+    });
+}
+
+pub fn finish_update_check(app: &mut CpuiApp, generation: u64, status: UpdateStatus) {
+    if generation != app.settings_state.update_check_generation {
+        return;
+    }
+    app.settings_state.checking_update = false;
+    if !app.settings_state.open || app.settings_state.page != 3 {
+        return;
+    }
+    match status {
+        UpdateStatus::Available(info) => {
+            app.settings_state.update_version = info.version;
+            app.settings_state.update_release_url = Some(info.html_url);
+            app.settings_state.update_notice_expires =
+                Some(Instant::now() + UPDATE_NOTICE_DURATION);
+            app.settings_state.status.clear();
+        }
+        UpdateStatus::UpToDate { latest } => {
+            app.settings_state.status = format!(
+                "{} (v{latest})",
+                i18n::t("当前已是最新版本", "You are up to date")
+            );
+        }
+        UpdateStatus::NoRelease => {
+            app.settings_state.status = i18n::t(
+                "未找到已发布的 GitHub Release",
+                "No published GitHub Release found",
+            )
+            .into();
+        }
+        UpdateStatus::RateLimited => {
+            app.settings_state.status = i18n::t(
+                "GitHub 接口请求受限，请稍后再试",
+                "GitHub API rate limit reached; try again later",
+            )
+            .into();
+        }
+        UpdateStatus::Failed(detail) => {
+            app.settings_state.status = format!(
+                "{}: {detail}",
+                i18n::t("检查更新失败", "Update check failed")
+            );
+        }
+    }
+}
+
+pub fn open_external_url(app: &CpuiApp, url: String) {
+    let sink = app.events.clone();
+    std::thread::spawn(move || {
+        if let Err(e) = platform::launch(&Target::Url { url }) {
+            let message = e.message();
+            sink.send(AppEvent::Callback(Box::new(move |app| {
+                app.settings_state.status = message;
+            })));
+        }
+    });
+}
+
+pub fn open_backup_dialog(app: &mut CpuiApp) {
+    let database = app.data_dir.join("raptim.db");
+    let filter_label = i18n::t("Raptim 备份", "Raptim backup").to_string();
+    app.run_file_dialog(
+        move || platform::save_file(Some((&filter_label, &["db"])), "raptim-backup.db"),
+        move |app, picked| {
+            let Some(path) = picked else {
+                return;
+            };
+            app.settings_state.status = i18n::t("正在备份…", "Backing up…").into();
+            let sink = app.events.clone();
+            std::thread::spawn(move || {
+                let result = platform::dialogs::write_backup_atomic(&path, &database)
+                    .map_err(|e| e.to_string());
+                sink.send(AppEvent::Callback(Box::new(move |app| match result {
+                    Ok(()) => {
+                        app.settings_state.status = i18n::t("已备份", "Backup saved").into();
+                        app.settings_state.mark_saved();
+                    }
+                    Err(error) => {
+                        app.settings_state.status = error;
+                    }
+                })));
+            });
+        },
+    );
+}
+
+pub fn open_restore_dialog(app: &mut CpuiApp) {
+    app.restore_generation = app.restore_generation.wrapping_add(1);
+    app.pending_import = None;
+    app.settings_state.restore_confirm = false;
+    let generation = app.restore_generation;
+    let base = app.data_dir.clone();
+    let filter_label = i18n::t("Raptim 备份", "Raptim backup").to_string();
+    app.run_file_dialog(
+        move || platform::pick_file(Some((&filter_label, &["db", "json"]))),
+        move |app, picked| {
+            let Some(path) = picked else {
+                return;
+            };
+            if generation != app.restore_generation {
+                return;
+            }
+            app.settings_state.status = i18n::t("正在校验备份…", "Checking backup…").into();
+            let sink = app.events.clone();
+            std::thread::spawn(move || {
+                let result = storage::PreparedRestore::open(&path, &base)
+                    .map(Box::new)
+                    .map_err(|e| e.to_string());
+                sink.send(AppEvent::RestorePrepared { generation, result });
+            });
+        },
+    );
+}
+
+pub fn open_protected_app_dialog(app: &mut CpuiApp) {
+    let filter_label = i18n::t("程序", "Programs").to_string();
+    app.run_file_dialog(
+        move || platform::pick_file(Some((&filter_label, &["exe"]))),
+        move |app, picked| {
+            let Some(path) = picked else {
+                return;
+            };
+            let raw = path.to_string_lossy().into_owned();
+            add_protected_app(app, raw, false);
+        },
+    );
+}
+
+pub fn add_protected_app(app: &mut CpuiApp, raw: String, clear_input_on_success: bool) {
+    match prepare_protected_app_addition(&app.settings.protected_apps, &raw, &app.data_dir) {
+        Ok(None) => {}
+        Ok(Some(resolved)) => {
+            let mut draft = app.settings.clone();
+            draft.protected_apps.push(resolved);
+            let before_len = app.settings.protected_apps.len();
+            app.defer_control(move |app, ctrl| {
+                commit_settings(app, ctrl, draft, SettingErrorTarget::ProtectedApps, false);
+                if clear_input_on_success && app.settings.protected_apps.len() > before_len {
+                    app.settings_state.protected_input.clear();
+                }
+            });
+        }
+        Err(error) => {
+            app.settings_state.protected_error = error;
+        }
+    }
+}
+
+pub fn remove_protected_app(app: &mut CpuiApp, index: usize) {
+    if index >= app.settings.protected_apps.len() {
+        return;
+    }
+    let mut draft = app.settings.clone();
+    draft.protected_apps.remove(index);
+    app.defer_control(move |app, ctrl| {
+        commit_settings(app, ctrl, draft, SettingErrorTarget::ProtectedApps, false);
+    });
+}
+
+pub fn begin_recording(app: &mut CpuiApp, is_pin: bool) {
+    if is_pin {
+        let next = !app.settings_state.recording_pin_shortcut;
+        app.settings_state.recording_pin_shortcut = next;
+        app.settings_state.recording_hotkey = false;
+        app.settings_state.pin_shortcut_error.clear();
+    } else {
+        let next = !app.settings_state.recording_hotkey;
+        app.settings_state.recording_hotkey = next;
+        app.settings_state.recording_pin_shortcut = false;
+        app.settings_state.hotkey_error.clear();
+    }
+    app.defer_control(move |app, ctrl| {
+        if !app.allowed(ShowSource::Settings, ctrl) {
+            app.settings_state.recording_hotkey = false;
+            app.settings_state.recording_pin_shortcut = false;
+        }
+        app.sync_summon_inputs();
+    });
+}
+
+pub fn stop_recording(app: &mut CpuiApp) {
+    if app.settings_state.recording_hotkey || app.settings_state.recording_pin_shortcut {
+        app.settings_state.recording_hotkey = false;
+        app.settings_state.recording_pin_shortcut = false;
+        app.defer_control(|app, _| {
+            app.sync_summon_inputs();
+        });
+    }
+}
+
+pub fn apply_captured_shortcut(app: &mut CpuiApp, raw: String, is_pin: bool) {
+    match validate_captured_shortcut(&raw, is_pin, &app.settings) {
+        Ok(canonical) => {
+            app.settings_state.recording_hotkey = false;
+            app.settings_state.recording_pin_shortcut = false;
+            let mut draft = app.settings.clone();
+            if is_pin {
+                draft.pin_shortcut = canonical;
+                app.defer_control(move |app, ctrl| {
+                    commit_settings(app, ctrl, draft, SettingErrorTarget::PinShortcut, false);
+                    app.sync_summon_inputs();
+                });
+            } else {
+                draft.hotkey = canonical;
+                app.defer_control(move |app, ctrl| {
+                    commit_settings(app, ctrl, draft, SettingErrorTarget::Hotkey, true);
+                    app.sync_summon_inputs();
+                });
+            }
+        }
+        Err(error) => {
+            if is_pin {
+                app.settings_state.pin_shortcut_error = error;
+                app.settings_state.recording_pin_shortcut = true;
+            } else {
+                app.settings_state.hotkey_error = error;
+                app.settings_state.recording_hotkey = true;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cpui::Mods;
+
+    #[test]
+    fn capture_shortcut_maps_keys_escape_and_native_modifiers() {
+        assert_eq!(
+            capture_shortcut(Shortcut::new(Key::Escape), 0),
+            CaptureAction::Cancel
+        );
+
+        let ctrl_alt_space = Shortcut {
+            mods: Mods {
+                ctrl: true,
+                alt: true,
+                shift: false,
+                cmd: false,
+            },
+            key: KeyCode::Named(Key::Space),
+        };
+        assert_eq!(
+            capture_shortcut(ctrl_alt_space, 0),
+            CaptureAction::Captured("Ctrl+Alt+Space".into())
+        );
+
+        // Native Win modifier (bit 8) merges with CPUI key code.
+        let win_k = Shortcut {
+            mods: Mods::default(),
+            key: KeyCode::Char('k'),
+        };
+        assert_eq!(
+            capture_shortcut(win_k, 8),
+            CaptureAction::Captured("Win+K".into())
+        );
+
+        // Native Alt+Shift (bits 1 | 4) + function key.
+        let alt_shift_f12 = Shortcut::new(Key::F12);
+        assert_eq!(
+            capture_shortcut(alt_shift_f12, 1 | 4),
+            CaptureAction::Captured("Alt+Shift+F12".into())
+        );
+
+        // Punctuation supported by Windows RegisterHotKey.
+        let ctrl_backquote = Shortcut::new('`').ctrl();
+        assert_eq!(
+            capture_shortcut(ctrl_backquote, 0),
+            CaptureAction::Captured("Ctrl+`".into())
+        );
+    }
+
+    #[test]
+    fn hotkey_and_pin_shortcut_validation_rejects_invalid_and_conflicts() {
+        let mut settings = Settings::default();
+        assert_eq!(settings.hotkey, "Ctrl+Alt+Space");
+        assert_eq!(settings.pin_shortcut, "Space");
+
+        // Bare key is rejected for global hotkey.
+        assert!(validate_captured_shortcut("K", false, &settings).is_err());
+        assert!(validate_captured_shortcut("Shift+K", false, &settings).is_err());
+
+        // Valid global hotkey accepted and canonicalized.
+        assert_eq!(
+            validate_captured_shortcut("alt+ctrl+k", false, &settings).unwrap(),
+            "Ctrl+Alt+K"
+        );
+
+        // Pin shortcut conflicting with enabled global hotkey is rejected.
+        assert!(validate_captured_shortcut("Ctrl+Alt+Space", true, &settings).is_err());
+        // Reserved launcher shortcuts are rejected for pin shortcut.
+        for reserved in ["Ctrl+F", "Ctrl+N", "Ctrl+0", "Ctrl+,", "Alt+Enter", "F2"] {
+            assert!(
+                validate_captured_shortcut(reserved, true, &settings).is_err(),
+                "expected {reserved} to be rejected"
+            );
+        }
+        // Valid pin shortcut accepted.
+        assert_eq!(
+            validate_captured_shortcut("ctrl+p", true, &settings).unwrap(),
+            "Ctrl+P"
+        );
+
+        // Changing global hotkey to match active pin shortcut is rejected.
+        settings.pin_shortcut = "Ctrl+P".into();
+        settings.pin_shortcut_enabled = true;
+        assert!(validate_captured_shortcut("Ctrl+P", false, &settings).is_err());
+
+        // Disabling pin shortcut removes the conflict.
+        settings.pin_shortcut_enabled = false;
+        assert_eq!(
+            validate_captured_shortcut("Ctrl+P", false, &settings).unwrap(),
+            "Ctrl+P"
+        );
+    }
+
+    #[test]
+    fn check_pin_hotkey_conflict_detects_cross_field_conflicts_on_re_enable() {
+        let current = Settings {
+            hotkey: "Ctrl+P".into(),
+            hotkey_enabled: true,
+            pin_shortcut: "Ctrl+P".into(),
+            pin_shortcut_enabled: false,
+            ..Settings::default()
+        };
+        let mut draft = current.clone();
+        draft.pin_shortcut_enabled = true;
+        let err = check_pin_hotkey_conflict(&draft, &current).unwrap_err();
+        assert!(err.0.is_none());
+        assert!(!err.1.is_empty());
+
+        // Re-enabling global hotkey that matches enabled pin shortcut flags both.
+        let current2 = Settings {
+            hotkey: "Ctrl+P".into(),
+            hotkey_enabled: false,
+            pin_shortcut: "Ctrl+P".into(),
+            pin_shortcut_enabled: true,
+            ..Settings::default()
+        };
+        let mut draft2 = current2.clone();
+        draft2.hotkey_enabled = true;
+        let err2 = check_pin_hotkey_conflict(&draft2, &current2).unwrap_err();
+        assert!(err2.0.is_some());
+        assert!(!err2.1.is_empty());
+    }
+
+    #[test]
+    fn protected_app_addition_resolves_relative_dedups_and_enforces_cap() {
+        let base = Path::new(r"C:\Apps\Raptim");
+        assert_eq!(
+            prepare_protected_app_addition(&[], "   ", base).unwrap(),
+            None
+        );
+
+        let added = prepare_protected_app_addition(&[], r#"".\Games\game.exe""#, base)
+            .unwrap()
+            .unwrap();
+        assert_eq!(added, r"C:\Apps\Raptim\Games\game.exe");
+
+        // Case-insensitive and slash-normalized duplicate rejection.
+        let existing = vec![added];
+        assert!(
+            prepare_protected_app_addition(&existing, "c:/apps/raptim/games/GAME.EXE", base)
+                .is_err()
+        );
+
+        // 100-item cap enforcement.
+        let full: Vec<String> = (0..MAX_PROTECTED_APPS)
+            .map(|i| format!(r"C:\Games\game_{i}.exe"))
+            .collect();
+        assert!(prepare_protected_app_addition(&full, r"C:\Games\extra.exe", base).is_err());
+    }
+
+    #[test]
+    fn edge_reveal_presets_roundtrip() {
+        let mut s = Settings::default();
+        for (preset, expected_hover, expected_ms) in [
+            (0, true, 24),
+            (1, true, 120),
+            (2, true, 240),
+            (3, true, 400),
+            (4, false, 400),
+        ] {
+            apply_edge_reveal_preset(&mut s, preset);
+            assert_eq!(s.edge_hover_reveal, expected_hover);
+            if expected_hover {
+                assert_eq!(s.edge_reveal_delay_ms, expected_ms);
+            }
+            assert_eq!(edge_reveal_preset_index(&s), preset);
+        }
+    }
+
+    #[test]
+    fn legal_texts_and_environment_summary_are_offline_and_cpui_branded() {
+        assert!(license_text().contains("GNU GENERAL PUBLIC LICENSE"));
+        assert!(license_text().contains("Version 3, 29 June 2007"));
+        assert!(third_party_notices_text().contains("GPL-3.0-only"));
+        let env = environment_summary();
+        assert!(env.contains("Raptim "));
+        assert!(env.contains("CPUI 0.4.0"));
+        assert!(!env.contains("Slint"));
+        assert!(
+            third_party_entries()
+                .iter()
+                .any(|e| e.name.contains("cpui") && e.license == "Apache-2.0")
+        );
+        assert!(
+            !third_party_entries()
+                .iter()
+                .any(|e| e.name.to_ascii_lowercase().contains("slint"))
+        );
+    }
+
+    #[test]
+    fn settings_state_lazy_legal_lines_populate_on_open_and_release_on_close() {
+        let mut state = crate::views::settings_view::SettingsState::default();
+        assert!(!state.legal_open);
+        assert!(state.legal_license_lines.is_empty());
+        assert!(state.legal_notices_lines.is_empty());
+
+        state.open_legal(0);
+        assert!(state.legal_open);
+        assert_eq!(state.legal_tab, 0);
+        assert!(state.legal_license_lines.len() > 100);
+        assert!(state.legal_notices_lines.is_empty());
+
+        state.open_legal(1);
+        assert_eq!(state.legal_tab, 1);
+        assert!(!state.legal_notices_lines.is_empty());
+
+        state.close_legal();
+        assert!(!state.legal_open);
+        assert!(state.legal_license_lines.is_empty());
+        assert!(state.legal_notices_lines.is_empty());
+
+        assert!(!state.has_inline_error());
+        state.hotkey_error = "conflict".into();
+        assert!(state.has_inline_error());
+        state.hotkey_error.clear();
+        state.mark_saved();
+        assert!(state.saved_until.is_some());
+    }
+}
