@@ -10,6 +10,7 @@ pub struct FluentPalette {
     pub navigation: Color,
     pub surface: Color,
     pub elevated: Color,
+    pub control_bg: Color,
     pub hover: Color,
     pub active: Color,
     pub stroke: Color,
@@ -50,25 +51,26 @@ impl FluentPalette {
         let black = Color::hex(0x000000);
 
         if dark {
-            let canvas = Color::hex(0x202020);
+            let canvas = Color::hex(0x1c1c1c);
             let foreground = Color::hex(0xffffff);
             let accent = Color::hex(0x60cdff);
             Self {
                 dark: true,
                 canvas,
                 navigation: canvas.mix(foreground, 0.035),
-                surface: canvas.mix(white, 0.045),
+                surface: canvas.mix(white, 0.025),
                 elevated: canvas.mix(white, 0.08),
+                control_bg: Color::hex(0x3a3a3a),
                 hover: canvas.mix(foreground, 0.10),
                 active: canvas.mix(foreground, 0.16),
                 stroke: canvas.mix(foreground, 0.13),
-                subtle_stroke: canvas.mix(foreground, 0.08),
+                subtle_stroke: Color::hex(0x353535),
                 elevated_stroke: canvas.mix(foreground, 0.20),
                 accent,
                 accent_hover: accent.mix(white, 0.14),
                 accent_active: accent.mix(black, 0.14),
                 accent_foreground: Color::hex(0x000000),
-                selection: canvas.mix(accent, 0.16),
+                selection: canvas.mix(accent, 0.13),
                 foreground,
                 muted: canvas.mix(foreground, 0.62),
                 scrim: black.alpha(0x80 as f32 / 255.0),
@@ -80,23 +82,24 @@ impl FluentPalette {
                 radius_lg: (8.0 * chrome_ratio).max(4.0),
             }
         } else {
-            let canvas = Color::hex(0xf3f3f3);
-            let foreground = Color::hex(0x1a1a1a);
-            let accent = Color::hex(0x0067c0);
+            let canvas = Color::hex(0xfafafa);
+            let foreground = Color::hex(0x181818);
+            let accent = Color::hex(0x005fb8);
             Self {
                 dark: false,
                 canvas,
                 navigation: canvas.mix(foreground, 0.035),
-                surface: canvas.mix(white, 0.55),
+                surface: canvas.mix(white, 0.025),
                 elevated: white,
-                hover: canvas.mix(foreground, 0.06),
-                active: canvas.mix(foreground, 0.12),
+                control_bg: white,
+                hover: canvas.mix(foreground, 0.10),
+                active: canvas.mix(foreground, 0.16),
                 stroke: canvas.mix(foreground, 0.13),
                 subtle_stroke: canvas.mix(foreground, 0.08),
                 elevated_stroke: canvas.mix(foreground, 0.18),
                 accent,
-                accent_hover: accent.mix(black, 0.12),
-                accent_active: accent.mix(black, 0.24),
+                accent_hover: accent.mix(black, 0.10),
+                accent_active: accent.mix(black, 0.22),
                 accent_foreground: white,
                 selection: canvas.mix(accent, 0.13),
                 foreground,
@@ -122,15 +125,28 @@ impl FluentPalette {
         Theme {
             background: self.canvas,
             foreground: self.foreground,
-            surface: self.elevated,
+            surface: self.control_bg,
             muted: self.navigation,
             muted_foreground: self.muted,
-            border: self.stroke,
-            border_strong: self.elevated_stroke,
+            border: if self.dark {
+                Color::hex(0x484848)
+            } else {
+                Color::hex(0xdedede)
+            },
+            border_strong: if self.dark {
+                Color::hex(0x525252)
+            } else {
+                Color::hex(0xd1d1d1)
+            },
             accent: self.accent,
             accent_hover: self.accent_hover,
             accent_active: self.accent_active,
             accent_foreground: self.accent_foreground,
+            switch_thumb_off: if self.dark {
+                Color::hex(0xcfcfcf)
+            } else {
+                self.muted
+            },
             secondary: self.surface,
             secondary_foreground: self.foreground,
             danger: self.danger,
@@ -161,9 +177,9 @@ impl FluentPalette {
             font_size_title: 16.0,
             text_scale: 1.0,
             radius_sm: 4.0,
-            radius: 6.0,
+            radius: 4.0,
             radius_lg: 8.0,
-            control_height_sm: 24.0,
+            control_height_sm: 26.0,
             control_height: 28.0,
             control_height_lg: 36.0,
             row_height: 28.0,
@@ -212,16 +228,38 @@ mod tests {
 
     #[test]
     fn fluent_themes_preserve_polarity_and_integer_font_sizes() {
+        let light_pal = FluentPalette::for_mode(false, 1.0);
+        let dark_pal = FluentPalette::for_mode(true, 1.0);
+        assert_eq!(light_pal.canvas, Color::hex(0xfafafa));
+        assert_eq!(light_pal.foreground, Color::hex(0x181818));
+        assert_eq!(light_pal.accent, Color::hex(0x005fb8));
+        assert_eq!(light_pal.elevated, Color::hex(0xffffff));
+        assert_eq!(light_pal.control_bg, Color::hex(0xffffff));
+        assert_eq!(light_pal.radius_md, 6.0);
+
+        assert_eq!(dark_pal.canvas, Color::hex(0x1c1c1c));
+        assert_eq!(dark_pal.foreground, Color::hex(0xffffff));
+        assert_eq!(dark_pal.accent, Color::hex(0x60cdff));
+        assert_eq!(dark_pal.control_bg, Color::hex(0x3a3a3a));
+        assert_eq!(dark_pal.subtle_stroke, Color::hex(0x353535));
+        assert_ne!(dark_pal.control_bg, dark_pal.elevated);
+        assert_ne!(dark_pal.subtle_stroke, dark_pal.elevated);
+        assert_eq!(dark_pal.radius_md, 6.0);
+
         let (light, dark) = themes();
         assert!(!light.is_dark());
         assert!(dark.is_dark());
+        assert_eq!(light.surface, light_pal.control_bg);
+        assert_eq!(dark.surface, dark_pal.control_bg);
         for t in [light, dark] {
             assert_eq!(t.font_size_sm, 12.0);
             assert_eq!(t.font_size, 13.0);
             assert_eq!(t.font_size_heading, 14.0);
             assert_eq!(t.radius_sm, 4.0);
-            assert_eq!(t.radius, 6.0);
+            assert_eq!(t.radius, 4.0);
             assert_eq!(t.radius_lg, 8.0);
+            assert_eq!(t.control_height_sm, 26.0);
+            assert_eq!(t.control_height, 28.0);
         }
     }
 

@@ -874,7 +874,7 @@ fn radio(frame: &mut Frame<'_>, theme: &Ink, rect: Rect, clip: Rect, on: f32, ho
     }
 }
 
-/// `on` (0–1) moves the knob and blends the track.
+/// `on` (0–1) moves the knob and blends the Windows 11 Fluent switch track.
 fn switch(
     frame: &mut Frame<'_>,
     theme: &Ink,
@@ -883,17 +883,46 @@ fn switch(
     (on, hover, press): (f32, f32, f32),
     thumb: Color,
 ) {
-    // The track deepens under the pointer.
-    let off = theme.border_strong.mix(theme.muted_foreground, 0.3 * hover);
-    let track = off.mix(theme.accent.mix(theme.accent_hover, hover), on);
-    frame.rect_clipped(rect, rect.h / 2.0, track, clip);
-    // Held, the knob stretches along its way, as if about to move.
-    let d = rect.h - 4.0;
-    let w = d + 4.0 * press;
-    let knob = Rect::new(rect.x + 2.0 + on * (rect.w - 4.0 - w), rect.y + 2.0, w, d);
-    frame.within(clip, |f| {
-        f.shadow(knob, d / 2.0, 2.0, 1.0, Color::hex(0).alpha(0.18), None)
-    });
+    let r = rect.h / 2.0;
+    // OFF: hollow/surface fill with crisp 1px muted_foreground outline.
+    // ON: solid accent fill without border.
+    if on < 1.0 {
+        let off_alpha = 1.0 - on;
+        let light_surface =
+            0.2126 * theme.surface.r + 0.7152 * theme.surface.g + 0.0722 * theme.surface.b >= 0.5;
+        if light_surface {
+            let fill = theme
+                .surface
+                .mix(theme.foreground, 0.05 * hover)
+                .alpha(off_alpha);
+            frame.rect_clipped(rect, r, fill, clip);
+        } else if hover > 0.0 {
+            let tint = theme.foreground.alpha(0.06 * hover * off_alpha);
+            frame.rect_clipped(rect, r, tint, clip);
+        }
+        let border = theme
+            .muted_foreground
+            .mix(theme.foreground, 0.25 * hover)
+            .alpha(off_alpha);
+        let w = line_width(1.0, frame.scale());
+        let middle = rect.inset(w / 2.0, w / 2.0);
+        let path = Stroke::rounded_rect(middle, Corners::all((r - w / 2.0).max(0.0)));
+        frame.stroke(&path, w, border, clip);
+    }
+    if on > 0.0 {
+        let fill = theme.accent.mix(theme.accent_hover, hover).alpha(on);
+        frame.rect_clipped(rect, r, fill, clip);
+    }
+    // Centered 12px knob (no drop shadow); stretches slightly on press.
+    let d = (rect.h - 8.0).max(8.0);
+    let w = d + 2.0 * press;
+    let inset = (rect.h - d) / 2.0;
+    let knob = Rect::new(
+        rect.x + inset + on * (rect.w - 2.0 * inset - w),
+        rect.y + inset,
+        w,
+        d,
+    );
     frame.rect_clipped(knob, d / 2.0, thumb, clip);
 }
 

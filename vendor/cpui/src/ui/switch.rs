@@ -6,7 +6,7 @@ use crate::element::Content;
 use crate::input::KeySet;
 use crate::style::{Length, Style};
 
-const TRACK_WIDTH: f32 = 36.0;
+const TRACK_WIDTH: f32 = 40.0;
 const LABEL_GAP: f32 = 8.0;
 
 /// A switch, declared with [`Ui::switch`].
@@ -123,6 +123,15 @@ impl Widget for Switch<'_> {
         if !disabled {
             ui.ctx.widgets.push((id, node));
         }
+        let off_thumb = if theme.switch_thumb_off == cpui_render::Color::hex(0xffffff) {
+            if theme.is_dark() {
+                cpui_render::Color::hex(0xcfcfcf)
+            } else {
+                theme.muted_foreground
+            }
+        } else {
+            theme.switch_thumb_off
+        };
         let track = ui.leaf(
             // The ring goes around the track, not the label.
             Style::default()
@@ -138,7 +147,7 @@ impl Widget for Switch<'_> {
                 thumb: if on >= 1.0 {
                     theme.accent_foreground
                 } else {
-                    theme.switch_thumb_off.mix(theme.accent_foreground, on)
+                    off_thumb.mix(theme.accent_foreground, on)
                 },
             },
         );

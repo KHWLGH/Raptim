@@ -7,9 +7,9 @@ use crate::element::Content;
 use crate::input::{Key, KeySet};
 use crate::style::{Length, Sizing, Style};
 
-const THUMB: f32 = 16.0;
+const THUMB: f32 = 18.0;
 /// Thickness of slider tracks and progress bars.
-const TRACK: f32 = 6.0;
+const TRACK: f32 = 4.0;
 /// The share of a progress bar that moves along it while the length of the work is unknown.
 const SWEEP: f32 = 0.4;
 /// The seconds that part takes to cross the bar.
@@ -651,7 +651,10 @@ fn slider_track(p: &mut Painter<'_>, disabled: bool) -> (Rect, Color) {
     let (w, h) = p.size();
     let theme = *p.theme();
     let track = Rect::new(0.0, (h - TRACK) / 2.0, w, TRACK);
-    p.rounded(track, TRACK / 2.0, theme.muted);
+    let rail = theme
+        .muted_foreground
+        .alpha(if theme.is_dark() { 0.42 } else { 0.65 });
+    p.rounded(track, TRACK / 2.0, rail);
     let accent = if disabled {
         theme.border_strong
     } else {
@@ -664,7 +667,8 @@ fn thumb_x(fraction: f32, width: f32) -> f32 {
     fraction * (width - THUMB) + THUMB / 2.0
 }
 
-/// A thumb at `x`, its rim thinner as `hover` goes from 0 to 1.
+/// Windows 11 Fluent thumb at `x`: 18px surface circle with 1px border and a centered accent dot
+/// expanding from 10px to 12px on hover.
 fn thumb(p: &mut Painter<'_>, x: f32, accent: Color, ring: f32, hover: f32) {
     let (_, h) = p.size();
     let theme = *p.theme();
@@ -673,13 +677,15 @@ fn thumb(p: &mut Painter<'_>, x: f32, accent: Color, ring: f32, hover: f32) {
         let halo = Rect::new(thumb.x - 3.0, thumb.y - 3.0, THUMB + 6.0, THUMB + 6.0);
         p.rounded(halo, halo.w / 2.0, theme.ring.alpha(theme.ring.a * ring));
     }
-    p.rounded(thumb, THUMB / 2.0, accent);
-    let inner = 3.0 - hover;
-    let core = Rect::new(
-        thumb.x + inner,
-        thumb.y + inner,
-        THUMB - 2.0 * inner,
-        THUMB - 2.0 * inner,
-    );
-    p.rounded(core, core.w / 2.0, theme.surface);
+    p.rounded(thumb, THUMB / 2.0, theme.border_strong);
+    let inner = thumb.inset(1.0, 1.0);
+    let body = if theme.is_dark() {
+        theme.surface.mix(theme.foreground, 0.05)
+    } else {
+        theme.surface
+    };
+    p.rounded(inner, inner.w / 2.0, body);
+    let dot_d = 10.0 + 2.0 * hover;
+    let dot = Rect::new(x - dot_d / 2.0, (h - dot_d) / 2.0, dot_d, dot_d);
+    p.rounded(dot, dot_d / 2.0, accent);
 }

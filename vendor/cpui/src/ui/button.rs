@@ -415,7 +415,7 @@ impl Widget for Button {
                 t.muted,
                 t.muted.mix(t.foreground, 0.06),
                 t.foreground,
-                Some(t.border_strong),
+                Some(t.border.mix(t.border_strong, hover)),
             ),
             ButtonVariant::Ghost => (
                 clear,

@@ -5,7 +5,7 @@
 //! generic CPUI builder chains across hundreds of call sites and keeps `.text` compact.
 
 use crate::theme::FluentPalette;
-use cpui::{Color, IconName, Place, Sizing, Ui};
+use cpui::{Color, CursorIcon, IconName, Place, Rect, Response, Sizing, Ui};
 use raptim_core::i18n;
 
 /// Fully transparent color helper shared across views.
@@ -74,7 +74,67 @@ pub fn icon_button(
     btn.clicked()
 }
 
-/// Standard Fluent modal header row (bold 14px title + small ghost close button).
+/// Chrome icon button matching `ui/chrome.slint`'s `IconButton` (`28x28`, `rounded(6)`, `14px`
+/// icon, transparent at rest, `0px` border, hover -> `danger_hover` / `hover`, active -> `active`,
+/// checked -> `selection` bg + `accent` icon with no border, `danger && hovered` -> `danger` icon).
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+pub fn chrome_icon_button(
+    ui: &mut Ui<'_>,
+    palette: &FluentPalette,
+    icon: IconName,
+    tooltip: &str,
+    checked: bool,
+    danger: bool,
+    enabled: bool,
+) -> Response {
+    ui.row().disabled(!enabled).children(|ui| {
+        let resp = ui
+            .canvas(28, 28)
+            .rounded(palette.radius_md)
+            .aria_role(cpui::accesskit::Role::Button)
+            .aria_label(tooltip)
+            .paint(|p| {
+                let hovered = enabled && p.response().hovered();
+                let pressed = enabled && p.response().pressed();
+                let bg = if checked {
+                    palette.selection
+                } else if pressed {
+                    palette.active
+                } else if hovered {
+                    if danger {
+                        palette.danger_hover
+                    } else {
+                        palette.hover
+                    }
+                } else {
+                    transparent()
+                };
+                if bg.a > 0.0 {
+                    p.rounded(Rect::new(0.0, 0.0, 28.0, 28.0), palette.radius_md, bg);
+                }
+                let icon_color = if !enabled {
+                    palette.muted
+                } else if checked {
+                    palette.accent
+                } else if danger && hovered {
+                    palette.danger
+                } else {
+                    palette.foreground
+                };
+                p.icon(icon, Rect::new(7.0, 7.0, 14.0, 14.0), icon_color);
+            });
+        if enabled && resp.hovered() {
+            ui.set_cursor(CursorIcon::Pointer);
+        }
+        if !tooltip.is_empty() {
+            ui.tooltip(&resp, tooltip);
+        }
+        resp
+    })
+}
+
+/// Standard Fluent modal header row (bold 14px title + `28x28` danger-hover close chrome button).
 ///
 /// Returns `true` if the close button was clicked.
 #[inline(never)]
@@ -87,7 +147,8 @@ pub fn modal_header(ui: &mut Ui<'_>, palette: &FluentPalette, title: &str) -> bo
         .items_center()
         .children(|ui| {
             text_truncate(ui, title, 14.0, true, palette.foreground);
-            icon_button(ui, IconName::Close, close_label, true, true, false)
+            chrome_icon_button(ui, palette, IconName::Close, close_label, false, true, true)
+                .clicked()
         })
 }
 
@@ -143,18 +204,21 @@ pub fn section_card(
     gap: f32,
     body: &mut dyn FnMut(&mut Ui<'_>),
 ) {
-    ui.column().w_fill().gap(6).children(|ui| {
-        ui.row()
-            .w_fill()
-            .px(2)
-            .justify_between()
-            .items_center()
-            .children(|ui| {
-                text_styled(ui, title, 12.0, true, palette.muted);
-                if let Some(meta) = meta {
-                    text_styled(ui, meta, 11.0, false, palette.muted);
-                }
-            });
+    ui.column().w_fill().gap(5).children(|ui| {
+        if !title.is_empty() || meta.is_some() {
+            ui.row()
+                .w_fill()
+                .px(4)
+                .gap(8)
+                .justify_between()
+                .items_center()
+                .children(|ui| {
+                    text_styled(ui, title, 12.0, true, palette.muted);
+                    if let Some(meta) = meta {
+                        text_styled(ui, meta, 11.5, false, palette.muted);
+                    }
+                });
+        }
 
         let mut card = ui
             .column()
@@ -180,21 +244,24 @@ pub fn card_divider(ui: &mut Ui<'_>, palette: &FluentPalette) {
     });
 }
 
-/// Non-generic settings row (title + optional muted description + right-aligned control slot).
 #[inline(never)]
-pub fn setting_row(
+fn setting_row_inner(
     ui: &mut Ui<'_>,
     palette: &FluentPalette,
     label: &str,
     description: Option<&str>,
     divider: bool,
+    control_width: Option<f32>,
     control: &mut dyn FnMut(&mut Ui<'_>),
 ) {
+    let has_desc = description.is_some_and(|d| !d.is_empty());
+    let (min_h, py) = if has_desc { (52.0, 7.0) } else { (40.0, 6.0) };
     ui.row()
         .w_fill()
+        .min_h(min_h)
         .px(14)
-        .py(9)
-        .gap(10)
+        .py(py)
+        .gap(12)
         .justify_between()
         .items_center()
         .children(|ui| {
@@ -206,14 +273,53 @@ pub fn setting_row(
                     text_styled(ui, desc, 11.5, false, palette.muted);
                 }
             });
-            ui.row().gap(6).items_center().children(|ui| control(ui));
+            let mut slot = ui.row().min_h(28).gap(6).items_center().justify_end();
+            if let Some(w) = control_width {
+                slot = slot.w(w);
+            }
+            slot.children(|ui| control(ui));
         });
     if divider {
         card_divider(ui, palette);
     }
 }
 
-/// Elevated Fluent section card with title inside (`editor_view` style).
+/// Non-generic settings row (title + optional muted description + right-aligned control slot).
+#[inline(never)]
+pub fn setting_row(
+    ui: &mut Ui<'_>,
+    palette: &FluentPalette,
+    label: &str,
+    description: Option<&str>,
+    divider: bool,
+    control: &mut dyn FnMut(&mut Ui<'_>),
+) {
+    setting_row_inner(ui, palette, label, description, divider, None, control);
+}
+
+/// Non-generic settings row with a uniform `210px` right-aligned control slot matching
+/// `ui/chrome.slint`'s `SettingRow` (`control-width: 210px`).
+#[inline(never)]
+pub fn setting_row_210(
+    ui: &mut Ui<'_>,
+    palette: &FluentPalette,
+    label: &str,
+    description: Option<&str>,
+    divider: bool,
+    control: &mut dyn FnMut(&mut Ui<'_>),
+) {
+    setting_row_inner(
+        ui,
+        palette,
+        label,
+        description,
+        divider,
+        Some(210.0),
+        control,
+    );
+}
+
+/// Elevated Fluent section card with title outside above (`editor_view` style).
 #[inline(never)]
 pub fn editor_card(
     ui: &mut Ui<'_>,
@@ -221,17 +327,22 @@ pub fn editor_card(
     title: &str,
     body: &mut dyn FnMut(&mut Ui<'_>),
 ) {
-    ui.column()
-        .w_fill()
-        .p(12)
-        .gap(8)
-        .bg(palette.surface)
-        .border(palette.hairline, palette.subtle_stroke)
-        .rounded(palette.radius_lg)
-        .children(|ui| {
-            text_styled(ui, title, 12.0, true, palette.muted);
-            body(ui);
-        });
+    ui.column().w_fill().gap(5).children(|ui| {
+        if !title.is_empty() {
+            ui.row().w_fill().px(4).items_center().children(|ui| {
+                text_styled(ui, title, 12.0, true, palette.muted);
+            });
+        }
+        ui.column()
+            .w_fill()
+            .px(14)
+            .py(6)
+            .gap(6)
+            .bg(palette.elevated)
+            .border(palette.hairline, palette.subtle_stroke)
+            .rounded(palette.radius_lg)
+            .children(|ui| body(ui));
+    });
 }
 
 /// Non-generic editor form field row (fixed-width label + inline control slot).
@@ -362,35 +473,42 @@ pub fn callout_box(
         });
 }
 
-/// Right-aligned Cancel + Primary/Danger confirmation footer, returning `(cancel, confirm)`.
+/// Right-aligned Cancel (`outline`, `min_w(72)`) + Primary/Danger confirmation footer,
+/// returning `(cancel, confirm)`.
+///
+/// The `_ghost_cancel` argument is kept for signature compatibility; Windows 11 Fluent dialogs
+/// always render Cancel with `.outline()` rather than borderless `.ghost()`.
 #[inline(never)]
 pub fn confirm_footer(
     ui: &mut Ui<'_>,
     cancel_label: &str,
     confirm_label: &str,
-    ghost_cancel: bool,
+    _ghost_cancel: bool,
     danger: bool,
     small: bool,
 ) -> (bool, bool) {
     let mut cancel = false;
     let mut confirm = false;
     ui.row().w_fill().gap(8).justify_end().children(|ui| {
-        let mut c = ui.button(cancel_label);
-        c = if ghost_cancel { c.ghost() } else { c.outline() };
-        if small {
-            c = c.small();
-        }
-        if c.clicked() {
-            cancel = true;
-        }
-        let mut ok = ui.button(confirm_label);
-        ok = if danger { ok.danger() } else { ok.primary() };
-        if small {
-            ok = ok.small();
-        }
-        if ok.clicked() {
-            confirm = true;
-        }
+        ui.column().min_w(72).children(|ui| {
+            let mut c = ui.button(cancel_label).outline().w_fill();
+            if small {
+                c = c.small();
+            }
+            if c.clicked() {
+                cancel = true;
+            }
+        });
+        ui.column().min_w(72).children(|ui| {
+            let mut ok = ui.button(confirm_label).w_fill();
+            ok = if danger { ok.danger() } else { ok.primary() };
+            if small {
+                ok = ok.small();
+            }
+            if ok.clicked() {
+                confirm = true;
+            }
+        });
     });
     (cancel, confirm)
 }

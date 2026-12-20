@@ -4,14 +4,18 @@
 use std::fmt::Display;
 use std::ops::Range;
 
+use cpui_render::{Font, FontWeight};
+
 use super::collapsible::REVEAL;
 use super::tabs::{card, slide};
-use super::toggle::INSET;
-use super::{Element, IconSource, Kind, Response, Size, Ui, Widget};
+use super::{Element, IconSource, Kind, Response, Size, TextSpec, Ui, Widget};
 use crate::element::Content;
 use crate::id::Id;
 use crate::input::KeySet;
-use crate::style::Style;
+use crate::style::{Align, Sizing, Style};
+
+/// Space between a segmented track's border and its inner pills, in logical pixels.
+const SEG_INSET: f32 = 2.0;
 
 /// What a control knows of its segments, kept from pass to pass: their order for the arrow keys,
 /// and the selected one for its Tab stop and its card.
@@ -304,17 +308,24 @@ impl Ui<'_> {
         segments.items.clear();
         segments.was_selected = segments.selected.take();
         segments.target = self.roving_focus(&segments.last, true);
-        let style = Style::stack().h(size.height(&t)).p(INSET);
+        let track_radius = if t.radius > 0.0 {
+            t.radius.max(t.radius_sm + 2.0)
+        } else {
+            0.0
+        };
+        let track_border = t.muted.mix(t.border, 0.5);
+        let style = Style::stack().h(size.height(&t)).p(SEG_INSET);
         let style = style
             .bg(t.muted)
-            .rounded(t.radius)
+            .border(1, track_border)
+            .rounded(track_radius)
             .dimmed(&t, self.disabled);
         let node = self.open(if fill { style.w_fill() } else { style }, Content::Box);
         // Laid out as a widget, for where the card goes; it takes no input itself.
         self.ctx.widgets.push((id, node));
         let at = segments
             .was_selected
-            .and_then(|item| slide(self, id, item, INSET, 0.0));
+            .and_then(|item| slide(self, id, item, SEG_INSET, 0.0));
         if let Some((x, w, h)) = at {
             self.leaf(card(&t).w(w).h(h).offset(x, 0), (0.0, 0.0), Content::Box);
         }
@@ -564,13 +575,22 @@ impl Ui<'_> {
         let t = self.ctx.theme;
         let on = self.ctx.animate(id, 0, f32::from(selected));
         let hover = self.ctx.animate(id, 1, f32::from(response.hovered));
-        let (height, font) = (size.height(&t), size.font(&t));
+        let height = size.height(&t);
+        let font = match size {
+            Size::Large => size.font(&t),
+            Size::Small | Size::Medium => t.font_size_sm,
+        };
         let icon_only = icon_only && icon.is_some();
         debug_assert!(
             !icon_only || self.tooltip_pending,
             "an icon-only segment needs a tooltip"
         );
-        let (px, gap) = (size.padding(&t) * 10.0 / 14.0, t.spacing * 0.75);
+        let px = if fill {
+            4.0
+        } else {
+            size.padding(&t) * 10.0 / 14.0
+        };
+        let gap = t.spacing * 0.75;
         let faded = if self.disabled && !dimmed {
             t.disabled_opacity
         } else {
@@ -583,18 +603,18 @@ impl Ui<'_> {
             .rounded(t.radius_sm)
             .focus_ring(&t, ring)
             .opacity(faded * shown);
-        let space = INSET * shown.min(*before);
+        let space = SEG_INSET * shown.min(*before);
         if space > 0.0 {
             self.leaf(Style::default().w(space), (0.0, 0.0), Content::Box);
         }
         *before = before.max(shown);
         // A square, unless a badge follows the icon.
-        let (square, side) = (icon_only && badge.is_empty(), height - 2.0 * INSET);
+        let (square, side) = (icon_only && badge.is_empty(), height - 2.0 * SEG_INSET);
         if square {
             style = style.w(side).p(0);
         }
         if fill {
-            style = style.w(crate::style::Sizing::Grow(shown));
+            style = style.w(Sizing::Grow(shown));
         }
         if shown < 1.0 {
             // Narrowed from its full width, which its content gives.
@@ -622,9 +642,9 @@ impl Ui<'_> {
         }
         // Until the card slides, before the first layout, the chosen segment draws it itself.
         if !slides && on > 0.0 {
-            style = style
-                .bg(t.surface.alpha(on))
-                .shadow(4, 1, t.shadow.alpha(t.shadow.a * on));
+            style = style.bg(t.surface.alpha(on)).border(1, t.border.alpha(on));
+        } else if !selected && on < 0.01 && hover > 0.0 && !disabled {
+            style = style.bg(t.foreground.alpha(0.06 * hover));
         }
         let node = self.open(style, Content::Box);
         if selected {
@@ -648,7 +668,22 @@ impl Ui<'_> {
             self.icon_slot(&icon, font + 2.0, color);
         }
         if !icon_only {
-            self.text_leaf_range(text.clone(), font, color, false);
+            let face = if selected {
+                Font::ui(font).weight(FontWeight::SEMIBOLD)
+            } else {
+                Font::ui(font)
+            };
+            self.text_node(TextSpec {
+                text: text.clone(),
+                font: face,
+                color,
+                wrap: false,
+                line_clamp: None,
+                shrink: fill,
+                line_height: None,
+                align: Align::Center,
+                width: Sizing::Fit,
+            });
         }
         if !badge.is_empty() {
             self.text_leaf_range(badge.clone(), t.font_size_sm, t.muted_foreground, false);

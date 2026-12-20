@@ -339,8 +339,8 @@ pub(super) fn slide(
 pub(super) fn card(t: &Theme) -> Style {
     Style::default()
         .bg(t.surface)
+        .border(1, t.border)
         .rounded(t.radius_sm)
-        .shadow(4, 1, t.shadow)
 }
 
 /// One tab. Its own fill or line shows only until the list's mark `slides`: in the first frame,
@@ -368,7 +368,7 @@ fn tab(
     } else if !slides {
         style = style.rounded(t.radius_sm).bg(t.surface.alpha(on));
         if on > 0.0 {
-            style = style.shadow(4, 1, t.shadow.alpha(t.shadow.a * on));
+            style = style.border(1, t.border.alpha(on));
         }
     }
     let style = if closable { style.pr(5) } else { style };
