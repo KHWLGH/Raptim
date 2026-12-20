@@ -538,7 +538,7 @@ impl<'a> Ui<'a> {
         self.ctx.set_locale(locale);
     }
 
-    /// Returns the interface zoom factor (1.0 for none).
+    /// Returns the effective interface zoom factor (1.0 for none) for this window.
     ///
     /// # Examples
     ///
@@ -548,10 +548,26 @@ impl<'a> Ui<'a> {
     /// # });
     /// ```
     pub fn zoom(&self) -> f32 {
-        self.ctx.zoom
+        self.ctx.zoom()
     }
 
-    /// Sets the interface zoom factor (1.0 for none) in every window, effective immediately.
+    /// Returns this window's per-window zoom override, or `None` when it follows the shared zoom.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # cpui::doctest::show(move |ui| {
+    /// if ui.window_zoom().is_some() {
+    ///     ui.set_window_zoom(None);
+    /// }
+    /// # });
+    /// ```
+    pub fn window_zoom(&self) -> Option<f32> {
+        self.ctx.window_zoom()
+    }
+
+    /// Sets the shared interface zoom factor (1.0 for none) in every window that does not have a
+    /// [per-window override](Self::set_window_zoom), effective immediately.
     ///
     /// Scales everything drawn while keeping physical window size unchanged, so logical layout
     /// size shrinks or grows and glyphs re-rasterize sharply. From 0.5 to 3, as the text size is,
@@ -568,6 +584,23 @@ impl<'a> Ui<'a> {
     /// ```
     pub fn set_zoom(&mut self, zoom: f32) {
         self.ctx.set_zoom(zoom);
+    }
+
+    /// Sets or clears a per-window zoom override for this window, effective immediately.
+    ///
+    /// When `Some(zoom)`, this window uses `zoom` (from 0.5 to 3, or 1 when not finite) and is not
+    /// overwritten when another window changes the shared zoom via [`Self::set_zoom`]. Pass `None`
+    /// to resume following the shared zoom.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # cpui::doctest::show(move |ui| {
+    /// ui.set_window_zoom(Some(1.16));
+    /// # });
+    /// ```
+    pub fn set_window_zoom(&mut self, zoom: Option<f32>) {
+        self.ctx.set_window_zoom(zoom);
     }
 
     /// Switches the installed [translations](crate::i18n::Translations) to the language that

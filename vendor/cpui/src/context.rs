@@ -381,7 +381,10 @@ pub struct FrameOutput {
 pub struct Context {
     pub(crate) theme: Theme,
     pub(crate) locale: Locale,
+    /// Shared (app-wide) zoom factor.
     pub(crate) zoom: f32,
+    /// Optional per-window zoom override; when `Some`, takes precedence over [`Self::zoom`].
+    pub(crate) window_zoom: Option<f32>,
     /// Light and dark.
     themes: [Theme; 2],
     appearance: Appearance,
@@ -823,6 +826,7 @@ impl Context {
             theme,
             locale: Locale::en(),
             zoom: 1.0,
+            window_zoom: None,
             themes: [theme; 2],
             timing: false,
             timings: Vec::new(),
@@ -1105,8 +1109,9 @@ impl Context {
 
     /// Gives the renderer the zoom asked for and takes its scale; whether the zoom changed.
     fn sync_zoom(&mut self, renderer: &mut Renderer) -> bool {
-        let changed = renderer.zoom() != self.zoom;
-        renderer.set_zoom(self.zoom);
+        let zoom = self.zoom();
+        let changed = renderer.zoom() != zoom;
+        renderer.set_zoom(zoom);
         self.scale = renderer.scale();
         changed
     }

@@ -108,7 +108,8 @@ impl Context {
         self.locale
     }
 
-    /// Returns the interface zoom factor (1.0 for none).
+    /// Returns the effective interface zoom factor (1.0 for none), using any
+    /// [per-window override](Self::set_window_zoom) before the shared zoom.
     ///
     /// # Examples
     ///
@@ -119,12 +120,37 @@ impl Context {
     /// assert_eq!(ctx.zoom(), 1.0);
     /// ```
     pub fn zoom(&self) -> f32 {
+        self.window_zoom.unwrap_or(self.zoom)
+    }
+
+    /// Returns this context's per-window zoom override, or `None` when it follows the shared zoom.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use cpui::{Context, Theme};
+    ///
+    /// let mut ctx = Context::new(Theme::light());
+    /// assert_eq!(ctx.window_zoom(), None);
+    /// ctx.set_window_zoom(Some(1.2));
+    /// assert_eq!(ctx.window_zoom(), Some(1.2));
+    /// ```
+    pub fn window_zoom(&self) -> Option<f32> {
+        self.window_zoom
+    }
+
+    /// Returns the shared (app-wide) zoom factor, ignoring any per-window override.
+    pub(crate) fn global_zoom(&self) -> f32 {
         self.zoom
     }
 
-    /// Sets the interface zoom factor (1.0 for none), scaling everything drawn: from 0.5 to 3, as
-    /// the text size is, and 1 when not finite. Positions in [`Input`](crate::Input), such as the
-    /// pointer, are in the zoomed interface's logical pixels: a host divides its own by the zoom.
+    /// Sets the shared interface zoom factor (1.0 for none), scaling everything drawn: from 0.5 to
+    /// 3, as the text size is, and 1 when not finite. Positions in [`Input`](crate::Input), such
+    /// as the pointer, are in the zoomed interface's logical pixels: a host divides its own by the
+    /// zoom.
+    ///
+    /// A context with a [per-window zoom override](Self::set_window_zoom) keeps its override while
+    /// remembering this shared zoom for when the override is cleared.
     ///
     /// # Examples
     ///
@@ -136,9 +162,35 @@ impl Context {
     /// assert_eq!(ctx.zoom(), 1.5);
     /// ```
     pub fn set_zoom(&mut self, zoom: f32) {
-        let zoom = zoom_within(zoom);
-        if zoom != self.zoom {
-            self.zoom = zoom;
+        let prev = self.zoom();
+        self.zoom = zoom_within(zoom);
+        if self.zoom() != prev {
+            self.settle = true;
+        }
+    }
+
+    /// Sets or clears a per-window zoom override for this context.
+    ///
+    /// When `Some(zoom)`, this context renders at `zoom` (clamped from 0.5 to 3, or 1 when not
+    /// finite) and is not overwritten by shared zoom changes. When `None`, it follows the shared
+    /// zoom set with [`Self::set_zoom`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use cpui::{Context, Theme};
+    ///
+    /// let mut ctx = Context::new(Theme::light());
+    /// ctx.set_zoom(1.5);
+    /// ctx.set_window_zoom(Some(1.2));
+    /// assert_eq!(ctx.zoom(), 1.2);
+    /// ctx.set_window_zoom(None);
+    /// assert_eq!(ctx.zoom(), 1.5);
+    /// ```
+    pub fn set_window_zoom(&mut self, zoom: Option<f32>) {
+        let prev = self.zoom();
+        self.window_zoom = zoom.map(zoom_within);
+        if self.zoom() != prev {
             self.settle = true;
         }
     }

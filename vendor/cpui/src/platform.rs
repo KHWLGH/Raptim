@@ -350,6 +350,10 @@ pub(crate) fn watch_desktop_text(window: &Window, changed: impl Fn() + Send + 's
 pub(crate) fn focus_window(window: &Window, token: Option<&str>) {
     #[cfg(not(any(target_os = "ios", target_os = "android", target_arch = "wasm32")))]
     {
+        // A window last shown via Win32 `SW_SHOWNOACTIVATE` leaves winit's cached `VISIBLE` flag
+        // false, which makes `winit::Window::focus_window` return early without activating it.
+        #[cfg(windows)]
+        window.set_visible(true);
         window.set_minimized(false);
         // A window comes forward only in the active application.
         #[cfg(target_os = "macos")]
@@ -494,7 +498,7 @@ pub(crate) fn set_parent(window: &Window, parent: &Window) {
 
 /// Shows `window`, created or [hidden](hide_window), over `parent` if any. One opened without
 /// taking the keyboard leaves it where it is.
-#[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(unused_variables))]
 pub(crate) fn show_window(window: &Window, focused: bool, parent: Option<&Window>) {
     #[cfg(target_os = "macos")]
     {
@@ -507,7 +511,15 @@ pub(crate) fn show_window(window: &Window, focused: bool, parent: Option<&Window
             apple::add_child(parent, window);
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        let _ = parent;
+        match focused {
+            true => windows::show_focused(window),
+            false => windows::show_unfocused(window),
+        }
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     window.set_visible(true);
 }
 
@@ -567,6 +579,8 @@ pub(crate) fn hide_window(window: &Window) -> Option<winit::dpi::Position> {
     #[cfg(not(all(unix, not(any(target_vendor = "apple", target_os = "android")))))]
     let place = None;
     window.set_visible(false);
+    #[cfg(windows)]
+    windows::ensure_hidden(window);
     place
 }
 
@@ -844,27 +858,46 @@ use apple::DisplayLink as FrameClock;
 #[cfg(windows)]
 use windows::FrameClock;
 
+/// Which optional native window hooks [`Native::attach`] installs.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct NativeHooks {
+    #[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
+    pub(crate) drop_target: bool,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) frame_hooks: bool,
+}
+
 impl Native {
     /// The frame clock requests a redraw on each refresh (Apple platforms, Android and Windows).
     #[cfg_attr(
         not(any(target_vendor = "apple", target_os = "android", windows)),
         allow(unused_variables)
     )]
-    pub(crate) fn attach(window: &Arc<Window>) -> Native {
+    pub(crate) fn attach(window: &Arc<Window>, hooks: NativeHooks) -> Native {
+        #[cfg(not(any(target_os = "macos", windows)))]
+        let _ = hooks;
         #[cfg(target_os = "macos")]
         {
             apple::capture_inserted_text(window);
             apple::keep_window_drags(window);
         }
         #[cfg(windows)]
-        windows::follow_suggested_place(window);
+        if hooks.frame_hooks {
+            windows::follow_suggested_place(window);
+        }
         Native {
             #[cfg(windows)]
             touchpad: windows::Touchpad::attach(window),
             #[cfg(windows)]
-            drops: windows::DropTarget::attach(window),
+            drops: hooks
+                .drop_target
+                .then(|| windows::DropTarget::attach(window))
+                .flatten(),
             #[cfg(target_os = "macos")]
-            drops: apple::DropTarget::attach(window),
+            drops: hooks
+                .drop_target
+                .then(|| apple::DropTarget::attach(window))
+                .flatten(),
             #[cfg(target_vendor = "apple")]
             clock: {
                 let tick = Arc::clone(window);

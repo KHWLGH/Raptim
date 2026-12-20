@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use cpui_render::{FontSet, FontSpec, Frame, Rect};
 use winit::event_loop::EventLoop;
+use winit::raw_window_handle::{HandleError, WindowHandle};
 
 use crate::action::Keymap;
 use crate::locale::Locale;
@@ -149,6 +150,8 @@ pub struct AppControl<'a> {
     hidden: &'a [Window],
     /// Asked of the system only when the app asks.
     minimized: &'a (dyn Fn(Window) -> bool + Sync),
+    /// Native window handle lookup, asked of the system only when the app asks.
+    window_handle: &'a (dyn Fn(Window) -> Result<WindowHandle<'a>, HandleError> + Sync),
     waker: &'a Waker,
     reopened: bool,
     requests: &'a mut Requests,
@@ -160,6 +163,17 @@ const _: fn() = || {
     shared::<AppControl<'_>>();
 };
 
+/// How a visibility request changes a window's state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ShowRequest {
+    /// Hide the window without closing it.
+    Hide,
+    /// Show using the window's configured [`Options::focused`] setting.
+    Show,
+    /// Show without activating or taking keyboard focus.
+    ShowUnfocused,
+}
+
 /// What [`App::update`] or a frame asked for, carried out after it returns.
 #[derive(Default)]
 pub(crate) struct Requests {
@@ -170,8 +184,8 @@ pub(crate) struct Requests {
     /// Windows to bring forward, each with the token that lets a compositor allow it.
     pub(crate) focus: Vec<(Window, Option<String>)>,
     pub(crate) minimize: Vec<Window>,
-    /// Windows to hide or, with `true`, show.
-    pub(crate) show: Vec<(Window, bool)>,
+    /// Windows to hide or show.
+    pub(crate) show: Vec<(Window, ShowRequest)>,
     pub(crate) quit: bool,
 }
 
@@ -180,6 +194,7 @@ impl<'a> AppControl<'a> {
         windows: &'a [Window],
         hidden: &'a [Window],
         minimized: &'a (dyn Fn(Window) -> bool + Sync),
+        window_handle: &'a (dyn Fn(Window) -> Result<WindowHandle<'a>, HandleError> + Sync),
         waker: &'a Waker,
         reopened: bool,
         requests: &'a mut Requests,
@@ -188,6 +203,7 @@ impl<'a> AppControl<'a> {
             windows,
             hidden,
             minimized,
+            window_handle,
             waker,
             reopened,
             requests,
@@ -271,6 +287,32 @@ impl<'a> AppControl<'a> {
         (self.minimized)(window)
     }
 
+    /// Returns the native window handle of an open `window`, including while it is hidden or
+    /// minimized.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HandleError`] if `window` is not open, has no native window yet, or the platform
+    /// cannot supply a handle.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use cpui::Window;
+    /// use cpui::raw_window_handle::RawWindowHandle;
+    ///
+    /// # cpui::doctest::update(|app| {
+    /// if let Ok(handle) = app.window_handle(Window::MAIN) {
+    ///     if let RawWindowHandle::Win32(win32) = handle.as_raw() {
+    ///         let _hwnd = win32.hwnd;
+    ///     }
+    /// }
+    /// # });
+    /// ```
+    pub fn window_handle(&self, window: Window) -> Result<WindowHandle<'_>, HandleError> {
+        (self.window_handle)(window)
+    }
+
     /// Returns whether the user opened the app again while it runs, by clicking its Dock icon on
     /// macOS; an app without a window usually opens one then. Always false elsewhere.
     ///
@@ -349,14 +391,15 @@ impl<'a> AppControl<'a> {
     /// # });
     /// ```
     pub fn hide_window(&mut self, window: Window) {
-        self.requests.show.push((window, false));
+        self.requests.show.push((window, ShowRequest::Hide));
     }
 
     /// Shows `window` after `update` returns, hidden with [`Self::hide_window`] or opened with
     /// [`Options::visible`] off, with the windows over it that hid with it. It takes the keyboard
     /// as when it opened, as set with [`Options::focused`]; [`Self::focus_window`] shows it and
-    /// gives it the keyboard. A window over a hidden window shows once that one does, and a
-    /// window that is not open is ignored, as are the web and mobile.
+    /// gives it the keyboard, and [`Self::show_window_unfocused`] shows it without activating it.
+    /// A window over a hidden window shows once that one does, and a window that is not open is
+    /// ignored, as are the web and mobile.
     ///
     /// # Examples
     ///
@@ -370,7 +413,28 @@ impl<'a> AppControl<'a> {
     /// # });
     /// ```
     pub fn show_window(&mut self, window: Window) {
-        self.requests.show.push((window, true));
+        self.requests.show.push((window, ShowRequest::Show));
+    }
+
+    /// Shows `window` after `update` returns without activating it or stealing foreground focus,
+    /// even if it was opened with [`Options::focused`] enabled.
+    ///
+    /// On Windows this uses `ShowWindow(hwnd, SW_SHOWNOACTIVATE)`; on macOS it orders the window
+    /// forward without activating the application. A window that is not open is ignored, as are
+    /// the web and mobile.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use cpui::Window;
+    /// # cpui::doctest::update(|app| {
+    /// app.show_window_unfocused(Window::MAIN);
+    /// # });
+    /// ```
+    pub fn show_window_unfocused(&mut self, window: Window) {
+        self.requests
+            .show
+            .push((window, ShowRequest::ShowUnfocused));
     }
 
     /// Brings `window` to the front with the keyboard after `update` returns, showing it if hidden
@@ -656,6 +720,16 @@ pub struct Options {
     pub locale: Locale,
     /// Interface zoom factor (1.0 for none), shared by all windows. See [`Options::zoom`].
     pub zoom: f32,
+    /// Optional per-window zoom override; when `Some`, this window keeps its own zoom and is not
+    /// overwritten when another window changes the shared [`Options::zoom`]. See
+    /// [`Options::window_zoom`].
+    pub window_zoom: Option<f32>,
+    /// Attach CPUI's native OLE/AppKit drop target (Windows, macOS). See
+    /// [`Options::native_drop_target`].
+    pub native_drop_target: bool,
+    /// Install CPUI's native Windows frame and DPI-rescale subclasses and edge-resize handling.
+    /// See [`Options::native_frame_hooks`].
+    pub native_frame_hooks: bool,
     /// `id` of the page's `<canvas>` to draw into (web only). See [`Options::canvas`].
     #[cfg(target_arch = "wasm32")]
     pub canvas: Option<String>,
@@ -691,6 +765,9 @@ impl Default for Options {
             keymap: Keymap::new(),
             locale: Locale::en(),
             zoom: 1.0,
+            window_zoom: None,
+            native_drop_target: true,
+            native_frame_hooks: true,
             #[cfg(target_arch = "wasm32")]
             canvas: None,
         }
@@ -1249,6 +1326,67 @@ impl Options {
         self
     }
 
+    /// Sets an explicit per-window zoom factor for this window only: from 0.5 to 3, and 1 when not
+    /// finite.
+    ///
+    /// Unlike [`Options::zoom`], a window with a per-window override is not overwritten when
+    /// another window changes the shared zoom via [`Ui::set_zoom`](crate::Ui::set_zoom). Change or
+    /// clear the override later with [`Ui::set_window_zoom`](crate::Ui::set_window_zoom).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use cpui::Options;
+    ///
+    /// let options = Options::new("Settings").window_zoom(1.16);
+    /// assert_eq!(options.window_zoom, Some(1.16));
+    /// ```
+    #[must_use]
+    pub fn window_zoom(mut self, zoom: f32) -> Options {
+        self.window_zoom = Some(crate::context::zoom_within(zoom));
+        self
+    }
+
+    /// Sets whether CPUI attaches its native drop target to this window (Windows, macOS).
+    ///
+    /// Defaults to `true`. Set to `false` when the application registers its own native drop
+    /// target (for example via Win32 `RegisterDragDrop`), so CPUI does not register one first.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use cpui::Options;
+    ///
+    /// let options = Options::new("Launcher").native_drop_target(false);
+    /// assert!(!options.native_drop_target);
+    /// ```
+    #[must_use]
+    pub fn native_drop_target(mut self, enabled: bool) -> Options {
+        self.native_drop_target = enabled;
+        self
+    }
+
+    /// Sets whether CPUI installs its native frame and DPI-rescale hooks on this window (Windows).
+    ///
+    /// Defaults to `true`. Set to `false` when the application installs its own Win32 window
+    /// subclass for `WM_NCCALCSIZE`, `WM_NCHITTEST`, `WM_STYLECHANGING`, and `WM_DPICHANGED`, so
+    /// CPUI skips its sizing-frame (`0x6370_7566`), DPI-rescale (`0x6370_7573`), caption-button
+    /// (`0x6370_7563`), and software edge-resize handling.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use cpui::Options;
+    ///
+    /// let options = Options::new("Launcher").native_frame_hooks(false);
+    /// assert!(!options.native_frame_hooks);
+    /// ```
+    #[must_use]
+    pub fn native_frame_hooks(mut self, enabled: bool) -> Options {
+        self.native_frame_hooks = enabled;
+        self
+    }
+
     /// Appends a fallback font.
     ///
     /// # Examples
@@ -1504,6 +1642,7 @@ mod tests {
                 windows,
                 &[],
                 &|_| false,
+                &|_| Err(HandleError::Unavailable),
                 &waker,
                 false,
                 &mut requests,
@@ -1552,5 +1691,195 @@ mod tests {
             [true, true, false],
             "hidden on its own"
         );
+    }
+
+    #[test]
+    fn options_defaults_and_windows_hook_builders() {
+        let defaults = Options::default();
+        assert!(defaults.native_drop_target);
+        assert!(defaults.native_frame_hooks);
+        assert_eq!(defaults.window_zoom, None);
+        assert_eq!(defaults.zoom, 1.0);
+
+        let custom = Options::new("Raptim")
+            .native_drop_target(false)
+            .native_frame_hooks(false)
+            .window_zoom(1.16);
+        assert!(!custom.native_drop_target);
+        assert!(!custom.native_frame_hooks);
+        assert_eq!(custom.window_zoom, Some(1.16));
+        assert_eq!(custom.zoom, 1.0);
+
+        assert_eq!(Options::default().window_zoom(0.1).window_zoom, Some(0.5));
+        assert_eq!(Options::default().window_zoom(9.0).window_zoom, Some(3.0));
+        assert_eq!(
+            Options::default().window_zoom(f32::NAN).window_zoom,
+            Some(1.0)
+        );
+    }
+
+    #[test]
+    fn per_window_zoom_override_is_preserved_across_global_style_broadcast() {
+        let mut main = crate::Context::new(Theme::light());
+        let mut editor = crate::Context::new(Theme::light());
+        let mut settings = crate::Context::new(Theme::light());
+        settings.set_window_zoom(Some(1.16));
+
+        // Main changes the shared zoom to 150%; editor follows, settings keeps its damped override.
+        main.set_zoom(1.50);
+        let style = runner::shared_style_of(&main);
+        assert_eq!(style.5, 1.50);
+        assert_eq!(
+            runner::apply_shared_style_to_context(&mut editor, style),
+            Some((1.0, 1.50))
+        );
+        assert_eq!(
+            runner::apply_shared_style_to_context(&mut settings, style),
+            None
+        );
+        assert_eq!(main.zoom(), 1.50);
+        assert_eq!(editor.zoom(), 1.50);
+        assert_eq!(settings.zoom(), 1.16);
+        assert_eq!(settings.window_zoom(), Some(1.16));
+
+        // Settings updates both the shared zoom (for main/editor) and its own damped override.
+        settings.set_zoom(1.25);
+        settings.set_window_zoom(Some(1.20));
+        let style = runner::shared_style_of(&settings);
+        assert_eq!(style.5, 1.25);
+        assert_eq!(
+            runner::apply_shared_style_to_context(&mut main, style),
+            Some((1.50, 1.25))
+        );
+        assert_eq!(
+            runner::apply_shared_style_to_context(&mut editor, style),
+            Some((1.50, 1.25))
+        );
+        assert_eq!(
+            runner::apply_shared_style_to_context(&mut settings, style),
+            None
+        );
+        assert_eq!(main.zoom(), 1.25);
+        assert_eq!(editor.zoom(), 1.25);
+        assert_eq!(settings.zoom(), 1.20);
+
+        // Changing only the per-window override does not alter the shared zoom.
+        settings.set_window_zoom(Some(1.32));
+        assert_eq!(runner::shared_style_of(&settings).5, 1.25);
+        assert_eq!(settings.zoom(), 1.32);
+
+        // Clearing the override snaps back to the current shared zoom and resumes syncing.
+        settings.set_window_zoom(None);
+        assert_eq!(settings.window_zoom(), None);
+        assert_eq!(settings.zoom(), 1.25);
+        main.set_zoom(1.40);
+        let style = runner::shared_style_of(&main);
+        assert_eq!(
+            runner::apply_shared_style_to_context(&mut settings, style),
+            Some((1.25, 1.40))
+        );
+        assert_eq!(settings.zoom(), 1.40);
+    }
+
+    #[test]
+    fn per_window_zoom_clamps_and_handles_non_finite() {
+        let mut ctx = crate::Context::new(Theme::light());
+        ctx.set_zoom(1.25);
+
+        ctx.set_window_zoom(Some(0.1));
+        assert_eq!(ctx.zoom(), 0.5);
+        ctx.set_window_zoom(Some(10.0));
+        assert_eq!(ctx.zoom(), 3.0);
+        ctx.set_window_zoom(Some(f32::INFINITY));
+        assert_eq!(ctx.zoom(), 1.0);
+        ctx.set_window_zoom(Some(f32::NAN));
+        assert_eq!(ctx.zoom(), 1.0);
+
+        ctx.set_window_zoom(None);
+        assert_eq!(ctx.zoom(), 1.25);
+    }
+
+    #[test]
+    fn app_control_records_unfocused_show_and_exposes_window_handle() {
+        let waker = Waker::new(|| {});
+        let mut requests = Requests::default();
+        let settings = Window::named("settings");
+        let windows = [Window::MAIN, settings];
+        let hidden = [Window::MAIN];
+        {
+            let mut app = AppControl::new(
+                &windows,
+                &hidden,
+                &|_| false,
+                &|_| Err(HandleError::Unavailable),
+                &waker,
+                false,
+                &mut requests,
+            );
+            assert!(matches!(
+                app.window_handle(Window::MAIN),
+                Err(HandleError::Unavailable)
+            ));
+            app.show_window_unfocused(Window::MAIN);
+            app.show_window(settings);
+            app.hide_window(Window::MAIN);
+        }
+        assert_eq!(
+            requests.show,
+            vec![
+                (Window::MAIN, ShowRequest::ShowUnfocused),
+                (settings, ShowRequest::Show),
+                (Window::MAIN, ShowRequest::Hide),
+            ]
+        );
+    }
+
+    #[test]
+    fn ui_window_zoom_and_has_window_handle() {
+        use winit::raw_window_handle::HasWindowHandle;
+
+        fn assert_has_window_handle<T: HasWindowHandle>() {}
+        assert_has_window_handle::<Ui<'_>>();
+
+        struct ZoomApp {
+            step: u8,
+            observed: Vec<(f32, Option<f32>)>,
+        }
+        impl App for ZoomApp {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                // Offscreen frames have no native window handle.
+                assert!(matches!(ui.window_handle(), Err(HandleError::Unavailable)));
+                match self.step {
+                    0 => {
+                        ui.set_zoom(1.50);
+                        ui.set_window_zoom(Some(1.16));
+                    }
+                    1 => {
+                        ui.set_window_zoom(None);
+                    }
+                    _ => {}
+                }
+                self.observed.push((ui.zoom(), ui.window_zoom()));
+            }
+        }
+
+        let Ok(mut target) = crate::Offscreen::new(200.0, 100.0, 1.0) else {
+            return;
+        };
+        let mut ctx = crate::Context::new(Theme::light());
+        let mut app = ZoomApp {
+            step: 0,
+            observed: Vec::new(),
+        };
+        ctx.frame(&mut target, &mut app);
+        assert_eq!(ctx.zoom(), 1.16);
+        assert_eq!(ctx.window_zoom(), Some(1.16));
+        assert_eq!(ctx.global_zoom(), 1.50);
+
+        app.step = 1;
+        ctx.frame(&mut target, &mut app);
+        assert_eq!(ctx.zoom(), 1.50);
+        assert_eq!(ctx.window_zoom(), None);
+        assert_eq!(app.observed.last().copied(), Some((1.50, None)));
     }
 }

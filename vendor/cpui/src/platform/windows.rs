@@ -43,9 +43,9 @@ use windows_sys::Win32::System::Memory::{
 };
 use windows_sys::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    LWA_ALPHA, MSG, SPI_GETWHEELSCROLLCHARS, SPI_GETWHEELSCROLLLINES,
-    SYSTEM_PARAMETERS_INFO_ACTION, SetLayeredWindowAttributes, SystemParametersInfoW,
-    WM_MOUSEHWHEEL, WM_MOUSEWHEEL,
+    IsWindowVisible, LWA_ALPHA, MSG, SPI_GETWHEELSCROLLCHARS, SPI_GETWHEELSCROLLLINES, SW_HIDE,
+    SW_SHOW, SW_SHOWNOACTIVATE, SYSTEM_PARAMETERS_INFO_ACTION, SetLayeredWindowAttributes,
+    ShowWindow, SystemParametersInfoW, WM_MOUSEHWHEEL, WM_MOUSEWHEEL,
 };
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
@@ -111,6 +111,41 @@ pub(crate) fn owned_by(
     match parent.window_handle().map(|h| h.as_raw()) {
         Ok(RawWindowHandle::Win32(handle)) => attributes.with_owner_window(handle.hwnd.get()),
         _ => attributes,
+    }
+}
+
+/// Shows `window` without activating it or stealing foreground focus.
+pub(crate) fn show_unfocused(window: &winit::window::Window) {
+    if let Some(hwnd) = hwnd(window) {
+        // SAFETY: `hwnd` is the live window's handle on its owning thread.
+        unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
+    }
+}
+
+/// Shows `window` and activates it, falling back to Win32 `ShowWindow` if winit's cached
+/// visibility flag was already set when the window was hidden externally.
+pub(crate) fn show_focused(window: &winit::window::Window) {
+    window.set_visible(true);
+    if let Some(hwnd) = hwnd(window) {
+        // SAFETY: `hwnd` is the live window's handle on its owning thread.
+        unsafe {
+            if IsWindowVisible(hwnd) == 0 {
+                ShowWindow(hwnd, SW_SHOW);
+            }
+        }
+    }
+}
+
+/// Ensures `window` is hidden even when it was shown via [`show_unfocused`] without updating
+/// winit's cached visibility flag.
+pub(crate) fn ensure_hidden(window: &winit::window::Window) {
+    if let Some(hwnd) = hwnd(window) {
+        // SAFETY: `hwnd` is the live window's handle on its owning thread.
+        unsafe {
+            if IsWindowVisible(hwnd) != 0 {
+                ShowWindow(hwnd, SW_HIDE);
+            }
+        }
     }
 }
 

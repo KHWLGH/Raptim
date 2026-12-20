@@ -1,5 +1,7 @@
 //! Runs doc examples offscreen for two frames.
 
+use winit::raw_window_handle::HandleError;
+
 use crate::app::{AppControl, Requests};
 use crate::{App, Context, Offscreen, Theme, Ui, Waker, Window};
 
@@ -24,6 +26,7 @@ pub fn update(f: impl FnOnce(&mut AppControl<'_>)) {
         &[Window::MAIN],
         &[],
         &|_| false,
+        &|_| Err(HandleError::Unavailable),
         &waker,
         false,
         &mut requests,

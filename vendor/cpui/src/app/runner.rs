@@ -8,14 +8,16 @@ use cpui_render::{FontSet, Renderer};
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
+use winit::raw_window_handle::{HandleError, HasWindowHandle};
 use winit::window::{Fullscreen, WindowId};
 
 use super::view::{Shared, Style, Surface, View};
-use super::{App, AppControl, Error, Options, Requests, Waker};
+use super::{App, AppControl, Error, Options, Requests, ShowRequest, Waker};
 use crate::action::Keymap;
+use crate::context::Context;
 use crate::id::Id;
 use crate::input::CursorIcon;
-use crate::platform::{self, Instant, MOBILE, Native};
+use crate::platform::{self, Instant, MOBILE, Native, NativeHooks};
 use crate::window::Window;
 
 #[derive(Debug)]
@@ -200,10 +202,17 @@ impl<A: App> Runner<A> {
             let window = handles.iter().find(|(known, _)| *known == key);
             window.and_then(|(_, window)| window.is_minimized()) == Some(true)
         };
+        let window_handle = |key| {
+            let Some((_, window)) = handles.iter().find(|(known, _)| *known == key) else {
+                return Err(HandleError::Unavailable);
+            };
+            window.window_handle()
+        };
         let mut app = AppControl::new(
             &self.windows,
             &self.hidden,
             &minimized,
+            &window_handle,
             &self.waker,
             reopened,
             &mut requests,
@@ -247,13 +256,29 @@ impl<A: App> Runner<A> {
             }
         }
         if !requests.show.is_empty() {
-            for (window, show) in requests.show {
+            for (window, request) in requests.show {
                 let Some(view) = self.views.iter_mut().find(|v| v.key == window) else {
                     continue;
                 };
-                // A window not yet shown stays hidden until it is, everywhere.
-                if show || !view.shown || view.window().is_some_and(|w| platform::can_hide(w)) {
-                    view.hidden = !show;
+                match request {
+                    ShowRequest::Hide => {
+                        // A window not yet shown stays hidden until it is, everywhere.
+                        if !view.shown || view.window().is_some_and(|w| platform::can_hide(w)) {
+                            view.hidden = true;
+                            view.show_focused_override = None;
+                        }
+                    }
+                    ShowRequest::Show => {
+                        view.hidden = false;
+                        view.show_focused_override = None;
+                    }
+                    ShowRequest::ShowUnfocused => {
+                        view.hidden = false;
+                        view.focus_on_show = false;
+                        if !view.shown {
+                            view.show_focused_override = Some(false);
+                        }
+                    }
                 }
             }
             self.sync_visible(event_loop);
@@ -394,7 +419,11 @@ impl<A: App> Runner<A> {
         // Windows share the fonts, which the first window gives the settings before drawing.
         (renderer.font_system()).set_desktop_settings(platform::desktop_text(&window));
         platform::attach_badge(&window);
-        let native = Native::attach(&window);
+        let hooks = NativeHooks {
+            drop_target: self.views[index].options.native_drop_target,
+            frame_hooks: self.views[index].options.native_frame_hooks,
+        };
+        let native = Native::attach(&window, hooks);
         // Must attach before the window is first shown.
         let access = accesskit_winit::Adapter::with_event_loop_proxy(
             event_loop,
@@ -495,14 +524,7 @@ impl<A: App> Runner<A> {
                 let _ = proxy.send_event(Event::Screens);
             });
         }
-        let style = (
-            view.ctx.themes().0,
-            view.ctx.themes().1,
-            view.ctx.appearance(),
-            view.ctx.locale(),
-            view.ctx.text_scale(),
-            view.ctx.zoom(),
-        );
+        let style = shared_style_of(&view.ctx);
         let touched = std::mem::take(&mut view.touched);
         let keymap = Arc::clone(view.ctx.shared_keymap());
         if !Arc::ptr_eq(&keymap, &self.keymap) {
@@ -515,14 +537,10 @@ impl<A: App> Runner<A> {
         if style != self.style {
             self.style = style;
             for other in &mut self.views {
-                let prev_zoom = other.ctx.zoom();
-                other.ctx.set_themes(style.0, style.1);
-                other.ctx.set_appearance(style.2);
-                other.ctx.set_locale(style.3);
-                other.ctx.set_text_scale(style.4);
-                other.ctx.set_zoom(style.5);
-                if other.ctx.zoom() != prev_zoom {
-                    other.rescale_pointer(prev_zoom, other.ctx.zoom());
+                if let Some((prev_zoom, new_zoom)) =
+                    apply_shared_style_to_context(&mut other.ctx, style)
+                {
+                    other.rescale_pointer(prev_zoom, new_zoom);
                     other.sync_insets();
                 }
             }
@@ -552,7 +570,7 @@ impl<A: App> Runner<A> {
             request_close: output.request_close.then_some(key).into_iter().collect(),
             show: output
                 .hide_window
-                .then_some((key, false))
+                .then_some((key, ShowRequest::Hide))
                 .into_iter()
                 .collect(),
             focus: Vec::new(),
@@ -667,6 +685,32 @@ impl<A: App> Drop for Runner<A> {
         // opened after it.
         while self.views.pop().is_some() {}
     }
+}
+
+/// Reads the shared app `Style` from `ctx`, using its global zoom rather than any per-window
+/// override.
+pub(super) fn shared_style_of(ctx: &Context) -> Style {
+    (
+        ctx.themes().0,
+        ctx.themes().1,
+        ctx.appearance(),
+        ctx.locale(),
+        ctx.text_scale(),
+        ctx.global_zoom(),
+    )
+}
+
+/// Applies shared app `style` to one window's `Context`, returning `Some((prev_zoom, new_zoom))`
+/// when its effective zoom changed (never overwriting a per-window zoom override).
+pub(super) fn apply_shared_style_to_context(ctx: &mut Context, style: Style) -> Option<(f32, f32)> {
+    let prev_zoom = ctx.zoom();
+    ctx.set_themes(style.0, style.1);
+    ctx.set_appearance(style.2);
+    ctx.set_locale(style.3);
+    ctx.set_text_scale(style.4);
+    ctx.set_zoom(style.5);
+    let new_zoom = ctx.zoom();
+    (new_zoom != prev_zoom).then_some((prev_zoom, new_zoom))
 }
 
 /// Whether each window shows, given each window, the window it is over and whether it is hidden: a

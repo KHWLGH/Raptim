@@ -190,6 +190,9 @@ pub(super) struct View {
     pub(super) held: bool,
     /// Take the keyboard once shown.
     pub(super) focus_on_show: bool,
+    /// One-shot override for `options.focused` on the next show (for
+    /// [`AppControl::show_window_unfocused`](super::AppControl::show_window_unfocused)).
+    pub(super) show_focused_override: Option<bool>,
     /// Move to the middle before it first shows.
     center: bool,
     /// The maximize button of a title bar of the app's own as last sent, in physical pixels.
@@ -275,6 +278,9 @@ impl View {
         ctx.set_locale(locale);
         ctx.set_text_scale(text_scale);
         ctx.set_zoom(zoom);
+        if let Some(window_zoom) = options.window_zoom {
+            ctx.set_window_zoom(Some(window_zoom));
+        }
         let wake = shared.proxy.clone();
         ctx.set_waker(Waker::new(move || {
             let _ = wake.send_event(Event::Wake);
@@ -302,6 +308,7 @@ impl View {
             visible: !hidden,
             held: false,
             focus_on_show: false,
+            show_focused_override: None,
             center,
             maximize_button: None,
             hidden_at: None,
@@ -387,9 +394,14 @@ impl View {
     }
 
     /// Whether the window keeps the system's sizing frame outside its content: on Windows, one
-    /// without decorations that the user may resize, unless it keeps alpha.
+    /// without decorations that the user may resize, unless it keeps alpha or native frame hooks
+    /// are disabled.
     pub(super) fn has_sizing_frame(&self, transparent: bool) -> bool {
-        cfg!(windows) && !self.options.decorations && self.options.resizable && !transparent
+        cfg!(windows)
+            && self.options.native_frame_hooks
+            && !self.options.decorations
+            && self.options.resizable
+            && !transparent
     }
 
     /// Created invisible; shown after the first frame. `transparent` tells whether the window
@@ -686,7 +698,11 @@ impl View {
         // app's own, as the system's has its own button, and a window the user may resize.
         let scale = self.input_scale() as f32;
         let button = (self.ctx.maximize_button())
-            .filter(|_| self.options.resizable && !self.decorated(self.transparent))
+            .filter(|_| {
+                self.options.native_frame_hooks
+                    && self.options.resizable
+                    && !self.decorated(self.transparent)
+            })
             .map(|r| Rect::new(r.x * scale, r.y * scale, r.w * scale, r.h * scale));
         if button != self.maximize_button {
             platform::set_maximize_button(&window, button);
@@ -777,7 +793,11 @@ impl View {
             .parent
             .as_ref()
             .and_then(|(_, parent)| parent.upgrade());
-        platform::show_window(window, self.options.focused, parent.as_deref());
+        let focused = self
+            .show_focused_override
+            .take()
+            .unwrap_or(self.options.focused);
+        platform::show_window(window, focused, parent.as_deref());
         if std::mem::take(&mut self.focus_on_show) {
             platform::focus_window(window, None);
         }
@@ -819,7 +839,7 @@ impl View {
     /// Hides the window, which keeps its interface state and draws nothing until shown again.
     pub(super) fn hide(&mut self) {
         self.visible = false;
-        (self.held, self.focus_on_show) = (false, false);
+        (self.held, self.focus_on_show, self.show_focused_override) = (false, false, None);
         // Shown again where the pointer then is, with no press carried over.
         self.ctx.input.pointer = None;
         self.edge = None;
@@ -923,6 +943,7 @@ impl View {
     /// resize, not while it fills the screen or a press that began elsewhere is held.
     fn resizes_by_edges(&self) -> bool {
         RESIZES_BY_EDGES
+            && self.options.native_frame_hooks
             && !self.decorated(self.transparent)
             && self.options.resizable
             && !self.ctx.input.down
