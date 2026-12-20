@@ -4,9 +4,9 @@
 pub(crate) mod android;
 #[cfg(target_vendor = "apple")]
 mod apple;
-#[cfg(any(windows, test))]
+#[cfg(all(feature = "taskbar-badge", any(windows, test)))]
 mod badge_icon;
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(all(feature = "native-drop-target", any(windows, target_os = "macos")))]
 pub(crate) mod drops;
 #[cfg(all(unix, not(any(target_vendor = "apple", target_os = "android"))))]
 mod linux;
@@ -37,7 +37,7 @@ use web::{clipboard_text as system_text, set_clipboard_text as set_system_text};
 #[cfg(windows)]
 use windows::{set_text as set_system_text, text as system_text};
 
-#[cfg(windows)]
+#[cfg(all(windows, feature = "file-dialog"))]
 pub(crate) use windows::raise_file_dialog;
 
 /// Prepares the event loop: on Windows, to read the flags of wheel messages.
@@ -62,6 +62,7 @@ pub(crate) fn wheel_control() -> bool {
     false
 }
 
+#[cfg(feature = "file-dialog")]
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -73,7 +74,9 @@ use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 use winit::monitor::MonitorHandle;
 use winit::window::{Window, WindowAttributes, WindowButtons};
 
+#[cfg(feature = "clipboard-image")]
 use crate::clipboard::ClipboardImage;
+#[cfg(feature = "file-dialog")]
 use crate::file_dialog::FileDialog;
 use crate::input::Input;
 use crate::window::{Attention, Monitor};
@@ -105,6 +108,7 @@ fn windows_newlines(text: &str) -> String {
 }
 
 /// The clipboard's image as PNG, on Windows, Apple platforms and the X11 clipboard.
+#[cfg(feature = "clipboard-image")]
 pub(crate) fn clipboard_image() -> Option<ClipboardImage> {
     #[cfg(windows)]
     let image = windows::image();
@@ -118,6 +122,7 @@ pub(crate) fn clipboard_image() -> Option<ClipboardImage> {
 }
 
 /// Writes `image` to the clipboard, on Windows, Apple platforms and the X11 clipboard.
+#[cfg(feature = "clipboard-image")]
 #[cfg_attr(
     any(target_os = "android", target_arch = "wasm32"),
     allow(unused_variables)
@@ -133,20 +138,28 @@ pub(crate) fn set_clipboard_image(image: &ClipboardImage) {
 
 /// Receives the chosen paths of a file dialog, empty if cancelled, or `None` if it could not be
 /// shown.
+#[cfg(feature = "file-dialog")]
 pub(crate) type Done = Box<dyn FnOnce(Option<Vec<PathBuf>>) + Send>;
 
 /// What keeps a window the parent of the file dialog it shows, until dropped before the window: the
 /// export of a Wayland window.
-#[cfg(all(unix, not(any(target_vendor = "apple", target_os = "android"))))]
+#[cfg(all(
+    feature = "file-dialog",
+    unix,
+    not(any(target_vendor = "apple", target_os = "android"))
+))]
 pub(crate) type DialogParent = Option<linux::Exported>;
-#[cfg(not(all(unix, not(any(target_vendor = "apple", target_os = "android")))))]
+#[cfg(all(
+    feature = "file-dialog",
+    not(all(unix, not(any(target_vendor = "apple", target_os = "android"))))
+))]
 pub(crate) type DialogParent = ();
 
 /// Starts dragging `out` from `window`, from `at` in logical pixels of the window, to other
 /// programs, and calls `done` when the drag ends: before this returns where the system runs it to
 /// its end (Windows), later where it hands it back (macOS). Returns `false`, without calling
 /// `done`, where it cannot start one.
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(all(feature = "drag-out", any(windows, target_os = "macos")))]
 pub(crate) fn drag_out(
     window: &Arc<Window>,
     out: &crate::drag_out::DragOut,
@@ -165,6 +178,7 @@ pub(crate) fn drag_out(
 }
 
 /// Shows a file dialog without blocking. Unsupported platforms report `None` at once.
+#[cfg(feature = "file-dialog")]
 #[cfg_attr(
     not(any(
         windows,
@@ -427,7 +441,10 @@ pub(crate) fn set_app_id(id: &str) {
 
 /// Shows `text` as the application badge, on its icon or on the taskbar buttons of `targets`,
 /// drawn in `ink` on `fill` where CPUI draws it (Windows); `None` removes it.
-#[cfg_attr(not(windows), allow(unused_variables))]
+#[cfg_attr(
+    not(all(windows, feature = "taskbar-badge")),
+    allow(unused_variables)
+)]
 pub(crate) fn set_badge<'a>(
     targets: impl Iterator<Item = &'a Window>,
     text: Option<&str>,
@@ -436,7 +453,7 @@ pub(crate) fn set_badge<'a>(
 ) {
     #[cfg(target_os = "macos")]
     apple::dock::set_badge(text);
-    #[cfg(windows)]
+    #[cfg(all(windows, feature = "taskbar-badge"))]
     windows::badge::set(
         targets,
         text.map(|text| windows::badge::Badge {
@@ -448,9 +465,12 @@ pub(crate) fn set_badge<'a>(
 }
 
 /// Prepares a new window to show the application badge.
-#[cfg_attr(not(windows), allow(unused_variables))]
+#[cfg_attr(
+    not(all(windows, feature = "taskbar-badge")),
+    allow(unused_variables)
+)]
 pub(crate) fn attach_badge(window: &Window) {
-    #[cfg(windows)]
+    #[cfg(all(windows, feature = "taskbar-badge"))]
     windows::badge::attach(window);
 }
 
@@ -539,18 +559,21 @@ pub(crate) fn move_window(window: &Window, position: winit::dpi::Position, shown
 
 /// Gives `window`, which has no decorations, the system's sizing frame outside its content
 /// (Windows). Ignored elsewhere.
-#[cfg_attr(not(windows), allow(unused_variables))]
+#[cfg_attr(
+    not(all(windows, feature = "native-frame-hooks")),
+    allow(unused_variables)
+)]
 pub(crate) fn keep_sizing_frame(window: &Window) {
-    #[cfg(windows)]
+    #[cfg(all(windows, feature = "native-frame-hooks"))]
     windows::keep_sizing_frame(window);
 }
 
 /// Asks for `window`'s content to be `size`. Returns `true` where that applies at once with no
 /// resize event to follow.
 pub(crate) fn request_inner_size(window: &Window, size: LogicalSize<f32>) -> bool {
-    #[cfg(windows)]
+    #[cfg(all(windows, feature = "native-frame-hooks"))]
     return windows::request_inner_size(window, size);
-    #[cfg(not(windows))]
+    #[cfg(not(all(windows, feature = "native-frame-hooks")))]
     window.request_inner_size(size).is_some()
 }
 
@@ -592,9 +615,12 @@ pub(crate) fn show_window_menu(window: &Window, (x, y): (f32, f32)) {
 
 /// Marks `button`, in physical pixels of the window's content, as its maximize button, which
 /// Windows 11 shows Snap Layouts on; `None` no longer. Ignored elsewhere.
-#[cfg_attr(not(windows), allow(unused_variables))]
+#[cfg_attr(
+    not(all(windows, feature = "native-frame-hooks")),
+    allow(unused_variables)
+)]
 pub(crate) fn set_maximize_button(window: &Window, button: Option<Rect>) {
-    #[cfg(windows)]
+    #[cfg(all(windows, feature = "native-frame-hooks"))]
     windows::set_maximize_button(window, button);
 }
 
@@ -839,9 +865,9 @@ pub(crate) struct Native {
     touchpad: Option<windows::Touchpad>,
     /// What other programs drag over the window and drop on it, with where. `None` where winit
     /// reports files alone, or the window could not take a drop target.
-    #[cfg(windows)]
+    #[cfg(all(feature = "native-drop-target", windows))]
     drops: Option<windows::DropTarget>,
-    #[cfg(target_os = "macos")]
+    #[cfg(all(feature = "native-drop-target", target_os = "macos"))]
     drops: Option<apple::DropTarget>,
     /// Requests a redraw on each display refresh while running. `None` if creation failed.
     #[cfg(any(target_vendor = "apple", target_os = "android"))]
@@ -861,9 +887,15 @@ use windows::FrameClock;
 /// Which optional native window hooks [`Native::attach`] installs.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct NativeHooks {
-    #[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
+    #[cfg_attr(
+        not(all(feature = "native-drop-target", any(target_os = "macos", windows))),
+        allow(dead_code)
+    )]
     pub(crate) drop_target: bool,
-    #[cfg_attr(not(windows), allow(dead_code))]
+    #[cfg_attr(
+        not(all(feature = "native-frame-hooks", windows)),
+        allow(dead_code)
+    )]
     pub(crate) frame_hooks: bool,
 }
 
@@ -874,26 +906,25 @@ impl Native {
         allow(unused_variables)
     )]
     pub(crate) fn attach(window: &Arc<Window>, hooks: NativeHooks) -> Native {
-        #[cfg(not(any(target_os = "macos", windows)))]
         let _ = hooks;
         #[cfg(target_os = "macos")]
         {
             apple::capture_inserted_text(window);
             apple::keep_window_drags(window);
         }
-        #[cfg(windows)]
+        #[cfg(all(windows, feature = "native-frame-hooks"))]
         if hooks.frame_hooks {
             windows::follow_suggested_place(window);
         }
         Native {
             #[cfg(windows)]
             touchpad: windows::Touchpad::attach(window),
-            #[cfg(windows)]
+            #[cfg(all(feature = "native-drop-target", windows))]
             drops: hooks
                 .drop_target
                 .then(|| windows::DropTarget::attach(window))
                 .flatten(),
-            #[cfg(target_os = "macos")]
+            #[cfg(all(feature = "native-drop-target", target_os = "macos"))]
             drops: hooks
                 .drop_target
                 .then(|| apple::DropTarget::attach(window))
@@ -918,7 +949,7 @@ impl Native {
 
     /// What was dragged over the window or dropped on it since the last call (Windows and macOS;
     /// elsewhere winit reports files as window events).
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(all(feature = "native-drop-target", any(windows, target_os = "macos")))]
     pub(crate) fn take_drops(&self) -> Option<drops::Drops> {
         self.drops.as_ref()?.take()
     }

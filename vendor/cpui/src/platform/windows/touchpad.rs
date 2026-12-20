@@ -23,6 +23,7 @@ use windows::Win32::Graphics::DirectManipulation::{
 };
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+    CoUninitialize,
 };
 use windows::core::{Ref, implement};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -199,6 +200,19 @@ struct Hook {
     state: Rc<State>,
 }
 
+/// Balances a successful `CoInitializeEx` on drop, after all COM interface fields drop.
+struct ComGuard(bool);
+
+impl Drop for ComGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            // SAFETY: matches a successful `CoInitializeEx` on this same thread, after every COM
+            // interface pointer owned by `Touchpad` (and its subclass `Hook`) has been released.
+            unsafe { CoUninitialize() };
+        }
+    }
+}
+
 /// The touchpad of a window.
 pub(crate) struct Touchpad {
     manager: IDirectManipulationManager,
@@ -206,6 +220,9 @@ pub(crate) struct Touchpad {
     viewport: IDirectManipulationViewport,
     handler: u32,
     state: Rc<State>,
+    hook: *mut Hook,
+    // Must stay LAST so `ComGuard::drop` runs `CoUninitialize` only after all COM fields drop.
+    _com: ComGuard,
 }
 
 impl Touchpad {
@@ -220,9 +237,10 @@ impl Touchpad {
         });
         let com = ComWindow(window);
         // SAFETY: COM on the thread of the window, and Direct Manipulation of that window alone.
-        let touchpad = unsafe {
+        // `com_guard` is declared first so any `?` early return drops COM interfaces before it.
+        let mut touchpad = unsafe {
             // Already initialized for dropped files; asked again for a window without them.
-            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let com_guard = ComGuard(CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok());
             let manager: IDirectManipulationManager =
                 CoCreateInstance(&DirectManipulationManager, None, CLSCTX_INPROC_SERVER).ok()?;
             let updates: IDirectManipulationUpdateManager = manager.GetUpdateManager().ok()?;
@@ -259,20 +277,23 @@ impl Touchpad {
                 viewport,
                 handler,
                 state,
+                hook: std::ptr::null_mut(),
+                _com: com_guard,
             }
         };
         let hook = Box::into_raw(Box::new(Hook {
             viewport: touchpad.viewport.clone(),
             state: Rc::clone(&touchpad.state),
         }));
-        // SAFETY: a live window of this thread; the subclass owns `hook` and frees it as it is
-        // removed.
+        // SAFETY: a live window of this thread; the subclass owns `hook` until either `Drop`
+        // (before `DestroyWindow`) or `WM_NCDESTROY` removes the subclass and frees it once.
         unsafe {
             if SetWindowSubclass(window, Some(subclass), SUBCLASS, hook as usize) == 0 {
                 drop(Box::from_raw(hook));
                 return None;
             }
         }
+        touchpad.hook = hook;
         Some(touchpad)
     }
 
@@ -306,8 +327,17 @@ impl Touchpad {
 
 impl Drop for Touchpad {
     fn drop(&mut self) {
-        // SAFETY: undoes what `attach` set up; the window's subclass goes with the window.
+        // SAFETY: undoes what `attach` set up. Removing the subclass first releases `Hook`'s
+        // cloned `IDirectManipulationViewport` before `_com` calls `CoUninitialize`. If
+        // `WM_NCDESTROY` already removed the subclass and freed `hook`, `RemoveWindowSubclass`
+        // returns 0 so it is never double-freed.
         unsafe {
+            if !self.hook.is_null() {
+                if RemoveWindowSubclass(self.state.window, Some(subclass), SUBCLASS) != 0 {
+                    drop(Box::from_raw(self.hook));
+                }
+                self.hook = std::ptr::null_mut();
+            }
             let _ = self.viewport.Stop();
             let _ = self.viewport.RemoveEventHandler(self.handler);
             let _ = self.viewport.Abandon();

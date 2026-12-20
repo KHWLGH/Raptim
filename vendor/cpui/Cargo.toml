@@ -51,8 +51,33 @@ all-features = true
 # dependencies declared in a vendored manifest.
 [features]
 default = []
+clipboard-image = ["png"]
+cpui-trace = []
+drag-out = [
+    "windows/Win32_Graphics_Gdi",
+    "windows/Win32_System_Com_StructuredStorage",
+    "windows/Win32_System_Memory",
+    "windows/Win32_System_Ole",
+    "windows/Win32_System_SystemServices",
+    "windows/Win32_UI_Shell",
+    "windows/Win32_UI_Shell_Common",
+]
+file-dialog = ["windows-sys/Win32_UI_Controls_Dialogs"]
+full-icons = ["dep:cpui-icons"]
 jpeg = ["dep:zune-jpeg"]
-png = []
+native-drop-target = [
+    "windows/Win32_System_Com_StructuredStorage",
+    "windows/Win32_System_Memory",
+    "windows/Win32_System_Ole",
+    "windows/Win32_System_SystemServices",
+    "windows/Win32_UI_Shell",
+]
+native-frame-hooks = []
+png = ["cpui-render/png"]
+rich-text = []
+taskbar-badge = []
+toasts = []
+touch-select = []
 webp = ["dep:image-webp"]
 word-break = []
 
@@ -108,15 +133,12 @@ version = "0.34"
 
 [dependencies.cpui-icons]
 version = "0.4.0"
+optional = true
 default-features = false
 
 [dependencies.cpui-render]
 version = "0.4.0"
-
-[dependencies.icu_segmenter]
-version = "2"
-features = ["compiled_data"]
-default-features = false
+path = "../cpui-render"
 
 [dependencies.image-webp]
 version = "0.2"
@@ -207,14 +229,7 @@ version = "0.62"
 features = [
     "Win32_Foundation",
     "Win32_Graphics_DirectManipulation",
-    "Win32_Graphics_Gdi",
     "Win32_System_Com",
-    "Win32_System_Com_StructuredStorage",
-    "Win32_System_Memory",
-    "Win32_System_Ole",
-    "Win32_System_SystemServices",
-    "Win32_UI_Shell",
-    "Win32_UI_Shell_Common",
 ]
 
 [target."cfg(windows)".dependencies.windows-core]
@@ -235,7 +250,6 @@ features = [
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
     "Win32_UI_Controls",
-    "Win32_UI_Controls_Dialogs",
     "Win32_UI_Input_Ime",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Input_Pointer",

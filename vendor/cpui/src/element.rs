@@ -32,6 +32,7 @@ pub(crate) enum Content {
         selection: Range<u32>,
     },
     /// A paragraph of styled runs (see [`crate::rich`]).
+    #[cfg(feature = "rich-text")]
     Rich {
         text: Range<u32>,
         /// The paragraph's font, for its line metrics and the ellipsis.
@@ -115,7 +116,9 @@ impl Content {
     /// How far glyphs taller than their lines reach past the node.
     pub(crate) fn overflow(&self) -> f32 {
         match self {
-            Content::Text { metrics, .. } | Content::Rich { metrics, .. } => metrics.overflow(),
+            Content::Text { metrics, .. } => metrics.overflow(),
+            #[cfg(feature = "rich-text")]
+            Content::Rich { metrics, .. } => metrics.overflow(),
             Content::Switch { .. } => 2.0,
             _ => 0.0,
         }

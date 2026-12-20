@@ -21,6 +21,8 @@ mod feedback;
 mod floating_panel;
 mod form;
 mod icon;
+#[cfg(not(feature = "full-icons"))]
+mod icon_table;
 mod image;
 pub(crate) mod list;
 mod menu;
@@ -33,6 +35,7 @@ mod popup_button;
 mod radio;
 mod reorderable;
 mod resizable;
+#[cfg(feature = "rich-text")]
 mod rich_text;
 mod scroll;
 mod segmented;
@@ -47,9 +50,11 @@ mod text;
 pub(crate) mod text_input;
 mod text_menu;
 mod time_input;
+#[cfg(feature = "toasts")]
 pub(crate) mod toast;
 mod toggle;
 mod toggle_group;
+#[cfg(feature = "touch-select")]
 mod touch_select;
 pub(crate) mod tree;
 mod widget;
@@ -73,7 +78,7 @@ pub use form::{Field, Form};
 pub(crate) use icon::Shapes;
 pub use icon::{Icon, IconCategory, IconName, IconSource};
 pub use image::ImageError;
-#[cfg(windows)]
+#[cfg(all(windows, feature = "clipboard-image"))]
 pub(crate) use image::png_rgba;
 pub use image::{Bitmap, Image};
 pub use list::{KeyedList, List};
@@ -88,6 +93,7 @@ pub use popup::{
 pub use radio::{Radio, RadioGroup, RadioGroupUi, RadioItem};
 pub use reorderable::Reorderable;
 pub use resizable::{Resizable, ResizableSecond};
+#[cfg(feature = "rich-text")]
 pub use rich_text::{RichText, RichTextUi, TextRun};
 use scroll::ScrollSetup;
 pub use scroll::{ScrollMetrics, Scrollbar};
@@ -103,6 +109,7 @@ pub use text::Text;
 pub use text_input::{TextInput, TextSelection};
 pub(crate) use text_menu::TextMenu;
 pub use time_input::TimeInput;
+#[cfg(feature = "toasts")]
 pub use toast::{Toast, ToastPosition};
 pub use toggle::Toggle;
 pub use toggle_group::{ToggleGroup, ToggleGroupUi, ToggleItem};
@@ -120,6 +127,7 @@ use accesskit::Role;
 
 use crate::access::Access;
 use crate::app::{Appearance, TextScale, Waker};
+#[cfg(feature = "clipboard-image")]
 use crate::clipboard::ClipboardImage;
 use crate::context::{Context, ThemeScope};
 use crate::element::Content;
@@ -905,7 +913,11 @@ impl<'a> Ui<'a> {
     /// # });
     /// ```
     pub fn copy_text(&mut self, text: impl Display) {
-        (self.ctx.clipboard, self.ctx.clipboard_image) = (Some(text.to_string()), None);
+        self.ctx.clipboard = Some(text.to_string());
+        #[cfg(feature = "clipboard-image")]
+        {
+            self.ctx.clipboard_image = None;
+        }
     }
 
     /// Writes `image` to the clipboard after this frame, as PNG and in the form the system keeps
@@ -924,6 +936,7 @@ impl<'a> Ui<'a> {
     /// }
     /// # });
     /// ```
+    #[cfg(feature = "clipboard-image")]
     pub fn copy_image(&mut self, image: ClipboardImage) {
         (self.ctx.clipboard, self.ctx.clipboard_image) = (None, Some(image));
         self.ctx.write_image = Some(crate::platform::set_clipboard_image);
@@ -951,10 +964,13 @@ impl<'a> Ui<'a> {
     /// # });
     /// ```
     pub fn clipboard_text(&self) -> Option<String> {
-        match (&self.ctx.clipboard, &self.ctx.clipboard_image) {
-            (Some(text), _) => Some(text.clone()),
-            (None, Some(_)) => None,
-            (None, None) => crate::platform::clipboard_text(),
+        #[cfg(feature = "clipboard-image")]
+        if self.ctx.clipboard.is_none() && self.ctx.clipboard_image.is_some() {
+            return None;
+        }
+        match &self.ctx.clipboard {
+            Some(text) => Some(text.clone()),
+            None => crate::platform::clipboard_text(),
         }
     }
 
@@ -981,6 +997,7 @@ impl<'a> Ui<'a> {
     /// }
     /// # });
     /// ```
+    #[cfg(feature = "clipboard-image")]
     pub fn clipboard_image(&self) -> Option<ClipboardImage> {
         match (&self.ctx.clipboard_image, &self.ctx.clipboard) {
             (Some(image), _) => Some(image.clone()),

@@ -34,9 +34,12 @@ struct Shared {
 }
 
 /// The thread holds the window weakly and is not waited for, so that closing a window never waits
-/// on a composition: it ends at its next tick.
+/// on a composition: it ends at its next tick. Spawned lazily on the first `set_running(true)` so
+/// hidden or static windows keep zero idle DWM threads.
 pub(crate) struct FrameClock {
     shared: Arc<Shared>,
+    window: Weak<Window>,
+    spawned: bool,
 }
 
 impl FrameClock {
@@ -47,15 +50,11 @@ impl FrameClock {
             owner,
             ..Shared::default()
         });
-        let (tick, window) = (Arc::clone(&shared), Arc::downgrade(window));
-        if thread::Builder::new()
-            .name("cpui frame clock".into())
-            .spawn(move || run(&tick, &window))
-            .is_err()
-        {
-            shared.failed.store(true, Ordering::Relaxed);
+        FrameClock {
+            shared,
+            window: Arc::downgrade(window),
+            spawned: false,
         }
-        FrameClock { shared }
     }
 
     pub(crate) fn request_frame(&self, window: &Window) {
@@ -72,6 +71,18 @@ impl FrameClock {
     }
 
     pub(crate) fn set_running(&mut self, running: bool) {
+        if running && !self.spawned {
+            self.spawned = true;
+            let (tick, window) = (Arc::clone(&self.shared), Weak::clone(&self.window));
+            if thread::Builder::new()
+                .name("cpui frame clock".into())
+                .stack_size(128 * 1024)
+                .spawn(move || run(&tick, &window))
+                .is_err()
+            {
+                self.shared.failed.store(true, Ordering::Release);
+            }
+        }
         let was_running = std::mem::replace(&mut self.shared.lock().running, running);
         if running && !was_running {
             self.shared.changed.notify_one();
@@ -86,8 +97,10 @@ impl FrameClock {
 
 impl Drop for FrameClock {
     fn drop(&mut self) {
-        self.shared.lock().closed = true;
-        self.shared.changed.notify_one();
+        if self.spawned {
+            self.shared.lock().closed = true;
+            self.shared.changed.notify_one();
+        }
     }
 }
 

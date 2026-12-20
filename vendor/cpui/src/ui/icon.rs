@@ -3,14 +3,19 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use cpui_icons::Placement;
+#[cfg(feature = "full-icons")]
+use cpui_icons as icons_src;
+#[cfg(not(feature = "full-icons"))]
+use super::icon_table as icons_src;
+
+use icons_src::Placement;
 use cpui_render::{Color, Rect, Stroke};
 
 use super::{Bitmap, Element, Kind, Response, Ui, Widget};
 use crate::element::{Cmd, Content};
 use crate::style::{Length, Style};
 
-/// The name of an icon, from the [`cpui_icons`] crate.
+/// The name of an icon.
 ///
 /// # Examples
 ///
@@ -23,9 +28,9 @@ use crate::style::{Length, Style};
 /// });
 /// # });
 /// ```
-pub use cpui_icons::IconName;
+pub use icons_src::IconName;
 
-/// A group of related icons, from the [`cpui_icons`] crate, where it is named `Category`.
+/// A group of related icons.
 ///
 /// # Examples
 ///
@@ -37,7 +42,7 @@ pub use cpui_icons::IconName;
 /// }
 /// # });
 /// ```
-pub use cpui_icons::Category as IconCategory;
+pub use icons_src::Category as IconCategory;
 
 /// What the icon of a button, menu item, input or other widget shows: one of the built-in icons,
 /// drawn in the widget's text color, or a bitmap, as an icon loaded while the app runs, drawn as
@@ -214,7 +219,7 @@ impl Shapes {
             "an icon of more shapes than are drawn"
         );
         let place = placement(name, rect.w * scale);
-        let unit = place.side / scale / cpui_icons::GRID;
+        let unit = place.side / scale / icons_src::GRID;
         let origin = (
             rect.x + place.offset.0 / scale,
             rect.y + place.offset.1 / scale,
@@ -224,19 +229,19 @@ impl Shapes {
             items: [Stroke::Line(0.0, 0.0, 0.0, 0.0); MOST],
             len: 0,
             // Every icon of a size is drawn with strokes of one width.
-            width: cpui_icons::STROKE_WIDTH * rect.w / cpui_icons::GRID,
+            width: icons_src::STROKE_WIDTH * rect.w / icons_src::GRID,
         };
         for (slot, shape) in shapes.items.iter_mut().zip(&source) {
             *slot = match *shape {
-                cpui_icons::Shape::Line { from, to } => {
+                icons_src::Shape::Line { from, to } => {
                     let ((x0, y0), (x1, y1)) = (at(from), at(to));
                     Stroke::Line(x0, y0, x1, y1)
                 }
-                cpui_icons::Shape::Circle { center, radius } => {
+                icons_src::Shape::Circle { center, radius } => {
                     let (x, y) = at(center);
                     Stroke::Circle(x, y, radius * unit)
                 }
-                cpui_icons::Shape::Arc {
+                icons_src::Shape::Arc {
                     center,
                     radius,
                     start,
@@ -273,7 +278,7 @@ fn placement(name: IconName, side: f32) -> Placement {
     if let Some(known) = KNOWN.with_borrow(|known| known.get(&key).copied()) {
         return known;
     }
-    let place = name.placement(side, cpui_icons::STROKE_WIDTH * side / cpui_icons::GRID);
+    let place = name.placement(side, icons_src::STROKE_WIDTH * side / icons_src::GRID);
     KNOWN.with_borrow_mut(|known| {
         if known.len() >= REMEMBERED {
             known.clear();

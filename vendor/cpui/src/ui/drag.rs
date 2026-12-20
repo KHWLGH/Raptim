@@ -4,6 +4,7 @@ use std::any::Any;
 
 use super::{Response, Ui};
 use crate::context::Context;
+#[cfg(feature = "drag-out")]
 use crate::drag_out::{DragEnd, DragOut};
 use crate::id::Id;
 use crate::input::{Key, TOUCH_SLOP};
@@ -162,7 +163,10 @@ impl Context {
     /// Follows the drag at the start of a frame: Escape cancels it, a release drops it, and near
     /// the edge of a scroll area it scrolls.
     pub(crate) fn drag_begin(&mut self, window: (f32, f32)) {
-        self.drag_out_over = self.input.drag_ended.is_some();
+        #[cfg(feature = "drag-out")]
+        {
+            self.drag_out_over = self.input.drag_ended.is_some();
+        }
         let Some(drag) = &mut self.drag else {
             // A touch that turned into scrolling, or a release, ends a press that could drag.
             if self.input.cancel || !self.input.down {
@@ -197,6 +201,7 @@ impl Context {
     pub(crate) fn drag_end_frame(&mut self) {
         // Its source reads how a drag out ended in the frame it did; a source that is gone by
         // then does not keep the next drag out from starting.
+        #[cfg(feature = "drag-out")]
         if std::mem::take(&mut self.drag_out_over) {
             self.drag_out_source = None;
         }
@@ -318,6 +323,7 @@ impl<'a> Ui<'a> {
     /// }
     /// # });
     /// ```
+    #[cfg(feature = "drag-out")]
     pub fn drag_out(
         &mut self,
         response: &Response,

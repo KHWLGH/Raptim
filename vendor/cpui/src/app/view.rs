@@ -1,6 +1,7 @@
 //! One window of the app: interface state, the system window and renderer, and event and output
 //! syncing. See `runner` for multiple windows.
 
+#[cfg(feature = "file-dialog")]
 use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -18,8 +19,9 @@ use super::runner::Event;
 use super::touch::Touch;
 use super::{App, Appearance, Options, TextScale, Waker};
 use crate::context::{Context, FrameOutput};
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(all(feature = "drag-out", any(windows, target_os = "macos")))]
 use crate::drag_out::drag_image;
+#[cfg(feature = "drag-out")]
 use crate::drag_out::{DragEnd, DragOut};
 use crate::id::Id;
 use crate::input::{CursorIcon, Key, KeyCode, Shortcut};
@@ -134,28 +136,48 @@ pub(super) type Style = (Theme, Theme, Appearance, Locale, TextScale, f32);
 pub(super) struct Shared {
     pub(super) proxy: EventLoopProxy<Event>,
     /// Set by `CPUI_TRACE`: log events and frames to stderr to find needless redraws.
+    #[cfg(feature = "cpui-trace")]
     pub(super) trace: bool,
     /// Origin of startup logs.
+    #[cfg(feature = "cpui-trace")]
     pub(super) started: Instant,
     /// The application's identity, from the options given to `run`.
     pub(super) app_id: Option<String>,
 }
 
 impl Shared {
+    pub(super) fn trace(&self) -> bool {
+        #[cfg(feature = "cpui-trace")]
+        {
+            self.trace
+        }
+        #[cfg(not(feature = "cpui-trace"))]
+        {
+            false
+        }
+    }
+
     pub(super) fn mark(&self, step: &str) {
+        #[cfg(feature = "cpui-trace")]
         if self.trace {
             let ms = self.started.elapsed().as_secs_f64() * 1000.0;
             eprintln!("cpui: {step} at {ms:.1} ms");
         }
+        #[cfg(not(feature = "cpui-trace"))]
+        let _ = step;
     }
 }
 
 /// Destroyed on mobile suspend and rebuilt on resume.
+///
+/// Field declaration order is load-bearing: `native` (`Touchpad`, `DropTarget`, `FrameClock`) and
+/// `access` (`accesskit_winit::Adapter`) must drop BEFORE `renderer` and `window` so Win32/COM
+/// hooks tear down while the underlying native window is still alive (before `DestroyWindow`).
 pub(super) struct Surface {
-    pub(super) window: Arc<WinitWindow>,
-    pub(super) renderer: Renderer,
     pub(super) native: Native,
     pub(super) access: accesskit_winit::Adapter,
+    pub(super) renderer: Renderer,
+    pub(super) window: Arc<WinitWindow>,
 }
 
 pub(super) struct View {
@@ -164,6 +186,7 @@ pub(super) struct View {
     pub(super) ctx: Context,
     /// Keeps the window the parent of its open file dialog; dropped before the window, declared
     /// before it.
+    #[cfg(feature = "file-dialog")]
     dialog_parent: platform::DialogParent,
     pub(super) surface: Option<Surface>,
     /// Cursor the interface last asked for, sent to the window unless an [`Self::edge`] shows
@@ -175,6 +198,7 @@ pub(super) struct View {
     click_through: bool,
     /// The edge of a window without decorations under the pointer, which a press resizes by.
     edge: Option<ResizeDirection>,
+    #[cfg(feature = "file-dialog")]
     dialog_open: Option<Arc<Id>>,
     /// Appearance last sent to the window.
     pub(super) appearance: Appearance,
@@ -299,7 +323,9 @@ impl View {
             transparent: false,
             click_through: false,
             edge: None,
+            #[cfg(feature = "file-dialog")]
             dialog_open: None,
+            #[cfg(feature = "file-dialog")]
             dialog_parent: Default::default(),
             appearance,
             modifiers: ModifiersState::empty(),
@@ -354,7 +380,9 @@ impl View {
     }
 
     pub(super) fn redraw(&self) {
-        if let Some(window) = self.window() {
+        if self.visible
+            && let Some(window) = self.window()
+        {
             window.request_redraw();
         }
     }
@@ -504,6 +532,7 @@ impl View {
 
     /// The result, chosen paths, empty if cancelled, or `None` if the dialog could not be shown, is
     /// read next frame by `Ui::file_dialog_outcome`.
+    #[cfg(feature = "file-dialog")]
     pub(super) fn file_dialog_closed(
         &mut self,
         request: &Arc<Id>,
@@ -514,12 +543,15 @@ impl View {
             return;
         };
         self.dialog_parent = Default::default();
+        #[cfg(feature = "cpui-trace")]
         if trace {
             match &paths {
                 Some(paths) => eprintln!("cpui: file dialog closed, {} paths", paths.len()),
                 None => eprintln!("cpui: file dialog unavailable"),
             }
         }
+        #[cfg(not(feature = "cpui-trace"))]
+        let _ = trace;
         match paths {
             Some(paths) => self.ctx.input.file_dialog = Some((id, paths)),
             None => self.ctx.input.file_dialog_unavailable = Some(id),
@@ -529,6 +561,7 @@ impl View {
     }
 
     /// Hands the drag of `out`, which the pointer held down began, to the system.
+    #[cfg(feature = "drag-out")]
     fn start_drag_out(
         &mut self,
         window: &Arc<winit::window::Window>,
@@ -566,6 +599,7 @@ impl View {
     }
 
     /// A drag out of the window ended, which the interface reads in its next frame.
+    #[cfg(feature = "drag-out")]
     pub(super) fn drag_out_ended(&mut self, end: DragEnd) {
         self.ctx.input.drag_ended = Some(end);
         self.touched = true;
@@ -581,7 +615,9 @@ impl View {
         parent_shown: bool,
         app_frame: bool,
     ) -> Option<FrameOutput> {
-        let trace = shared.trace;
+        let trace = shared.trace();
+        #[cfg(not(any(feature = "drag-out", feature = "file-dialog", feature = "cpui-trace")))]
+        let _ = shared;
         let startup = trace && !self.shown && self.key == Window::MAIN;
         let View { ctx, surface, .. } = self;
         let surface = surface.as_mut()?;
@@ -599,6 +635,10 @@ impl View {
         let tapped = self.lifted && ctx.input.pressed && !ctx.input.cancel;
         let zoom_before = ctx.zoom();
         ctx.native = Some(Arc::clone(&surface.window));
+        #[cfg_attr(
+            not(any(feature = "drag-out", feature = "file-dialog")),
+            allow(unused_mut)
+        )]
         let mut output = ctx.draw(&mut surface.renderer, app, app_frame);
         ctx.native = None;
         let zoom_after = ctx.zoom();
@@ -613,6 +653,7 @@ impl View {
         if lifted {
             ctx.input.pointer = None;
         }
+        #[cfg(feature = "cpui-trace")]
         if trace {
             eprintln!(
                 "cpui: frame drawn={} damaged={:.0} repaint={}",
@@ -655,6 +696,7 @@ impl View {
                 window.set_cursor(winit_cursor(output.cursor));
             }
             self.cursor = output.cursor;
+            #[cfg(feature = "cpui-trace")]
             if trace {
                 eprintln!("cpui: cursor {:?}", output.cursor);
             }
@@ -688,6 +730,7 @@ impl View {
             // The system moves the window and keeps the release.
             self.ctx.input.down = false;
         }
+        #[cfg(feature = "drag-out")]
         if let Some(out) = output.drag_out.take() {
             self.start_drag_out(&window, &out, shared);
         }
@@ -713,11 +756,13 @@ impl View {
             platform::show_window_menu(&window, (x * zoom, y * zoom));
         }
         // One file dialog per window at a time.
+        #[cfg(feature = "file-dialog")]
         if let Some((id, dialog)) = output.file_dialog.take()
             && self.dialog_open.is_none()
         {
             let request = Arc::new(id);
             self.dialog_open = Some(Arc::clone(&request));
+            #[cfg(feature = "cpui-trace")]
             if trace {
                 eprintln!("cpui: file dialog {:?}", dialog.kind);
             }
@@ -745,12 +790,15 @@ impl View {
         self.animating = output.repaint || !output.drawn || lifted || gesturing;
         if let Some(text) = &output.clipboard {
             platform::set_clipboard_text(text);
+            #[cfg(feature = "cpui-trace")]
             if trace {
                 eprintln!("cpui: clipboard set, {} chars", text.chars().count());
             }
         }
+        #[cfg(feature = "clipboard-image")]
         if let (Some(image), Some(write)) = (&output.clipboard_image, self.ctx.write_image) {
             write(image);
+            #[cfg(feature = "cpui-trace")]
             if trace {
                 let (width, height) = image.size();
                 eprintln!("cpui: clipboard set, {width} x {height} image");
@@ -1005,7 +1053,10 @@ impl View {
         }
         #[cfg(not(target_os = "android"))]
         let _ = tapped;
+        #[cfg(not(feature = "cpui-trace"))]
+        let _ = trace;
         if changed {
+            #[cfg(feature = "cpui-trace")]
             if trace {
                 eprintln!("cpui: ime allowed={}", output.ime);
             }
@@ -1027,6 +1078,7 @@ impl View {
             return;
         }
         if changed || switched {
+            #[cfg(feature = "cpui-trace")]
             if trace && switched {
                 eprintln!("cpui: ime reset");
             }
@@ -1110,16 +1162,21 @@ impl View {
     }
 
     pub(super) fn access_event(&mut self, event: accesskit_winit::WindowEvent, trace: bool) {
+        #[cfg(not(feature = "cpui-trace"))]
+        let _ = trace;
         match event {
             accesskit_winit::WindowEvent::InitialTreeRequested => {
+                #[cfg(feature = "cpui-trace")]
                 if trace {
                     eprintln!("cpui: access tree requested");
                 }
                 self.redraw();
             }
             accesskit_winit::WindowEvent::ActionRequested(request) => {
+                #[cfg(feature = "cpui-trace")]
                 let (action, node) = (request.action, request.target_node);
                 let supported = self.ctx.accessibility_action(request);
+                #[cfg(feature = "cpui-trace")]
                 if trace {
                     eprintln!("cpui: access {action:?} on {node:?}, supported={supported}");
                 }
@@ -1129,6 +1186,7 @@ impl View {
                 }
             }
             accesskit_winit::WindowEvent::AccessibilityDeactivated => {
+                #[cfg(feature = "cpui-trace")]
                 if trace {
                     eprintln!("cpui: access deactivated");
                 }
@@ -1171,7 +1229,7 @@ impl View {
     /// Adds what other programs dragged over the window or dropped on it since the last frame to
     /// the input, where the window takes drops itself (Windows and macOS). Where the pointer is
     /// while they are over, and where they dropped, is the pointer's place.
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(all(feature = "native-drop-target", any(windows, target_os = "macos")))]
     pub(super) fn read_drops(&mut self) {
         let drops = (self.surface.as_ref()).and_then(|s| s.native.take_drops());
         let Some(drops) = drops else {
@@ -1195,6 +1253,8 @@ impl View {
     }
 
     pub(super) fn input(&mut self, event: WindowEvent, trace: bool) {
+        #[cfg(not(feature = "cpui-trace"))]
+        let _ = trace;
         let scale = self.input_scale();
         match event {
             WindowEvent::Resized(_) => self.resized(),
@@ -1264,6 +1324,7 @@ impl View {
                 ..
             } => {
                 (self.ctx.input.secondary, self.ctx.input.touch) = (true, false);
+                #[cfg(feature = "cpui-trace")]
                 if trace {
                     eprintln!("cpui: secondary press at {:?}", self.ctx.input.pointer);
                 }
@@ -1383,9 +1444,12 @@ impl View {
                 ..
             } => {
                 let event = platform::key_event(event);
-                // Alt + Space shows the window menu, which winit keeps from the system (Windows).
+                // Alt + Space shows the window menu, which winit keeps from the system (Windows),
+                // only when the window uses system decorations or CPUI's native frame hooks.
+                // Borderless custom-shell windows receive Alt + Space directly.
                 let space = winit::keyboard::PhysicalKey::Code(winit::keyboard::KeyCode::Space);
                 let window_menu = cfg!(windows)
+                    && (self.options.decorations || self.options.native_frame_hooks)
                     && self.modifiers == ModifiersState::ALT
                     && event.physical_key == space;
                 if window_menu && event.state == ElementState::Pressed {
@@ -1434,7 +1498,7 @@ impl View {
                     self.redraw();
                 }
                 // Activated while a file dialog is open (taskbar, Alt+Tab): raise the dialog.
-                #[cfg(windows)]
+                #[cfg(all(windows, feature = "file-dialog"))]
                 if focused && let Some(window) = self.window() {
                     platform::raise_file_dialog(window);
                 }
@@ -1629,6 +1693,7 @@ fn middle(area: Rect, (w, h): (f32, f32), within: Rect) -> (f32, f32) {
 }
 
 /// A late answer can arrive after another window took the same name and opened the same dialog.
+#[cfg(feature = "file-dialog")]
 fn finish_file_dialog(pending: &mut Option<Arc<Id>>, request: &Arc<Id>) -> Option<Id> {
     pending
         .take_if(|current| Arc::ptr_eq(current, request))
@@ -1679,6 +1744,7 @@ fn named_key(key: NamedKey) -> Option<Key> {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "file-dialog")]
     #[test]
     fn an_old_dialog_cannot_consume_a_new_request_with_the_same_id() {
         let id = Id::ROOT.with("open");

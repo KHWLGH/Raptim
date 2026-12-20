@@ -466,7 +466,9 @@ impl Context {
     /// Antialiasing reaches 2 pixels past text; other content stays within its rect.
     fn text_pad(&self, i: usize) -> f32 {
         match self.elements[i] {
-            Content::Text { .. } | Content::Rich { .. } | Content::Input { .. } => 2.0,
+            Content::Text { .. } | Content::Input { .. } => 2.0,
+            #[cfg(feature = "rich-text")]
+            Content::Rich { .. } => 2.0,
             _ => 0.0,
         }
     }
@@ -501,15 +503,21 @@ impl Context {
         let t = self.tree.transform_of(i);
         let ring = node.style.ring.map_or(0.0, |(w, _)| w.max(0.0));
         let local_pad = if t.scale < 1.0 { pad / t.scale } else { pad };
+        #[cfg_attr(not(feature = "rich-text"), allow(unused_mut))]
         let mut out = ring + local_pad + self.elements[i].overflow();
         let mut r = node.rect;
         // Squeezed text still draws all lines: size by content.
-        if let Content::Text { .. } | Content::Rich { .. } = self.elements[i] {
-            (r.w, r.h) = (r.w.max(node.content.0), r.h.max(node.content.1));
-        }
-        // The focus ring of a link inside text reaches past it.
-        if let Content::Rich { .. } = self.elements[i] {
-            out += crate::style::FOCUS_RING + crate::rich::RING_GAP;
+        match self.elements[i] {
+            Content::Text { .. } => {
+                (r.w, r.h) = (r.w.max(node.content.0), r.h.max(node.content.1));
+            }
+            #[cfg(feature = "rich-text")]
+            Content::Rich { .. } => {
+                (r.w, r.h) = (r.w.max(node.content.0), r.h.max(node.content.1));
+                // The focus ring of a link inside text reaches past it.
+                out += crate::style::FOCUS_RING + crate::rich::RING_GAP;
+            }
+            _ => {}
         }
         let mut reach = t.rect(r.inset(-out, -out));
         if let Some(ink) = self.shadow_ink(i) {
@@ -657,6 +665,7 @@ impl Context {
                     hash_cmd(cmd, &self.strings, &mut h);
                 }
             }
+            #[cfg(feature = "rich-text")]
             Content::Rich {
                 text: t,
                 font,
