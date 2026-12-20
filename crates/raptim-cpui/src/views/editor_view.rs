@@ -69,6 +69,7 @@ pub struct EditorState {
     force_favicon_refetch: bool,
     saving: bool,
     was_composing: bool,
+    last_scale_factor: f32,
 
     // Expandable Category Tree overlay
     collection_open: bool,
@@ -394,18 +395,12 @@ pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
         composing || (app.editor_state.was_composing && !ui.input().text.is_empty());
     let any_overlay = app.editor_state.any_overlay_open();
     let collection_open_before = app.editor_state.collection_open;
+    app.editor_state.last_scale_factor = ui.scale_factor();
 
     // Handle drag-and-drop of an image or PE icon container onto the editor window.
-    if !any_overlay && !app.editor_state.saving && !app.file_dialog_open() {
-        let dropped = ui
-            .dropped_files()
-            .iter()
-            .find(|p| is_supported_drop_icon_file(p))
-            .cloned();
-        if let Some(path) = dropped {
-            let preview_edge = icons::target_physical_edge(32, ui.scale_factor()).clamp(32, 64);
-            apply_icon_file(app, path, preview_edge, true);
-        }
+    if !ui.dropped_files().is_empty() {
+        let dropped = ui.dropped_files().to_vec();
+        apply_dropped_icon_paths(app, &dropped);
     }
 
     // Handle Ctrl+Enter before widget rendering so it never inserts a newline in the multiline
@@ -1759,6 +1754,35 @@ pub(super) fn start_browse_pe_source(app: &mut CpuiApp, preview_edge: u32) {
     );
 }
 
+/// Applies the first supported image or PE icon container dropped onto `EditorWindow`.
+///
+/// Called both from native Win32 OLE `DropTarget` events on `WINDOW_EDITOR` and from
+/// `ui.dropped_files()` when CPUI's built-in drop target is enabled.
+pub(crate) fn apply_dropped_icon_paths(app: &mut CpuiApp, paths: &[std::path::PathBuf]) {
+    if !app.editor_state.open
+        || app.editor_state.any_overlay_open()
+        || app.editor_state.saving
+        || app.file_dialog_open()
+    {
+        return;
+    }
+    hydrate_if_needed(app);
+    let Some(path) = paths
+        .iter()
+        .find(|p| is_supported_drop_icon_file(p))
+        .cloned()
+    else {
+        return;
+    };
+    let scale = if app.editor_state.last_scale_factor > 0.0 {
+        app.editor_state.last_scale_factor
+    } else {
+        app.main_effective_scale.max(1.0)
+    };
+    let preview_edge = icons::target_physical_edge(32, scale).clamp(32, 64);
+    apply_icon_file(app, path, preview_edge, true);
+}
+
 fn apply_icon_file(app: &mut CpuiApp, path: PathBuf, preview_edge: u32, auto_apply_single: bool) {
     if icons::is_pe_icon_container(&path) {
         load_pe_icons(app, path, preview_edge, auto_apply_single);
@@ -2692,5 +2716,17 @@ mod tests {
             harness.0.store.entries().unwrap().is_empty(),
             "IME commit Enter must not prematurely save Editor"
         );
+
+        // `apply_dropped_icon_paths` must ignore unsupported files and blocked editor states.
+        let epoch_before = harness.0.editor_state.icon_epoch;
+        apply_dropped_icon_paths(&mut harness.0, &[PathBuf::from(r"C:\notes.txt")]);
+        assert_eq!(harness.0.editor_state.icon_epoch, epoch_before);
+        harness.0.editor_state.discard_confirm = true;
+        apply_dropped_icon_paths(&mut harness.0, &[PathBuf::from(r"C:\icon.png")]);
+        assert_eq!(harness.0.editor_state.icon_epoch, epoch_before);
+        harness.0.editor_state.discard_confirm = false;
+        harness.0.editor_state.open = false;
+        apply_dropped_icon_paths(&mut harness.0, &[PathBuf::from(r"C:\icon.png")]);
+        assert_eq!(harness.0.editor_state.icon_epoch, epoch_before);
     }
 }
