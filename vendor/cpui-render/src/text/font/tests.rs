@@ -765,3 +765,15 @@ fn a_font_already_open_serves_a_character_before_the_system_is_asked() {
         "no lookup for a face already open"
     );
 }
+
+#[test]
+fn monospaced_italic_discovery_is_deferred_until_italic_is_requested() {
+    let mut fonts = defaults();
+    assert!(
+        !fonts.families[MONO_FAMILY].italic_checked,
+        "monospaced family must not scan for italic siblings during Fonts::load"
+    );
+    assert!(fonts.families[UI_FAMILY].italic_checked);
+    let _ = fonts.resolve(FontKind::Mono, true, 'a');
+    assert!(fonts.families[MONO_FAMILY].italic_checked);
+}

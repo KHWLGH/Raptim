@@ -491,14 +491,13 @@ impl Fonts {
                 chain.push(slot);
             }
         }
-        let italic = monospaced.then(|| self.italic_of(primary)).flatten();
         self.families.push(Family {
             primary,
             chain,
             shift,
             monospaced,
-            italic,
-            italic_checked: false,
+            italic: None,
+            italic_checked: !monospaced,
         });
         // Two variants per family: upright and italic.
         self.ascii.extend([[None; 128]; 2]);
@@ -630,14 +629,22 @@ impl Fonts {
 
     /// Maps the italic of `family` on first use and returns whether it has one.
     ///
+    /// Discovering italic candidates (which may scan the system font directory when no sibling
+    /// file sits beside the primary font, such as Windows `CascadiaMono.ttf`) is deferred until
+    /// italic text is actually requested, avoiding a startup font-directory scan.
+    ///
     /// An italic whose advances differ from the upright ones is dropped, so that characters stay
     /// in their cells; the upright glyphs are slanted instead.
     fn load_italic(&mut self, family: usize) -> bool {
         let entry = &self.families[family];
-        let (Some(italic), false) = (entry.italic, entry.italic_checked) else {
+        if entry.italic_checked {
             return entry.italic.is_some();
-        };
+        }
         let upright = entry.primary;
+        let Some(italic) = self.italic_of(upright) else {
+            self.families[family].italic_checked = true;
+            return false;
+        };
         self.ensure_loaded(italic);
 
         let width = |face: &Face| {
@@ -654,6 +661,7 @@ impl Fonts {
             entry.italic = None;
             return false;
         }
+        entry.italic = Some(italic);
         self.fill_ascii(family, true);
         true
     }

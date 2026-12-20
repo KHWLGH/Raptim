@@ -61,6 +61,19 @@ impl FrameClock {
         self.shared.request_frame(window);
     }
 
+    /// Requests an application-originated frame without forcing a system `WM_PAINT` when outside
+    /// a nested Win32 modal move/size/menu loop. When `wake_loop` is `false`, marks the frame
+    /// pending for an immediate `draw_app_frames` pass without posting an extra `WM_APP` wake.
+    pub(crate) fn request_app_frame(&self, window: &Window, wake_loop: bool) {
+        if in_native_loop(self.shared.owner) {
+            window.request_redraw();
+        } else if wake_loop {
+            self.shared.request_frame(window);
+        } else {
+            self.shared.pending.store(true, Ordering::Release);
+        }
+    }
+
     pub(crate) fn frame_pending(&self) -> bool {
         self.shared.pending.load(Ordering::Acquire)
     }

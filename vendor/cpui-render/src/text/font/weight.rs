@@ -25,7 +25,7 @@ pub(super) fn sibling(file: &FontFile, font: &Font, shift: f32) -> Option<(FontF
     let own = attributes.weight.value();
     let wanted = own + shift;
     let mut best: Option<(FontFile, f32)> = None;
-    let mut consider = |path: &Path, data: &Arc<FontData>| {
+    let consider = |best: &mut Option<(FontFile, f32)>, path: &Path, data: &Arc<FontData>| {
         let count = font_count(data);
         for (index, other) in fonts(data) {
             let other_attributes = other.default_attributes();
@@ -46,19 +46,39 @@ pub(super) fn sibling(file: &FontFile, font: &Font, shift: f32) -> Option<(FontF
                     postscript: postscript_name(&other),
                     index: (count > 1).then_some(index),
                 };
-                best = Some((found, weight - own));
+                *best = Some((found, weight - own));
             }
         }
     };
     let built_in = built_ins();
     if built_in.iter().any(|(path, _)| *path == file.path) {
         for (path, data) in &built_in {
-            consider(path, data);
+            consider(&mut best, path, data);
         }
         return best;
     }
+    let dir = file.path.parent()?;
+    if let Some(candidates) = known_windows_siblings(&file.path, shift, wanted) {
+        for candidate_name in candidates {
+            let candidate = dir.join(candidate_name);
+            if candidate.is_file()
+                && let Some(data) = load(&candidate)
+            {
+                consider(&mut best, &candidate, &data);
+                if best
+                    .as_ref()
+                    .is_some_and(|(_, reached)| (shift - reached).abs() < 1e-3)
+                {
+                    return best;
+                }
+            }
+        }
+        if best.is_some() {
+            return best;
+        }
+    }
     let prefix = name_prefix(&file.path)?;
-    for entry in std::fs::read_dir(file.path.parent()?).ok()?.flatten() {
+    for entry in std::fs::read_dir(dir).ok()?.flatten() {
         let path = entry.path();
         let is_font = path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
             ["ttf", "otf", "ttc", "otc"].iter().any(|known| e.eq_ignore_ascii_case(known))
@@ -70,10 +90,42 @@ pub(super) fn sibling(file: &FontFile, font: &Font, shift: f32) -> Option<(FontF
             && named
             && let Some(data) = load(&path)
         {
-            consider(&path, &data);
+            consider(&mut best, &path, &data);
         }
     }
     best
+}
+
+/// Direct sibling candidates for standard Windows UI/monospace fonts, avoiding a full directory
+/// scan of `C:\Windows\Fonts` and preventing large unrelated `seg*` fonts (`seguiemj.ttf`,
+/// `seguisym.ttf`) from being mapped on the first bold or light glyph.
+fn known_windows_siblings(path: &Path, shift: f32, wanted: f32) -> Option<&'static [&'static str]> {
+    let name = path.file_name()?.to_str()?;
+    if name.eq_ignore_ascii_case("segoeui.ttf") {
+        Some(if shift > 0.0 {
+            if wanted <= 600.0 {
+                &["seguisb.ttf", "segoeuib.ttf", "segoeuil.ttf", "segoeuisl.ttf"]
+            } else {
+                &["segoeuib.ttf", "seguisb.ttf", "segoeuil.ttf", "segoeuisl.ttf"]
+            }
+        } else if wanted >= 350.0 {
+            &["segoeuisl.ttf", "segoeuil.ttf", "segoeuib.ttf", "seguisb.ttf"]
+        } else {
+            &["segoeuil.ttf", "segoeuisl.ttf", "segoeuib.ttf", "seguisb.ttf"]
+        })
+    } else if name.eq_ignore_ascii_case("msyh.ttc") {
+        Some(if shift > 0.0 {
+            &["msyhbd.ttc", "msyhl.ttc"]
+        } else {
+            &["msyhl.ttc", "msyhbd.ttc"]
+        })
+    } else if name.eq_ignore_ascii_case("consola.ttf") {
+        Some(&["consolab.ttf"])
+    } else if name.eq_ignore_ascii_case("cascadiamono.ttf") {
+        Some(&["cascadiamonobold.ttf"])
+    } else {
+        None
+    }
 }
 
 /// Shortest file name prefix, in characters, that siblings are matched on. Weights of a family
@@ -272,3 +324,91 @@ impl Fonts {
 
 /// [`BOLD_STEP`] in hundreds.
 const BOLD_HUNDREDS: i8 = (BOLD_STEP / 100.0) as i8;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn known_windows_siblings_covers_standard_families_case_insensitively() {
+        let bold = known_windows_siblings(Path::new(r"C:\Windows\Fonts\SegoeUI.TTF"), 300.0, 700.0)
+            .expect("segoeui bold fast-path");
+        assert_eq!(bold[0], "segoeuib.ttf");
+        assert!(bold.contains(&"seguisb.ttf"));
+        assert!(bold.contains(&"segoeuil.ttf"));
+        assert!(bold.contains(&"segoeuisl.ttf"));
+
+        let semibold =
+            known_windows_siblings(Path::new(r"C:\Windows\Fonts\segoeui.ttf"), 200.0, 600.0)
+                .expect("segoeui semibold fast-path");
+        assert_eq!(semibold[0], "seguisb.ttf");
+
+        let light =
+            known_windows_siblings(Path::new(r"C:\Windows\Fonts\segoeui.ttf"), -100.0, 300.0)
+                .expect("segoeui light fast-path");
+        assert_eq!(light[0], "segoeuil.ttf");
+
+        let yahei = known_windows_siblings(Path::new(r"C:\Windows\Fonts\MSYH.TTC"), 300.0, 700.0)
+            .expect("msyh bold fast-path");
+        assert_eq!(yahei[0], "msyhbd.ttc");
+        assert!(yahei.contains(&"msyhl.ttc"));
+
+        assert_eq!(
+            known_windows_siblings(Path::new(r"C:\Windows\Fonts\consola.ttf"), 300.0, 700.0),
+            Some(&["consolab.ttf"][..])
+        );
+        assert_eq!(
+            known_windows_siblings(
+                Path::new(r"C:\Windows\Fonts\CascadiaMono.ttf"),
+                300.0,
+                700.0
+            ),
+            Some(&["cascadiamonobold.ttf"][..])
+        );
+        assert_eq!(
+            known_windows_siblings(Path::new(r"C:\Windows\Fonts\custom.ttf"), 300.0, 700.0),
+            None
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_direct_siblings_resolve_without_directory_scan() {
+        let fonts_dir = crate::text::font_path::windows_fonts();
+        let segoe = fonts_dir.join("segoeui.ttf");
+        if segoe.is_file()
+            && let Some(face) = Face::open(&FontFile::first(&segoe))
+        {
+            let (bold_file, gained) = sibling(&FontFile::first(&segoe), face.font(), BOLD_STEP)
+                .expect("Segoe UI bold sibling");
+            assert_eq!(gained, BOLD_STEP);
+            assert!(
+                bold_file
+                    .path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.eq_ignore_ascii_case("segoeuib.ttf"))
+            );
+        }
+        let msyh = fonts_dir.join("msyh.ttc");
+        if msyh.is_file() {
+            let file = FontFile {
+                path: msyh,
+                postscript: None,
+                index: Some(1),
+            };
+            if let Some(face) = Face::open(&file) {
+                let (bold_file, gained) =
+                    sibling(&file, face.font(), BOLD_STEP).expect("Microsoft YaHei UI bold sibling");
+                assert_eq!(gained, BOLD_STEP);
+                assert!(
+                    bold_file
+                        .path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.eq_ignore_ascii_case("msyhbd.ttc"))
+                );
+            }
+        }
+    }
+}

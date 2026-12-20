@@ -387,6 +387,26 @@ impl View {
         }
     }
 
+    /// Schedules an application-originated frame. On Windows, uses the `FrameClock` path
+    /// (`app_frame = true`) outside modal loops so unchanged opaque windows skip re-presenting
+    /// and allow `softbuffer`'s idle DIB purge to run even while background `wake_at` timers tick.
+    pub(super) fn request_app_frame(&self, wake_loop: bool) {
+        if !self.visible {
+            return;
+        }
+        #[cfg(windows)]
+        if let Some(surface) = &self.surface {
+            surface
+                .native
+                .clock
+                .request_app_frame(&surface.window, wake_loop);
+            return;
+        }
+        #[cfg(not(windows))]
+        let _ = wake_loop;
+        self.redraw();
+    }
+
     /// Whether the size the window has just taken came with a new scale and is to be drawn at
     /// once. Windows gives a window that size before it asks for a frame, and until one is drawn
     /// shows what the window held at the old scale, with the rest of it empty.

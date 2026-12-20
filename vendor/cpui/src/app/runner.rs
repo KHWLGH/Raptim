@@ -204,9 +204,15 @@ impl<A: App> Runner<A> {
         }
     }
 
-    /// Runs `App::update`, applies its requests, and redraws only visible windows that did not
-    /// already draw during `apply` (avoiding a redundant Frame 2 after `draw_first`).
-    fn run_update_and_redraw(&mut self, event_loop: &ActiveEventLoop, reopened: bool) {
+    /// Runs `App::update`, applies its requests, and schedules an application frame only for
+    /// visible windows that did not already draw during `apply` (avoiding both a redundant Frame 2
+    /// after `draw_first` and forced system-paint re-presents on unchanged idle timer ticks).
+    fn run_update_and_redraw(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        reopened: bool,
+        wake_loop: bool,
+    ) {
         self.drawn_in_update.clear();
         self.in_update = true;
         self.update(event_loop, reopened);
@@ -214,7 +220,7 @@ impl<A: App> Runner<A> {
         if !event_loop.exiting() {
             for view in &self.views {
                 if view.visible && !self.drawn_in_update.contains(&view.key) {
-                    view.redraw();
+                    view.request_app_frame(wake_loop);
                 }
             }
         }
@@ -802,7 +808,7 @@ impl<A: App> ApplicationHandler<Event> for Runner<A> {
         let trace = self.shared.trace();
         match event {
             Event::Wake => {
-                self.run_update_and_redraw(event_loop, false);
+                self.run_update_and_redraw(event_loop, false, true);
             }
             #[cfg(target_os = "android")]
             Event::Redraw => self.redraw_all(),
@@ -940,7 +946,7 @@ impl<A: App> ApplicationHandler<Event> for Runner<A> {
         let mut now = Instant::now();
         if self.app_wake.is_some_and(|at| now >= at) {
             self.app_wake = None;
-            self.run_update_and_redraw(event_loop, false);
+            self.run_update_and_redraw(event_loop, false, false);
             if event_loop.exiting() {
                 return;
             }

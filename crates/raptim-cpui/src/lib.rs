@@ -212,8 +212,10 @@ pub fn run_at_with_mode(
 
     let mut policy = DisplayPolicy::default();
     let mut protection_cache = ProtectionCache::default();
-    let signals = platform::collect_signals(&settings, &mut protection_cache);
-    policy.update(decide(signals), Instant::now(), signals.hold_release());
+    if silent_startup {
+        let signals = platform::collect_signals(&settings, &mut protection_cache);
+        policy.update(decide(signals), Instant::now(), signals.hold_release());
+    }
     let native_epoch = Arc::new(AtomicU64::new(policy.ticket()));
 
     let (events_tx, events_rx) = mpsc::channel();

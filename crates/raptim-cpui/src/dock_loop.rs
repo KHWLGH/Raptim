@@ -642,7 +642,7 @@ impl CpuiApp {
                 self.handle_external_drop(drop_data, app);
             }
             AppEvent::EditorDrop(paths) => {
-                self.handle_editor_drop(paths);
+                self.handle_editor_drop(paths, app);
             }
             AppEvent::BatchIconsReady { epoch, icons } => {
                 if epoch != self.data_epoch {
@@ -2896,44 +2896,17 @@ impl CpuiApp {
         }
     }
 
-    /// Handles file paths dropped onto `WINDOW_EDITOR` via Raptim's Win32 OLE drop target.
-    ///
-    /// Integrator note: after merging `ui-views-fix`, replace the image-only body below with a
-    /// direct call to `crate::views::editor_view::apply_dropped_icon_paths(self, &paths)` so both
-    /// image files and PE icon containers share the exact editor icon-drop pipeline.
-    pub fn handle_editor_drop(&mut self, paths: Vec<PathBuf>) {
+    /// Handles file paths dropped onto `WINDOW_EDITOR` via Raptim's Win32 OLE drop target,
+    /// delegating to `editor_view::apply_dropped_icon_paths` for both image files and PE icon
+    /// containers and requesting an immediate EditorWindow redraw.
+    pub fn handle_editor_drop(&mut self, paths: Vec<PathBuf>, app: &AppControl<'_>) {
         if !self.editor_state.open || self.file_dialog_open() || paths.is_empty() {
             return;
         }
-        let supported = paths.into_iter().find(|p| {
-            p.extension().and_then(|e| e.to_str()).is_some_and(|ext| {
-                matches!(
-                    ext.to_ascii_lowercase().as_str(),
-                    "png" | "ico" | "jpg" | "jpeg" | "bmp" | "webp" | "gif"
-                )
-            })
-        });
-        if let Some(path) = supported {
-            let generation = self.editor_state.generation;
-            let sink = self.events.clone();
-            std::thread::spawn(move || {
-                let result = icons::from_file(&path).map_err(|e| e.to_string());
-                sink.send(AppEvent::Callback(Box::new(move |app| {
-                    if !app.editor_state.open || app.editor_state.generation != generation {
-                        return;
-                    }
-                    match result {
-                        Ok(bytes) => {
-                            app.editor_state.icon_bitmap = crate::icons::display_bitmap(&bytes);
-                            app.editor_state.icon_bytes = bytes;
-                            app.editor_state.error.clear();
-                        }
-                        Err(err) => {
-                            app.editor_state.error = err;
-                        }
-                    }
-                })));
-            });
+        crate::views::editor_view::apply_dropped_icon_paths(self, &paths);
+        let hwnd = self.editor_hwnd(app);
+        if hwnd != 0 {
+            shell::request_redraw_hwnd(hwnd);
         }
     }
 

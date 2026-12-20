@@ -121,6 +121,33 @@ struct State {
     running: Cell<bool>,
     /// When fingers last came down.
     touched: Cell<Instant>,
+    /// Direct Manipulation COM objects, created lazily on the first `PT_TOUCHPAD` hit test.
+    active: RefCell<Option<Active>>,
+    /// Set once Direct Manipulation initialization fails so we do not retry on every hit test.
+    failed: Cell<bool>,
+}
+
+/// Active Direct Manipulation COM resources for one window, dropped before `DestroyWindow`.
+struct Active {
+    window: HWND,
+    manager: IDirectManipulationManager,
+    updates: IDirectManipulationUpdateManager,
+    viewport: IDirectManipulationViewport,
+    handler: u32,
+    // Must stay LAST so `ComGuard::drop` runs `CoUninitialize` only after all COM fields drop.
+    _com: ComGuard,
+}
+
+impl Drop for Active {
+    fn drop(&mut self) {
+        // SAFETY: undoes what `Active::new` set up while the HWND is still live on the STA thread.
+        unsafe {
+            let _ = self.viewport.Stop();
+            let _ = self.viewport.RemoveEventHandler(self.handler);
+            let _ = self.viewport.Abandon();
+            let _ = self.manager.Deactivate(ComWindow(self.window));
+        }
+    }
 }
 
 impl State {
@@ -135,6 +162,71 @@ impl State {
                 RDW_INTERNALPAINT,
             )
         };
+    }
+
+    /// Lazily initializes Direct Manipulation for this window on the first touchpad contact.
+    fn ensure_active(self: &Rc<Self>) -> Option<IDirectManipulationViewport> {
+        if let Some(active) = self.active.borrow().as_ref() {
+            return Some(active.viewport.clone());
+        }
+        if self.failed.get() {
+            return None;
+        }
+        let com = ComWindow(self.window);
+        // SAFETY: COM on the thread of the window, and Direct Manipulation of that window alone.
+        // `com_guard` is declared first so any `?` early return drops COM interfaces before it.
+        let created = unsafe {
+            // Already initialized for dropped files; asked again for a window without them.
+            let com_guard = ComGuard(CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok());
+            let manager: IDirectManipulationManager =
+                CoCreateInstance(&DirectManipulationManager, None, CLSCTX_INPROC_SERVER).ok()?;
+            let updates: IDirectManipulationUpdateManager = manager.GetUpdateManager().ok()?;
+            let viewport: IDirectManipulationViewport = manager.CreateViewport(None, com).ok()?;
+            viewport
+                .ActivateConfiguration(
+                    DIRECTMANIPULATION_CONFIGURATION_INTERACTION
+                        | DIRECTMANIPULATION_CONFIGURATION_TRANSLATION_X
+                        | DIRECTMANIPULATION_CONFIGURATION_TRANSLATION_Y
+                        | DIRECTMANIPULATION_CONFIGURATION_TRANSLATION_INERTIA
+                        | DIRECTMANIPULATION_CONFIGURATION_RAILS_X
+                        | DIRECTMANIPULATION_CONFIGURATION_RAILS_Y
+                        | DIRECTMANIPULATION_CONFIGURATION_SCALING,
+                )
+                .ok()?;
+            viewport
+                .SetViewportOptions(DIRECTMANIPULATION_VIEWPORT_OPTIONS_MANUALUPDATE)
+                .ok()?;
+            let handler: IDirectManipulationViewportEventHandler = Handler(Rc::clone(self)).into();
+            let handler = viewport.AddEventHandler(Some(com), &handler).ok()?;
+            let rect = RECT {
+                left: 0,
+                top: 0,
+                right: SIDE,
+                bottom: SIDE,
+            };
+            viewport.SetViewportRect(&rect).ok()?;
+            manager.Activate(com).ok()?;
+            viewport.Enable().ok()?;
+            Some(Active {
+                window: self.window,
+                manager,
+                updates,
+                viewport,
+                handler,
+                _com: com_guard,
+            })
+        };
+        match created {
+            Some(active) => {
+                let viewport = active.viewport.clone();
+                *self.active.borrow_mut() = Some(active);
+                Some(viewport)
+            }
+            None => {
+                self.failed.set(true);
+                None
+            }
+        }
     }
 }
 
@@ -196,7 +288,6 @@ impl IDirectManipulationViewportEventHandler_Impl for Handler_Impl {
 
 /// What the subclass of the window keeps.
 struct Hook {
-    viewport: IDirectManipulationViewport,
     state: Rc<State>,
 }
 
@@ -214,19 +305,16 @@ impl Drop for ComGuard {
 }
 
 /// The touchpad of a window.
+///
+/// Installs only a lightweight Win32 subclass at window creation; COM and Direct Manipulation
+/// objects are initialized lazily on the first `DM_POINTERHITTEST` from a precision touchpad.
 pub(crate) struct Touchpad {
-    manager: IDirectManipulationManager,
-    updates: IDirectManipulationUpdateManager,
-    viewport: IDirectManipulationViewport,
-    handler: u32,
     state: Rc<State>,
     hook: *mut Hook,
-    // Must stay LAST so `ComGuard::drop` runs `CoUninitialize` only after all COM fields drop.
-    _com: ComGuard,
 }
 
 impl Touchpad {
-    /// `None` where the system does not offer it: the touchpad then scrolls as a wheel.
+    /// `None` where the window has no Win32 handle or subclassing fails.
     pub(crate) fn attach(window: &Window) -> Option<Touchpad> {
         let window = hwnd(window)?;
         let state = Rc::new(State {
@@ -234,56 +322,11 @@ impl Touchpad {
             tracker: RefCell::default(),
             running: Cell::new(false),
             touched: Cell::new(Instant::now()),
+            active: RefCell::new(None),
+            failed: Cell::new(false),
         });
-        let com = ComWindow(window);
-        // SAFETY: COM on the thread of the window, and Direct Manipulation of that window alone.
-        // `com_guard` is declared first so any `?` early return drops COM interfaces before it.
-        let mut touchpad = unsafe {
-            // Already initialized for dropped files; asked again for a window without them.
-            let com_guard = ComGuard(CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok());
-            let manager: IDirectManipulationManager =
-                CoCreateInstance(&DirectManipulationManager, None, CLSCTX_INPROC_SERVER).ok()?;
-            let updates: IDirectManipulationUpdateManager = manager.GetUpdateManager().ok()?;
-            let viewport: IDirectManipulationViewport = manager.CreateViewport(None, com).ok()?;
-            viewport
-                .ActivateConfiguration(
-                    DIRECTMANIPULATION_CONFIGURATION_INTERACTION
-                        | DIRECTMANIPULATION_CONFIGURATION_TRANSLATION_X
-                        | DIRECTMANIPULATION_CONFIGURATION_TRANSLATION_Y
-                        | DIRECTMANIPULATION_CONFIGURATION_TRANSLATION_INERTIA
-                        | DIRECTMANIPULATION_CONFIGURATION_RAILS_X
-                        | DIRECTMANIPULATION_CONFIGURATION_RAILS_Y
-                        | DIRECTMANIPULATION_CONFIGURATION_SCALING,
-                )
-                .ok()?;
-            viewport
-                .SetViewportOptions(DIRECTMANIPULATION_VIEWPORT_OPTIONS_MANUALUPDATE)
-                .ok()?;
-            let handler: IDirectManipulationViewportEventHandler =
-                Handler(Rc::clone(&state)).into();
-            let handler = viewport.AddEventHandler(Some(com), &handler).ok()?;
-            let rect = RECT {
-                left: 0,
-                top: 0,
-                right: SIDE,
-                bottom: SIDE,
-            };
-            viewport.SetViewportRect(&rect).ok()?;
-            manager.Activate(com).ok()?;
-            viewport.Enable().ok()?;
-            Touchpad {
-                manager,
-                updates,
-                viewport,
-                handler,
-                state,
-                hook: std::ptr::null_mut(),
-                _com: com_guard,
-            }
-        };
         let hook = Box::into_raw(Box::new(Hook {
-            viewport: touchpad.viewport.clone(),
-            state: Rc::clone(&touchpad.state),
+            state: Rc::clone(&state),
         }));
         // SAFETY: a live window of this thread; the subclass owns `hook` until either `Drop`
         // (before `DestroyWindow`) or `WM_NCDESTROY` removes the subclass and frees it once.
@@ -293,8 +336,7 @@ impl Touchpad {
                 return None;
             }
         }
-        touchpad.hook = hook;
-        Some(touchpad)
+        Some(Touchpad { state, hook })
     }
 
     /// Whether a gesture runs, which takes a frame at a time to follow.
@@ -306,18 +348,27 @@ impl Touchpad {
     pub(crate) fn take(&self) -> Option<TouchpadMotion> {
         let state = &self.state;
         if state.running.get() {
-            // SAFETY: calls on this thread's viewport; what moved reaches the handler as the
-            // thread reads its messages.
-            let status = unsafe {
-                let _ = self.updates.Update(None);
-                self.viewport.GetStatus()
-            };
-            let moving = matches!(
-                status,
-                Ok(DIRECTMANIPULATION_RUNNING | DIRECTMANIPULATION_INERTIA)
-            );
-            // A touch that comes to nothing changes no status: stop asking.
-            if !moving && state.touched.get().elapsed() > PATIENCE {
+            let handles = state
+                .active
+                .borrow()
+                .as_ref()
+                .map(|active| (active.updates.clone(), active.viewport.clone()));
+            if let Some((updates, viewport)) = handles {
+                // SAFETY: calls on this thread's viewport; what moved reaches the handler as the
+                // thread reads its messages.
+                let status = unsafe {
+                    let _ = updates.Update(None);
+                    viewport.GetStatus()
+                };
+                let moving = matches!(
+                    status,
+                    Ok(DIRECTMANIPULATION_RUNNING | DIRECTMANIPULATION_INERTIA)
+                );
+                // A touch that comes to nothing changes no status: stop asking.
+                if !moving && state.touched.get().elapsed() > PATIENCE {
+                    state.running.set(false);
+                }
+            } else {
                 state.running.set(false);
             }
         }
@@ -328,8 +379,8 @@ impl Touchpad {
 impl Drop for Touchpad {
     fn drop(&mut self) {
         // SAFETY: undoes what `attach` set up. Removing the subclass first releases `Hook`'s
-        // cloned `IDirectManipulationViewport` before `_com` calls `CoUninitialize`. If
-        // `WM_NCDESTROY` already removed the subclass and freed `hook`, `RemoveWindowSubclass`
+        // `Rc<State>` before dropping any lazily initialized COM objects while the HWND is alive.
+        // If `WM_NCDESTROY` already removed the subclass and freed `hook`, `RemoveWindowSubclass`
         // returns 0 so it is never double-freed.
         unsafe {
             if !self.hook.is_null() {
@@ -338,11 +389,8 @@ impl Drop for Touchpad {
                 }
                 self.hook = std::ptr::null_mut();
             }
-            let _ = self.viewport.Stop();
-            let _ = self.viewport.RemoveEventHandler(self.handler);
-            let _ = self.viewport.Abandon();
-            let _ = self.manager.Deactivate(ComWindow(self.state.window));
         }
+        drop(self.state.active.borrow_mut().take());
     }
 }
 
@@ -355,7 +403,7 @@ unsafe extern "system" fn subclass(
     data: usize,
 ) -> LRESULT {
     match message {
-        // Two fingers came down on a touchpad: the viewport follows them from here.
+        // Two fingers came down on a touchpad: lazily attach Direct Manipulation and hand off.
         DM_POINTERHITTEST => {
             // SAFETY: the data is the `Hook` the subclass was set with, alive until it is removed.
             let hook = unsafe { &*(data as *const Hook) };
@@ -363,9 +411,12 @@ unsafe extern "system" fn subclass(
             let mut kind = 0;
             // SAFETY: the pointer this message is for.
             let known = unsafe { GetPointerType(pointer, &mut kind) } != 0;
-            if known && kind == PT_TOUCHPAD {
+            if known
+                && kind == PT_TOUCHPAD
+                && let Some(viewport) = hook.state.ensure_active()
+            {
                 // SAFETY: the viewport of this window, and the pointer this message is for.
-                if unsafe { hook.viewport.SetContact(pointer) }.is_ok() {
+                if unsafe { viewport.SetContact(pointer) }.is_ok() {
                     hook.state.touched.set(Instant::now());
                     hook.state.running.set(true);
                     hook.state.wake();
@@ -373,11 +424,12 @@ unsafe extern "system" fn subclass(
             }
         }
         WM_NCDESTROY => {
-            // SAFETY: removes this subclass from `hwnd`, then frees its data, which nothing uses
-            // after this message.
+            // SAFETY: removes this subclass from `hwnd`, releases any active COM interfaces,
+            // then frees `Hook`, which nothing uses after this message.
             unsafe {
                 RemoveWindowSubclass(hwnd, Some(subclass), SUBCLASS);
-                drop(Box::from_raw(data as *mut Hook));
+                let hook = Box::from_raw(data as *mut Hook);
+                drop(hook.state.active.borrow_mut().take());
             }
         }
         _ => {}

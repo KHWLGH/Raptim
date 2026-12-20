@@ -119,15 +119,16 @@ pub fn background_options(theme_mode: u8, ui_scale_percent: u16, en: bool) -> Op
         .app_id("Raptim.Launcher")
 }
 
-/// `Options` for `Window::MAIN`: borderless, skipped from taskbar, initially invisible and
-/// unfocused, with CPUI's native drop target and native frame hooks disabled so Raptim's Win32
-/// shell layer owns `RegisterDragDrop` and `frame_proc` (`0xD1A5`).
+/// `Options` for `Window::MAIN`: borderless, initially invisible and unfocused, with CPUI's
+/// native drop target and native frame hooks disabled so Raptim's Win32 shell layer owns
+/// `RegisterDragDrop`, `frame_proc` (`0xD1A5`), and `WS_EX_TOOLWINDOW` taskbar hiding (avoiding
+/// winit's synchronous `CoCreateInstance(CLSID_TaskbarList)` Explorer COM IPC on window creation).
 pub fn main_window_options(size: (f32, f32)) -> Options {
     Options::new("Raptim")
         .size(size.0.max(320.0), size.1.max(360.0))
         .resizable(true)
         .decorations(false)
-        .skip_taskbar(true)
+        .skip_taskbar(false)
         .visible(false)
         .focused(false)
         .native_drop_target(false)
@@ -135,13 +136,14 @@ pub fn main_window_options(size: (f32, f32)) -> Options {
 }
 
 /// `Options` for `SettingsWindow`: borderless tool window with per-window damped zoom override
-/// (`windowing::settings_scale_ratio`, 0.80 damped curve).
+/// (`windowing::settings_scale_ratio`, 0.80 damped curve). Taskbar exclusion is enforced before
+/// first show via `platform::decorate` (`WS_EX_TOOLWINDOW` + owner HWND).
 pub fn settings_window_options(title: &str, size: (f32, f32), damped_zoom: f32) -> Options {
     Options::new(title)
         .size(size.0.max(420.0), size.1.max(380.0))
         .resizable(true)
         .decorations(false)
-        .skip_taskbar(true)
+        .skip_taskbar(false)
         .visible(false)
         .focused(true)
         .native_drop_target(false)
@@ -151,13 +153,14 @@ pub fn settings_window_options(title: &str, size: (f32, f32), damped_zoom: f32) 
 
 /// `Options` for `EditorWindow`: borderless tool window inheriting shared zoom (`window_zoom: None`).
 /// Native drop target stays disabled because Raptim registers its own Win32 OLE drop target on
-/// `WINDOW_EDITOR` (`CpuiApp::editor_drop`) and revokes it cleanly before teardown.
+/// `WINDOW_EDITOR` (`CpuiApp::editor_drop`) and revokes it cleanly before teardown. Taskbar
+/// exclusion is enforced before first show via `platform::decorate` (`WS_EX_TOOLWINDOW` + owner).
 pub fn editor_window_options(title: &str, size: (f32, f32)) -> Options {
     Options::new(title)
         .size(size.0.max(420.0), size.1.max(440.0))
         .resizable(true)
         .decorations(false)
-        .skip_taskbar(true)
+        .skip_taskbar(false)
         .visible(false)
         .focused(true)
         .native_drop_target(false)
@@ -631,7 +634,7 @@ mod tests {
 
         let main = main_window_options((396.0, 540.0));
         assert!(!main.decorations);
-        assert!(main.skip_taskbar);
+        assert!(!main.skip_taskbar);
         assert!(!main.visible);
         assert!(!main.focused);
         assert!(!main.native_drop_target);
@@ -645,14 +648,14 @@ mod tests {
         assert!(!settings.native_drop_target);
         assert!(!settings.native_frame_hooks);
         assert!(!settings.decorations);
-        assert!(settings.skip_taskbar);
+        assert!(!settings.skip_taskbar);
         assert_eq!(settings.window_zoom, Some(damped));
 
         let editor = editor_window_options("Editor", (480.0, 560.0));
         assert!(!editor.native_drop_target);
         assert!(!editor.native_frame_hooks);
         assert!(!editor.decorations);
-        assert!(editor.skip_taskbar);
+        assert!(!editor.skip_taskbar);
         assert_eq!(editor.window_zoom, None);
     }
 
