@@ -149,9 +149,4 @@ fn main() {
         .nth(1)
         .expect("Missing Rust version");
     println!("cargo:rustc-env=RAPTIM_RUST_VERSION={version}");
-    slint_build::compile_with_config(
-        "ui/app.slint",
-        slint_build::CompilerConfiguration::new().with_style("fluent".into()),
-    )
-    .expect("Slint UI compilation failed");
 }

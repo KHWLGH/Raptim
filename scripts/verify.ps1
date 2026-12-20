@@ -73,8 +73,8 @@ if ($Jobs -gt 0) {
 
 try {
     Invoke-Gate 'rustfmt' { cargo fmt --check }
-    Invoke-Gate 'clippy' { cargo clippy @cargoProfile @cargoJobs --all-targets --locked -- -D warnings }
-    Invoke-Gate 'test' { cargo test @cargoProfile @cargoJobs --all-targets --locked }
+    Invoke-Gate 'clippy' { cargo clippy --workspace @cargoProfile @cargoJobs --all-targets --locked -- -D warnings }
+    Invoke-Gate 'test' { cargo test --workspace @cargoProfile @cargoJobs --all-targets --locked }
     Invoke-Gate 'release build' { cargo build --release @cargoJobs --locked }
 
     $exe = Get-Item (Join-Path $resolvedTargetDir 'release/raptim.exe')

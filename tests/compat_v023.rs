@@ -3,7 +3,6 @@
 //! JSON v2 export/restore (`format_version = 2`, Base64 icons, legacy settings folding),
 //! strict v0.2.3 `#[serde(deny_unknown_fields)]` wire compatibility, and OS/path invariants.
 
-use image::ImageFormat;
 use raptim::{
     diagnostics,
     model::{
@@ -34,9 +33,12 @@ fn copy_fixture_to_temp(name: &str) -> (tempfile::TempDir, PathBuf) {
 }
 
 fn png_dimensions(bytes: &[u8]) -> (u32, u32) {
-    let img = image::load_from_memory_with_format(bytes, ImageFormat::Png)
-        .expect("icon blob must be a valid PNG");
-    (img.width(), img.height())
+    assert!(
+        bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "icon blob must start with PNG signature"
+    );
+    let img = raptim::icons::decode_rgba(bytes).expect("icon blob must be a valid PNG");
+    (img.width, img.height)
 }
 
 /// Frozen mirror of Raptim v0.2.3's strict `#[serde(deny_unknown_fields)]` serialized schema.

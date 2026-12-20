@@ -5,111 +5,8 @@ mod scenes;
 
 use compose::{FrameStyle, compose_overview, frame_screenshot};
 use gallery::{GalleryMeta, RenderedEntry, write_gallery};
-use i_slint_core::items::ColorScheme;
-use i_slint_core::window::{WindowAdapter, WindowInner};
-use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
-use slint::{ComponentHandle, Rgb8Pixel, SharedPixelBuffer};
-use std::{
-    cell::{Cell, RefCell},
-    io::BufWriter,
-    path::{Path, PathBuf},
-    rc::Rc,
-    time::Duration,
-};
-
-struct PreviewPlatform {
-    latest: Rc<RefCell<Option<Rc<MinimalSoftwareWindow>>>>,
-    clock: Rc<Cell<Duration>>,
-}
-
-impl slint::platform::Platform for PreviewPlatform {
-    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
-        let msw = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-        *self.latest.borrow_mut() = Some(msw.clone());
-        Ok(msw)
-    }
-
-    fn duration_since_start(&self) -> Duration {
-        self.clock.get()
-    }
-}
-
-pub struct PlatformHandle {
-    latest: Rc<RefCell<Option<Rc<MinimalSoftwareWindow>>>>,
-    clock: Rc<Cell<Duration>>,
-}
-
-impl PlatformHandle {
-    fn install() -> Result<Self, String> {
-        let latest = Rc::new(RefCell::new(None));
-        let clock = Rc::new(Cell::new(Duration::ZERO));
-        slint::platform::set_platform(Box::new(PreviewPlatform {
-            latest: Rc::clone(&latest),
-            clock: Rc::clone(&clock),
-        }))
-        .map_err(|e| format!("初始化无头渲染平台失败：{e}"))?;
-        Ok(Self { latest, clock })
-    }
-
-    /// Renders a component strictly in memory with zero Win32 HWND creation or focus change.
-    pub fn render_component<C: ComponentHandle>(
-        &self,
-        component: &C,
-        dark: bool,
-        scale: f32,
-        width: f32,
-        height: f32,
-    ) -> Result<image::RgbImage, String> {
-        let msw = self
-            .latest
-            .borrow_mut()
-            .take()
-            .ok_or_else(|| "未捕获到 MinimalSoftwareWindow 实例".to_string())?;
-
-        let scheme = if dark {
-            ColorScheme::Dark
-        } else {
-            ColorScheme::Light
-        };
-        WindowInner::from_pub(msw.window())
-            .context()
-            .set_color_scheme(scheme);
-
-        msw.window()
-            .dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged {
-                scale_factor: scale,
-            });
-        msw.set_size(slint::LogicalSize::new(width, height));
-        component.show().map_err(|e| e.to_string())?;
-        slint::platform::update_timers_and_animations();
-
-        let phys = msw.size();
-        if phys.width == 0 || phys.height == 0 {
-            let _ = component.hide();
-            return Err("渲染窗口物理尺寸为 0".into());
-        }
-
-        let mut buffer = SharedPixelBuffer::<Rgb8Pixel>::new(phys.width, phys.height);
-        // First pass settles layout-driven bindings (such as ListView column count).
-        msw.request_redraw();
-        msw.draw_if_needed(|renderer| {
-            renderer.render(buffer.make_mut_slice(), phys.width as usize);
-        });
-
-        self.clock
-            .set(self.clock.get() + Duration::from_millis(600));
-        slint::platform::update_timers_and_animations();
-        msw.request_redraw();
-        msw.draw_if_needed(|renderer| {
-            renderer.render(buffer.make_mut_slice(), phys.width as usize);
-        });
-
-        let _ = component.hide();
-
-        image::RgbImage::from_raw(phys.width, phys.height, buffer.as_bytes().to_vec())
-            .ok_or_else(|| "转换 RGB 图像缓冲失败".to_string())
-    }
-}
+use raptim::icons::RgbaBuffer;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ThemeSelection {
@@ -375,42 +272,14 @@ fn resolve_scenes(opts: &CliOptions) -> Result<Vec<&'static scenes::SceneSpec>, 
         .collect())
 }
 
-fn save_png(path: &Path, img: &image::RgbaImage) -> Result<(), String> {
+fn save_png(path: &Path, img: &RgbaBuffer) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("创建目录失败 {}：{e}", parent.display()))?;
     }
-    let file =
-        std::fs::File::create(path).map_err(|e| format!("保存图片失败 {}：{e}", path.display()))?;
-    let encoder = image::codecs::png::PngEncoder::new_with_quality(
-        BufWriter::new(file),
-        image::codecs::png::CompressionType::Best,
-        image::codecs::png::FilterType::Adaptive,
-    );
-    let opaque = img.pixels().all(|pixel| pixel[3] == 255);
-    if opaque {
-        let mut rgb = Vec::with_capacity(img.as_raw().len() / 4 * 3);
-        for pixel in img.pixels() {
-            rgb.extend_from_slice(&[pixel[0], pixel[1], pixel[2]]);
-        }
-        image::ImageEncoder::write_image(
-            encoder,
-            &rgb,
-            img.width(),
-            img.height(),
-            image::ColorType::Rgb8.into(),
-        )
-        .map_err(|e| format!("保存图片失败 {}：{e}", path.display()))
-    } else {
-        image::ImageEncoder::write_image(
-            encoder,
-            img.as_raw(),
-            img.width(),
-            img.height(),
-            image::ColorType::Rgba8.into(),
-        )
-        .map_err(|e| format!("保存图片失败 {}：{e}", path.display()))
-    }
+    let png = raptim::icons::encode_png(img.width(), img.height(), img.as_raw())
+        .map_err(|e| format!("编码图片失败 {}：{e}", path.display()))?;
+    std::fs::write(path, png).map_err(|e| format!("保存图片失败 {}：{e}", path.display()))
 }
 
 fn run() -> Result<(), String> {
@@ -427,7 +296,6 @@ fn run() -> Result<(), String> {
     raptim::i18n::set_locale(opts.lang.locale());
     let en = opts.lang.is_en();
     let selected = resolve_scenes(&opts)?;
-    let platform = PlatformHandle::install()?;
 
     let data = if let Some(dir) = &opts.data_dir {
         demo::load_from_data_dir(dir, en)?
@@ -440,8 +308,8 @@ fn run() -> Result<(), String> {
     std::fs::create_dir_all(&opts.out_dir)
         .map_err(|e| format!("创建输出目录失败 {}：{e}", opts.out_dir.display()))?;
 
-    let mut light_tiles: Vec<(&'static str, image::RgbaImage)> = Vec::new();
-    let mut dark_tiles: Vec<(&'static str, image::RgbaImage)> = Vec::new();
+    let mut light_tiles: Vec<(&'static str, RgbaBuffer)> = Vec::new();
+    let mut dark_tiles: Vec<(&'static str, RgbaBuffer)> = Vec::new();
     let mut entries = Vec::with_capacity(selected.len());
 
     for scene in &selected {
@@ -451,7 +319,7 @@ fn run() -> Result<(), String> {
         let mut framed_h = 0;
 
         if opts.theme.includes_light() {
-            let raw = scenes::render_scene(scene, &data, false, opts.scale, en, &platform)?;
+            let raw = scenes::render_scene(scene, &data, false, opts.scale, en)?;
             let framed = frame_screenshot(&raw, false, opts.scale, opts.frame);
             framed_w = framed.width();
             framed_h = framed.height();
@@ -462,7 +330,7 @@ fn run() -> Result<(), String> {
         }
 
         if opts.theme.includes_dark() {
-            let raw = scenes::render_scene(scene, &data, true, opts.scale, en, &platform)?;
+            let raw = scenes::render_scene(scene, &data, true, opts.scale, en)?;
             let framed = frame_screenshot(&raw, true, opts.scale, opts.frame);
             framed_w = framed.width();
             framed_h = framed.height();
@@ -488,7 +356,7 @@ fn run() -> Result<(), String> {
     let mut overview_dark = None;
     if !opts.no_overview {
         if !light_tiles.is_empty() {
-            let refs: Vec<(&str, &image::RgbaImage)> =
+            let refs: Vec<(&str, &RgbaBuffer)> =
                 light_tiles.iter().map(|(id, img)| (*id, img)).collect();
             if let Some(overview) = compose_overview(&refs, false, opts.scale) {
                 save_png(&opts.out_dir.join("overview-light.png"), &overview)?;
@@ -496,7 +364,7 @@ fn run() -> Result<(), String> {
             }
         }
         if !dark_tiles.is_empty() {
-            let refs: Vec<(&str, &image::RgbaImage)> =
+            let refs: Vec<(&str, &RgbaBuffer)> =
                 dark_tiles.iter().map(|(id, img)| (*id, img)).collect();
             if let Some(overview) = compose_overview(&refs, true, opts.scale) {
                 save_png(&opts.out_dir.join("overview-dark.png"), &overview)?;

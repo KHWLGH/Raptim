@@ -4,7 +4,7 @@
 
 .DESCRIPTION
     Renders Raptim window, overlay and settings previews completely offscreen using
-    Slint's software renderer without creating OS windows or stealing foreground focus.
+    CPUI's offscreen software renderer without creating OS windows or stealing foreground focus.
     Kept ASCII-only for Windows PowerShell 5.1 compatibility.
 
 .EXAMPLE

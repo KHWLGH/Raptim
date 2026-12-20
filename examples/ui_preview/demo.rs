@@ -1,18 +1,84 @@
 use raptim::{
-    AppOption, BrokenOption, DestinationNode, DiscoverOption, Item, NavItem, NoticeItem, ScopeNode,
     model::{Collection, Entry, Export, Target},
+    raptim_cpui::{
+        cpui::Bitmap,
+        icons::{IconStore, display_bitmap},
+    },
 };
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 
+#[derive(Clone)]
+pub struct NavItem {
+    pub id: i32,
+    pub name: String,
+    pub linked: bool,
+    pub linked_path: String,
+}
+
+#[derive(Clone)]
+pub struct PreviewItem {
+    pub checked: bool,
+    pub id: i32,
+    pub name: String,
+    pub detail: String,
+    pub tooltip_notes: String,
+    pub kind: i32,
+    pub icon: Option<Bitmap>,
+}
+
+#[derive(Clone)]
+pub struct DestinationNode {
+    pub parent: i32,
+    pub name: String,
+    pub expanded: bool,
+}
+
+#[derive(Clone)]
+pub struct DiscoverOption {
+    pub checked: bool,
+    pub name: String,
+    pub detail: String,
+}
+
+#[derive(Clone)]
+pub struct BrokenOption {
+    pub name: String,
+    pub target: String,
+    pub reason: String,
+    pub relocatable: bool,
+}
+
+#[derive(Clone)]
+pub struct ScopeNode {
+    pub label: String,
+    pub depth: i32,
+    pub state: i32,
+}
+
+#[derive(Clone)]
+pub struct AppOption {
+    pub name: String,
+    pub aumid: String,
+}
+
+#[derive(Clone)]
+pub struct NoticeItem {
+    pub name: String,
+    pub version: String,
+    pub license: String,
+    pub detail: String,
+}
+
+#[derive(Clone)]
 pub struct PreviewData {
     pub groups: Vec<NavItem>,
     pub categories: Vec<NavItem>,
     pub active_group: i32,
     pub active_category: i32,
-    pub grid_items: Vec<Item>,
-    pub list_items: Vec<Item>,
+    pub grid_items: Vec<PreviewItem>,
+    pub list_items: Vec<PreviewItem>,
     pub search_query: String,
-    pub search_results: Vec<Item>,
+    pub search_results: Vec<PreviewItem>,
     pub batch_nodes: Vec<DestinationNode>,
     pub discover_items: Vec<DiscoverOption>,
     pub broken_items: Vec<BrokenOption>,
@@ -20,10 +86,9 @@ pub struct PreviewData {
     pub picker_apps: Vec<AppOption>,
     pub protected_apps: Vec<String>,
     pub data_path: String,
-    pub license_lines: Vec<String>,
     pub notice_items: Vec<NoticeItem>,
-    pub editor_program_icon: slint::Image,
-    pub editor_url_icon: slint::Image,
+    pub editor_program_icon: Option<Bitmap>,
+    pub editor_url_icon: Option<Bitmap>,
 }
 
 #[derive(Clone, Copy)]
@@ -153,7 +218,7 @@ fn glyph_sdf(glyph: Glyph, u: f32, v: f32) -> f32 {
     }
 }
 
-fn make_badge_icon(top: [u8; 3], bottom: [u8; 3], glyph: Glyph) -> slint::Image {
+fn make_badge_icon(top: [u8; 3], bottom: [u8; 3], glyph: Glyph) -> Option<Bitmap> {
     let size = 96u32;
     let mut pixels = vec![0u8; (size * size * 4) as usize];
     let half = size as f32 * 0.5;
@@ -173,8 +238,7 @@ fn make_badge_icon(top: [u8; 3], bottom: [u8; 3], glyph: Glyph) -> slint::Image 
                     let px = x as f32 + 0.5 + sx - half;
                     let py = y as f32 + 0.5 + sy - half;
                     let bg_dist = sdf_box(px, py, badge_half, badge_half, badge_r);
-                    let bg_cov = if bg_dist <= 0.0 { 1.0 } else { 0.0 };
-                    if bg_cov == 0.0 {
+                    if bg_dist > 0.0 {
                         continue;
                     }
                     let t = ((y as f32 + 0.5 + sy) / size as f32).clamp(0.0, 1.0);
@@ -182,7 +246,6 @@ fn make_badge_icon(top: [u8; 3], bottom: [u8; 3], glyph: Glyph) -> slint::Image 
                     let mut g = f32::from(top[1]) + (f32::from(bottom[1]) - f32::from(top[1])) * t;
                     let mut b = f32::from(top[2]) + (f32::from(bottom[2]) - f32::from(top[2])) * t;
 
-                    // Subtle top highlight for depth.
                     if bg_dist > -2.5 {
                         r = (r + 18.0).min(255.0);
                         g = (g + 18.0).min(255.0);
@@ -215,9 +278,7 @@ fn make_badge_icon(top: [u8; 3], bottom: [u8; 3], glyph: Glyph) -> slint::Image 
         }
     }
 
-    slint::Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(
-        &pixels, size, size,
-    ))
+    Bitmap::from_rgba(size, size, Arc::<[u8]>::from(pixels))
 }
 
 fn nav(id: i32, name: &str) -> NavItem {
@@ -225,7 +286,7 @@ fn nav(id: i32, name: &str) -> NavItem {
         id,
         name: name.into(),
         linked: false,
-        linked_path: "".into(),
+        linked_path: String::new(),
     }
 }
 
@@ -234,43 +295,32 @@ fn make_item(
     id: i32,
     name: &str,
     detail: &str,
-    tooltip_path: &str,
     tooltip_notes: &str,
     kind: i32,
-    icon: slint::Image,
+    icon: Option<Bitmap>,
     checked: bool,
-) -> Item {
-    Item {
+) -> PreviewItem {
+    PreviewItem {
         checked,
         id,
         name: name.into(),
         detail: detail.into(),
-        tooltip_path: tooltip_path.into(),
         tooltip_notes: tooltip_notes.into(),
         kind,
-        drag_icon: icon.clone(),
         icon,
-        linked: false,
     }
-}
-
-fn default_license_lines() -> Vec<String> {
-    include_str!("../../LICENSE")
-        .lines()
-        .map(str::to_string)
-        .collect()
 }
 
 fn default_notice_items(en: bool) -> Vec<NoticeItem> {
     let t = |zh, en_s| if en { en_s } else { zh };
     [
         (
-            "slint / i-slint-core / slint-build",
-            "1.18.0",
-            "GPL-3.0-only",
+            "cpui / cpui-render / cpui-icons",
+            "0.4.0",
+            "Apache-2.0",
             t(
-                "界面框架与 Fluent 软件渲染后端",
-                "UI framework and Fluent software renderer",
+                "即时模式 CPU 界面框架与软件渲染引擎",
+                "Immediate-mode CPU UI framework and software renderer",
             ),
         ),
         (
@@ -287,24 +337,15 @@ fn default_notice_items(en: bool) -> Vec<NoticeItem> {
             "0.62.2",
             "MIT OR Apache-2.0",
             t(
-                "Win32 窗口、Shell、拖放、热键与网络接口",
-                "Win32 windowing, Shell, drag-and-drop, hotkeys, and HTTP bindings",
-            ),
-        ),
-        (
-            "image",
-            "0.25.10",
-            "MIT OR Apache-2.0",
-            t(
-                "PNG、JPEG 与 ICO 图标的解码、缩放与编码",
-                "PNG, JPEG, and ICO image decoding, scaling, and encoding",
+                "Win32 窗口、Shell、WIC 图像、拖放、热键与网络接口",
+                "Win32 windowing, Shell, WIC imaging, drag-and-drop, hotkeys, and HTTP bindings",
             ),
         ),
         (
             "Lucide",
             "0.468.0",
             "ISC",
-            t("系统功能图标", "System Action icons"),
+            t("系统功能矢量图标", "System Action vector icons"),
         ),
         (
             "pinyin",
@@ -348,15 +389,6 @@ fn default_notice_items(en: bool) -> Vec<NoticeItem> {
             "MIT OR Apache-2.0",
             t("错误类型定义", "Error type derivation"),
         ),
-        (
-            "raw-window-handle",
-            "0.6.2",
-            "MIT OR Apache-2.0 OR Zlib",
-            t(
-                "获取窗口底层 Win32 HWND 句柄",
-                "Raw Win32 HWND handle access",
-            ),
-        ),
     ]
     .into_iter()
     .map(|(name, version, license, detail)| NoticeItem {
@@ -373,46 +405,39 @@ fn default_discover_items(en: bool) -> Vec<DiscoverOption> {
     [
         (
             true,
-            0,
             "Visual Studio Code",
             r"C:\Program Files\Microsoft VS Code\Code.exe",
         ),
         (
             true,
-            1,
             t("Windows 终端", "Windows Terminal"),
             "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App",
         ),
         (
             false,
-            2,
             "7-Zip File Manager",
             r"C:\Program Files\7-Zip\7zFM.exe",
         ),
         (
             true,
-            3,
             "PowerToys",
             r"C:\Program Files\PowerToys\PowerToys.exe",
         ),
         (
             false,
-            4,
             "OBS Studio",
             r"C:\Program Files\obs-studio\bin\64bit\obs64.exe",
         ),
-        (false, 5, "Notion", r"D:\Apps\Notion\Notion.exe"),
+        (false, "Notion", r"D:\Apps\Notion\Notion.exe"),
         (
             false,
-            6,
             "Spotify",
             "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify",
         ),
     ]
     .into_iter()
-    .map(|(checked, index, name, detail)| DiscoverOption {
+    .map(|(checked, name, detail)| DiscoverOption {
         checked,
-        index,
         name: name.into(),
         detail: detail.into(),
     })
@@ -423,7 +448,6 @@ fn default_broken_items(en: bool) -> Vec<BrokenOption> {
     let t = |zh, en_s| if en { en_s } else { zh };
     [
         (
-            901,
             t("旧版 Figma", "Legacy Figma"),
             r"D:\Apps\Figma\Figma.exe",
             t(
@@ -433,14 +457,12 @@ fn default_broken_items(en: bool) -> Vec<BrokenOption> {
             true,
         ),
         (
-            902,
             t("项目归档目录", "Project Archive"),
             r"E:\Archive\2025-Q4",
             t("目标文件夹不存在", "Target folder does not exist"),
             true,
         ),
         (
-            903,
             t("测试工具 UWP", "Preview Tool UWP"),
             "Contoso.DevPreview_1.0!App",
             t("未找到对应的已安装应用", "Installed app not found"),
@@ -448,8 +470,7 @@ fn default_broken_items(en: bool) -> Vec<BrokenOption> {
         ),
     ]
     .into_iter()
-    .map(|(id, name, target, reason, relocatable)| BrokenOption {
-        id,
+    .map(|(name, target, reason, relocatable)| BrokenOption {
         name: name.into(),
         target: target.into(),
         reason: reason.into(),
@@ -491,7 +512,7 @@ fn default_picker_apps(en: bool) -> Vec<AppOption> {
     .collect()
 }
 
-/// Curated, privacy-safe demo dataset covering all six Raptim target kinds and overlays.
+/// Curated, privacy-safe demo dataset covering all Raptim target kinds and overlays.
 pub fn demo_data(en: bool) -> PreviewData {
     let t = |zh, en_s| if en { en_s } else { zh };
     let code_icon = make_badge_icon([29, 148, 240], [11, 95, 184], Glyph::CodeBrackets);
@@ -512,7 +533,6 @@ pub fn demo_data(en: bool) -> PreviewData {
             1,
             "VS Code",
             r"C:\Program Files\Microsoft VS Code\Code.exe",
-            r"C:\Program Files\Microsoft VS Code\Code.exe",
             t("主力代码编辑器", "Primary code editor"),
             0,
             code_icon.clone(),
@@ -521,7 +541,6 @@ pub fn demo_data(en: bool) -> PreviewData {
         make_item(
             2,
             t("Windows 终端", "Windows Terminal"),
-            "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App",
             "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App",
             t("PowerShell 与 WSL 终端", "PowerShell & WSL terminal"),
             5,
@@ -532,7 +551,6 @@ pub fn demo_data(en: bool) -> PreviewData {
             3,
             "Everything",
             r"C:\Program Files\Everything\Everything.exe",
-            r"C:\Program Files\Everything\Everything.exe",
             "",
             0,
             search_icon,
@@ -541,7 +559,6 @@ pub fn demo_data(en: bool) -> PreviewData {
         make_item(
             4,
             "Obsidian",
-            r"D:\Apps\Obsidian\Obsidian.exe",
             r"D:\Apps\Obsidian\Obsidian.exe",
             t(
                 "个人知识库与 Markdown 笔记",
@@ -555,7 +572,6 @@ pub fn demo_data(en: bool) -> PreviewData {
             5,
             t("微信", "WeChat"),
             r"C:\Program Files\Tencent\WeChat\WeChat.exe",
-            r"C:\Program Files\Tencent\WeChat\WeChat.exe",
             t("桌面即时通讯", "Desktop instant messaging"),
             0,
             chat_icon,
@@ -564,7 +580,6 @@ pub fn demo_data(en: bool) -> PreviewData {
         make_item(
             6,
             t("项目工作区", "Projects"),
-            r"D:\Workspace\Projects",
             r"D:\Workspace\Projects",
             t("本地源码仓库目录", "Local source code repositories"),
             2,
@@ -578,10 +593,6 @@ pub fn demo_data(en: bool) -> PreviewData {
                 r"D:\Workspace\Docs\产品方案.md",
                 r"D:\Workspace\Docs\Notes.md",
             ),
-            t(
-                r"D:\Workspace\Docs\产品方案.md",
-                r"D:\Workspace\Docs\Notes.md",
-            ),
             t("版本迭代与需求规划", "Release planning and feature specs"),
             1,
             doc_icon,
@@ -590,7 +601,6 @@ pub fn demo_data(en: bool) -> PreviewData {
         make_item(
             8,
             "GitHub",
-            "https://github.com",
             "https://github.com",
             t("开源仓库与 Issue 跟踪", "Open-source repos & issue tracker"),
             3,
@@ -601,7 +611,6 @@ pub fn demo_data(en: bool) -> PreviewData {
             9,
             t("Rust 文档", "Rust Docs"),
             "https://doc.rust-lang.org",
-            "https://doc.rust-lang.org",
             t("标准库与语言参考", "Standard library & language reference"),
             3,
             globe_icon,
@@ -610,7 +619,6 @@ pub fn demo_data(en: bool) -> PreviewData {
         make_item(
             10,
             "Microsoft Store",
-            "Microsoft.WindowsStore_8wekyb3d8bbwe!App",
             "Microsoft.WindowsStore_8wekyb3d8bbwe!App",
             t("系统应用商店", "Windows Store app"),
             5,
@@ -621,8 +629,7 @@ pub fn demo_data(en: bool) -> PreviewData {
             11,
             t("画图", "Paint"),
             r"D:\Tools\Shortcuts\Paint.lnk",
-            r"D:\Tools\Shortcuts\Paint.lnk",
-            t("快速标注与简单修图", "Quick markup & image editing"),
+            t("快速标注与简单修图", "Quick markup & photo editing"),
             4,
             paint_icon,
             false,
@@ -630,7 +637,6 @@ pub fn demo_data(en: bool) -> PreviewData {
         make_item(
             12,
             t("计算器", "Calculator"),
-            "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App",
             "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App",
             t("科学计算与程序员模式", "Scientific & programmer calculator"),
             5,
@@ -644,7 +650,6 @@ pub fn demo_data(en: bool) -> PreviewData {
             1,
             "VS Code",
             t("常用 / 日常应用", "Common / Daily Apps"),
-            r"C:\Program Files\Microsoft VS Code\Code.exe",
             t("主力代码编辑器", "Primary code editor"),
             0,
             code_icon.clone(),
@@ -654,7 +659,6 @@ pub fn demo_data(en: bool) -> PreviewData {
             2,
             t("Windows 终端", "Windows Terminal"),
             t("常用 / 开发工具", "Common / Dev Tools"),
-            "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App",
             t("PowerShell 与 WSL 终端", "PowerShell & WSL terminal"),
             5,
             term_icon,
@@ -664,7 +668,6 @@ pub fn demo_data(en: bool) -> PreviewData {
             6,
             t("项目工作区", "Projects"),
             t("常用 / 常用目录", "Common / Folders"),
-            r"D:\Workspace\Projects",
             t("本地源码仓库目录", "Local source code repositories"),
             2,
             folder_icon,
@@ -674,7 +677,6 @@ pub fn demo_data(en: bool) -> PreviewData {
             8,
             "GitHub",
             t("常用 / 在线文档", "Common / Web Docs"),
-            "https://github.com",
             t("开源仓库与 Issue 跟踪", "Open-source repos & issue tracker"),
             3,
             github_icon.clone(),
@@ -684,49 +686,41 @@ pub fn demo_data(en: bool) -> PreviewData {
 
     let batch_nodes = vec![
         DestinationNode {
-            id: 1,
             parent: 0,
             name: t("常用", "Common").into(),
             expanded: true,
         },
         DestinationNode {
-            id: 11,
             parent: 1,
             name: t("日常应用", "Daily Apps").into(),
             expanded: false,
         },
         DestinationNode {
-            id: 12,
             parent: 1,
             name: t("开发工具", "Dev Tools").into(),
             expanded: false,
         },
         DestinationNode {
-            id: 13,
             parent: 1,
             name: t("常用目录", "Folders").into(),
             expanded: false,
         },
         DestinationNode {
-            id: 2,
             parent: 0,
             name: t("开发", "Dev").into(),
             expanded: true,
         },
         DestinationNode {
-            id: 21,
             parent: 2,
             name: t("编辑器与 IDE", "Editors & IDEs").into(),
             expanded: false,
         },
         DestinationNode {
-            id: 22,
             parent: 2,
             name: t("命令行与调试", "CLI & Debug").into(),
             expanded: false,
         },
         DestinationNode {
-            id: 3,
             parent: 0,
             name: t("效率", "Productivity").into(),
             expanded: false,
@@ -735,49 +729,41 @@ pub fn demo_data(en: bool) -> PreviewData {
 
     let conversion_scopes = vec![
         ScopeNode {
-            id: 1,
             label: t("常用", "Common").into(),
             depth: 0,
             state: 2,
         },
         ScopeNode {
-            id: 11,
             label: t("日常应用", "Daily Apps").into(),
             depth: 1,
             state: 2,
         },
         ScopeNode {
-            id: 12,
             label: t("开发工具", "Dev Tools").into(),
             depth: 1,
             state: 2,
         },
         ScopeNode {
-            id: 13,
             label: t("常用目录", "Folders").into(),
             depth: 1,
             state: 2,
         },
         ScopeNode {
-            id: 2,
             label: t("开发", "Dev").into(),
             depth: 0,
             state: 1,
         },
         ScopeNode {
-            id: 21,
             label: t("编辑器与 IDE", "Editors & IDEs").into(),
             depth: 1,
             state: 2,
         },
         ScopeNode {
-            id: 22,
             label: t("命令行与调试", "CLI & Debug").into(),
             depth: 1,
             state: 0,
         },
         ScopeNode {
-            id: 3,
             label: t("效率", "Productivity").into(),
             depth: 0,
             state: 0,
@@ -824,10 +810,21 @@ pub fn demo_data(en: bool) -> PreviewData {
             r"D:\SteamLibrary\steamapps\common\Cyberpunk 2077\bin\x64\Cyberpunk2077.exe".into(),
         ],
         data_path: r"D:\Tools\Raptim".into(),
-        license_lines: default_license_lines(),
         notice_items: default_notice_items(en),
         editor_program_icon: code_icon,
         editor_url_icon: github_icon,
+    }
+}
+
+fn entry_bitmap(entry: &Entry, icon_store: &IconStore) -> Option<Bitmap> {
+    if !entry.icon.is_empty()
+        && let Some(bmp) = display_bitmap(&entry.icon)
+    {
+        return Some(bmp);
+    }
+    match entry.target {
+        Target::SystemAction { action } => Some(icon_store.get_system_action_bitmap(action, 64)),
+        _ => None,
     }
 }
 
@@ -835,6 +832,7 @@ fn preview_from_export(export: Export, base_dir: &Path, en: bool) -> PreviewData
     let mut data = demo_data(en);
     let collections: Vec<Collection> = export.collections;
     let entries: Vec<Entry> = export.entries;
+    let icon_store = IconStore::new(|| {});
 
     let groups: Vec<NavItem> = collections
         .iter()
@@ -872,14 +870,12 @@ fn preview_from_export(export: Export, base_dir: &Path, en: bool) -> PreviewData
         .filter(|e| e.collection_id == i64::from(active_category))
         .enumerate()
     {
-        let icon = raptim::icons::target_icon(&e.target, raptim::icons::display(&e.icon));
-        let tip = raptim::paths::display_target(&e.target, base_dir);
+        let icon = entry_bitmap(e, &icon_store);
         let detail = e.list_detail();
         grid_items.push(make_item(
             e.id as i32,
             &e.name,
             &detail,
-            &tip,
             &e.notes,
             e.target.kind_index(),
             icon,
@@ -895,13 +891,11 @@ fn preview_from_export(export: Export, base_dir: &Path, en: bool) -> PreviewData
         index.sync(&entries);
         for id in index.query(&search_query, &entries).into_iter().take(6) {
             if let Some(e) = entries.iter().find(|x| x.id == id) {
-                let icon = raptim::icons::target_icon(&e.target, raptim::icons::display(&e.icon));
-                let tip = raptim::paths::display_target(&e.target, base_dir);
+                let icon = entry_bitmap(e, &icon_store);
                 search_results.push(make_item(
                     e.id as i32,
                     &e.name,
                     &full_name(e.collection_id),
-                    &tip,
                     &e.notes,
                     e.target.kind_index(),
                     icon,
@@ -920,29 +914,25 @@ fn preview_from_export(export: Export, base_dir: &Path, en: bool) -> PreviewData
     {
         let expanded = g_idx < 2;
         batch_nodes.push(DestinationNode {
-            id: grp.id as i32,
             parent: 0,
-            name: grp.name.clone().into(),
+            name: grp.name.clone(),
             expanded,
         });
         conversion_scopes.push(ScopeNode {
-            id: grp.id as i32,
-            label: grp.name.clone().into(),
+            label: grp.name.clone(),
             depth: 0,
             state: if g_idx == 0 { 2 } else { 0 },
         });
         for child in collections.iter().filter(|c| c.parent_id == Some(grp.id)) {
             if expanded {
                 batch_nodes.push(DestinationNode {
-                    id: child.id as i32,
                     parent: grp.id as i32,
-                    name: child.name.clone().into(),
+                    name: child.name.clone(),
                     expanded: false,
                 });
             }
             conversion_scopes.push(ScopeNode {
-                id: child.id as i32,
-                label: child.name.clone().into(),
+                label: child.name.clone(),
                 depth: 1,
                 state: if g_idx == 0 { 2 } else { 0 },
             });
@@ -953,13 +943,13 @@ fn preview_from_export(export: Export, base_dir: &Path, en: bool) -> PreviewData
         .iter()
         .find(|e| matches!(e.target, Target::Program { .. }) && !e.icon.is_empty())
     {
-        data.editor_program_icon = raptim::icons::display(&first_prog.icon);
+        data.editor_program_icon = display_bitmap(&first_prog.icon);
     }
     if let Some(first_url) = entries
         .iter()
         .find(|e| matches!(e.target, Target::Url { .. }) && !e.icon.is_empty())
     {
-        data.editor_url_icon = raptim::icons::display(&first_url.icon);
+        data.editor_url_icon = display_bitmap(&first_url.icon);
     }
 
     data.groups = groups;

@@ -257,6 +257,13 @@ pub fn encode(image: RgbaBuffer) -> Result<Vec<u8>> {
     wic::encode_png(&image).map_err(|e| Error::Invalid(e.to_string()))
 }
 
+/// Encodes straight-alpha 8-bit RGBA pixels directly to PNG without downscaling to `STORE_MAX`.
+pub fn encode_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>> {
+    let image = RgbaBuffer::from_raw(width, height, rgba.to_vec())
+        .ok_or_else(|| Error::Invalid("invalid RGBA buffer dimensions".into()))?;
+    wic::encode_png(&image).map_err(|e| Error::Invalid(e.to_string()))
+}
+
 /// Windows `SHIL_JUMBO` often draws legacy 32/48px icons (or DPI-scaled 72/96px icons)
 /// in the top-left corner of a 256px canvas. Trim that corner box back to its natural standard
 /// bucket so downscaling keeps the icon crisp.

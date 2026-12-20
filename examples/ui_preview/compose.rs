@@ -1,4 +1,59 @@
-use image::{Rgba, RgbaImage, imageops::FilterType};
+use raptim::icons::RgbaBuffer;
+
+/// Owned 8-bit sRGB pixel buffer (`width * height * 3` bytes) produced by offscreen rendering.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RgbBuffer {
+    width: u32,
+    height: u32,
+    rgb: Vec<u8>,
+}
+
+impl RgbBuffer {
+    pub fn from_raw(width: u32, height: u32, rgb: Vec<u8>) -> Option<Self> {
+        let expected = usize::try_from(width)
+            .ok()?
+            .checked_mul(usize::try_from(height).ok()?)?
+            .checked_mul(3)?;
+        (rgb.len() == expected).then_some(Self { width, height, rgb })
+    }
+
+    #[cfg(test)]
+    pub fn from_pixel(width: u32, height: u32, pixel: [u8; 3]) -> Self {
+        let count = (width as usize)
+            .checked_mul(height as usize)
+            .expect("RGB buffer dimensions overflow");
+        let mut rgb = Vec::with_capacity(count * 3);
+        for _ in 0..count {
+            rgb.extend_from_slice(&pixel);
+        }
+        Self { width, height, rgb }
+    }
+
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+
+    pub fn height(&self) -> u32 {
+        self.height
+    }
+
+    pub fn as_raw(&self) -> &[u8] {
+        &self.rgb
+    }
+
+    pub fn enumerate_pixels(&self) -> impl Iterator<Item = (u32, u32, [u8; 3])> + '_ {
+        let width = self.width;
+        self.rgb
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .enumerate()
+            .map(move |(idx, &px)| {
+                let idx = idx as u32;
+                (idx % width, idx / width, px)
+            })
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FrameStyle {
@@ -134,18 +189,13 @@ fn stamp_mask(
 
 /// Frames a raw RGB window screenshot with optional Windows 11 rounded corners,
 /// subtle hairline border, soft drop shadow, and optional presentation backdrop.
-pub fn frame_screenshot(
-    raw: &image::RgbImage,
-    dark: bool,
-    scale: f32,
-    style: FrameStyle,
-) -> RgbaImage {
+pub fn frame_screenshot(raw: &RgbBuffer, dark: bool, scale: f32, style: FrameStyle) -> RgbaBuffer {
     let w = raw.width();
     let h = raw.height();
     if style == FrameStyle::Raw {
-        let mut out = RgbaImage::new(w, h);
+        let mut out = RgbaBuffer::new(w, h);
         for (x, y, px) in raw.enumerate_pixels() {
-            out.put_pixel(x, y, Rgba([px[0], px[1], px[2], 255]));
+            out.put_pixel(x, y, [px[0], px[1], px[2], 255]);
         }
         return out;
     }
@@ -208,7 +258,7 @@ pub fn frame_screenshot(
         ((0.0f32, 0.0f32, 0.0f32), 28.0 / 255.0)
     };
 
-    let mut out = RgbaImage::new(out_w as u32, out_h as u32);
+    let mut out = RgbaBuffer::new(out_w as u32, out_h as u32);
     let raw_bytes = raw.as_raw();
     let w_usize = w as usize;
     let h_usize = h as usize;
@@ -257,12 +307,12 @@ pub fn frame_screenshot(
                 out.put_pixel(
                     cx as u32,
                     cy as u32,
-                    Rgba([
+                    [
                         (pr * inv_a).round().clamp(0.0, 255.0) as u8,
                         (pg * inv_a).round().clamp(0.0, 255.0) as u8,
                         (pb * inv_a).round().clamp(0.0, 255.0) as u8,
                         (pa * 255.0).round().clamp(0.0, 255.0) as u8,
-                    ]),
+                    ],
                 );
             }
         }
@@ -280,8 +330,8 @@ pub fn frame_screenshot(
     card
 }
 
-fn paint_backdrop(width: u32, height: u32, dark: bool) -> RgbaImage {
-    let mut canvas = RgbaImage::new(width, height);
+fn paint_backdrop(width: u32, height: u32, dark: bool) -> RgbaBuffer {
+    let mut canvas = RgbaBuffer::new(width, height);
     let (start, end) = if dark {
         ([17.0f32, 22.0, 32.0], [27.0f32, 34.0, 50.0])
     } else {
@@ -294,13 +344,13 @@ fn paint_backdrop(width: u32, height: u32, dark: bool) -> RgbaImage {
             let r = (start[0] + (end[0] - start[0]) * t).round() as u8;
             let g = (start[1] + (end[1] - start[1]) * t).round() as u8;
             let b = (start[2] + (end[2] - start[2]) * t).round() as u8;
-            canvas.put_pixel(x, y, Rgba([r, g, b, 255]));
+            canvas.put_pixel(x, y, [r, g, b, 255]);
         }
     }
     canvas
 }
 
-fn alpha_blend_onto(dst: &mut RgbaImage, src: &RgbaImage, ox: u32, oy: u32) {
+fn alpha_blend_onto(dst: &mut RgbaBuffer, src: &RgbaBuffer, ox: u32, oy: u32) {
     let max_w = dst.width();
     let max_h = dst.height();
     for (x, y, sp) in src.enumerate_pixels() {
@@ -310,10 +360,10 @@ fn alpha_blend_onto(dst: &mut RgbaImage, src: &RgbaImage, ox: u32, oy: u32) {
             continue;
         }
         if sp[3] == 255 {
-            dst.put_pixel(dx, dy, *sp);
+            dst.put_pixel(dx, dy, sp);
             continue;
         }
-        let dp = *dst.get_pixel(dx, dy);
+        let dp = dst.get_pixel(dx, dy);
         let sa = f32::from(sp[3]) / 255.0;
         let inv = 1.0 - sa;
         let r = (f32::from(sp[0]) * sa + f32::from(dp[0]) * inv).round() as u8;
@@ -322,13 +372,117 @@ fn alpha_blend_onto(dst: &mut RgbaImage, src: &RgbaImage, ox: u32, oy: u32) {
         let a = ((sa + (f32::from(dp[3]) / 255.0) * inv) * 255.0)
             .round()
             .clamp(0.0, 255.0) as u8;
-        dst.put_pixel(dx, dy, Rgba([r, g, b, a]));
+        dst.put_pixel(dx, dy, [r, g, b, a]);
     }
+}
+
+fn lanczos3_weight(x: f64) -> f64 {
+    let ax = x.abs();
+    if ax < 1e-9 {
+        return 1.0;
+    }
+    if ax >= 3.0 {
+        return 0.0;
+    }
+    let pi_x = std::f64::consts::PI * ax;
+    (pi_x.sin() / pi_x) * ((pi_x / 3.0).sin() / (pi_x / 3.0))
+}
+
+fn resize_rgba_lanczos3(src: &RgbaBuffer, dst_w: u32, dst_h: u32) -> RgbaBuffer {
+    let (src_w, src_h) = src.dimensions();
+    if src_w == 0 || src_h == 0 || dst_w == 0 || dst_h == 0 {
+        return RgbaBuffer::new(dst_w, dst_h);
+    }
+    if (src_w, src_h) == (dst_w, dst_h) {
+        return src.clone();
+    }
+
+    let build_taps = |src_len: u32, dst_len: u32| -> Vec<(usize, Vec<f32>)> {
+        let ratio = src_len as f64 / dst_len as f64;
+        let filter_scale = ratio.max(1.0);
+        let support = 3.0 * filter_scale;
+        let mut table = Vec::with_capacity(dst_len as usize);
+        for d in 0..dst_len {
+            let center = (d as f64 + 0.5) * ratio - 0.5;
+            let start = (center - support).floor().max(0.0) as usize;
+            let end = ((center + support).ceil().min((src_len - 1) as f64) as usize)
+                .min(src_len as usize - 1);
+            let mut weights = Vec::with_capacity(end - start + 1);
+            let mut sum = 0.0f64;
+            for s in start..=end {
+                let w = lanczos3_weight((s as f64 - center) / filter_scale);
+                weights.push(w);
+                sum += w;
+            }
+            let inv = if sum.abs() > 1e-9 { 1.0 / sum } else { 1.0 };
+            table.push((
+                start,
+                weights.into_iter().map(|w| (w * inv) as f32).collect(),
+            ));
+        }
+        table
+    };
+
+    let h_taps = build_taps(src_w, dst_w);
+    let v_taps = build_taps(src_h, dst_h);
+
+    // Pass 1: horizontal premultiplied RGBA -> f32
+    let mut temp = vec![[0.0f32; 4]; src_h as usize * dst_w as usize];
+    let src_raw = src.as_raw();
+    for y in 0..src_h as usize {
+        let src_row = y * src_w as usize * 4;
+        let tmp_row = y * dst_w as usize;
+        for (x, (start, weights)) in h_taps.iter().enumerate() {
+            let mut acc = [0.0f32; 4];
+            for (i, &w) in weights.iter().enumerate() {
+                let off = src_row + (start + i) * 4;
+                let a = f32::from(src_raw[off + 3]) / 255.0;
+                acc[0] += f32::from(src_raw[off]) * a * w;
+                acc[1] += f32::from(src_raw[off + 1]) * a * w;
+                acc[2] += f32::from(src_raw[off + 2]) * a * w;
+                acc[3] += a * w;
+            }
+            temp[tmp_row + x] = acc;
+        }
+    }
+
+    // Pass 2: vertical -> straight RGBA8
+    let mut out = RgbaBuffer::new(dst_w, dst_h);
+    for (y, (start, weights)) in v_taps.iter().enumerate() {
+        for x in 0..dst_w as usize {
+            let mut acc = [0.0f32; 4];
+            for (i, &w) in weights.iter().enumerate() {
+                let px = temp[(start + i) * dst_w as usize + x];
+                acc[0] += px[0] * w;
+                acc[1] += px[1] * w;
+                acc[2] += px[2] * w;
+                acc[3] += px[3] * w;
+            }
+            let a = acc[3].clamp(0.0, 1.0);
+            let px = if a > 1e-4 {
+                let inv_a = 1.0 / a;
+                [
+                    (acc[0] * inv_a).round().clamp(0.0, 255.0) as u8,
+                    (acc[1] * inv_a).round().clamp(0.0, 255.0) as u8,
+                    (acc[2] * inv_a).round().clamp(0.0, 255.0) as u8,
+                    (a * 255.0).round().clamp(0.0, 255.0) as u8,
+                ]
+            } else {
+                [0, 0, 0, 0]
+            };
+            out.put_pixel(x as u32, y as u32, px);
+        }
+    }
+    out
 }
 
 /// Composes up to 4 hero screenshots side-by-side onto a unified presentation canvas
 /// while preserving each window's authentic relative proportions.
-pub fn compose_overview(tiles: &[(&str, &RgbaImage)], dark: bool, scale: f32) -> Option<RgbaImage> {
+pub fn compose_overview(
+    tiles: &[(&str, &RgbaBuffer)],
+    dark: bool,
+    scale: f32,
+) -> Option<RgbaBuffer> {
     if tiles.is_empty() {
         return None;
     }
@@ -338,7 +492,7 @@ pub fn compose_overview(tiles: &[(&str, &RgbaImage)], dark: bool, scale: f32) ->
         "editor-program",
         "settings-general",
     ];
-    let mut chosen: Vec<&RgbaImage> = Vec::with_capacity(4);
+    let mut chosen: Vec<&RgbaBuffer> = Vec::with_capacity(4);
     for id in hero_order {
         if let Some((_, img)) = tiles.iter().find(|(tile_id, _)| *tile_id == id) {
             chosen.push(*img);
@@ -361,7 +515,7 @@ pub fn compose_overview(tiles: &[(&str, &RgbaImage)], dark: bool, scale: f32) ->
         1.0
     };
 
-    let scaled: Vec<RgbaImage> = chosen
+    let scaled: Vec<RgbaBuffer> = chosen
         .into_iter()
         .map(|img| {
             if (downscale - 1.0).abs() < 0.01 {
@@ -369,7 +523,7 @@ pub fn compose_overview(tiles: &[(&str, &RgbaImage)], dark: bool, scale: f32) ->
             } else {
                 let nw = ((img.width() as f32 * downscale).round() as u32).max(1);
                 let nh = ((img.height() as f32 * downscale).round() as u32).max(1);
-                image::imageops::resize(img, nw, nh, FilterType::Lanczos3)
+                resize_rgba_lanczos3(img, nw, nh)
             }
         })
         .collect();
@@ -395,8 +549,8 @@ pub fn compose_overview(tiles: &[(&str, &RgbaImage)], dark: bool, scale: f32) ->
 mod tests {
     use super::*;
 
-    fn sample_rgb(w: u32, h: u32) -> image::RgbImage {
-        image::RgbImage::from_pixel(w, h, image::Rgb([245, 245, 248]))
+    fn sample_rgb(w: u32, h: u32) -> RgbBuffer {
+        RgbBuffer::from_pixel(w, h, [245, 245, 248])
     }
 
     #[test]
