@@ -1,33 +1,65 @@
 # 第三方组件说明
 
-本项目自有贡献采用 **GNU General Public License v3.0 only（`GPL-3.0-only`）** 发布，`Copyright (C) 2026 KHWLGH`，完整许可正文见 [LICENSE](LICENSE)。本文件记录 Raptim 所使用的第三方依赖、许可兼容情况以及内置图形资源的归属声明。
+本项目自有贡献采用 **GNU General Public License v3.0 only（`GPL-3.0-only`）** 发布，`Copyright (C) 2026 KHWLGH`，完整许可正文见 [LICENSE](LICENSE)。本文件记录 Raptim 所使用的第三方依赖、许可兼容情况、CPUI / Winc 上游归属声明以及内置图形资源的版权信息。
 
-## Slint 与直接依赖清单
+## 直接依赖与核心传递依赖清单
 
-以下版本与许可证信息基于当前锁定配置 `Cargo.lock`（目标平台 `x86_64-pc-windows-msvc`）核实：
+以下版本与许可证信息基于当前锁定配置 `Cargo.lock`（全锁共 **328** 个包，经离线 `cargo metadata --locked --offline --filter-platform x86_64-pc-windows-gnu` 与 `x86_64-pc-windows-msvc` 核对，Windows x64 目标实际解析 **123** 个包；`slint`、`i-slint-*`、`parley`、`resvg`、`usvg`、`roxmltree`、`image`、`png`、`zune-jpeg`、`fdeflate`、`flate2` 均已移除）：
+
+### 直接与随仓 vendored 依赖
 
 | 组件 | 锁定版本 | 上游许可证 | 用途说明 |
 | --- | --- | --- | --- |
-| `slint` / `i-slint-core` / `slint-build` | `1.18.0` | `GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0` | **本项目采用 `GPL-3.0-only` 路径**；「设置 → 关于」保留官方 `AboutSlint` 组件作为技术归属展示 |
-| `rusqlite` | `0.37.0` | `MIT` | 本地数据持久化与 SQLite 在线备份（`backup`）；`bundled` 特性内嵌 SQLite 源码（上游公共领域声明） |
-| `windows` / `windows-core` | `0.62.2` | `MIT OR Apache-2.0` | Win32 窗口、Shell、DWM、WinHTTP、OLE 拖放、系统托盘、原生对话框、剪贴板与热键接口 |
-| `image` | `0.25.10` | `MIT OR Apache-2.0` | PNG / JPEG / ICO 图标读取、缩放与编码 |
+| `cpui` / `cpui-render` / `cpui-icons` | `0.4.0` | `Apache-2.0` | 纯 CPU 软件渲染即时模式界面框架（`vendor/cpui` 随仓 vendored，含 4 项 Windows 兼容补丁与 `&mut dyn` 去单态化瘦身）、源自 Winc 的渲染层与内置 UI 图标集；「设置 → 数据与关于」展示技术归属 |
+| `rusqlite`（含 `libsqlite3-sys`） | `0.37.0`（`0.35.0`） | `MIT` | 本地数据持久化与 SQLite 在线备份（`backup`）；`bundled` 特性内嵌 SQLite 源码（上游公共领域声明） |
+| `windows` / `windows-core` | `0.62.2` | `MIT OR Apache-2.0` | Win32 窗口、Shell、DWM、WIC 图像编解码（PNG / JPEG / ICO）、WinHTTP、OLE 拖放、系统托盘、原生对话框、剪贴板、无障碍与热键接口 |
 | `pinyin` | `0.10.0` | `MIT` | 离线无声调拼音与首字母检索（`plain` 特性） |
 | `base64` | `0.23.1` | `MIT OR Apache-2.0` | 旧 JSON v2 图标兼容 |
-| `serde` / `serde_json` | `1.0.229` / `1.0.151` | `MIT OR Apache-2.0` | 设置、本机状态与 旧 JSON v2 数据序列化 |
+| `serde` / `serde_json` | `1.0.229` / `1.0.151` | `MIT OR Apache-2.0` | 设置、本机状态与旧 JSON v2 数据序列化 |
 | `url` | `2.5.8` | `MIT OR Apache-2.0` | 网址格式解析、规范化与图标链接拼接 |
 | `thiserror` | `2.0.20` | `MIT OR Apache-2.0` | 统一错误类型派生 |
-| `raw-window-handle` | `0.6.2` | `MIT OR Apache-2.0 OR Zlib` | 跨层读取 Win32 原生 `HWND` 句柄 |
 | `tempfile` | `3.27.0` | `MIT OR Apache-2.0` | 仅 `dev-dependencies`，用于单元测试隔离临时目录，不进入发行二进制 |
 
-经离线 `cargo metadata --locked --filter-platform x86_64-pc-windows-msvc` 核对，构建图中全部非 Slint 传递依赖均采用宽松许可（`MIT`、`Apache-2.0`、`BSD-2-Clause`、`BSD-3-Clause`、`ISC`、`Zlib`、`Unlicense`、`CC0-1.0`、`Unicode-3.0`、`BSL-1.0`、`0BSD` 及其多选组合），均与 `GPL-3.0-only` 兼容。公开分发二进制产物时，应随附 [LICENSE](LICENSE) 并按 GPLv3 第 6 条提供对应版本源码（含锁定 `Cargo.lock`）。
+### 核心运行期传递依赖（CPUI 渲染与窗口栈）
+
+| 组件 | 锁定版本 | 上游许可证 | 用途说明 |
+| --- | --- | --- | --- |
+| `winit` | `0.30.13` | `Apache-2.0` | 窗口创建与事件循环后端（`cpui` 传递依赖） |
+| `softbuffer` | `0.4.8` | `MIT OR Apache-2.0` | CPU 软件帧缓冲呈现表面（`cpui-render` 传递依赖） |
+| `accesskit` / `accesskit_winit` / `accesskit_windows` | `0.25.2` / `0.34.3` / `0.35.3` | `MIT OR Apache-2.0` / `Apache-2.0` | Windows UI Automation 无障碍树桥接（`cpui` 传递依赖） |
+| `harfrust` | `0.16.2` | `MIT` | OpenType 文本塑形引擎（`cpui-render` 传递依赖） |
+| `skrifa` / `read-fonts` | `0.50.0` / `0.47.0` | `MIT OR Apache-2.0` | 字体表解析与字形轮廓提取（`cpui-render` 传递依赖） |
+| `zeno` | `0.3.3` | `Apache-2.0 OR MIT` | CPU 2D 矢量路径抗锯齿光栅化（`cpui-render` 传递依赖） |
+| `icu_segmenter` 等 ICU4X 组件 | `2.3.0` | `Unicode-3.0` | 文本断行与分词支持（`cpui` 传递依赖） |
+| `raw-window-handle` | `0.6.2` | `MIT OR Apache-2.0 OR Zlib` | 跨层读取 Win32 原生 `HWND` 句柄（经 `cpui` 重导出） |
+
+经离线 `cargo metadata --locked --offline --filter-platform x86_64-pc-windows-gnu` 与 `x86_64-pc-windows-msvc` 逐包核对，Windows x64 构建图中的全部 123 个第三方依赖均采用与 `GPL-3.0-only` 兼容的宽松开源许可（`MIT`、`Apache-2.0`、`Unicode-3.0`、`Zlib`、`0BSD`、`Unlicense` 及其多选组合；Apache-2.0 与 GPLv3 单向兼容）。公开分发二进制产物时，应随附 [LICENSE](LICENSE)、本文件（含下方 CPUI / Winc `NOTICE` 声明）并按 GPLv3 第 6 条提供对应版本源码（含锁定 `Cargo.lock` 与 `vendor/cpui/`）。
+
+## CPUI 与 Winc 上游 NOTICE 声明（Apache-2.0）
+
+本项目在 `vendor/cpui/` 中随仓包含并修改了 **CPUI 0.4.0**（采用 Apache License 2.0，完整许可文本见 [vendor/cpui/LICENSE](vendor/cpui/LICENSE)），在原版基础上移除了未使用的可选 `i18n` 特性依赖，并增加了面向 Windows 的原生钩子/拖放开关、单窗口阻尼缩放、无焦点显示与句柄访问补丁及 `&mut dyn` 去单态化优化。依据 Apache-2.0 第 4(d) 条，完整保留上游 [vendor/cpui/NOTICE](vendor/cpui/NOTICE) 内容如下：
+
+```text
+CPUI
+Copyright 2026 Chenyme (https://github.com/chenyme) and DEEIX AI (https://deeix.com)
+
+This product is licensed under the Apache License, Version 2.0.
+See the LICENSE file for the full license text.
+
+The rendering layer (crates/cpui-render) is derived from
+Winc (https://github.com/DEEIX-AI/Winc), Copyright 2026 Chenyme and DEEIX AI,
+licensed under the Apache License, Version 2.0.
+
+The license does not grant permission to use the CPUI name or logo; see
+https://github.com/DEEIX-AI/cpui/blob/main/TRADEMARKS.md.
+```
 
 ## 图形资产与本机提取图标
 
-- `ui/icons/rust.svg`：Rust 项目官方标志，来源 `https://github.com/rust-lang/rust-artwork/blob/main/logo/rust-logo.svg`，采用 **CC BY 4.0**（`https://creativecommons.org/licenses/by/4.0/`）。原文件未修改，界面仅随主题动态着色；Rust 名称与标志属于其权利人，此处仅用于「设置 → 关于」中的技术归属展示。
-- `ui/icons/system/`：系统功能图标改编自 [Lucide 0.468.0](https://www.npmjs.com/package/lucide-static/v/0.468.0)，调整了画布、描边和背景色。许可全文如下。 / System Action icons are adapted from Lucide 0.468.0 with adjusted canvas, strokes and backgrounds.
-- 其余 `ui/icons/` 通用 SVG 与应用图标 `raptim.ico` / `raptim.svg` 均为本项目自建资产，托盘使用可执行文件内嵌的 `raptim.ico`。界面在运行期使用本机系统字体。
-- Windows Shell 图标、已安装应用图标及网页站点图标均于运行期从用户本机或用户指定网址提取，仅保存在用户本地 `raptim.db` 中，不会随本项目源码或安装包分发。
+- `ui/icons/system/`：42 项系统功能图标改编自 [Lucide 0.468.0](https://www.npmjs.com/package/lucide-static/v/0.468.0)，调整了画布、描边和背景色；由 `crates/raptim-icons-vec` 在编译期解析为静态矢量路径表（不依赖 `resvg`）并由 `cpui-render` 光栅化。许可全文如下。 / System Action icons are adapted from Lucide 0.468.0 with adjusted canvas, strokes and backgrounds, lowered at build time into static vector paths by `crates/raptim-icons-vec`.
+- `ui/icons/rust.svg`：Rust 项目官方标志，来源 `https://github.com/rust-lang/rust-artwork/blob/main/logo/rust-logo.svg`，采用 **CC BY 4.0**（`https://creativecommons.org/licenses/by/4.0/`），原文件未修改并保留于源码仓库（当前 CPUI 关于页使用内置 UI 图标展示 Rust 与 CPUI 0.4.0 技术归属）。Rust 名称与标志属于其权利人。
+- 其余 `ui/icons/` 通用 SVG 与应用图标 `raptim.ico` / `raptim.svg` 均为本项目自建资产；托盘与可执行文件资源使用 `raptim.ico`，界面徽标由 `crates/raptim-cpui/build.rs` 在编译期提取 `raptim.ico` 中的 64×64 PNG 帧。界面运行期使用本机系统字体（`Segoe UI` / `Microsoft YaHei UI`）。
+- Windows Shell 图标、已安装应用图标及网页站点图标均于运行期从用户本机或用户指定网址提取，经 Windows 原生 WIC 编码后仅保存在用户本地 `raptim.db` 中，不会随本项目源码或安装包分发。
 
 ### Lucide 0.468.0
 

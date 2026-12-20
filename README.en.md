@@ -46,7 +46,7 @@ Raptim brings programs, files, folders, URLs and Windows Store apps together wit
 
 Each system action has its own built-in icon. Choose a custom icon per item or reset it to the default. To configure `Win+D`, select the `Win` button and type `D` without pressing the system shortcut. Select only `Win` and leave the key field empty for a Start menu shortcut.
 
-Built natively with **Rust**, **Slint**, and embedded **SQLite**, Raptim requires no WebView or external runtime and never performs background whole-disk indexing. Settings, groups, entries and cached icons stay local. Raptim uses the network to fetch or refresh website icons and when you manually check for updates.
+Built natively with **Rust**, vendored **CPUI 0.4.0** (CPU software renderer), and embedded **SQLite**, Raptim requires no WebView or external runtime and never performs background whole-disk indexing. Settings, groups, entries and cached icons stay local. Raptim uses the network to fetch or refresh website icons and when you manually check for updates.
 
 > [!NOTE]
 > Ships with built-in **English** and **Simplified Chinese (`简体中文`)** UI and docs (auto-matching Windows UI language with live switching in **Settings → General**), plus live **`80%–150%` fine-grained UI size scaling** (`5%` steps, also accessible via `Ctrl+=` / `Ctrl+-` / `Ctrl+0` in Main and Settings windows).
@@ -190,36 +190,38 @@ Built natively with **Rust**, **Slint**, and embedded **SQLite**, Raptim require
 
 ## Performance & Lightweight Benchmarks
 
-Binary size is measured from the `0.2.3` Windows x64 release build. Startup, memory and search figures are from earlier measurements on a **300-item** dataset and were not remeasured for this release.
+Binary size and dependency counts are measured on the current CPUI workspace (`x86_64-pc-windows-gnu` / Zig CC release build via `scripts/verify.ps1`). Startup, live desktop Private memory, and search figures are preserved from earlier **300-item** baselines and have not yet been re-benchmarked on a live desktop for the new CPUI binary.
 
 <table width="100%">
   <tr>
     <td width="25%" align="center">
-      <h3>12.77 MiB</h3>
-      <sub>Single EXE · Zero WebView</sub>
+      <h3>5.21 MiB</h3>
+      <sub>Single EXE · ~1.87 MiB 7z</sub>
+    </td>
+    <td width="25%" align="center">
+      <h3>328 Crates</h3>
+      <sub>Cargo.lock Total (down from 562, -41.6%)</sub>
     </td>
     <td width="25%" align="center">
       <h3>138.8 ms</h3>
-      <sub>Cold Start to First Frame</sub>
-    </td>
-    <td width="25%" align="center">
-      <h3>17.2 MB</h3>
-      <sub>Idle Private RAM · ~5.8 MiB Silent</sub>
+      <sub>Historical Cold-Start Baseline (pending live re-test)</sub>
     </td>
     <td width="25%" align="center">
       <h3>0.015 ms</h3>
-      <sub>300-Item Pinyin Query</sub>
+      <sub>300-Item Pinyin Query (historical baseline)</sub>
     </td>
   </tr>
 </table>
 
 | Metric | Measured Baseline | Key Mechanism |
 | --- | ---: | --- |
-| Release binary size | **12.77 MiB** | `opt-level = "z"` + `lto = "fat"` + `strip = true` + Slint component deduplication & SQLite trimming |
-| Cold start to first frame | **138.8 ms** | Metadata-only startup; decodes visible viewport icons only (300 items / 2.98 MB real icons) |
-| Idle Private memory | **17.2 MB** | CPU software renderer (zero resident GPU textures) + hidden cache shrink (~5.8 MiB on 300-item `--silent`) |
-| Refresh all 300 entries | **0.27 ms** | `PRAGMA data_version` covering-index fast path; skips icon BLOBs and diffs item signatures |
-| 300-item Pinyin query | **0.015 ms** | Lazy single-allocation NUL-arena tone-less index with `u64` fingerprint reuse (15.3 µs avg across 6 queries) |
+| Release binary size (CPUI · GNU/Zig) | **5.21 MiB** (5,458,432 B) | `opt-level = "z"` + `lto = true` + `strip = true` + vendored CPUI 0.4.0 (`&mut dyn` de-monomorphization) + Windows WIC + compile-time vector paths (zero `resvg`) + SQLite trimming (-61.1% vs. GNU Slint 13.37 MiB; -59.3% vs. `0.2.3` MSVC Slint 12.77 MiB) |
+| 7z (`-mx=9`) archive size | **1.87 MiB** (1,957,236 B) | `.text` 3.81 MiB / `.rdata` 1.20 MiB / `.rsrc` 66.5 KiB (-60.4% vs. ~4.71 MiB pre-migration) |
+| `Cargo.lock` package count | **328** (was 562) | **-41.6%** (-234 packages); zero `slint`, `parley`, `resvg`, `image`, `png`, or `flate2` |
+| Cold start to first frame (historical) | **138.8 ms** | Metadata-only startup; decodes visible viewport icons only (300 items / 2.98 MB real-icon historical sample; pending live CPUI re-test) |
+| Idle Private memory (historical) | **17.2 MB** | CPU software renderer (zero resident GPU VRAM) + hidden cache shrink (~5.8 MiB historical `--silent`; pending live CPUI re-test) |
+| Refresh all 300 entries (historical) | **0.27 ms** | `PRAGMA data_version` covering-index fast path; skips icon BLOBs |
+| 300-item Pinyin query (historical) | **0.015 ms** | Lazy single-allocation NUL-arena tone-less index with `u64` fingerprint reuse (15.3 µs avg across 6 queries) |
 | Idle polling / Always-on-top slide writes | **0 polls / 0 writes** | Zero polling while hidden & normal; zero window frame/style writes during always-on-top slide |
 
 ```mermaid
@@ -237,7 +239,7 @@ xychart-beta
 <div align="center">
 
 [![Rust](https://img.shields.io/badge/Rust-1.92%2B%20%7C%20Ed.%202024-CE422B?style=for-the-badge&labelColor=1E293B&logo=rust&logoColor=white)](https://www.rust-lang.org/)
-[![Slint](https://img.shields.io/badge/UI-Slint%201.18%20Fluent-2379F4?style=for-the-badge&labelColor=1E293B)](https://slint.dev/)
+[![CPUI](https://img.shields.io/badge/UI-CPUI%200.4%20Fluent-2379F4?style=for-the-badge&labelColor=1E293B)](https://cpui.io/)
 [![SQLite](https://img.shields.io/badge/Storage-SQLite%20WAL-005EB0?style=for-the-badge&labelColor=1E293B&logo=sqlite&logoColor=white)](docs/en/ARCHITECTURE.md#data-storage--compatibility-boundaries)
 [![Native](https://img.shields.io/badge/Native-Win32%20No%20WebView-334155?style=for-the-badge&labelColor=1E293B)](docs/en/ARCHITECTURE.md)
 [![Portable](https://img.shields.io/badge/Mode-Offline--First-0D9488?style=for-the-badge&labelColor=1E293B)](docs/en/USAGE.md#getting-started-and-cli-flags)
@@ -247,7 +249,7 @@ xychart-beta
 ```mermaid
 flowchart LR
   TRIG["Global Hotkey · Edge Hover · Tray"] -->|"NativeSignal + ticket"| GATE{"DisplayPolicy<br/>Game DND Gate"}
-  GATE -->|"Normal / Bypass"| UI["Slint 1.18 Software UI<br/>Grid & Pinyin Search"]
+  GATE -->|"Normal / Bypass"| UI["CPUI 0.4.0 Software UI<br/>Fluent Theme · Grid & Pinyin Search"]
   GATE -.->|"Fullscreen / Strict Block"| LOG["protection-log.csv<br/>(redacted paths)"]
   UI -->|"Launch / OLE Drop"| WIN["Win32 Shell & Extraction<br/>(background workers)"]
   UI <-->|"Lazy Meta / Viewport Icons"| DB[("raptim.db<br/>SQLite WAL Store")]
@@ -255,11 +257,12 @@ flowchart LR
 
 | Layer | Choice | Rationale |
 | --- | --- | --- |
-| Language & build | Rust 1.92+ (Edition 2024) | Native release builds enable `opt-level = "z"`, `lto = "fat"`, and `strip = true` for a compact single `.exe`. |
-| UI & renderer | Slint 1.18.0 (Fluent style, `winit` backend, software renderer) | `.slint` templates compile directly to native code without WebView/Electron browser overhead; CPU software rendering avoids holding GPU shaders/VRAM resident while idling in the background. |
+| Language & workspace | Rust 1.92+ (Edition 2024) multi-crate workspace | Split into thin root `raptim`, zero-UI `raptim-core`, compile-time vector icons `raptim-icons-vec`, and `raptim-cpui` frontend; release builds use `opt-level = "z"`, `lto = true`, and `strip = true` for a 5.21 MiB single `.exe`. |
+| UI & renderer | Vendored CPUI 0.4.0 (`Apache-2.0`, CPU software renderer, `winit` 0.30, `softbuffer`, `AccessKit`, custom Fluent theme) | Pure-Rust immediate-mode CPU rendering with zero WebView/Electron overhead and no resident GPU VRAM/shader cache; `vendor/cpui` carries 4 Windows integration patches and `&mut dyn` de-monomorphization. |
+| Icons & imaging | Windows native WIC + pure-Rust resampler + `raptim-icons-vec` | Decodes PNG/JPEG/ICO and encodes 128 px PNGs via Windows WIC without the `image` crate; all 42 Lucide `SystemAction` SVGs compile down to static vector paths (~22.1 KiB `.rodata`, zero `resvg`). |
 | Local storage | `rusqlite` (embedded SQLite, WAL mode) | Single-file database holds all configuration, collections, and icons without external services; `.cargo/config.toml` trims unused FTS/RTree/JSON1 SQLite modules to keep binary size down. |
-| Windows integration | `windows` 0.62 | Direct Win32 Shell, DWM, OLE drag-and-drop, global hotkeys, system tray, native dialogs, clipboard, and WinHTTP calls. |
-| Minimal features | `image`, `pinyin`, etc. | Only required crate features are enabled (e.g., PNG/JPEG/ICO for `image`, tone-less dictionary for `pinyin`), with heavy extraction work offloaded to worker threads. |
+| Windows integration | `windows` 0.62 | Direct Win32 Shell, DWM, WIC, OLE drag-and-drop, global hotkeys, system tray, native dialogs, clipboard, and WinHTTP calls. |
+| Minimal features | `pinyin`, `serde`, `base64`, `url`, etc. | Only required crate features are enabled (e.g., tone-less dictionary for `pinyin`), trimming `Cargo.lock` to 328 packages with heavy work offloaded to worker threads. |
 
 For module layout, threading model, and Win32/DWM boundaries, see [Architecture](docs/en/ARCHITECTURE.md).
 
@@ -326,7 +329,7 @@ Copyright (C) 2026 KHWLGH
 
 Released under the **GNU General Public License v3.0 (`GPL-3.0-only`)**. See [LICENSE](LICENSE) for full terms. This software is provided as-is without any warranty.
 
-Slint 1.18.0 uses the `GPL-3.0-only` license path (with the official `AboutSlint` component displayed in **Settings → Data & About**), and all remaining dependencies use permissive licenses compatible with `GPL-3.0-only`. The bundled `ui/icons/rust.svg` logo is licensed under CC BY 4.0. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the complete inventory.
+Vendored **CPUI 0.4.0** (`cpui` / `cpui-render` / `cpui-icons`) is licensed under `Apache-2.0` (compatible with `GPL-3.0-only`, retaining `vendor/cpui/NOTICE` and displaying Rust & CPUI 0.4.0 attribution in **Settings → Data & About**), and all remaining dependencies use permissive licenses compatible with `GPL-3.0-only`. System Action icons are adapted from Lucide 0.468.0 (`ISC`), and the repository's `ui/icons/rust.svg` logo is licensed under CC BY 4.0. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the complete inventory.
 
 ### Star History
 

@@ -196,10 +196,10 @@ try {
         Measure-Cargo 'build.dev.noop_s' @('build', '--locked')
         Update-Mtime 'src/main.rs'
         Measure-Cargo 'build.dev.touch_main_rs_s' @('build', '--locked')
-        Update-Mtime 'src/storage.rs'
-        Measure-Cargo 'build.dev.touch_lib_storage_rs_s' @('build', '--locked')
-        Update-Mtime 'ui/app.slint'
-        Measure-Cargo 'build.dev.touch_app_slint_s' @('build', '--locked')
+        Update-Mtime 'crates/raptim-core/src/storage.rs'
+        Measure-Cargo 'build.dev.touch_core_storage_rs_s' @('build', '--locked')
+        Update-Mtime 'crates/raptim-cpui/src/views/main_view.rs'
+        Measure-Cargo 'build.dev.touch_cpui_main_view_rs_s' @('build', '--locked')
         Measure-Cargo 'build.release.initial_s' @('build', '--release', '--locked')
         Update-Mtime 'src/main.rs'
         Measure-Cargo 'build.release.touch_main_rs_s' @('build', '--release', '--locked')
@@ -214,12 +214,12 @@ try {
     Write-Host '==> binary size'
     $exe = Join-Path $targetPath 'release/raptim.exe'
     Add-Metric 'binary.raptim_exe_bytes' (Get-Item -LiteralPath $exe).Length 'B'
-    $appRs = Get-ChildItem -LiteralPath (Join-Path $targetPath 'release/build') -Filter 'app.rs' -Recurse -File |
-        Where-Object { $_.FullName -match '\\raptim-[0-9a-f]+\\out\\' } |
+    $iconsData = Get-ChildItem -LiteralPath (Join-Path $targetPath 'release/build') -Filter 'system_icons_data.rs' -Recurse -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.FullName -match '\\raptim-icons-vec-[0-9a-f]+\\out\\' } |
         Sort-Object LastWriteTime -Descending | Select-Object -First 1
-    if ($appRs) {
-        Add-Metric 'binary.slint_app_rs_bytes' $appRs.Length 'B'
-        Add-Metric 'binary.slint_app_rs_lines' ([Linq.Enumerable]::Count([IO.File]::ReadLines($appRs.FullName))) 'lines'
+    if ($iconsData) {
+        Add-Metric 'binary.icons_vec_data_rs_bytes' $iconsData.Length 'B'
+        Add-Metric 'binary.icons_vec_data_rs_lines' ([Linq.Enumerable]::Count([IO.File]::ReadLines($iconsData.FullName))) 'lines'
     }
 
     # ---- headless hot paths ------------------------------------------------------------------

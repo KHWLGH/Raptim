@@ -46,7 +46,7 @@ Raptim 可以集中管理常用的程序、文件、文件夹、网址和系统�
 
 每项系统功能都有独立的内置图标，可以为单个项目自定义图标或恢复默认。设置快捷键项目时，点选 `Win` 再输入 `D` 即可设置 `Win+D`，无需实际按下系统组合键。只选 `Win` 并留空主键即可打开开始菜单。
 
-程序使用 **Rust**、**Slint** 和内置 **SQLite** 原生构建，不依赖 WebView 或外部运行库，也不做后台全盘扫描。配置、分组和图标都保存在本地。添加或刷新网址图标以及手动检查更新时会联网。
+程序使用 **Rust**、随仓 vendored 的 **CPUI 0.4.0（纯 CPU 软件渲染）** 和内置 **SQLite** 原生构建，不依赖 WebView 或外部运行库，也不做后台全盘扫描。配置、分组和图标都保存在本地。添加或刷新网址图标以及手动检查更新时会联网。
 
 > [!NOTE]
 > 支持 **简体中文** 与 **English** 双语界面及文档（首次启动自动匹配系统语言，可在「设置 → 常规」中实时切换），并提供 `80%–150%` 精细**界面大小缩放**（`5%` 步进，主窗口与设置窗口均支持 `Ctrl+=` / `Ctrl+-` / `Ctrl+0` 快捷调节）。
@@ -190,36 +190,38 @@ Raptim 可以集中管理常用的程序、文件、文件夹、网址和系统�
 
 ## 性能与轻量化实测
 
-单文件体积来自 `0.2.3` Windows x64 发布构建。启动、内存与搜索数据沿用此前 **300 条项目** 的实测基准，本次发版未重新测量。
+单文件体积与依赖精简数据来自当前 CPUI 工作区 `x86_64-pc-windows-gnu`（Zig CC）发布构建实测（`scripts/verify.ps1`）。启动、运行期桌面内存与搜索耗时沿用此前 **300 条项目** 的历史实测基线，新 CPUI 二进制的真实桌面运行期内存与启动耗时需人工真机复测。
 
 <table width="100%">
   <tr>
     <td width="25%" align="center">
-      <h3>12.77 MiB</h3>
-      <sub>单文件发布体积 · 无 WebView</sub>
+      <h3>5.21 MiB</h3>
+      <sub>单文件发布体积 · 7z 约 1.87 MiB</sub>
+    </td>
+    <td width="25%" align="center">
+      <h3>328 包</h3>
+      <sub>Cargo.lock 依赖数（原 562，↓ 41.6%）</sub>
     </td>
     <td width="25%" align="center">
       <h3>138.8 ms</h3>
-      <sub>冷启动到首帧呈现</sub>
-    </td>
-    <td width="25%" align="center">
-      <h3>17.2 MB</h3>
-      <sub>空闲 Private 内存 · 静默约 5.8 MiB</sub>
+      <sub>历史冷启动首帧基线（待真机复测）</sub>
     </td>
     <td width="25%" align="center">
       <h3>0.015 ms</h3>
-      <sub>300 条拼音多词检索</sub>
+      <sub>300 条拼音多词检索（历史基线）</sub>
     </td>
   </tr>
 </table>
 
 | 指标 | 实测基线 | 关键机制 |
 | --- | ---: | --- |
-| Release 单文件体积 | **12.77 MiB** | `opt-level = "z"` + `lto = "fat"` + `strip = true` + Slint 组件去重与 SQLite 模块裁剪 |
-| 冷启动到首帧呈现 | **138.8 ms** | 元数据懒加载，仅读取视口可见图标（300 条 / 2.98 MB 真实图标样本） |
-| 空闲状态 Private 内存 | **17.2 MB** | CPU 软件渲染器（无 GPU 显存常驻）+ 隐藏态缓存收缩（300 项 `--silent` 约 5.8 MiB） |
-| 刷新全部 300 条元数据 | **0.27 ms** | `PRAGMA data_version` 覆盖索引快路径，不加载图标 BLOB，比对差异后再更新 Slint 模型 |
-| 300 条拼音多词检索 | **0.015 ms** | 单次分配 NUL 字符区懒建无声调索引，`u64` 指纹增量复用（6 组查询均值 15.3 µs） |
+| Release 单文件体积（CPUI · GNU/Zig） | **5.21 MiB**（5,458,432 B） | `opt-level = "z"` + `lto = true` + `strip = true` + vendored CPUI 0.4.0（`&mut dyn` 去单态化）+ Windows WIC + 编译期矢量路径（零 `resvg`）+ SQLite 裁剪；较 GNU Slint 基线（13.37 MiB）↓ **61.1%**，较 `0.2.3` MSVC Slint（12.77 MiB）↓ **59.3%** |
+| 7z（`-mx=9`）分发压缩体积 | **1.87 MiB**（1,957,236 B） | `.text` 3.81 MiB / `.rdata` 1.20 MiB / `.rsrc` 66.5 KiB，较迁移前 ~4.71 MiB ↓ **60.4%** |
+| `Cargo.lock` 依赖包总数 | **328**（原 562） | ↓ **41.6%**（-234 包），零 `slint` / `parley` / `resvg` / `image` / `png` / `flate2` |
+| 冷启动到首帧呈现（历史基线） | **138.8 ms** | 元数据懒加载，仅读取视口可见图标（300 条 / 2.98 MB 真实图标历史样本；新 CPUI 实机待测） |
+| 空闲状态 Private 内存（历史基线） | **17.2 MB** | CPU 软件渲染器（无 GPU 显存常驻）+ 隐藏态缓存收缩（历史 300 项 `--silent` 约 5.8 MiB；新 CPUI 实机待测） |
+| 刷新全部 300 条元数据（历史基线） | **0.27 ms** | `PRAGMA data_version` 覆盖索引快路径，不加载图标 BLOB |
+| 300 条拼音多词检索（历史基线） | **0.015 ms** | 单次分配 NUL 字符区懒建无声调索引，`u64` 指纹增量复用（6 组查询均值 15.3 µs） |
 | 隐藏态轮询 / 置顶滑帧改框 | **0 次 / 0 笔** | 隐藏态零轮询等待系统唤醒；「始终置顶」贴边滑动全程无改框写入 |
 
 ```mermaid
@@ -237,7 +239,7 @@ xychart-beta
 <div align="center">
 
 [![Rust](https://img.shields.io/badge/Rust-1.92%2B%20%7C%20Ed.%202024-CE422B?style=for-the-badge&labelColor=1E293B&logo=rust&logoColor=white)](https://www.rust-lang.org/)
-[![Slint](https://img.shields.io/badge/UI-Slint%201.18%20Fluent-2379F4?style=for-the-badge&labelColor=1E293B)](https://slint.dev/)
+[![CPUI](https://img.shields.io/badge/UI-CPUI%200.4%20Fluent-2379F4?style=for-the-badge&labelColor=1E293B)](https://cpui.io/)
 [![SQLite](https://img.shields.io/badge/Storage-SQLite%20WAL-005EB0?style=for-the-badge&labelColor=1E293B&logo=sqlite&logoColor=white)](docs/ARCHITECTURE.md#数据存储与兼容边界)
 [![Native](https://img.shields.io/badge/Native-Win32%20No%20WebView-334155?style=for-the-badge&labelColor=1E293B)](docs/ARCHITECTURE.md)
 [![Portable](https://img.shields.io/badge/Mode-Offline--First-0D9488?style=for-the-badge&labelColor=1E293B)](docs/USAGE.md#开始使用与启动参数)
@@ -247,7 +249,7 @@ xychart-beta
 ```mermaid
 flowchart LR
   TRIG["全局热键 · 鼠标贴边 · 托盘点击"] -->|"NativeSignal + ticket"| GATE{"DisplayPolicy<br/>游戏勿扰闸门"}
-  GATE -->|"非保护态 / 临时旁路"| UI["Slint 1.18 软件渲染界面<br/>分组网格 · 拼音检索"]
+  GATE -->|"非保护态 / 临时旁路"| UI["CPUI 0.4.0 软件渲染界面<br/>Fluent 主题 · 分组网格 · 拼音检索"]
   GATE -.->|"全屏 / 严格保护拦截"| LOG["protection-log.csv<br/>（路径脱敏记录）"]
   UI -->|"目标执行 / OLE 拖入"| WIN["Win32 Shell 启动与提取<br/>（后台工作线程）"]
   UI <-->|"元数据懒加载 / 视口图标"| DB[("raptim.db<br/>SQLite WAL 本地单库")]
@@ -255,11 +257,12 @@ flowchart LR
 
 | 技术层 | 选型 | 选型原因 |
 | --- | --- | --- |
-| 核心语言与构建 | Rust 1.92+（Edition 2024） | 原生编译，发布构建启用 `opt-level = "z"`、`lto = "fat"` 与 `strip = true`，生成体积紧凑的单文件 `.exe` |
-| 界面与渲染 | Slint 1.18.0（Fluent 样式、winit 后端与软件渲染器） | `.slint` 界面在编译期直接转为原生代码，避开 WebView / Electron 的浏览器进程开销；CPU 软件渲染不会常驻显存和着色器缓存，更适合长期挂在后台 |
+| 核心语言与工作区 | Rust 1.92+（Edition 2024）多 crate 工作区 | 拆分为薄根二进制 `raptim`、零 UI 核心 `raptim-core`、编译期矢量图标 `raptim-icons-vec` 与前端 `raptim-cpui`；发布构建启用 `opt-level = "z"`、`lto = true` 与 `strip = true`，生成 5.21 MiB 单文件 `.exe` |
+| 界面与渲染 | Vendored CPUI 0.4.0（Apache-2.0、CPU 软件渲染、`winit` 0.30、`softbuffer`、`AccessKit`、自定义 Fluent 主题） | 纯 Rust 即时模式 CPU 软件渲染，避开 WebView / Electron 的浏览器进程开销与 GPU 显存常驻；`vendor/cpui` 包含 4 项 Windows 集成补丁与 `&mut dyn` 去单态化优化 |
+| 图像与矢量图标 | Windows 原生 WIC + 纯 Rust 重采样器 + `raptim-icons-vec` | 直接调用系统 WIC 编解码 PNG/JPEG/ICO 并配合预乘 Alpha 重采样器，无需 `image` 依赖；42 项 Lucide 系统动作 SVG 在编译期降为静态矢量路径（约 22.1 KiB `.rodata`，零 `resvg`） |
 | 本地存储 | `rusqlite`（内嵌 SQLite，WAL 模式） | 内置单文件数据库即可存下全部配置、分组和图标，不依赖外部服务；通过 `.cargo/config.toml` 裁掉 FTS、RTree、JSON1 等未用模块控制体积 |
-| Windows 系统集成 | `windows` 0.62 | 直接调用 Win32 Shell、DWM、OLE 拖放、全局热键、系统托盘、原生对话框、剪贴板与 WinHTTP |
-| 精简依赖策略 | `image`、`pinyin` 等 | 第三方库只开启实际用到的特性（例如 `image` 仅保留 PNG/JPEG/ICO，`pinyin` 仅保留无声调词表），耗时任务放入后台线程处理 |
+| Windows 系统集成 | `windows` 0.62 | 直接调用 Win32 Shell、DWM、WIC、OLE 拖放、全局热键、系统托盘、原生对话框、剪贴板与 WinHTTP |
+| 精简依赖策略 | `pinyin`、`serde`、`base64`、`url` 等 | 第三方库仅开启实际用到的最小特性（如 `pinyin` 仅保留无声调词表），`Cargo.lock` 收敛至 328 个包，耗时任务全部在后台线程处理 |
 
 更多模块分工、线程模型与 Win32 窗口边界见[技术架构](docs/ARCHITECTURE.md)。
 
@@ -326,7 +329,7 @@ Copyright (C) 2026 KHWLGH
 
 本软件基于 **GNU General Public License v3.0（`GPL-3.0-only`）** 开源发布，完整协议见 [LICENSE](LICENSE)，按现状提供且不附带任何担保。
 
-Slint 1.18.0 同步采用 `GPL-3.0-only` 许可路径（「设置 → 数据与关于」界面保留官方 `AboutSlint` 组件作为归属展示），其余依赖均使用与 GPL-3.0-only 兼容的宽松开源许可。内置 `ui/icons/rust.svg` 遵循 CC BY 4.0 协议，完整依赖与资产清单见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+随仓 vendored 的 **CPUI 0.4.0**（`cpui` / `cpui-render` / `cpui-icons`）采用与 `GPL-3.0-only` 兼容的 `Apache-2.0` 协议（保留 `vendor/cpui/NOTICE` 归属并在「设置 → 数据与关于」展示 Rust 与 CPUI 0.4.0 技术归属），其余依赖均使用与 GPL-3.0-only 兼容的宽松开源许可。系统功能图标改编自 Lucide 0.468.0（`ISC`），仓库内保留的 `ui/icons/rust.svg` 遵循 CC BY 4.0 协议，完整依赖与资产清单见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
 ### Star History
 
