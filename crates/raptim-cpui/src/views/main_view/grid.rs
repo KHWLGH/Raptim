@@ -131,6 +131,13 @@ pub(super) fn render_entry_icon(
         } else {
             palette.radius_md
         };
+        let inner_px = if icon_px >= 26.0 {
+            icon_px - 10.0
+        } else if icon_px >= 24.0 {
+            16.0
+        } else {
+            13.0
+        };
         ui.row()
             .size(icon_px, icon_px)
             .center()
@@ -138,7 +145,7 @@ pub(super) fn render_entry_icon(
             .bg(bg)
             .children(|ui| {
                 ui.icon(fallback_icon(&entry.target))
-                    .size((icon_px * 0.62).max(13.0))
+                    .size(inner_px)
                     .text_color(tint);
             });
     }
@@ -716,7 +723,6 @@ pub(super) fn render_entry_area(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fl
                                                 palette.subtle_stroke
                                             },
                                         )
-                                        .border_dashed()
                                         .children(|ui| {
                                             ui.text(label)
                                                 .text_size(12)
@@ -1497,7 +1503,7 @@ fn render_grid_item(
     let border_color = if keyboard_focus && selected {
         palette.accent
     } else if batch_mode && checked {
-        palette.accent.alpha(0.55)
+        palette.accent.alpha(0.5)
     } else {
         transparent()
     };
@@ -1513,7 +1519,7 @@ fn render_grid_item(
             transparent()
         })
         .border(if show_ring { 1.5 } else { 0.0 }, border_color)
-        .opacity(if is_drag_source { 0.42 } else { 1.0 })
+        .opacity(if is_drag_source { 0.4 } else { 1.0 })
         .hover(|s| if show_sel_bg { s } else { s.bg(palette.hover) })
         .active(|s| s.bg(palette.active))
         .children_with_response(|ui| {
@@ -1526,12 +1532,22 @@ fn render_grid_item(
                 .children(|ui| {
                     render_entry_icon(app, ui, entry, icon_px, edge, palette);
                     if show_icon_labels {
-                        ui.text(&entry.name)
-                            .text_size(12)
-                            .text_color(palette.foreground)
-                            .text_align(Align::Center)
-                            .line_clamp(2)
-                            .w_fill();
+                        // Fixed 35px top-aligned 2-line label slot keeps 1-line and 2-line tiles
+                        // aligned on the exact same icon horizontal baseline.
+                        ui.column()
+                            .w_fill()
+                            .h(35)
+                            .items_center()
+                            .justify_start()
+                            .overflow_hidden()
+                            .children(|ui| {
+                                ui.text(&entry.name)
+                                    .text_size(12)
+                                    .text_color(palette.foreground)
+                                    .text_align(Align::Center)
+                                    .line_clamp(2)
+                                    .w_fill();
+                            });
                     }
                 });
 
@@ -1584,7 +1600,7 @@ fn render_list_item(
     let border_color = if keyboard_focus && selected {
         palette.accent
     } else if batch_mode && checked {
-        palette.accent.alpha(0.55)
+        palette.accent.alpha(0.5)
     } else {
         transparent()
     };
@@ -1604,7 +1620,7 @@ fn render_list_item(
             transparent()
         })
         .border(if show_ring { 1.5 } else { 0.0 }, border_color)
-        .opacity(if is_drag_source { 0.42 } else { 1.0 })
+        .opacity(if is_drag_source { 0.4 } else { 1.0 })
         .hover(|s| if show_sel_bg { s } else { s.bg(palette.hover) })
         .active(|s| s.bg(palette.active))
         .children_with_response(|ui| {
@@ -1807,7 +1823,7 @@ fn render_waterfall_header_bar(
             let (_, inner) = ui
                 .row()
                 .fill()
-                .px(6)
+                .px(4)
                 .gap(6)
                 .items_center()
                 .rounded(palette.radius_sm)
@@ -1844,7 +1860,7 @@ fn render_waterfall_header_bar(
                         } else {
                             IconName::ChevronDown
                         })
-                        .size(13)
+                        .size(14)
                         .text_color(palette.accent);
                     }
 
@@ -1894,26 +1910,32 @@ fn render_waterfall_header_bar(
                         .h(palette.hairline)
                         .bg(palette.subtle_stroke);
 
-                    // Quick "+" add button on non-linked section headers
+                    // Quick "+" add button on non-linked section headers (hidden at rest, visible on hover)
                     if !props.batch_mode && !props.linked {
+                        let show_add = pointer_over;
                         let tip = i18n::t("添加到此分类", "Add item to this category");
                         let (_, add_resp) = ui
                             .row()
-                            .size(20, 20)
+                            .size(22, 22)
                             .center()
                             .rounded(palette.radius_sm)
+                            .opacity(if show_add { 1.0 } else { 0.0 })
                             .bg(transparent())
                             .hover(|s| s.bg(palette.hover))
                             .active(|s| s.bg(palette.active))
                             .children_with_response(|ui| {
-                                ui.icon(IconName::Plus).size(11).text_color(palette.muted);
+                                ui.icon(IconName::Plus)
+                                    .size(12)
+                                    .text_color(palette.foreground);
                             });
-                        if add_resp.hovered() {
-                            ui.set_cursor(CursorIcon::Pointer);
-                        }
-                        ui.tooltip(&add_resp, tip);
-                        if add_resp.clicked() {
-                            add_clicked = true;
+                        if show_add {
+                            if add_resp.hovered() {
+                                ui.set_cursor(CursorIcon::Pointer);
+                            }
+                            ui.tooltip(&add_resp, tip);
+                            if add_resp.clicked() {
+                                add_clicked = true;
+                            }
                         }
                     }
                 });

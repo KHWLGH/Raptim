@@ -1,6 +1,6 @@
 //! Full M3 MainWindow UI & interaction parity for Raptim CPUI:
 //! - Dock overhang insets + collapsed edge strip / corner indicator (`edge_progress`, `edge_strip_dip`)
-//! - Draggable custom Fluent titlebar (app icon, `begin_launcher_drag` threshold drag, Search/Add/Pin/More/Close)
+//! - Draggable custom Fluent titlebar (`begin_launcher_drag` threshold drag, inline Search, Search/Add/Pin/More/Close)
 //! - Horizontal scrollable group tab bar (wheel-switch or horizontal scroll, hover-switch, `+`, `F2`, right-click, drag-reorder, drop/spring-load)
 //! - Left category rail + Waterfall mode (`hide_category_rail`) with sticky collapsible headers, linked-folder badge, hover-switch, drag-reorder, internal & OLE drop highlights
 //! - Adaptive Item Grid / Regular List / Compact List views with 1:1 physical `Bitmap` icons + `SystemAction` vector bitmaps + bounded viewport icon loading (`<= 224`) + `Ctrl+Wheel` icon sizing + 6-line note tooltips + empty category prompts
@@ -14,11 +14,14 @@ mod grid;
 mod input;
 mod overlays;
 
+#[cfg(test)]
 use crate::icons::display_bitmap;
 use crate::state::{AppEvent, CpuiApp, UiCommand};
 use crate::theme::FluentPalette;
 use crate::views::tools_view;
-use cpui::{Bitmap, CursorIcon, Key, Rect, Ui};
+#[cfg(test)]
+use cpui::Bitmap;
+use cpui::{CursorIcon, Key, Rect, Ui};
 use raptim_core::{
     docking::Edge,
     gestures::DragGuard,
@@ -28,18 +31,21 @@ use raptim_core::{
     session::{GridLayout, SearchScope},
     storage::Store,
 };
+#[cfg(test)]
+use std::sync::OnceLock;
 use std::{
     collections::HashSet,
-    sync::OnceLock,
     time::{Duration, Instant},
 };
 
+#[cfg(test)]
 const APP_LOGO_PNG: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/app_logo.png"));
 
 pub(super) type IconBandSig = (u64, i64, i64, bool, usize, usize, u32, usize, u32);
 
 /// Returns the cached 64x64 app logo `Bitmap` decoded once from the PNG extracted out of
 /// `ui/icons/raptim.ico` at build time.
+#[cfg(test)]
 pub(super) fn app_logo_bitmap() -> Option<Bitmap> {
     static LOGO: OnceLock<Option<Bitmap>> = OnceLock::new();
     LOGO.get_or_init(|| display_bitmap(APP_LOGO_PNG)).clone()
@@ -474,7 +480,7 @@ pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
                         .bg(palette.canvas)
                         .border(palette.hairline, palette.stroke)
                         .children(|ui| {
-                            chrome::render_titlebar(app, ui, &palette);
+                            chrome::render_titlebar(app, ui, &palette, composing_blocked);
                             chrome::render_group_tabs(app, ui, &palette);
                             ui.row().fill().children(|ui| {
                                 if !app.settings.hide_category_rail {
@@ -490,7 +496,7 @@ pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
 
                     // In-window Search Overlay (floating scrim + card over the body)
                     if app.main_view.search_open {
-                        overlays::render_search_overlay(app, ui, &palette, composing_blocked);
+                        overlays::render_search_overlay(app, ui, &palette);
                     }
 
                     // Batch Multi-Select bottom bar + clickable selection popover
@@ -1824,5 +1830,116 @@ mod tests {
             input::step_grid_selection(&folded, &visible_ids, 203, GridNav::Home),
             Some(201)
         );
+    }
+
+    #[test]
+    fn batch_action_and_toast_close_buttons_support_focus_activation_and_sizing() {
+        use cpui::{App, Context, Offscreen};
+
+        struct Harness {
+            enabled: bool,
+            delete_rect: Rect,
+            delete_focused: bool,
+            delete_clicks: u32,
+            close_rect: Rect,
+            close_focused: bool,
+            close_clicks: u32,
+        }
+
+        impl App for Harness {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                let palette = FluentPalette::for_mode(false, 1.0);
+                ui.row().gap(6).p(8).children(|ui| {
+                    let del = overlays::batch_action_button(
+                        ui,
+                        &palette,
+                        "Delete",
+                        None,
+                        true,
+                        self.enabled,
+                    );
+                    self.delete_rect = del.rect();
+                    self.delete_focused = del.focused();
+                    if del.clicked() {
+                        self.delete_clicks += 1;
+                    }
+                    let close = overlays::toast_close_button(ui, &palette, "Dismiss");
+                    self.close_rect = close.rect();
+                    self.close_focused = close.focused();
+                    if close.clicked() {
+                        self.close_clicks += 1;
+                    }
+                });
+            }
+        }
+
+        let (light, _) = crate::theme::themes();
+        let mut renderer = Offscreen::new(200.0, 60.0, 1.0).unwrap();
+        let mut ctx = Context::new(light);
+        let mut app = Harness {
+            enabled: true,
+            delete_rect: Rect::default(),
+            delete_focused: false,
+            delete_clicks: 0,
+            close_rect: Rect::default(),
+            close_focused: false,
+            close_clicks: 0,
+        };
+
+        ctx.frame(&mut renderer, &mut app);
+        ctx.frame(&mut renderer, &mut app);
+        assert!(
+            app.delete_rect.w > 24.0 && (app.delete_rect.h - 26.0).abs() < 0.5,
+            "batch_action_button should size to its text label and 26px height, got {:?}",
+            app.delete_rect
+        );
+        assert!(
+            (app.close_rect.w - 22.0).abs() < 0.5 && (app.close_rect.h - 22.0).abs() < 0.5,
+            "toast_close_button should be 22x22, got {:?}",
+            app.close_rect
+        );
+
+        // Pointer click inside batch_action_button activates it
+        let cx = app.delete_rect.x + app.delete_rect.w * 0.5;
+        let cy = app.delete_rect.y + app.delete_rect.h * 0.5;
+        ctx.input.pointer = Some((cx, cy));
+        ctx.input.pressed = true;
+        ctx.input.down = true;
+        ctx.frame(&mut renderer, &mut app);
+        ctx.input.pressed = false;
+        ctx.input.down = false;
+        ctx.input.released = true;
+        ctx.frame(&mut renderer, &mut app);
+        ctx.input.released = false;
+        ctx.input.pointer = None;
+        assert_eq!(app.delete_clicks, 1);
+
+        // Keyboard Enter/Space activation on focused batch_action_button
+        ctx.input.keys.push(Key::Enter);
+        ctx.frame(&mut renderer, &mut app);
+        assert!(app.delete_focused);
+        assert_eq!(app.delete_clicks, 2);
+
+        ctx.input.keys.push(Key::Space);
+        ctx.frame(&mut renderer, &mut app);
+        assert_eq!(app.delete_clicks, 3);
+
+        // Tab moves focus to toast_close_button and Enter activates it
+        ctx.input.keys.push(Key::Tab);
+        ctx.frame(&mut renderer, &mut app);
+        assert!(app.close_focused);
+
+        ctx.input.keys.push(Key::Enter);
+        ctx.frame(&mut renderer, &mut app);
+        assert_eq!(app.close_clicks, 1);
+
+        // Disabling batch_action_button prevents Tab focus and activation
+        app.enabled = false;
+        ctx.input.keys.push(Key::Tab);
+        ctx.frame(&mut renderer, &mut app);
+        assert!(!app.delete_focused);
+        ctx.input.keys.push(Key::Enter);
+        ctx.frame(&mut renderer, &mut app);
+        assert_eq!(app.delete_clicks, 3);
     }
 }
