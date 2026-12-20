@@ -74,6 +74,7 @@ pub struct SettingsState {
     pub(crate) update_check_generation: u64,
     pub(crate) update_notice_expires: Option<Instant>,
     pub(crate) last_locale_en: Option<bool>,
+    pub(crate) was_composing: bool,
 }
 
 impl SettingsState {
@@ -149,6 +150,7 @@ fn request_close_settings(app: &mut CpuiApp) {
     app.settings_state.saved_until = None;
     app.settings_state.ui_scale_draft = None;
     app.settings_state.strip_width_draft = None;
+    app.settings_state.was_composing = false;
     app.events
         .send(AppEvent::UiCommand(UiCommand::CloseSettings));
 }
@@ -167,6 +169,7 @@ fn sync_window_session(app: &mut CpuiApp, ui: &mut Ui<'_>) {
         app.settings_state.saved_until = None;
         app.settings_state.ui_scale_draft = None;
         app.settings_state.strip_width_draft = None;
+        app.settings_state.was_composing = false;
         app.settings_state.close_legal();
         logic::dismiss_update_notice(app, true);
         logic::refresh_autostart_warning(app);
@@ -200,9 +203,9 @@ fn sync_window_session(app: &mut CpuiApp, ui: &mut Ui<'_>) {
     }
 }
 
-fn handle_keyboard(app: &mut CpuiApp, ui: &mut Ui<'_>) -> bool {
-    if !ui.input().preedit.is_empty() {
-        return false;
+fn handle_pre_render_keyboard(app: &mut CpuiApp, ui: &mut Ui<'_>, composing_blocked: bool) {
+    if composing_blocked {
+        return;
     }
 
     if app.settings_state.recording_hotkey || app.settings_state.recording_pin_shortcut {
@@ -224,19 +227,7 @@ fn handle_keyboard(app: &mut CpuiApp, ui: &mut Ui<'_>) -> bool {
                 CaptureAction::Ignore => {}
             }
         }
-        return false;
-    }
-
-    if ui.take_key(Key::Escape) {
-        if app.settings_state.legal_open {
-            app.settings_state.close_legal();
-        } else if app.settings_state.restore_confirm {
-            logic::cancel_restore(app);
-        } else {
-            request_close_settings(app);
-            return true;
-        }
-        return false;
+        return;
     }
 
     if !app.settings_state.legal_open && !app.settings_state.restore_confirm {
@@ -256,7 +247,6 @@ fn handle_keyboard(app: &mut CpuiApp, ui: &mut Ui<'_>) -> bool {
                 .send(AppEvent::UiCommand(UiCommand::StepUiScale(0)));
         }
     }
-    false
 }
 
 #[inline(never)]
@@ -266,16 +256,23 @@ pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
     let dark = ui.theme().is_dark();
     let palette = FluentPalette::for_mode(dark, ui.zoom());
 
-    if handle_keyboard(app, ui) {
-        return;
-    }
+    let composing = !ui.input().preedit.is_empty();
+    let composing_blocked =
+        composing || (app.settings_state.was_composing && !ui.input().text.is_empty());
+    let was_recording =
+        app.settings_state.recording_hotkey || app.settings_state.recording_pin_shortcut;
+
+    handle_pre_render_keyboard(app, ui, composing_blocked);
+
+    let modal_open = app.settings_state.restore_confirm || app.settings_state.legal_open;
+    let mut widget_ime_active = false;
 
     ui.stack()
         .fill()
         .bg(palette.navigation)
         .border(palette.hairline, palette.stroke)
         .children(|ui| {
-            ui.column().fill().children(|ui| {
+            ui.column().fill().disabled(modal_open).children(|ui| {
                 render_header(app, ui, &palette);
 
                 let page = app.settings_state.page.clamp(0, 3);
@@ -290,7 +287,10 @@ pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
                         .children(|ui| match page {
                             0 => render_general_tab(app, ui, &palette),
                             1 => render_summon_window_tab(app, ui, &palette),
-                            2 => render_dnd_tab(app, ui, &palette),
+                            2 => {
+                                widget_ime_active =
+                                    render_dnd_tab(app, ui, &palette, composing_blocked);
+                            }
                             _ => render_data_about_tab(app, ui, &palette),
                         });
                 });
@@ -311,6 +311,26 @@ pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
                 render_legal_modal(app, ui, &palette);
             }
         });
+
+    // Handle top-level Escape AFTER rendering tabs & modals so any open `ui.select` dropdown
+    // (such as Hover reveal) consumes Escape first and closes only the dropdown.
+    if !was_recording
+        && !composing_blocked
+        && !app.settings_state.recording_hotkey
+        && !app.settings_state.recording_pin_shortcut
+        && ui.key_pressed(Key::Escape)
+    {
+        let _ = ui.take_key(Key::Escape);
+        if app.settings_state.legal_open {
+            app.settings_state.close_legal();
+        } else if app.settings_state.restore_confirm {
+            logic::cancel_restore(app);
+        } else {
+            request_close_settings(app);
+        }
+    }
+
+    app.settings_state.was_composing = composing || widget_ime_active;
 }
 
 #[inline(never)]
@@ -832,6 +852,8 @@ fn render_general_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalett
                         draft.ui_scale_percent = draft_scale;
                         commit(app, draft, SettingErrorTarget::Status, false);
                     }
+                } else if !slider_resp.pressed() {
+                    app.settings_state.ui_scale_draft = None;
                 }
 
                 let shown_scale = app.settings_state.ui_scale_draft.unwrap_or(applied_scale);
@@ -1406,6 +1428,8 @@ fn render_summon_window_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fluent
                                 draft.edge_strip_width_px = draft_width;
                                 commit(app, draft, SettingErrorTarget::Status, false);
                             }
+                        } else if !resp.pressed() {
+                            app.settings_state.strip_width_draft = None;
                         }
                         let shown_w = app
                             .settings_state
@@ -1622,7 +1646,13 @@ fn render_summon_window_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fluent
 // =============================================================================
 
 #[inline(never)]
-fn render_dnd_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
+fn render_dnd_tab(
+    app: &mut CpuiApp,
+    ui: &mut Ui<'_>,
+    palette: &FluentPalette,
+    composing_blocked: bool,
+) -> bool {
+    let mut ime_active = false;
     // Card 1: Protection policy
     settings_card(
         ui,
@@ -1707,7 +1737,6 @@ fn render_dnd_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
                 .text_color(palette.muted);
 
                 ui.row().w_fill().h(28).gap(6).items_center().children(|ui| {
-                    let composing = !ui.input().preedit.is_empty();
                     let input_resp = ui
                         .text_input(&mut app.settings_state.protected_input)
                         .placeholder(i18n::t(
@@ -1716,7 +1745,11 @@ fn render_dnd_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
                         ))
                         .w_fill()
                         .response();
-                    if input_resp.submitted() && !composing {
+                    let field_ime = ui
+                        .ime_on(&input_resp)
+                        .is_some_and(|ime| !ime.preedit().is_empty());
+                    ime_active |= field_ime;
+                    if input_resp.submitted() && !composing_blocked && !field_ime {
                         add_submitted = true;
                     }
                     if ui
@@ -1825,6 +1858,7 @@ fn render_dnd_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
             }
         },
     );
+    ime_active
 }
 
 // =============================================================================
@@ -2273,71 +2307,46 @@ fn render_restore_confirm_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fl
     let mut confirm = false;
     let mut cancel = false;
 
-    ui.column()
-        .fill()
-        .p(18)
-        .center()
-        .bg(palette.scrim)
-        .children(|ui| {
-            ui.column()
-                .w_fill()
-                .max_w(360)
-                .p(16)
-                .gap(10)
-                .bg(palette.elevated)
-                .border(palette.hairline, palette.elevated_stroke)
-                .rounded(palette.radius_lg)
-                .children(|ui| {
-                    ui_helpers::text_styled(
-                        ui,
-                        i18n::t("确认恢复备份？", "Restore backup?"),
-                        14.0,
-                        true,
-                        palette.foreground,
-                    );
+    ui_helpers::centered_modal_card(ui, palette, 360.0, &mut |ui| {
+        ui_helpers::text_styled(
+            ui,
+            i18n::t("确认恢复备份？", "Restore backup?"),
+            14.0,
+            true,
+            palette.foreground,
+        );
 
-                    if let Some((collections, entries)) = counts {
-                        let summary = if i18n::is_en() {
-                            format!(
-                                "Will restore {collections} group(s)/category(ies) and {entries} item(s)."
-                            )
-                        } else {
-                            format!("将恢复 {collections} 个分组/分类、{entries} 个项目。")
-                        };
-                        ui_helpers::callout_box(
-                            ui,
-                            palette,
-                            &summary,
-                            12.5,
-                            true,
-                            palette.foreground,
-                            false,
-                        );
-                    }
+        if let Some((collections, entries)) = counts {
+            let summary = if i18n::is_en() {
+                format!("Will restore {collections} group(s)/category(ies) and {entries} item(s).")
+            } else {
+                format!("将恢复 {collections} 个分组/分类、{entries} 个项目。")
+            };
+            ui_helpers::callout_box(ui, palette, &summary, 12.5, true, palette.foreground, false);
+        }
 
-                    ui_helpers::text_styled(
-                        ui,
-                        i18n::t(
-                            "当前分组、项目、图标与设置将被替换，本机窗口位置、停靠与置顶状态保持不变。建议先备份当前数据。",
-                            "Current groups, items, icons, and settings will be replaced atomically while preserving local window position, docking, and always-on-top state.",
-                        ),
-                        12.0,
-                        false,
-                        palette.muted,
-                    );
+        ui_helpers::text_styled(
+            ui,
+            i18n::t(
+                "当前分组、项目、图标与设置将被替换，本机窗口位置、停靠与置顶状态保持不变。建议先备份当前数据。",
+                "Current groups, items, icons, and settings will be replaced atomically while preserving local window position, docking, and always-on-top state.",
+            ),
+            12.0,
+            false,
+            palette.muted,
+        );
 
-                    let (c, ok) = ui_helpers::confirm_footer(
-                        ui,
-                        i18n::t("取消", "Cancel"),
-                        i18n::t("确认恢复", "Restore"),
-                        false,
-                        false,
-                        false,
-                    );
-                    cancel = c;
-                    confirm = ok;
-                });
-        });
+        let (c, ok) = ui_helpers::confirm_footer(
+            ui,
+            i18n::t("取消", "Cancel"),
+            i18n::t("确认恢复", "Restore"),
+            false,
+            false,
+            false,
+        );
+        cancel = c;
+        confirm = ok;
+    });
 
     if cancel {
         logic::cancel_restore(app);
@@ -2364,161 +2373,147 @@ fn render_legal_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalett
             logic::third_party_notices_text().lines().collect();
     }
 
-    ui.column()
-        .fill()
-        .p(12)
-        .bg(palette.scrim)
-        .children(|ui| {
+    let _ = ui_helpers::scrim_modal(ui, palette, 12.0, false, 0.0, 12.0, 8.0, &mut |ui| {
+        // Header tabs + Copy + Close
+        ui.row()
+            .w_fill()
+            .h(28)
+            .gap(6)
+            .items_center()
+            .children(|ui| {
+                ui.segmented(&mut next_tab)
+                    .aria_label(i18n::t("许可与声明", "License and notices"))
+                    .children(|g| {
+                        g.item(0, i18n::t("GPL-3.0 许可证", "GPL-3.0"));
+                        g.item(1, i18n::t("第三方组件", "Third-party"));
+                    });
+                ui.spacer();
+                if next_tab == 0 && ui.button(i18n::t("复制全文", "Copy")).outline().clicked() {
+                    copy_license = true;
+                } else if next_tab == 1 {
+                    let toggle_label = if app.settings_state.legal_show_raw_notices {
+                        i18n::t("组件清单", "Summary")
+                    } else {
+                        i18n::t("完整原文", "Full text")
+                    };
+                    if ui.button(toggle_label).outline().clicked() {
+                        app.settings_state.legal_show_raw_notices =
+                            !app.settings_state.legal_show_raw_notices;
+                    }
+                }
+                let close = i18n::t("关闭", "Close");
+                if ui_helpers::chrome_icon_button(
+                    ui,
+                    palette,
+                    IconName::Close,
+                    close,
+                    false,
+                    true,
+                    true,
+                )
+                .clicked()
+                {
+                    close_modal = true;
+                }
+            });
+
+        // Body
+        if next_tab == 0 {
+            let lines = &app.settings_state.legal_license_lines;
             ui.column()
                 .fill()
-                .p(12)
-                .gap(8)
-                .bg(palette.elevated)
-                .border(palette.hairline, palette.elevated_stroke)
-                .rounded(palette.radius_lg)
+                .p(6)
+                .bg(palette.canvas)
+                .border(palette.hairline, palette.subtle_stroke)
+                .rounded(palette.radius_md)
                 .children(|ui| {
-                    // Header tabs + Copy + Close
-                    ui.row().w_fill().h(28).gap(6).items_center().children(|ui| {
-                        ui.segmented(&mut next_tab)
-                            .aria_label(i18n::t("许可与声明", "License and notices"))
-                            .children(|g| {
-                                g.item(0, i18n::t("GPL-3.0 许可证", "GPL-3.0"));
-                                g.item(1, i18n::t("第三方组件", "Third-party"));
-                            });
-                        ui.spacer();
-                        if next_tab == 0
-                            && ui.button(i18n::t("复制全文", "Copy")).outline().clicked()
-                        {
-                            copy_license = true;
-                        } else if next_tab == 1 {
-                            let toggle_label = if app.settings_state.legal_show_raw_notices {
-                                i18n::t("组件清单", "Summary")
-                            } else {
-                                i18n::t("完整原文", "Full text")
-                            };
-                            if ui.button(toggle_label).outline().clicked() {
-                                app.settings_state.legal_show_raw_notices =
-                                    !app.settings_state.legal_show_raw_notices;
-                            }
-                        }
-                        let close = i18n::t("关闭", "Close");
-                        if ui_helpers::chrome_icon_button(
-                            ui,
-                            palette,
-                            IconName::Close,
-                            close,
-                            false,
-                            true,
-                            true,
-                        )
-                        .clicked()
-                        {
-                            close_modal = true;
-                        }
-                    });
-
-                    // Body
-                    if next_tab == 0 {
-                        let lines = &app.settings_state.legal_license_lines;
+                    ui.scroll()
+                        .flex_row()
+                        .fill()
+                        .scrollbar(Scrollbar::Auto)
+                        .children(|ui| {
+                            ui.list(lines.len())
+                                .row_height(17)
+                                .w(580)
+                                .h_fill()
+                                .scrollbar(Scrollbar::Auto)
+                                .show(|ui, row| {
+                                    ui.text(lines[row])
+                                        .mono()
+                                        .text_size(11)
+                                        .text_color(palette.foreground);
+                                });
+                        });
+                });
+        } else if app.settings_state.legal_show_raw_notices {
+            let lines = &app.settings_state.legal_notices_lines;
+            ui.column()
+                .fill()
+                .p(6)
+                .bg(palette.canvas)
+                .border(palette.hairline, palette.subtle_stroke)
+                .rounded(palette.radius_md)
+                .children(|ui| {
+                    ui.list(lines.len())
+                        .estimated_row_height(18)
+                        .fill()
+                        .scrollbar(Scrollbar::Auto)
+                        .show(|ui, row| {
+                            ui.text(lines[row])
+                                .mono()
+                                .text_size(11)
+                                .text_color(palette.foreground);
+                        });
+                });
+        } else {
+            let entries = logic::third_party_entries();
+            ui.scroll()
+                .fill()
+                .p(6)
+                .gap(6)
+                .bg(palette.canvas)
+                .border(palette.hairline, palette.subtle_stroke)
+                .rounded(palette.radius_md)
+                .scrollbar(Scrollbar::Auto)
+                .children(|ui| {
+                    for entry in entries {
                         ui.column()
-                            .fill()
-                            .p(6)
-                            .bg(palette.canvas)
+                            .w_fill()
+                            .px(10)
+                            .py(7)
+                            .gap(3)
+                            .bg(palette.navigation)
                             .border(palette.hairline, palette.subtle_stroke)
                             .rounded(palette.radius_md)
                             .children(|ui| {
-                                ui.scroll()
-                                    .flex_row()
-                                    .fill()
-                                    .scrollbar(Scrollbar::Auto)
-                                    .children(|ui| {
-                                        ui.list(lines.len())
-                                            .row_height(17)
-                                            .w(580)
-                                            .h_fill()
-                                            .scrollbar(Scrollbar::Auto)
-                                            .show(|ui, row| {
-                                                ui.text(lines[row])
-                                                    .mono()
-                                                    .text_size(11)
-                                                    .text_color(palette.foreground);
-                                            });
-                                    });
+                                ui.row().w_fill().gap(6).items_center().children(|ui| {
+                                    ui.text(entry.name)
+                                        .text_size(12.5)
+                                        .font_semibold()
+                                        .text_color(palette.foreground);
+                                    ui.text(entry.version)
+                                        .text_size(11.5)
+                                        .text_color(palette.muted);
+                                    ui.spacer();
+                                    ui.text(entry.license)
+                                        .text_size(11)
+                                        .text_color(palette.accent);
+                                });
+                                ui.text(i18n::t(entry.detail_zh, entry.detail_en))
+                                    .text_size(11.5)
+                                    .text_color(palette.muted);
                             });
-                    } else if app.settings_state.legal_show_raw_notices {
-                        let lines = &app.settings_state.legal_notices_lines;
-                        ui.column()
-                            .fill()
-                            .p(6)
-                            .bg(palette.canvas)
-                            .border(palette.hairline, palette.subtle_stroke)
-                            .rounded(palette.radius_md)
-                            .children(|ui| {
-                                ui.list(lines.len())
-                                    .estimated_row_height(18)
-                                    .fill()
-                                    .scrollbar(Scrollbar::Auto)
-                                    .show(|ui, row| {
-                                        ui.text(lines[row])
-                                            .mono()
-                                            .text_size(11)
-                                            .text_color(palette.foreground);
-                                    });
-                            });
-                    } else {
-                        let entries = logic::third_party_entries();
-                        ui.scroll()
-                            .fill()
-                            .p(6)
-                            .gap(6)
-                            .bg(palette.canvas)
-                            .border(palette.hairline, palette.subtle_stroke)
-                            .rounded(palette.radius_md)
-                            .scrollbar(Scrollbar::Auto)
-                            .children(|ui| {
-                                for entry in entries {
-                                    ui.column()
-                                        .w_fill()
-                                        .px(10)
-                                        .py(7)
-                                        .gap(3)
-                                        .bg(palette.navigation)
-                                        .border(palette.hairline, palette.subtle_stroke)
-                                        .rounded(palette.radius_md)
-                                        .children(|ui| {
-                                            ui.row()
-                                                .w_fill()
-                                                .gap(6)
-                                                .items_center()
-                                                .children(|ui| {
-                                                    ui.text(entry.name)
-                                                        .text_size(12.5)
-                                                        .font_semibold()
-                                                        .text_color(palette.foreground);
-                                                    ui.text(entry.version)
-                                                        .text_size(11.5)
-                                                        .text_color(palette.muted);
-                                                    ui.spacer();
-                                                    ui.text(entry.license)
-                                                        .text_size(11)
-                                                        .text_color(palette.accent);
-                                                });
-                                            ui.text(i18n::t(entry.detail_zh, entry.detail_en))
-                                                .text_size(11.5)
-                                                .text_color(palette.muted);
-                                        });
-                                }
-                            });
+                    }
+                });
 
-                        ui.text(i18n::t(
+            ui.text(i18n::t(
                             "其余传递依赖均采用与 GPL-3.0-only 兼容的宽松开源许可。运行期提取的本机与网页图标仅保存在本地数据库中，不随软件分发。",
                             "All other transitive dependencies use permissive licenses compatible with GPL-3.0-only. Icons extracted at runtime stay in your local database and are not redistributed.",
                         ))
                         .text_size(11)
                         .text_color(palette.muted);
-                    }
-                });
-        });
+        }
+    });
 
     if close_modal {
         app.settings_state.close_legal();
@@ -2677,5 +2672,62 @@ mod tests {
         ctx.frame(&mut renderer, &mut app);
         assert_eq!(app.reset_clicks, 1);
         assert_eq!(app.step_clicks, 1, "disabled stepper must not activate");
+    }
+
+    #[test]
+    fn slider_focus_loss_clears_draft_and_modal_disables_background() {
+        use cpui::{App, Context, Offscreen};
+
+        struct SettingsHarness(CpuiApp);
+        impl App for SettingsHarness {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                render(&mut self.0, ui);
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = CpuiApp::new_headless_for_preview(dir.path().to_path_buf(), false, true)
+            .expect("headless app");
+        app.settings_state.set_preview_locale(true);
+        app.settings_state.open = true;
+        app.settings_state.page = 0;
+        // Simulate a stale drag draft left behind after focus loss (`cancel_pointer`)
+        app.settings_state.ui_scale_draft = Some(135);
+        app.settings_state.strip_width_draft = Some(9);
+
+        let (light, _) = crate::theme::themes();
+        let mut renderer = Offscreen::new(472.0, 492.0, 1.0).unwrap();
+        let mut ctx = Context::new(light);
+        let mut harness = SettingsHarness(app);
+
+        // Page 0 renders UI Scale slider while not pressed -> clears `ui_scale_draft`.
+        ctx.frame(&mut renderer, &mut harness);
+        assert_eq!(
+            harness.0.settings_state.ui_scale_draft, None,
+            "unpressed UI scale slider must clear stale drag draft"
+        );
+
+        // Page 1 renders Strip Width slider (when edge_hide enabled) while not pressed -> clears `strip_width_draft`.
+        harness.0.settings.edge_hide = true;
+        harness.0.settings_state.page = 1;
+        ctx.frame(&mut renderer, &mut harness);
+        assert_eq!(
+            harness.0.settings_state.strip_width_draft, None,
+            "unpressed strip width slider must clear stale drag draft"
+        );
+
+        // With legal modal open, pressing Escape closes the legal modal (not SettingsWindow).
+        harness.0.settings_state.open_legal(0);
+        ctx.frame(&mut renderer, &mut harness);
+        ctx.input.keys.push(Key::Escape);
+        ctx.frame(&mut renderer, &mut harness);
+        assert!(!harness.0.settings_state.legal_open);
+        // Drain channel and verify CloseSettings was NOT emitted.
+        while let Ok(ev) = harness.0.events_rx.try_recv() {
+            assert!(
+                !matches!(ev, AppEvent::UiCommand(UiCommand::CloseSettings)),
+                "Escape while legal modal is open must not close SettingsWindow"
+            );
+        }
     }
 }

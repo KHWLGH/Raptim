@@ -18,7 +18,7 @@ use crate::icons::display_bitmap;
 use crate::state::{AppEvent, CpuiApp, UiCommand};
 use crate::theme::FluentPalette;
 use crate::views::tools_view;
-use cpui::{Bitmap, CursorIcon, Key, Rect, Ui};
+use cpui::{Bitmap, CursorIcon, Rect, Ui};
 use raptim_core::{
     docking::Edge,
     gestures::DragGuard,
@@ -318,7 +318,7 @@ pub struct MainViewState {
     pub titlebar_pressed: bool,
 
     // --- M3 internal UI/interaction state (all Default) ---
-    pub(super) was_composing: bool,
+    pub(crate) was_composing: bool,
     pub(super) search_select_all_next: bool,
     pub(super) search_caret_end_next: bool,
     pub(super) search_saved_selection: i64,
@@ -332,6 +332,12 @@ pub struct MainViewState {
     pub(super) grid_pinch_accum: f32,
     pub(super) scroll_group_to_end_next: bool,
     pub(super) scroll_active_group_into_view: bool,
+    pub(super) scroll_active_category_into_view: bool,
+    pub(super) last_active_group: i64,
+    pub(super) last_active_category: i64,
+    pub(super) last_group_scroll_offset: f32,
+    pub(super) last_cat_scroll_offset: f32,
+    pub(super) last_grid_scope: Option<(i64, i64, bool)>,
     pub(super) last_grid_layout: GridLayout,
     pub(super) last_grid_ids: Vec<i64>,
     pub(crate) last_grid_columns: usize,
@@ -369,6 +375,48 @@ impl MainViewState {
             || self.confirm_link.is_some()
             || self.batch_target_open
             || self.batch_confirm
+    }
+
+    /// Returns `true` when any MainWindow modal or inline name prompt blocks background input.
+    pub(super) fn blocks_background(&self) -> bool {
+        self.modal_open() || self.inline_kind != 0
+    }
+
+    /// Clears all transient modals, batch state, inline name prompt, drag state, and focus
+    /// bookmarks when replacing database contents via backup restore.
+    pub(crate) fn reset_transient_state_on_restore(&mut self) {
+        self.confirm_delete = None;
+        self.confirm_action = None;
+        self.relocate_notice = None;
+        self.delete_collection = None;
+        self.confirm_link = None;
+        self.inline_kind = 0;
+        self.inline_id = 0;
+        self.inline_text.clear();
+        self.inline_error.clear();
+        self.focus_inline_next = false;
+        self.batch_mode = false;
+        self.batch_popover_open = false;
+        self.batch_target_open = false;
+        self.batch_action = 0;
+        self.batch_destination = 0;
+        self.batch_expanded.clear();
+        self.batch_tree_cursor = 0;
+        self.batch_confirm = false;
+        self.batch_error.clear();
+        self.drop_hover = false;
+        self.external_category = 0;
+        self.selected_id = 0;
+        self.keyboard_focus = false;
+        self.nav_focus = None;
+        self.non_grid_focused = false;
+        self.hover_switch_target = None;
+        self.drag.cancel();
+        self.drag.suppress_click_until_release = false;
+        self.drop_clash_cache = None;
+        self.pending_grid_scroll = Some(0.0);
+        self.last_grid_scroll_offset = 0.0;
+        self.undo_toast = UndoToastState::default();
     }
 
     /// Configures the expandable batch destination picker modal for headless offscreen previews.
@@ -427,7 +475,7 @@ pub(super) fn emit(app: &CpuiApp, cmd: UiCommand) {
     app.events.send(AppEvent::UiCommand(cmd));
 }
 
-fn dock_insets(edge: Option<Edge>, overhang: f32) -> (f32, f32, f32, f32) {
+pub(crate) fn dock_insets(edge: Option<Edge>, overhang: f32) -> (f32, f32, f32, f32) {
     if overhang <= 0.0 {
         return (0.0, 0.0, 0.0, 0.0);
     }
@@ -481,12 +529,17 @@ pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
     // Advance internal DragGuard state machine and execute dropped actions before rendering.
     tick_drag_before_render(app, ui, now);
 
-    // Keep external OLE drop category reset when OLE drag ends.
-    if !app.main_view.drop_hover && app.main_view.external_category != 0 {
-        app.main_view.external_category = 0;
-    }
+    // Reset external OLE drop target category before rail/grid hit-testing each frame so
+    // dragging onto the titlebar/group bar or ending OLE drag never retains a stale category.
+    app.main_view.external_category = 0;
 
-    // Handle MainWindow keyboard shortcuts and navigation (unless tools overlay owns Escape/keys).
+    // Capture modal/tools open state BEFORE pre-render keys and widget clicks so post-render
+    // default-Enter/Escape handlers only act on overlays that were already open at frame start.
+    let post_key_ctx = input::PostRenderKeyContext::capture(app);
+
+    // Handle MainWindow keyboard shortcuts and navigation (unless tools overlay owns keys).
+    // Escape and modal default Enter/Space are handled AFTER rendering widgets & modals so open
+    // `ui.select` dropdowns and focused Cancel/Close buttons take precedence.
     if !app.tools_state.any_open() {
         input::handle_keyboard(app, ui, composing_blocked);
     }
@@ -495,7 +548,7 @@ pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
     // set it back to `true` during this frame if any of them currently holds keyboard focus.
     app.main_view.non_grid_focused = app.main_view.nav_focus.is_some();
 
-    let tools_open_before = app.tools_state.any_open();
+    let modal_or_tools_open = app.main_view.blocks_background() || app.tools_state.any_open();
     let edge_fade_visible = app.main_view.dock_edge.is_some()
         && app.main_view.edge_progress > 0.65
         && app.main_view.edge_strip_dip > 0.0;
@@ -510,34 +563,55 @@ pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
             .pb(pad_b)
             .children(|ui| {
                 ui.stack().fill().children(|ui| {
-                    // Main launcher surface
+                    // Main launcher surface (disabled while any modal, inline prompt, or tool
+                    // overlay is open so pointer hits and Tab focus cannot leak behind scrims).
                     ui.column()
                         .fill()
                         .bg(palette.canvas)
                         .border(palette.hairline, palette.stroke)
+                        .disabled(modal_or_tools_open)
                         .children(|ui| {
                             chrome::render_titlebar(app, ui, &palette, composing_blocked);
-                            chrome::render_group_tabs(app, ui, &palette);
-                            ui.row().fill().children(|ui| {
-                                if !app.settings.hide_category_rail {
-                                    chrome::render_category_rail(app, ui, &palette);
-                                    ui.column()
-                                        .w(palette.hairline)
-                                        .h_fill()
-                                        .bg(palette.subtle_stroke);
-                                }
-                                grid::render_entry_area(app, ui, &palette);
-                            });
+                            // Disable group bar, category rail, and grid while Search overlay
+                            // covers the body below the titlebar.
+                            ui.column()
+                                .fill()
+                                .disabled(app.main_view.search_open)
+                                .children(|ui| {
+                                    chrome::render_group_tabs(app, ui, &palette);
+                                    ui.row().fill().children(|ui| {
+                                        if !app.settings.hide_category_rail {
+                                            chrome::render_category_rail(app, ui, &palette);
+                                            ui.column()
+                                                .w(palette.hairline)
+                                                .h_fill()
+                                                .bg(palette.subtle_stroke);
+                                        }
+                                        grid::render_entry_area(app, ui, &palette);
+                                    });
+                                });
                         });
 
                     // In-window Search Overlay (floating scrim + card over the body)
                     if app.main_view.search_open {
-                        overlays::render_search_overlay(app, ui, &palette);
+                        ui.stack()
+                            .absolute()
+                            .inset(0)
+                            .disabled(modal_or_tools_open)
+                            .children(|ui| {
+                                overlays::render_search_overlay(app, ui, &palette);
+                            });
                     }
 
                     // Batch Multi-Select bottom bar + clickable selection popover
                     if app.main_view.batch_mode {
-                        overlays::render_batch_bar(app, ui, &palette);
+                        ui.stack()
+                            .absolute()
+                            .inset(0)
+                            .disabled(modal_or_tools_open)
+                            .children(|ui| {
+                                overlays::render_batch_bar(app, ui, &palette);
+                            });
                     }
 
                     // External OLE drop target border & status banner
@@ -548,14 +622,15 @@ pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
                     // Inline name / batch target / delete / confirm / link / relocate modals
                     overlays::render_modals(app, ui, &palette, composing_blocked);
 
-                    // 8s Undo toast & 4.2s Status toast
-                    overlays::render_undo_toast(app, ui, &palette);
-                    overlays::render_status_toast(app, ui, &palette);
-
                     // Embedded tools overlays (Scan & Import, Broken Links, Path Conversion)
                     if app.tools_state.any_open() {
                         tools_view::render_overlays(app, ui, &palette);
                     }
+
+                    // 8s Undo toast & 4.2s Status toast rendered AFTER modals & tools overlays
+                    // so status notices emitted inside tools overlays are always visible on top.
+                    overlays::render_undo_toast(app, ui, &palette);
+                    overlays::render_status_toast(app, ui, &palette);
 
                     // Floating drag preview rendered topmost and offset away from pointer
                     overlays::render_drag_preview(app, ui, &palette);
@@ -568,14 +643,8 @@ pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
         }
     });
 
-    // Fallback Escape close for tools overlays if `tools_view::render_overlays` did not consume it.
-    if tools_open_before
-        && app.tools_state.any_open()
-        && !composing_blocked
-        && ui.key_pressed(Key::Escape)
-    {
-        emit(app, UiCommand::CloseToolsOverlay);
-    }
+    // Post-render Escape & modal default-confirm keys (after widgets, `ui.select`, and buttons).
+    input::handle_post_render_keys(app, ui, composing_blocked, post_key_ctx);
 
     // Update IME composition memory for next frame (also capturing widget-level IME if active).
     app.main_view.was_composing = app.main_view.composing;
@@ -716,7 +785,9 @@ fn tick_drag_before_render(app: &mut CpuiApp, ui: &mut Ui<'_>, now: Instant) {
         ui.request_repaint_after(delay);
     }
 
-    if app.main_view.drag.active.is_some() {
+    if app.main_view.drag.active.is_none() {
+        app.main_view.drop_clash_cache = None;
+    } else {
         let cursor = if app.main_view.drag.drop_clash {
             CursorIcon::NotAllowed
         } else if app.main_view.drag.copy_mode {
@@ -1011,6 +1082,7 @@ pub(super) fn commit_inline_name(app: &mut CpuiApp) {
             } else if kind == 4 {
                 app.group = id;
                 app.collection = created;
+                app.main_view.scroll_active_category_into_view = true;
             }
             app.main_view.inline_kind = 0;
             app.main_view.inline_error.clear();
@@ -1121,13 +1193,20 @@ pub(super) fn remove_entries_with_undo(app: &mut CpuiApp, ids: &[i64]) -> bool {
     if writable.is_empty() {
         return false;
     }
+    if app.editor_state.open && writable.contains(&app.editor_state.editing_id) {
+        app.status(i18n::t(
+            "请先关闭此项目的编辑窗口",
+            "Close the editor window for this item first",
+        ));
+        return false;
+    }
     let count = writable.len();
     match app.store.remove_with_undo(&writable) {
         Ok(()) => {
             let now = Instant::now();
             app.main_view.undo_toast = UndoToastState {
                 count,
-                data_epoch: app.data_epoch.wrapping_add(1),
+                data_epoch: app.data_epoch,
                 error: String::new(),
                 started_at: Some(now),
                 elapsed_before_pause: Duration::ZERO,
@@ -1136,10 +1215,6 @@ pub(super) fn remove_entries_with_undo(app: &mut CpuiApp, ids: &[i64]) -> bool {
             app.main_view.drop_clash_cache = None;
             app.defer_control(|app, ctrl| {
                 app.report_refresh(ctrl);
-                // Keep undo toast aligned with the freshly incremented `data_epoch`.
-                if app.main_view.undo_toast.count > 0 {
-                    app.main_view.undo_toast.data_epoch = app.data_epoch;
-                }
             });
             true
         }
@@ -1221,7 +1296,7 @@ pub(super) fn begin_relocate_dialog(app: &mut CpuiApp, id: i64) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cpui::{KeyCode, Shortcut};
+    use cpui::{Key, KeyCode, Shortcut};
     use raptim_core::{
         model::{Collection, Entry, Target},
         session::{GridLayout, GridNav},
@@ -1977,5 +2052,234 @@ mod tests {
         ctx.input.keys.push(Key::Enter);
         ctx.frame(&mut renderer, &mut app);
         assert_eq!(app.delete_clicks, 3);
+    }
+
+    #[test]
+    fn undo_toast_survives_multi_pass_render_and_blocks_delete_while_editor_open() {
+        use cpui::{App, Context, Offscreen};
+
+        struct MainHarness(CpuiApp);
+        impl App for MainHarness {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                render(&mut self.0, ui);
+            }
+        }
+
+        let dir = tempdir().unwrap();
+        let mut app = CpuiApp::new_headless_for_preview(dir.path().to_path_buf(), false, true)
+            .expect("headless app");
+        app.store.ensure_categories().unwrap();
+        app.refresh().unwrap();
+        let cat_id = app
+            .collections
+            .iter()
+            .find(|c| c.parent_id.is_some())
+            .unwrap()
+            .id;
+        app.collection = cat_id;
+
+        let id = app
+            .store
+            .save_entry(&Entry {
+                id: 0,
+                collection_id: cat_id,
+                name: "Item A".into(),
+                aliases: String::new(),
+                notes: String::new(),
+                target: Target::Url {
+                    url: "https://example.com/a".into(),
+                },
+                position: 0,
+                icon: vec![],
+            })
+            .unwrap();
+        app.refresh().unwrap();
+
+        // Guard: deleting an item currently open in EditorWindow must be refused.
+        app.editor_state.open = true;
+        app.editor_state.editing_id = id;
+        assert!(!remove_entries_with_undo(&mut app, &[id]));
+        assert_eq!(app.main_view.undo_toast.count, 0);
+        assert!(!app.main_view.status.is_empty());
+        assert_eq!(app.store.entries().unwrap().len(), 1);
+
+        // Once Editor closes, removal arms the 8s Undo toast with matching `data_epoch`
+        // and survives CPUI multi-pass rendering without being wiped on Pass 2.
+        app.editor_state.open = false;
+        app.main_view.status.clear();
+        assert!(remove_entries_with_undo(&mut app, &[id]));
+        assert_eq!(app.main_view.undo_toast.count, 1);
+        assert_eq!(app.main_view.undo_toast.data_epoch, app.data_epoch);
+        assert!(app.store.entries().unwrap().is_empty());
+
+        let (light, _) = crate::theme::themes();
+        let mut renderer = Offscreen::new(560.0, 420.0, 1.0).unwrap();
+        let mut ctx = Context::new(light);
+        let mut harness = MainHarness(app);
+        ctx.frame(&mut renderer, &mut harness);
+        ctx.frame(&mut renderer, &mut harness);
+        assert_eq!(
+            harness.0.main_view.undo_toast.count, 1,
+            "8-second Undo toast must survive multi-pass render frames"
+        );
+    }
+
+    #[test]
+    fn modal_cancel_tab_enter_cancels_safely_and_escape_closes_select_first() {
+        use cpui::{App, Context, Key, Offscreen};
+
+        struct MainHarness(CpuiApp);
+        impl App for MainHarness {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                render(&mut self.0, ui);
+            }
+        }
+
+        let dir = tempdir().unwrap();
+        let mut app = CpuiApp::new_headless_for_preview(dir.path().to_path_buf(), false, true)
+            .expect("headless app");
+        app.store.ensure_categories().unwrap();
+        let g2 = app.store.save_collection(None, None, "Group 2").unwrap();
+        let _c2 = app.store.save_collection(None, Some(g2), "Cat 2").unwrap();
+        app.refresh().unwrap();
+        let cat_id = app
+            .collections
+            .iter()
+            .find(|c| c.parent_id.is_some())
+            .unwrap()
+            .id;
+        app.collection = cat_id;
+        let id = app
+            .store
+            .save_entry(&Entry {
+                id: 0,
+                collection_id: cat_id,
+                name: "KeepMe".into(),
+                aliases: String::new(),
+                notes: String::new(),
+                target: Target::Url {
+                    url: "https://example.com/keep".into(),
+                },
+                position: 0,
+                icon: vec![],
+            })
+            .unwrap();
+        app.refresh().unwrap();
+
+        let (light, _) = crate::theme::themes();
+        let mut renderer = Offscreen::new(560.0, 420.0, 1.0).unwrap();
+        let mut ctx = Context::new(light);
+
+        // Open confirm_delete, Tab to the first modal button (Cancel), and press Enter.
+        // Background controls are disabled so Tab lands directly on Cancel, and Enter must
+        // cancel cleanly instead of deleting the entry.
+        app.main_view.confirm_delete = Some((id, "KeepMe".into()));
+        let mut harness = MainHarness(app);
+        ctx.frame(&mut renderer, &mut harness);
+
+        ctx.input.keys.push(Key::Tab);
+        ctx.frame(&mut renderer, &mut harness);
+
+        ctx.input.keys.push(Key::Enter);
+        ctx.frame(&mut renderer, &mut harness);
+
+        assert!(harness.0.main_view.confirm_delete.is_none());
+        assert_eq!(
+            harness.0.main_view.undo_toast.count, 0,
+            "Tabbing to Cancel + Enter must NOT delete the item"
+        );
+        assert_eq!(harness.0.store.entries().unwrap().len(), 1);
+
+        // Open delete_collection modal with migration destinations (`ui.select`), Tab to the
+        // select dropdown, open it with Space, press Escape -> dropdown closes while modal stays
+        // open; press Escape again -> modal closes.
+        open_delete_collection_modal(&mut harness.0, cat_id);
+        assert!(harness.0.main_view.delete_collection.is_some());
+        ctx.frame(&mut renderer, &mut harness);
+
+        // First Tab stop in delete_collection modal is the migration target `ui.select`.
+        ctx.input.keys.push(Key::Tab);
+        ctx.frame(&mut renderer, &mut harness);
+        ctx.input.keys.push(Key::Space);
+        ctx.frame(&mut renderer, &mut harness);
+
+        // First Escape closes only the `ui.select` dropdown.
+        ctx.input.keys.push(Key::Escape);
+        ctx.frame(&mut renderer, &mut harness);
+        assert!(
+            harness.0.main_view.delete_collection.is_some(),
+            "Escape with open Select dropdown must not close Delete Collection modal"
+        );
+
+        // Second Escape closes the modal itself.
+        ctx.input.keys.push(Key::Escape);
+        ctx.frame(&mut renderer, &mut harness);
+        assert!(
+            harness.0.main_view.delete_collection.is_none(),
+            "Second Escape after dropdown closes should dismiss Delete Collection modal"
+        );
+    }
+
+    #[test]
+    fn reset_transient_state_on_restore_clears_all_modals_and_external_drop_resets() {
+        let mut state = MainViewState {
+            confirm_delete: Some((1, "A".into())),
+            confirm_action: Some((2, "Shutdown".into())),
+            relocate_notice: Some((3, "Missing".into(), true)),
+            delete_collection: Some(DeleteCollectionModal {
+                id: 4,
+                name: "Work".into(),
+                is_group: false,
+                has_content: true,
+                destinations: vec![],
+                selected_dest: 0,
+                discard: false,
+                error: "err".into(),
+            }),
+            confirm_link: Some(ConfirmLinkModal {
+                category_id: 5,
+                category_name: "Docs".into(),
+                path: r"C:\Docs".into(),
+                existing_count: 2,
+            }),
+            inline_kind: 1,
+            inline_id: 5,
+            inline_text: "Renamed".into(),
+            inline_error: "dup".into(),
+            batch_mode: true,
+            batch_popover_open: true,
+            batch_target_open: true,
+            batch_confirm: true,
+            batch_error: "clash".into(),
+            nav_focus: Some(NavFocus::Category(5)),
+            non_grid_focused: true,
+            external_category: 5,
+            undo_toast: UndoToastState {
+                count: 3,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        assert!(state.modal_open());
+        assert!(state.blocks_background());
+
+        state.reset_transient_state_on_restore();
+
+        assert!(!state.modal_open());
+        assert!(!state.blocks_background());
+        assert!(state.delete_collection.is_none());
+        assert!(state.confirm_link.is_none());
+        assert!(!state.batch_mode);
+        assert!(!state.batch_popover_open);
+        assert!(!state.batch_target_open);
+        assert!(!state.batch_confirm);
+        assert!(state.batch_error.is_empty());
+        assert_eq!(state.inline_kind, 0);
+        assert!(state.inline_text.is_empty());
+        assert!(state.nav_focus.is_none());
+        assert!(!state.non_grid_focused);
+        assert_eq!(state.external_category, 0);
+        assert_eq!(state.undo_toast.count, 0);
     }
 }

@@ -233,14 +233,42 @@ pub(super) fn step_destination_tree(
     }
 }
 
+/// Snapshot of modal/tools visibility captured before rendering so post-render default-Enter
+/// and Escape handlers only confirm modals that were already open at the start of the frame.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct PostRenderKeyContext {
+    pub tools_open: bool,
+    pub batch_target_open: bool,
+    pub confirm_delete: bool,
+    pub confirm_action: bool,
+    pub batch_confirm: bool,
+    pub delete_collection: bool,
+}
+
+impl PostRenderKeyContext {
+    pub(super) fn capture(app: &CpuiApp) -> Self {
+        Self {
+            tools_open: app.tools_state.any_open(),
+            batch_target_open: app.main_view.batch_target_open,
+            confirm_delete: app.main_view.confirm_delete.is_some(),
+            confirm_action: app.main_view.confirm_action.is_some(),
+            batch_confirm: app.main_view.batch_confirm,
+            delete_collection: app.main_view.delete_collection.is_some(),
+        }
+    }
+}
+
 /// Handles all MainWindow keyboard shortcuts and navigation at the start of a frame.
+///
+/// Escape dismissal and modal default Enter/Space confirmation are deferred to
+/// [`handle_post_render_keys`] so open `ui.select` dropdowns and focused Cancel/Close buttons
+/// always get first refusal.
 pub(super) fn handle_keyboard(app: &mut CpuiApp, ui: &mut Ui<'_>, composing_blocked: bool) {
     if composing_blocked {
         return;
     }
 
     // Do not hijack keys while a tools overlay (Discover / Broken / Conversion) is active.
-    // Fallback Escape for tools overlays is handled after `tools_view::render_overlays`.
     if app.tools_state.any_open() {
         return;
     }
@@ -249,15 +277,10 @@ pub(super) fn handle_keyboard(app: &mut CpuiApp, ui: &mut Ui<'_>, composing_bloc
     let any_alt = shortcuts.iter().any(|s| s.mods.alt);
     let win_held = platform::key_modifiers() & 8 != 0;
 
-    // 1. Escape — layered dismissal
-    if ui.key_pressed(Key::Escape) {
-        handle_escape(app, ui);
-        return;
-    }
-
-    // 2. Active modal key handling (blocks all background launcher shortcuts)
+    // 1. Active modal arrow navigation (blocks all background launcher shortcuts; Enter/Space
+    //    confirmation is handled after modal buttons render).
     if app.main_view.modal_open() {
-        handle_modal_keys(app, ui);
+        handle_modal_pre_render_keys(app, ui);
         return;
     }
 
@@ -330,6 +353,7 @@ pub(super) fn handle_keyboard(app: &mut CpuiApp, ui: &mut Ui<'_>, composing_bloc
                 app.main_view.scroll_active_group_into_view = true;
                 emit(app, UiCommand::StepGroup(delta));
             } else {
+                app.main_view.scroll_active_category_into_view = true;
                 emit(app, UiCommand::StepCategory(delta));
             }
             return;
@@ -369,7 +393,9 @@ pub(super) fn handle_keyboard(app: &mut CpuiApp, ui: &mut Ui<'_>, composing_bloc
                 app.main_view.selected_id = next_id;
                 app.main_view.keyboard_focus = true;
                 app.main_view.nav_focus = None;
+                app.main_view.non_grid_focused = false;
                 app.main_view.reveal_selected_entry = true;
+                ui.clear_focus();
             }
             return;
         }
@@ -546,19 +572,21 @@ fn handle_escape(app: &mut CpuiApp, ui: &mut Ui<'_>) {
     }
 }
 
-fn handle_modal_keys(app: &mut CpuiApp, ui: &mut Ui<'_>) {
+fn handle_modal_pre_render_keys(app: &mut CpuiApp, ui: &mut Ui<'_>) {
     if app.main_view.batch_target_open {
         let nodes = super::overlays::build_destination_nodes(app);
-        let dir = if ui.take_key(Key::Down) {
+        let dir = if ui.key_pressed(Key::Down) {
+            let _ = ui.take_key(Key::Down);
             Some(1)
-        } else if ui.take_key(Key::Up) {
+        } else if ui.key_pressed(Key::Up) {
+            let _ = ui.take_key(Key::Up);
             Some(-1)
-        } else if ui.take_key(Key::Right) {
+        } else if ui.key_pressed(Key::Right) {
+            let _ = ui.take_key(Key::Right);
             Some(2)
-        } else if ui.take_key(Key::Left) {
+        } else if ui.key_pressed(Key::Left) {
+            let _ = ui.take_key(Key::Left);
             Some(-2)
-        } else if ui.take_key(Key::Enter) || ui.take_key(Key::Space) {
-            Some(0)
         } else {
             None
         };
@@ -584,10 +612,71 @@ fn handle_modal_keys(app: &mut CpuiApp, ui: &mut Ui<'_>) {
                 }
             }
         }
+    }
+}
+
+/// Handles layered Escape and modal default Enter/Space AFTER widgets, `ui.select` dropdowns,
+/// and modal buttons have rendered.
+///
+/// Any open CPUI popup/select claims `Key::Escape` during render, and any focused modal button,
+/// checkbox, or select claims `Key::Enter` / `Key::Space` during render (`ui.key_pressed(...)`
+/// returns `false`), preventing destructive accidental confirms when Cancel/Close is focused.
+pub(super) fn handle_post_render_keys(
+    app: &mut CpuiApp,
+    ui: &mut Ui<'_>,
+    composing_blocked: bool,
+    before: PostRenderKeyContext,
+) {
+    if composing_blocked {
         return;
     }
 
-    if let Some((id, _)) = app.main_view.confirm_delete.clone() {
+    if before.tools_open {
+        if app.tools_state.any_open() && ui.key_pressed(Key::Escape) {
+            let _ = ui.take_key(Key::Escape);
+            crate::views::tools_view::close_all_and_cleanup(app);
+        }
+        return;
+    }
+
+    if ui.key_pressed(Key::Escape) {
+        handle_escape(app, ui);
+        return;
+    }
+
+    if before.batch_target_open && app.main_view.batch_target_open {
+        let activate = if ui.key_pressed(Key::Enter) {
+            let _ = ui.take_key(Key::Enter);
+            true
+        } else if ui.key_pressed(Key::Space) {
+            let _ = ui.take_key(Key::Space);
+            true
+        } else {
+            false
+        };
+        if activate {
+            let nodes = super::overlays::build_destination_nodes(app);
+            if let Some(step) = step_destination_tree(&nodes, app.main_view.batch_tree_cursor, 0) {
+                match step {
+                    TreeKeyStep::ToggleGroup(gid) => {
+                        if !app.main_view.batch_expanded.remove(&gid) {
+                            app.main_view.batch_expanded.insert(gid);
+                        }
+                    }
+                    TreeKeyStep::ActivateLeaf(cid) => {
+                        app.main_view.batch_destination = cid;
+                        super::overlays::execute_batch_move_or_copy(app);
+                    }
+                    TreeKeyStep::Cursor { .. } => {}
+                }
+            }
+        }
+        return;
+    }
+
+    if before.confirm_delete
+        && let Some((id, _)) = app.main_view.confirm_delete.clone()
+    {
         if ui.key_pressed(Key::Enter) {
             let _ = ui.take_key(Key::Enter);
             app.main_view.confirm_delete = None;
@@ -596,19 +685,23 @@ fn handle_modal_keys(app: &mut CpuiApp, ui: &mut Ui<'_>) {
         return;
     }
 
-    if app.main_view.confirm_action.is_some() && ui.key_pressed(Key::Enter) {
+    if before.confirm_action && app.main_view.confirm_action.is_some() && ui.key_pressed(Key::Enter)
+    {
         let _ = ui.take_key(Key::Enter);
         emit(app, UiCommand::ConfirmDestructiveAction);
         return;
     }
 
-    if app.main_view.batch_confirm && ui.key_pressed(Key::Enter) {
+    if before.batch_confirm && app.main_view.batch_confirm && ui.key_pressed(Key::Enter) {
         let _ = ui.take_key(Key::Enter);
         super::overlays::execute_batch_delete(app);
         return;
     }
 
-    if app.main_view.delete_collection.is_some() && ui.key_pressed(Key::Enter) {
+    if before.delete_collection
+        && app.main_view.delete_collection.is_some()
+        && ui.key_pressed(Key::Enter)
+    {
         let _ = ui.take_key(Key::Enter);
         super::overlays::commit_delete_collection(app);
     }
@@ -616,7 +709,8 @@ fn handle_modal_keys(app: &mut CpuiApp, ui: &mut Ui<'_>) {
 
 fn handle_search_keys(app: &mut CpuiApp, ui: &mut Ui<'_>, shortcuts: &[Shortcut]) {
     if !app.search_results.is_empty() {
-        if ui.take_key(Key::Down) {
+        let down_ok = app.main_view.search_input_focused || ui.key_pressed(Key::Down);
+        if down_ok && ui.take_key(Key::Down) {
             if let Some(next) =
                 step_search_selection(&app.search_results, app.main_view.selected_id, true)
             {
@@ -625,7 +719,8 @@ fn handle_search_keys(app: &mut CpuiApp, ui: &mut Ui<'_>, shortcuts: &[Shortcut]
             }
             return;
         }
-        if ui.take_key(Key::Up) {
+        let up_ok = app.main_view.search_input_focused || ui.key_pressed(Key::Up);
+        if up_ok && ui.take_key(Key::Up) {
             if let Some(next) =
                 step_search_selection(&app.search_results, app.main_view.selected_id, false)
             {

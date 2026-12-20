@@ -397,11 +397,13 @@ pub fn overlay_card(
     max_w: Option<f32>,
     body: &mut dyn FnMut(&mut Ui<'_>),
 ) {
-    let mut scrim = ui.column().fill().p(12).bg(palette.scrim);
+    let mut scrim = ui.overlay(Place::Fill).p(12).bg(palette.scrim);
     if max_w.is_some() {
         scrim = scrim.center();
+    } else {
+        scrim = scrim.items_stretch().justify_center();
     }
-    scrim.children(|ui| {
+    let _ = scrim.children_with_response(|ui| {
         let mut card = ui
             .column()
             .fill()
@@ -413,11 +415,14 @@ pub fn overlay_card(
         if let Some(w) = max_w {
             card = card.max_w(w);
         }
-        card.children(|ui| body(ui));
+        let _ = card.children_with_response(|ui| body(ui));
     });
 }
 
-/// Full-window absolute centered confirmation modal card (`main_view` overlays style).
+/// Full-window centered confirmation modal card (`main_view` / `settings_view` style).
+///
+/// Uses a `Place::Fill` floating overlay + interactive card container so pointer clicks, hovers,
+/// and wheel scroll events never leak through to underlying controls or scroll areas.
 #[inline(never)]
 pub fn centered_modal_card(
     ui: &mut Ui<'_>,
@@ -425,14 +430,14 @@ pub fn centered_modal_card(
     max_w: f32,
     body: &mut dyn FnMut(&mut Ui<'_>),
 ) {
-    ui.column()
-        .absolute()
-        .inset(0)
+    let _ = ui
+        .overlay(Place::Fill)
         .center()
         .p(16)
         .bg(palette.scrim)
-        .children(|ui| {
-            ui.column()
+        .children_with_response(|ui| {
+            let _ = ui
+                .column()
                 .w_fill()
                 .max_w(max_w)
                 .p(16)
@@ -441,7 +446,7 @@ pub fn centered_modal_card(
                 .border(palette.hairline, palette.elevated_stroke)
                 .rounded(palette.radius_lg)
                 .shadow_md()
-                .children(|ui| body(ui));
+                .children_with_response(|ui| body(ui));
         });
 }
 
@@ -579,5 +584,101 @@ mod tests {
         ctx.input.keys.push(Key::Enter);
         ctx.frame(&mut renderer, &mut app);
         assert_eq!(app.clicks, 2, "Disabled button must not activate on Enter");
+    }
+
+    #[test]
+    fn centered_modal_card_blocks_background_clicks_scroll_and_tab_focus() {
+        struct ModalBlockHarness {
+            modal_open: bool,
+            bg_clicks: u32,
+            bg_btn_rect: Rect,
+            bg_scroll_offset: f32,
+            modal_btn_focused: bool,
+        }
+
+        impl App for ModalBlockHarness {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                let palette = FluentPalette::for_mode(false, 1.0);
+                ui.stack().fill().children(|ui| {
+                    ui.column().fill().disabled(self.modal_open).children(|ui| {
+                        let (_, scroll_resp) =
+                            ui.scroll().fill().gap(4).children_with_response(|ui| {
+                                let btn = ui.button("Background").response();
+                                self.bg_btn_rect = btn.rect();
+                                if btn.clicked() {
+                                    self.bg_clicks += 1;
+                                }
+                                for i in 0..20 {
+                                    ui.row().w_fill().h(30).children(|ui| {
+                                        ui.text(format!("Row {i}"));
+                                    });
+                                }
+                            });
+                        self.bg_scroll_offset = ui.scroll_offset(&scroll_resp);
+                    });
+
+                    if self.modal_open {
+                        centered_modal_card(ui, &palette, 240.0, &mut |ui| {
+                            let ok = ui.button("ModalOK").response();
+                            self.modal_btn_focused = ok.focused();
+                        });
+                    }
+                });
+            }
+        }
+
+        let (light, _) = crate::theme::themes();
+        let mut renderer = Offscreen::new(400.0, 300.0, 1.0).unwrap();
+        let mut ctx = Context::new(light);
+        let mut app = ModalBlockHarness {
+            modal_open: true,
+            bg_clicks: 0,
+            bg_btn_rect: Rect::default(),
+            bg_scroll_offset: 0.0,
+            modal_btn_focused: false,
+        };
+
+        ctx.frame(&mut renderer, &mut app);
+        ctx.frame(&mut renderer, &mut app);
+
+        // Clicking directly over the background button position must be blocked by the modal scrim.
+        let bx = app.bg_btn_rect.x + app.bg_btn_rect.w * 0.5;
+        let by = app.bg_btn_rect.y + app.bg_btn_rect.h * 0.5;
+        ctx.input.pointer = Some((bx, by));
+        ctx.input.pressed = true;
+        ctx.input.down = true;
+        ctx.frame(&mut renderer, &mut app);
+        ctx.input.pressed = false;
+        ctx.input.down = false;
+        ctx.input.released = true;
+        ctx.frame(&mut renderer, &mut app);
+        ctx.input.released = false;
+        assert_eq!(
+            app.bg_clicks, 0,
+            "scrim must block clicks to background button"
+        );
+
+        // Wheel scroll over the scrim must not scroll the background scroll area.
+        ctx.input.pointer = Some((20.0, 20.0));
+        ctx.input.scroll = 120.0;
+        ctx.frame(&mut renderer, &mut app);
+        ctx.input.scroll = 0.0;
+        ctx.frame(&mut renderer, &mut app);
+        assert!(
+            app.bg_scroll_offset.abs() < 0.01,
+            "scrim must block wheel scroll to background scroll area, got {}",
+            app.bg_scroll_offset
+        );
+
+        // Tab must stay inside the modal (focusing ModalOK, never the disabled background button).
+        ctx.input.keys.push(Key::Tab);
+        ctx.frame(&mut renderer, &mut app);
+        assert!(app.modal_btn_focused);
+        ctx.input.keys.push(Key::Tab);
+        ctx.frame(&mut renderer, &mut app);
+        assert!(
+            app.modal_btn_focused,
+            "Tab must cycle within modal and never leak to disabled background"
+        );
     }
 }

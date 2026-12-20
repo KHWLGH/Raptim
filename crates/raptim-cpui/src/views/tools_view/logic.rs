@@ -95,8 +95,12 @@ pub fn set_filtered_discovered_checked(
 }
 
 pub fn start_discover_scan(app: &mut CpuiApp) {
-    let Some(target) =
-        resolve_discover_target_category(app.collection, &app.collections, &app.settings)
+    let preferred = if app.tools_state.discover_collection != 0 {
+        app.tools_state.discover_collection
+    } else {
+        app.collection
+    };
+    let Some(target) = resolve_discover_target_category(preferred, &app.collections, &app.settings)
     else {
         app.status(i18n::t(
             "所有子分类均已关联文件夹，请先新建普通子分类",
@@ -791,6 +795,7 @@ pub fn apply_conversion(app: &mut CpuiApp) {
 pub fn clear_discover_buffers(state: &mut ToolsState) {
     state.discover_open = false;
     state.discover_loading = false;
+    state.discover_collection = 0;
     state.discover_generation = state.discover_generation.wrapping_add(1);
     state.discover_init_gen = 0;
     state.discover_filtered_gen = 0;
@@ -1349,5 +1354,46 @@ mod tests {
         let refreshed = store.entries().unwrap();
         let updated = refreshed.iter().find(|e| e.id == id1).unwrap();
         assert_eq!(updated.target.value(), r".\tools\app.exe");
+    }
+
+    #[test]
+    fn clear_discover_buffers_resets_collection_and_preferred_target_is_preserved() {
+        let cols = sample_collections();
+        let settings = Settings {
+            linked_folders: vec![LinkedFolder {
+                collection_id: 12,
+                path: r"C:\Mirror".into(),
+            }],
+            ..Settings::default()
+        };
+
+        let mut state = ToolsState {
+            discover_open: true,
+            discover_collection: 11,
+            discover_filter: "code".into(),
+            ..Default::default()
+        };
+        clear_discover_buffers(&mut state);
+        assert!(!state.discover_open);
+        assert_eq!(
+            state.discover_collection, 0,
+            "closing Discover must reset discover_collection to avoid stale targets on reopen"
+        );
+
+        // When discover_collection is nonzero and writable (e.g. opened from a Waterfall
+        // category other than `app.collection`), Rescan preserves it; if linked/invalid it
+        // falls back to the first writable category (10).
+        assert_eq!(
+            resolve_discover_target_category(11, &cols, &settings),
+            Some(11)
+        );
+        assert_eq!(
+            resolve_discover_target_category(12, &cols, &settings),
+            Some(10)
+        );
+        assert_eq!(
+            resolve_discover_target_category(0, &cols, &settings),
+            Some(10)
+        );
     }
 }

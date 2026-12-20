@@ -66,7 +66,9 @@ pub struct EditorState {
     icon_attempted: bool,
     icon_pending: bool,
     icon_epoch: u64,
+    force_favicon_refetch: bool,
     saving: bool,
+    was_composing: bool,
 
     // Expandable Category Tree overlay
     collection_open: bool,
@@ -233,7 +235,9 @@ impl EditorState {
         self.icon_epoch = self.icon_epoch.wrapping_add(1);
         self.icon_pending = false;
         self.icon_attempted = false;
+        self.force_favicon_refetch = false;
         self.saving = false;
+        self.was_composing = false;
         self.focus_key_input_next = false;
     }
 }
@@ -383,8 +387,13 @@ pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
 
     app.editor_state.dirty = is_editor_dirty(&app.editor_state);
 
+    // Track IME composition across frames so Enter on the exact commit frame never saves or
+    // triggers shortcuts prematurely.
     let composing = !ui.input().preedit.is_empty();
+    let composing_blocked =
+        composing || (app.editor_state.was_composing && !ui.input().text.is_empty());
     let any_overlay = app.editor_state.any_overlay_open();
+    let collection_open_before = app.editor_state.collection_open;
 
     // Handle drag-and-drop of an image or PE icon container onto the editor window.
     if !any_overlay && !app.editor_state.saving && !app.file_dialog_open() {
@@ -399,9 +408,11 @@ pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
         }
     }
 
-    // Handle keyboard shortcuts before widget rendering so Ctrl+Enter never inserts a newline
-    // in the multiline Notes field and modal overlays consume Esc / arrows cleanly.
-    if !composing {
+    // Handle Ctrl+Enter before widget rendering so it never inserts a newline in the multiline
+    // Notes field, and arrow keys inside the category tree modal. Escape and modal Enter are
+    // handled AFTER rendering so open `ui.select` popups and focused Cancel/Close buttons take
+    // precedence.
+    if !composing_blocked {
         let ctrl_enter = ui
             .input()
             .shortcuts
@@ -413,27 +424,19 @@ pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
         }
 
         if app.editor_state.collection_open {
-            if ui.take_key(Key::Escape) {
-                app.editor_state.collection_open = false;
-                app.editor_state.focus_name_next = true;
-            } else if ui.take_key(Key::Up) {
+            if ui.key_pressed(Key::Up) {
+                ui.take_key(Key::Up);
                 step_category_modal_key(app, -1);
-            } else if ui.take_key(Key::Down) {
+            } else if ui.key_pressed(Key::Down) {
+                ui.take_key(Key::Down);
                 step_category_modal_key(app, 1);
-            } else if ui.take_key(Key::Right) {
+            } else if ui.key_pressed(Key::Right) {
+                ui.take_key(Key::Right);
                 step_category_modal_key(app, 2);
-            } else if ui.take_key(Key::Left) {
+            } else if ui.key_pressed(Key::Left) {
+                ui.take_key(Key::Left);
                 step_category_modal_key(app, -2);
-            } else if ui.take_key(Key::Enter) {
-                step_category_modal_key(app, 0);
             }
-        } else if app.editor_state.any_overlay_open() {
-            if ui.take_key(Key::Escape) {
-                close_top_overlay(app);
-            }
-        } else if ui.key_pressed(Key::Escape) {
-            ui.take_key(Key::Escape);
-            request_cancel(app);
         }
     }
 
@@ -479,7 +482,7 @@ pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
         &palette,
         title,
         editing,
-        composing,
+        composing_blocked,
         any_overlay,
         label_width,
         category_valid,
@@ -492,6 +495,9 @@ pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
     if let Some(new_kind) = actions.kind_changed_to {
         app.editor_state.error.clear();
         app.editor_state.icon_attempted = false;
+        if new_kind != 3 {
+            app.editor_state.force_favicon_refetch = false;
+        }
         if new_kind == 6 {
             let action = SystemAction::from_index(app.editor_state.system_action_index);
             select_system_action(app, action);
@@ -500,7 +506,7 @@ pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
     if actions.target_edited {
         app.editor_state.error.clear();
         app.editor_state.icon_attempted = false;
-        if !composing {
+        if !composing_blocked {
             let _ = maybe_auto_switch_url(
                 editing,
                 &mut app.editor_state.kind,
@@ -545,6 +551,27 @@ pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
     if app.editor_state.any_overlay_open() {
         modals::render_active_modal(app, ui, &palette);
     }
+
+    // Handle modal default Enter and top-level Escape AFTER rendering widgets and modals so open
+    // `ui.select` dropdowns consume Escape first and focused modal Cancel/Close buttons consume
+    // Enter before any default confirm runs.
+    if !composing_blocked {
+        if collection_open_before && app.editor_state.collection_open && ui.key_pressed(Key::Enter)
+        {
+            let _ = ui.take_key(Key::Enter);
+            step_category_modal_key(app, 0);
+        } else if ui.key_pressed(Key::Escape) {
+            let _ = ui.take_key(Key::Escape);
+            if app.editor_state.any_overlay_open() {
+                close_top_overlay(app);
+            } else {
+                request_cancel(app);
+            }
+        }
+    }
+
+    app.editor_state.dirty = is_editor_dirty(&app.editor_state);
+    app.editor_state.was_composing = composing || actions.ime_active;
 }
 
 #[derive(Default)]
@@ -564,6 +591,7 @@ struct FormActions {
     target_edited: bool,
     keystroke_edited: bool,
     keystroke_realigned: bool,
+    ime_active: bool,
 }
 
 #[inline(never)]
@@ -643,13 +671,22 @@ fn render_form_shell(
                                     .disabled(saving)
                                     .w_fill()
                                     .response();
+                                let field_ime = ui
+                                    .ime_on(&resp)
+                                    .is_some_and(|ime| !ime.preedit().is_empty());
+                                actions.ime_active |= field_ime;
                                 if std::mem::take(&mut state.focus_name_next) {
                                     ui.focus(&resp);
                                 }
                                 if resp.changed() {
                                     state.error.clear();
                                 }
-                                if resp.submitted() && !composing && !any_overlay && !saving {
+                                if resp.submitted()
+                                    && !composing
+                                    && !field_ime
+                                    && !any_overlay
+                                    && !saving
+                                {
                                     actions.save = true;
                                 }
                             });
@@ -879,6 +916,10 @@ fn render_form_shell(
                                                     .disabled(saving)
                                                     .w_fill()
                                                     .response();
+                                                let field_ime = ui
+                                                    .ime_on(&key_resp)
+                                                    .is_some_and(|ime| !ime.preedit().is_empty());
+                                                actions.ime_active |= field_ime;
                                                 if std::mem::take(&mut state.focus_key_input_next) {
                                                     ui.focus(&key_resp);
                                                 }
@@ -890,7 +931,7 @@ fn render_form_shell(
                                                         &mut state.key_shift,
                                                         &mut state.key_win,
                                                         &mut state.key_input,
-                                                        composing,
+                                                        composing || field_ime,
                                                     ) {
                                                         let end = state.key_input.len();
                                                         ui.select_text(&key_resp, end..end);
@@ -899,6 +940,7 @@ fn render_form_shell(
                                                 }
                                                 if key_resp.submitted()
                                                     && !composing
+                                                    && !field_ime
                                                     && !any_overlay
                                                     && !saving
                                                 {
@@ -957,6 +999,10 @@ fn render_form_shell(
                                                     .disabled(saving)
                                                     .w_fill()
                                                     .response();
+                                                let field_ime = ui
+                                                    .ime_on(&t_resp)
+                                                    .is_some_and(|ime| !ime.preedit().is_empty());
+                                                actions.ime_active |= field_ime;
                                                 if t_resp.hovered()
                                                     && !state.target.trim().is_empty()
                                                 {
@@ -967,6 +1013,7 @@ fn render_form_shell(
                                                 }
                                                 if t_resp.submitted()
                                                     && !composing
+                                                    && !field_ime
                                                     && !any_overlay
                                                     && !saving
                                                 {
@@ -1093,8 +1140,13 @@ fn render_form_shell(
                                                         .disabled(saving)
                                                         .w_fill()
                                                         .response();
+                                                    let field_ime = ui.ime_on(&arg_resp).is_some_and(
+                                                        |ime| !ime.preedit().is_empty(),
+                                                    );
+                                                    actions.ime_active |= field_ime;
                                                     if arg_resp.submitted()
                                                         && !composing
+                                                        && !field_ime
                                                         && !any_overlay
                                                         && !saving
                                                     {
@@ -1122,8 +1174,15 @@ fn render_form_shell(
                                                                 .disabled(saving)
                                                                 .w_fill()
                                                                 .response();
+                                                            let field_ime = ui
+                                                                .ime_on(&wd_resp)
+                                                                .is_some_and(|ime| {
+                                                                    !ime.preedit().is_empty()
+                                                                });
+                                                            actions.ime_active |= field_ime;
                                                             if wd_resp.submitted()
                                                                 && !composing
+                                                                && !field_ime
                                                                 && !any_overlay
                                                                 && !saving
                                                             {
@@ -1214,7 +1273,16 @@ fn render_form_shell(
                                     .disabled(saving)
                                     .w_fill()
                                     .response();
-                                if alias_resp.submitted() && !composing && !any_overlay && !saving {
+                                let field_ime = ui
+                                    .ime_on(&alias_resp)
+                                    .is_some_and(|ime| !ime.preedit().is_empty());
+                                actions.ime_active |= field_ime;
+                                if alias_resp.submitted()
+                                    && !composing
+                                    && !field_ime
+                                    && !any_overlay
+                                    && !saving
+                                {
                                     actions.save = true;
                                 }
                             });
@@ -1496,6 +1564,7 @@ fn reset_to_default_icon(app: &mut CpuiApp) {
     app.editor_state.icon_bytes.clear();
     app.editor_state.icon_bitmap = None;
     app.editor_state.icon_attempted = false;
+    app.editor_state.force_favicon_refetch = app.editor_state.kind == 3;
     app.editor_state.error.clear();
     if !matches!(app.editor_state.kind, 3 | 6 | 7) {
         extract_local_icon_preview(app, false);
@@ -1716,6 +1785,7 @@ fn apply_icon_file(app: &mut CpuiApp, path: PathBuf, preview_edge: u32, auto_app
                     app.editor_state.icon_bitmap = crate::icons::display_bitmap(&bytes);
                     app.editor_state.icon_bytes = bytes;
                     app.editor_state.icon_attempted = true;
+                    app.editor_state.force_favicon_refetch = false;
                     app.editor_state.error.clear();
                     if app.editor_state.icon_picker_open {
                         close_icon_picker(app);
@@ -1834,6 +1904,7 @@ pub(super) fn apply_pe_icon(app: &mut CpuiApp, index: i32) {
                     app.editor_state.icon_bitmap = crate::icons::display_bitmap(&bytes);
                     app.editor_state.icon_bytes = bytes;
                     app.editor_state.icon_attempted = true;
+                    app.editor_state.force_favicon_refetch = false;
                     app.editor_state.error.clear();
                     close_icon_picker(app);
                 }
@@ -1932,7 +2003,11 @@ fn save_editor(app: &mut CpuiApp) {
     };
 
     let is_new = entry.id == 0;
-    let fetch_favicon = should_fetch_url_favicon(&entry, app.editor_state.original.as_ref());
+    let fetch_favicon = should_fetch_url_favicon(
+        &entry,
+        app.editor_state.original.as_ref(),
+        app.editor_state.force_favicon_refetch,
+    );
     let extract_local = should_extract_local_icon(&entry);
 
     match app.store.save_entry(&entry) {
@@ -2450,10 +2525,11 @@ mod tests {
             icon: Vec::new(),
             position: 0,
         };
-        assert!(should_fetch_url_favicon(&new_url, None));
+        assert!(should_fetch_url_favicon(&new_url, None, false));
         assert!(!should_extract_local_icon(&new_url));
 
-        // Editing only notes on an existing iconless URL does NOT re-hit the network
+        // Editing only notes on an existing iconless URL does NOT re-hit the network unless
+        // the user explicitly clicked "Web" (`force_refetch = true`).
         let existing_iconless = Entry {
             id: 10,
             ..new_url.clone()
@@ -2464,7 +2540,13 @@ mod tests {
         };
         assert!(!should_fetch_url_favicon(
             &notes_edited,
-            Some(&existing_iconless)
+            Some(&existing_iconless),
+            false,
+        ));
+        assert!(should_fetch_url_favicon(
+            &notes_edited,
+            Some(&existing_iconless),
+            true,
         ));
 
         // Changing the URL or clearing a previous custom icon DOES trigger post-save favicon fetch
@@ -2476,7 +2558,8 @@ mod tests {
         };
         assert!(should_fetch_url_favicon(
             &url_changed,
-            Some(&existing_iconless)
+            Some(&existing_iconless),
+            false,
         ));
 
         let with_custom_icon = Entry {
@@ -2485,11 +2568,18 @@ mod tests {
         };
         assert!(!should_fetch_url_favicon(
             &with_custom_icon,
-            Some(&existing_iconless)
+            Some(&existing_iconless),
+            false,
+        ));
+        assert!(!should_fetch_url_favicon(
+            &with_custom_icon,
+            Some(&existing_iconless),
+            true,
         ));
         assert!(should_fetch_url_favicon(
             &existing_iconless,
-            Some(&with_custom_icon)
+            Some(&with_custom_icon),
+            false,
         ));
 
         // Local file with empty icon extracts locally; SystemAction & Keystroke never do
@@ -2536,5 +2626,71 @@ mod tests {
         assert!(icon_reset_button_label(7, false).is_none());
         assert!(icon_reset_button_label(6, true).is_some());
         assert!(icon_reset_button_label(7, true).is_some());
+    }
+
+    #[test]
+    fn web_icon_reset_sets_force_favicon_refetch_and_ime_commit_blocks_submit() {
+        use cpui::{App, Context, Offscreen};
+
+        struct EditorHarness(CpuiApp);
+        impl App for EditorHarness {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                render(&mut self.0, ui);
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = CpuiApp::new_headless_for_preview(dir.path().to_path_buf(), false, true)
+            .expect("headless app");
+        app.store.ensure_categories().unwrap();
+        app.refresh().unwrap();
+        let cat_id = app
+            .collections
+            .iter()
+            .find(|c| c.parent_id.is_some())
+            .unwrap()
+            .id;
+
+        // Clicking "Web" on a URL item sets `force_favicon_refetch`; non-URL clears it.
+        app.editor_state.open = true;
+        app.editor_state.generation = 1;
+        app.editor_state.hydrated_generation = 1;
+        app.editor_state.collection_id = cat_id;
+        app.editor_state.kind = 3;
+        app.editor_state.name = "Docs".into();
+        app.editor_state.target = "https://example.com".into();
+        reset_to_default_icon(&mut app);
+        assert!(app.editor_state.force_favicon_refetch);
+
+        app.editor_state.kind = 1;
+        reset_to_default_icon(&mut app);
+        assert!(!app.editor_state.force_favicon_refetch);
+
+        // Same-frame IME commit (preedit emptied on frame N+1 while committed text + Enter arrive)
+        // must NOT prematurely trigger save_editor.
+        app.editor_state.kind = 3;
+        app.editor_state.name = "Docs".into();
+        app.editor_state.target = "https://example.com".into();
+        app.editor_state.focus_name_next = true;
+        let (light, _) = crate::theme::themes();
+        let mut renderer = Offscreen::new(460.0, 520.0, 1.0).unwrap();
+        let mut ctx = Context::new(light);
+        let mut harness = EditorHarness(app);
+        ctx.frame(&mut renderer, &mut harness);
+
+        // Frame 1: IME preedit active -> records `was_composing = true`
+        ctx.input.preedit = "wen".into();
+        ctx.frame(&mut renderer, &mut harness);
+        assert!(harness.0.editor_state.was_composing);
+
+        // Frame 2: IME commits text on the same frame as Enter -> must NOT save
+        ctx.input.preedit.clear();
+        ctx.input.text = "文".into();
+        ctx.input.keys.push(Key::Enter);
+        ctx.frame(&mut renderer, &mut harness);
+        assert!(
+            harness.0.store.entries().unwrap().is_empty(),
+            "IME commit Enter must not prematurely save Editor"
+        );
     }
 }

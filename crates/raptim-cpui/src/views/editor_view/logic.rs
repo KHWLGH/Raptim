@@ -512,11 +512,18 @@ pub(super) fn prepare_entry_for_save(
 }
 
 /// Whether explicit save should trigger an online favicon fetch in the background.
-/// Respects offline-first policy: only after saving a new URL, a changed URL, or a URL whose
-/// custom icon was cleared to default.
-pub(super) fn should_fetch_url_favicon(saved: &Entry, original: Option<&Entry>) -> bool {
+/// Respects offline-first policy: only after saving a new URL, a changed URL, a URL whose
+/// custom icon was cleared to default, or when the user explicitly clicked "Web" (`force_refetch`).
+pub(super) fn should_fetch_url_favicon(
+    saved: &Entry,
+    original: Option<&Entry>,
+    force_refetch: bool,
+) -> bool {
     if !matches!(saved.target, Target::Url { .. }) || !saved.icon.is_empty() {
         return false;
+    }
+    if force_refetch {
+        return true;
     }
     match original {
         None => true,

@@ -293,6 +293,16 @@ pub(super) fn render_entry_area(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fl
     let compact_list = app.settings.compact_list;
     let show_icon_labels = app.settings.show_icon_labels;
     let waterfall = app.settings.hide_category_rail;
+    let grid_scope = (app.group, app.collection, waterfall);
+    if app
+        .main_view
+        .last_grid_scope
+        .is_some_and(|prev| prev != grid_scope)
+    {
+        app.main_view.pending_grid_scroll = Some(0.0);
+        app.main_view.last_grid_scroll_offset = 0.0;
+    }
+    app.main_view.last_grid_scope = Some(grid_scope);
     let batch_mode = app.main_view.batch_mode;
     let interacting =
         app.main_view.modal_open() || app.main_view.inline_kind != 0 || app.tools_state.any_open();
@@ -1183,11 +1193,22 @@ pub(super) fn render_entry_area(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fl
 
     // Update scroll metrics & apply pending programmatic scroll requests
     if let Some(metrics) = ui.scroll_metrics(&scroll_resp) {
-        app.main_view.last_grid_scroll_offset = metrics.offset;
+        if app.main_view.search_open && (ui.input().scroll != 0.0 || ui.input().scroll_x != 0.0) {
+            ui.set_scroll_offset(
+                &scroll_resp,
+                app.main_view
+                    .last_grid_scroll_offset
+                    .clamp(0.0, metrics.max_offset()),
+            );
+        } else {
+            app.main_view.last_grid_scroll_offset = metrics.offset;
+        }
         app.main_view.last_grid_viewport_h = metrics.viewport;
 
         if let Some(target_scroll) = app.main_view.pending_grid_scroll.take() {
-            ui.set_scroll_offset(&scroll_resp, target_scroll.clamp(0.0, metrics.max_offset()));
+            let clamped = target_scroll.clamp(0.0, metrics.max_offset());
+            ui.set_scroll_offset(&scroll_resp, clamped);
+            app.main_view.last_grid_scroll_offset = clamped;
         } else if std::mem::take(&mut app.main_view.reveal_selected_entry)
             && let Some(idx) = grid_ids
                 .iter()
@@ -1410,7 +1431,7 @@ pub(super) fn render_entry_area(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fl
         }
     }
     if let Some((id, is_double, ctrl, shift)) = pending_entry_click {
-        handle_entry_pointer_click(app, id, is_double, ctrl, shift);
+        handle_entry_pointer_click(app, ui, id, is_double, ctrl, shift);
     }
     if let Some(id) = pending_middle_reveal {
         emit(app, UiCommand::ItemAction { id, action: 0 });
@@ -1422,12 +1443,13 @@ pub(super) fn render_entry_area(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fl
 
 pub(super) fn handle_entry_pointer_click(
     app: &mut CpuiApp,
+    ui: &mut Ui<'_>,
     id: i64,
     is_double: bool,
     ctrl: bool,
     shift: bool,
 ) {
-    if app.main_view.busy || app.main_view.modal_open() {
+    if app.main_view.busy || app.main_view.blocks_background() || app.tools_state.any_open() {
         return;
     }
     let linked = app
@@ -1453,6 +1475,8 @@ pub(super) fn handle_entry_pointer_click(
     }
 
     app.main_view.nav_focus = None;
+    app.main_view.non_grid_focused = false;
+    ui.clear_focus();
     if app.main_view.batch_mode {
         if linked {
             return;

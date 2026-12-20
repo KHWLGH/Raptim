@@ -12,7 +12,7 @@ use super::{
 use crate::state::{CpuiApp, UiCommand};
 use crate::theme::FluentPalette;
 use crate::ui_helpers::{self, transparent};
-use cpui::{Align, CursorIcon, FontWeight, IconName, Key, Place, Rect, Sizing, Ui};
+use cpui::{Align, CursorIcon, FontWeight, IconName, Key, Place, Rect, Side, Sizing, Ui};
 use raptim_core::{
     i18n,
     icons::target_physical_edge,
@@ -119,6 +119,8 @@ pub(super) fn tick_toast_timers(app: &mut CpuiApp, ui: &mut Ui<'_>, now: Instant
         app.main_view.undo_toast.count = 0;
         app.main_view.undo_toast.error.clear();
         app.main_view.undo_toast.started_at = None;
+        app.main_view.undo_toast.elapsed_before_pause = Duration::ZERO;
+        app.main_view.undo_toast.hovered = false;
     }
 
     // Drain any deduplicated deferred notices once protection is back to Normal.
@@ -465,7 +467,7 @@ pub(super) fn render_search_overlay(app: &mut CpuiApp, ui: &mut Ui<'_>, palette:
         return;
     }
     if let Some((id, is_double, ctrl, shift)) = pending_entry_click {
-        handle_entry_pointer_click(app, id, is_double, ctrl, shift);
+        handle_entry_pointer_click(app, ui, id, is_double, ctrl, shift);
     }
     if let Some(id) = pending_middle {
         emit(app, UiCommand::ItemAction { id, action: 0 });
@@ -674,7 +676,8 @@ pub(super) fn render_batch_bar(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Flu
 
     let pill_max_w = (ui.available_width() - 262.0).max(44.0);
 
-    ui.row()
+    let _ = ui
+        .row()
         .absolute()
         .left(10)
         .right(10)
@@ -688,7 +691,7 @@ pub(super) fn render_batch_bar(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Flu
         .border(palette.hairline, palette.elevated_stroke)
         .rounded(palette.radius_lg)
         .shadow_md()
-        .children(|ui| {
+        .children_with_response(|ui| {
             // Clickable selected count pill (no chevron icon inside) -> toggles selected items popover
             let count_label = if hidden > 0 {
                 if i18n::is_en() {
@@ -856,7 +859,8 @@ fn render_batch_selection_popover(
     let mut clear_all = false;
     let mut close_pop = false;
 
-    ui.column()
+    let _ = ui
+        .column()
         .absolute()
         .left(10)
         .right(10)
@@ -868,7 +872,7 @@ fn render_batch_selection_popover(
         .border(palette.hairline, palette.elevated_stroke)
         .rounded(palette.radius_lg)
         .shadow_md()
-        .children(|ui| {
+        .children_with_response(|ui| {
             ui.row()
                 .w_fill()
                 .justify_between()
@@ -1121,72 +1125,58 @@ fn render_inline_name_modal(
     let mut commit = false;
     let mut cancel = false;
 
-    ui.column()
-        .absolute()
-        .inset(0)
-        .center()
-        .p(16)
-        .bg(palette.scrim)
-        .children(|ui| {
-            ui.column()
-                .w_fill()
-                .max_w(320)
-                .p(16)
-                .gap(10)
-                .bg(palette.elevated)
-                .border(palette.hairline, palette.elevated_stroke)
-                .rounded(palette.radius_lg)
-                .shadow_md()
-                .children(|ui| {
-                    ui.text(title)
-                        .text_size(14)
-                        .font_semibold()
-                        .text_color(palette.foreground);
+    ui_helpers::centered_modal_card(ui, palette, 320.0, &mut |ui| {
+        ui.text(title)
+            .text_size(14)
+            .font_semibold()
+            .text_color(palette.foreground);
 
-                    let resp = ui
-                        .text_input(&mut app.main_view.inline_text)
-                        .placeholder(i18n::t("输入名称", "Enter name"))
-                        .w_fill()
-                        .response();
-                    let ime_active = ui
-                        .ime_on(&resp)
-                        .is_some_and(|ime| !ime.preedit().is_empty());
-                    if std::mem::take(&mut app.main_view.focus_inline_next) {
-                        ui.focus(&resp);
-                        let len = app.main_view.inline_text.len();
-                        ui.select_text(&resp, 0..len);
-                    }
-                    if resp.submitted() && !composing_blocked && !ime_active {
-                        commit = true;
-                    }
+        let resp = ui
+            .text_input(&mut app.main_view.inline_text)
+            .placeholder(i18n::t("输入名称", "Enter name"))
+            .w_fill()
+            .response();
+        let ime_active = ui
+            .ime_on(&resp)
+            .is_some_and(|ime| !ime.preedit().is_empty());
+        if ime_active {
+            app.main_view.composing = true;
+        }
+        if std::mem::take(&mut app.main_view.focus_inline_next) {
+            ui.focus(&resp);
+            let len = app.main_view.inline_text.len();
+            ui.select_text(&resp, 0..len);
+        }
+        if resp.submitted() && !composing_blocked && !ime_active {
+            commit = true;
+        }
 
-                    if !app.main_view.inline_error.is_empty() {
-                        ui.text(&app.main_view.inline_error)
-                            .text_size(12)
-                            .text_color(palette.danger);
-                    }
+        if !app.main_view.inline_error.is_empty() {
+            ui.text(&app.main_view.inline_error)
+                .text_size(12)
+                .text_color(palette.danger);
+        }
 
-                    ui.row().w_fill().justify_end().gap(8).children(|ui| {
-                        if ui
-                            .button(i18n::t("取消", "Cancel"))
-                            .outline()
-                            .small()
-                            .clicked()
-                        {
-                            cancel = true;
-                        }
-                        if ui
-                            .button(i18n::t("确定", "OK"))
-                            .primary()
-                            .small()
-                            .disabled(app.main_view.inline_text.trim().is_empty())
-                            .clicked()
-                        {
-                            commit = true;
-                        }
-                    });
-                });
+        ui.row().w_fill().justify_end().gap(8).children(|ui| {
+            if ui
+                .button(i18n::t("取消", "Cancel"))
+                .outline()
+                .small()
+                .clicked()
+            {
+                cancel = true;
+            }
+            if ui
+                .button(i18n::t("确定", "OK"))
+                .primary()
+                .small()
+                .disabled(app.main_view.inline_text.trim().is_empty())
+                .clicked()
+            {
+                commit = true;
+            }
         });
+    });
 
     if commit {
         commit_inline_name(app);
@@ -1216,14 +1206,19 @@ fn render_batch_target_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fluen
     let mut execute = false;
     let mut clicked_node: Option<(i64, i64, usize)> = None;
 
-    ui.column()
-        .absolute()
-        .inset(0)
-        .p(12)
-        .pt(38)
+    let (pad_l, pad_r, pad_t, pad_b) =
+        super::dock_insets(app.main_view.dock_edge, app.main_view.dock_overhang_dip);
+
+    let _ = ui
+        .overlay(Place::Fill)
+        .pl(12.0 + pad_l)
+        .pr(12.0 + pad_r)
+        .pt(38.0 + pad_t)
+        .pb(12.0 + pad_b)
         .bg(palette.scrim)
-        .children(|ui| {
-            ui.column()
+        .children_with_response(|ui| {
+            let _ = ui
+                .column()
                 .fill()
                 .p(12)
                 .gap(8)
@@ -1231,7 +1226,7 @@ fn render_batch_target_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fluen
                 .border(palette.hairline, palette.elevated_stroke)
                 .rounded(palette.radius_lg)
                 .shadow_md()
-                .children(|ui| {
+                .children_with_response(|ui| {
                     if ui_helpers::modal_header(ui, palette, title) {
                         close_modal = true;
                     }
@@ -1481,136 +1476,120 @@ fn render_delete_collection_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &
     let mut cancel = false;
     let mut confirm = false;
 
-    ui.column()
-        .absolute()
-        .inset(0)
-        .center()
-        .p(16)
-        .bg(palette.scrim)
-        .children(|ui| {
-            ui.column()
-                .w_fill()
-                .max_w(340)
-                .p(16)
-                .gap(10)
-                .bg(palette.elevated)
-                .border(palette.hairline, palette.elevated_stroke)
-                .rounded(palette.radius_lg)
-                .shadow_md()
-                .children(|ui| {
-                    ui.text(title)
-                        .text_size(14)
-                        .font_semibold()
-                        .text_color(palette.foreground);
+    ui_helpers::centered_modal_card(ui, palette, 340.0, &mut |ui| {
+        ui.text(title)
+            .text_size(14)
+            .font_semibold()
+            .text_color(palette.foreground);
 
-                    ui.row()
+        ui.row()
+            .w_fill()
+            .px(10)
+            .py(6)
+            .bg(palette.navigation)
+            .border(palette.hairline, palette.subtle_stroke)
+            .rounded(palette.radius_sm)
+            .children(|ui| {
+                ui.text(&modal.name)
+                    .text_size(13)
+                    .font_semibold()
+                    .text_color(palette.foreground)
+                    .truncate();
+            });
+
+        if blocked_last_group {
+            ui.text(i18n::t(
+                "系统至少需要保留一个一级分组，无法删除最后一个分组。",
+                "At least one top-level group must remain; cannot delete the last group.",
+            ))
+            .text_size(12)
+            .text_color(palette.danger);
+        } else {
+            let desc = if !modal.has_content {
+                i18n::t(
+                    "此位置没有内容，可以直接删除。",
+                    "This container is empty and can be deleted directly.",
+                )
+            } else if modal.discard {
+                i18n::t(
+                    "项目和子分类将一并从 Raptim 移除，原文件不会被删除（整组/整类删除无法撤销）。",
+                    "Items and subcategories will be removed from Raptim. Original files remain (cannot be undone).",
+                )
+            } else {
+                i18n::t(
+                    "将内容迁移到下列位置，然后删除。",
+                    "Move contents to the destination below, then delete.",
+                )
+            };
+            ui.text(desc).text_size(12).text_color(palette.muted);
+
+            if modal.has_content && !modal.discard {
+                if modal.destinations.is_empty() {
+                    ui.text(i18n::t(
+                        "没有可用的迁移目标，请勾选下方选项直接删除或先新建目标。",
+                        "No migration destination available; check below to delete without moving.",
+                    ))
+                    .text_size(12)
+                    .text_color(palette.danger);
+                } else {
+                    let opts: Vec<(usize, String)> = modal
+                        .destinations
+                        .iter()
+                        .enumerate()
+                        .map(|(i, (_, label))| (i, label.clone()))
+                        .collect();
+                    ui.select(&mut modal.selected_dest, &opts)
                         .w_fill()
-                        .px(10)
-                        .py(6)
-                        .bg(palette.navigation)
-                        .border(palette.hairline, palette.subtle_stroke)
-                        .rounded(palette.radius_sm)
-                        .children(|ui| {
-                            ui.text(&modal.name)
-                                .text_size(13)
-                                .font_semibold()
-                                .text_color(palette.foreground)
-                                .truncate();
-                        });
+                        .small()
+                        .aria_label(i18n::t("内容迁移到", "Move contents to"));
+                }
+            }
 
-                    if blocked_last_group {
-                        ui.text(i18n::t(
-                            "系统至少需要保留一个一级分组，无法删除最后一个分组。",
-                            "At least one top-level group must remain; cannot delete the last group.",
-                        ))
-                        .text_size(12)
-                        .text_color(palette.danger);
-                    } else {
-                        let desc = if !modal.has_content {
-                            i18n::t(
-                                "此位置没有内容，可以直接删除。",
-                                "This container is empty and can be deleted directly.",
-                            )
-                        } else if modal.discard {
-                            i18n::t(
-                                "项目和子分类将一并从 Raptim 移除，原文件不会被删除（整组/整类删除无法撤销）。",
-                                "Items and subcategories will be removed from Raptim. Original files remain (cannot be undone).",
-                            )
-                        } else {
-                            i18n::t(
-                                "将内容迁移到下列位置，然后删除。",
-                                "Move contents to the destination below, then delete.",
-                            )
-                        };
-                        ui.text(desc).text_size(12).text_color(palette.muted);
+            if modal.has_content {
+                ui.checkbox(
+                    &mut modal.discard,
+                    i18n::t(
+                        "不迁移，直接删除其中的项目和子分类",
+                        "Delete items and subcategories without moving",
+                    ),
+                );
+            }
+        }
 
-                        if modal.has_content && !modal.discard {
-                            if modal.destinations.is_empty() {
-                                ui.text(i18n::t(
-                                    "没有可用的迁移目标，请勾选下方选项直接删除或先新建目标。",
-                                    "No migration destination available; check below to delete without moving.",
-                                ))
-                                .text_size(12)
-                                .text_color(palette.danger);
-                            } else {
-                                let opts: Vec<(usize, String)> = modal
-                                    .destinations
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(i, (_, label))| (i, label.clone()))
-                                    .collect();
-                                ui.select(&mut modal.selected_dest, &opts)
-                                    .w_fill()
-                                    .small()
-                                    .aria_label(i18n::t("内容迁移到", "Move contents to"));
-                            }
-                        }
+        if !modal.error.is_empty() {
+            ui.text(&modal.error)
+                .text_size(12)
+                .text_color(palette.danger);
+        }
 
-                        if modal.has_content {
-                            ui.checkbox(
-                                &mut modal.discard,
-                                i18n::t(
-                                    "不迁移，直接删除其中的项目和子分类",
-                                    "Delete items and subcategories without moving",
-                                ),
-                            );
-                        }
-                    }
+        let confirm_disabled = blocked_last_group
+            || (modal.has_content && !modal.discard && modal.destinations.is_empty());
+        let confirm_label = if modal.has_content && !modal.discard {
+            i18n::t("迁移并删除", "Move & Delete")
+        } else {
+            i18n::t("删除", "Delete")
+        };
 
-                    if !modal.error.is_empty() {
-                        ui.text(&modal.error)
-                            .text_size(12)
-                            .text_color(palette.danger);
-                    }
-
-                    let confirm_disabled = blocked_last_group
-                        || (modal.has_content && !modal.discard && modal.destinations.is_empty());
-                    let confirm_label = if modal.has_content && !modal.discard {
-                        i18n::t("迁移并删除", "Move & Delete")
-                    } else {
-                        i18n::t("删除", "Delete")
-                    };
-
-                    ui.row()
-                        .w_fill()
-                        .justify_end()
-                        .gap(8)
-                        .children(|ui| {
-                            if ui.button(i18n::t("取消", "Cancel")).outline().small().clicked() {
-                                cancel = true;
-                            }
-                            if ui
-                                .button(confirm_label)
-                                .danger()
-                                .small()
-                                .disabled(confirm_disabled)
-                                .clicked()
-                            {
-                                confirm = true;
-                            }
-                        });
-                });
+        ui.row().w_fill().justify_end().gap(8).children(|ui| {
+            if ui
+                .button(i18n::t("取消", "Cancel"))
+                .outline()
+                .small()
+                .clicked()
+            {
+                cancel = true;
+            }
+            if ui
+                .button(confirm_label)
+                .danger()
+                .small()
+                .disabled(confirm_disabled)
+                .clicked()
+            {
+                confirm = true;
+            }
         });
+    });
 
     app.main_view.delete_collection = Some(modal);
 
@@ -1761,6 +1740,7 @@ fn render_confirm_action_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Flu
     });
 
     if cancel {
+        app.main_view.confirm_action = None;
         emit(app, UiCommand::CancelDestructiveAction);
     } else if confirm {
         emit(app, UiCommand::ConfirmDestructiveAction);
@@ -1857,77 +1837,60 @@ fn render_relocate_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPal
     let mut choose = false;
     let mut edit = false;
 
-    ui.column()
-        .absolute()
-        .inset(0)
-        .center()
-        .p(16)
-        .bg(palette.scrim)
-        .children(|ui| {
-            ui.column()
+    ui_helpers::centered_modal_card(ui, palette, 350.0, &mut |ui| {
+        ui.text(&title)
+            .text_size(14)
+            .font_semibold()
+            .text_color(palette.foreground);
+        if !entry_target.is_empty() {
+            ui.row()
                 .w_fill()
-                .max_w(350)
-                .p(16)
-                .gap(10)
-                .bg(palette.elevated)
-                .border(palette.hairline, palette.elevated_stroke)
-                .rounded(palette.radius_lg)
-                .shadow_md()
+                .px(10)
+                .py(6)
+                .bg(palette.navigation)
+                .border(palette.hairline, palette.subtle_stroke)
+                .rounded(palette.radius_sm)
                 .children(|ui| {
-                    ui.text(&title)
-                        .text_size(14)
-                        .font_semibold()
-                        .text_color(palette.foreground);
-                    if !entry_target.is_empty() {
-                        ui.row()
-                            .w_fill()
-                            .px(10)
-                            .py(6)
-                            .bg(palette.navigation)
-                            .border(palette.hairline, palette.subtle_stroke)
-                            .rounded(palette.radius_sm)
-                            .children(|ui| {
-                                ui.text(&entry_target)
-                                    .text_size(12)
-                                    .text_color(palette.muted)
-                                    .line_clamp(3);
-                            });
-                    }
-                    ui.text(&message).text_size(12).text_color(palette.danger);
-
-                    ui.row().w_fill().justify_end().gap(8).children(|ui| {
-                        if ui
-                            .button(i18n::t("关闭", "Dismiss"))
-                            .outline()
-                            .small()
-                            .clicked()
-                        {
-                            cancel = true;
-                        }
-                        if !linked
-                            && entry_id != 0
-                            && ui
-                                .button(i18n::t("编辑", "Edit"))
-                                .outline()
-                                .small()
-                                .clicked()
-                        {
-                            edit = true;
-                        }
-                        if relocatable
-                            && !linked
-                            && entry_id != 0
-                            && ui
-                                .button(i18n::t("选择新目标", "Choose Target"))
-                                .primary()
-                                .small()
-                                .clicked()
-                        {
-                            choose = true;
-                        }
-                    });
+                    ui.text(&entry_target)
+                        .text_size(12)
+                        .text_color(palette.muted)
+                        .line_clamp(3);
                 });
+        }
+        ui.text(&message).text_size(12).text_color(palette.danger);
+
+        ui.row().w_fill().justify_end().gap(8).children(|ui| {
+            if ui
+                .button(i18n::t("关闭", "Dismiss"))
+                .outline()
+                .small()
+                .clicked()
+            {
+                cancel = true;
+            }
+            if !linked
+                && entry_id != 0
+                && ui
+                    .button(i18n::t("编辑", "Edit"))
+                    .outline()
+                    .small()
+                    .clicked()
+            {
+                edit = true;
+            }
+            if relocatable
+                && !linked
+                && entry_id != 0
+                && ui
+                    .button(i18n::t("选择新目标", "Choose Target"))
+                    .primary()
+                    .small()
+                    .clicked()
+            {
+                choose = true;
+            }
         });
+    });
 
     if cancel {
         app.main_view.relocate_notice = None;
@@ -1971,52 +1934,60 @@ pub(super) fn render_undo_toast(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fl
 
     let mut do_undo = false;
     let mut do_dismiss = false;
+    let mut hovered = false;
 
-    let (_, resp) = ui
-        .row()
-        .absolute()
-        .left(12)
-        .right(12)
-        .bottom(bottom_offset)
-        .min_h(40)
-        .px(10)
-        .py(6)
-        .gap(8)
-        .items_center()
-        .bg(palette.elevated)
-        .border(1.0, palette.elevated_stroke)
-        .rounded(palette.radius_lg)
-        .shadow_md()
-        .children_with_response(|ui| {
-            ui.row().w(3).h(16).rounded(1.5).bg(if has_error {
-                palette.danger
-            } else {
-                palette.accent
-            });
-            ui.text(&text)
-                .text_size(12)
-                .w(Sizing::FILL)
-                .text_color(if has_error {
-                    palette.danger
-                } else {
-                    palette.foreground
-                })
-                .truncate();
-            if ui
-                .button(i18n::t("撤销", "Undo"))
-                .outline()
-                .small()
-                .clicked()
-            {
-                do_undo = true;
-            }
-            let close_tip = i18n::t("关闭提示", "Dismiss");
-            if toast_close_button(ui, palette, close_tip).clicked() {
-                do_dismiss = true;
-            }
+    let (pad_l, pad_r, _, pad_b) =
+        super::dock_insets(app.main_view.dock_edge, app.main_view.dock_overhang_dip);
+    let (win_w, _) = ui.window_size();
+    let toast_w = (win_w - pad_l - pad_r - 24.0).max(120.0);
+
+    ui.overlay(Place::Edge(Side::Bottom))
+        .offset(pad_l + 12.0, -(pad_b + bottom_offset))
+        .children(|ui| {
+            let (_, resp) = ui
+                .row()
+                .w(toast_w)
+                .min_h(40)
+                .px(10)
+                .py(6)
+                .gap(8)
+                .items_center()
+                .bg(palette.elevated)
+                .border(1.0, palette.elevated_stroke)
+                .rounded(palette.radius_lg)
+                .shadow_md()
+                .children_with_response(|ui| {
+                    ui.row().w(3).h(16).rounded(1.5).bg(if has_error {
+                        palette.danger
+                    } else {
+                        palette.accent
+                    });
+                    ui.text(&text)
+                        .text_size(12)
+                        .w(Sizing::FILL)
+                        .text_color(if has_error {
+                            palette.danger
+                        } else {
+                            palette.foreground
+                        })
+                        .truncate();
+                    if ui
+                        .button(i18n::t("撤销", "Undo"))
+                        .outline()
+                        .small()
+                        .clicked()
+                    {
+                        do_undo = true;
+                    }
+                    let close_tip = i18n::t("关闭提示", "Dismiss");
+                    if toast_close_button(ui, palette, close_tip).clicked() {
+                        do_dismiss = true;
+                    }
+                });
+            hovered = resp.hovered();
         });
 
-    app.main_view.undo_toast.hovered = resp.hovered();
+    app.main_view.undo_toast.hovered = hovered;
 
     if do_undo {
         match app.store.undo_removal() {
@@ -2042,7 +2013,10 @@ pub(super) fn render_status_toast(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &
     if app.main_view.status.is_empty() {
         return;
     }
-    let undo_visible = app.main_view.undo_toast.count > 0 && !app.main_view.modal_open();
+    let undo_visible = app.main_view.undo_toast.count > 0
+        && !app.main_view.blocks_background()
+        && !app.tools_state.discover_open
+        && !app.tools_state.conversion_open;
     let bottom_offset = if app.main_view.batch_mode && undo_visible {
         104.0
     } else if app.main_view.batch_mode || undo_visible {
@@ -2052,36 +2026,44 @@ pub(super) fn render_status_toast(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &
     };
 
     let mut dismiss = false;
-    let (_, resp) = ui
-        .row()
-        .absolute()
-        .left(10)
-        .right(10)
-        .bottom(bottom_offset)
-        .min_h(32)
-        .pl(9)
-        .pr(5)
-        .py(6)
-        .gap(6)
-        .items_center()
-        .bg(palette.elevated)
-        .border(palette.hairline, palette.elevated_stroke)
-        .rounded(palette.radius_lg)
-        .shadow_md()
-        .children_with_response(|ui| {
-            ui.row().w(3).h(14).rounded(1.5).bg(palette.accent);
-            ui.text(&app.main_view.status)
-                .text_size(12)
-                .w(Sizing::FILL)
-                .text_color(palette.foreground)
-                .line_clamp(2);
-            let close_tip = i18n::t("关闭提示", "Dismiss");
-            if toast_close_button(ui, palette, close_tip).clicked() {
-                dismiss = true;
-            }
+    let mut hovered = false;
+    let (pad_l, pad_r, _, pad_b) =
+        super::dock_insets(app.main_view.dock_edge, app.main_view.dock_overhang_dip);
+    let (win_w, _) = ui.window_size();
+    let toast_w = (win_w - pad_l - pad_r - 20.0).max(120.0);
+
+    ui.overlay(Place::Edge(Side::Bottom))
+        .offset(pad_l + 10.0, -(pad_b + bottom_offset))
+        .children(|ui| {
+            let (_, resp) = ui
+                .row()
+                .w(toast_w)
+                .min_h(32)
+                .pl(9)
+                .pr(5)
+                .py(6)
+                .gap(6)
+                .items_center()
+                .bg(palette.elevated)
+                .border(palette.hairline, palette.elevated_stroke)
+                .rounded(palette.radius_lg)
+                .shadow_md()
+                .children_with_response(|ui| {
+                    ui.row().w(3).h(14).rounded(1.5).bg(palette.accent);
+                    ui.text(&app.main_view.status)
+                        .text_size(12)
+                        .w(Sizing::FILL)
+                        .text_color(palette.foreground)
+                        .line_clamp(2);
+                    let close_tip = i18n::t("关闭提示", "Dismiss");
+                    if toast_close_button(ui, palette, close_tip).clicked() {
+                        dismiss = true;
+                    }
+                });
+            hovered = resp.hovered();
         });
 
-    app.main_view.status_toast.hovered = resp.hovered();
+    app.main_view.status_toast.hovered = hovered;
 
     if dismiss {
         app.main_view.status.clear();

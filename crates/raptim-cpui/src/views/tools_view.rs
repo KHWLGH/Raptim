@@ -4,12 +4,12 @@
 //! 3. Batch Path Conversion (`conversion_open`) with Relative/Absolute toggle, expandable
 //!    Group/Category tri-state checkbox tree, live before->after preview table, and atomic apply
 
-mod logic;
+pub(crate) mod logic;
 
 use crate::state::{AppEvent, CpuiApp, UiCommand};
 use crate::theme::FluentPalette;
 use crate::ui_helpers;
-use cpui::{Align, CursorIcon, IconName, Key, Scrollbar, Sizing, Ui};
+use cpui::{Align, CursorIcon, IconName, Key, Place, Scrollbar, Sizing, Ui};
 use logic::TriState;
 use raptim_core::{commands::ConversionPreview, i18n, platform::DiscoveredApp};
 use std::{
@@ -117,6 +117,10 @@ pub(crate) fn close_all_and_cleanup(app: &mut CpuiApp) {
     logic::close_all_and_cleanup(app);
 }
 
+pub(crate) fn start_discover_scan(app: &mut CpuiApp) {
+    logic::start_discover_scan(app);
+}
+
 /// Full-window scrim + elevated Fluent tools modal positioned below the titlebar at
 /// `top(38).left(12).right(12).bottom(12)` matching `ui/app.slint`. Returns `true` if the outer
 /// scrim backdrop was clicked.
@@ -124,21 +128,21 @@ pub(crate) fn close_all_and_cleanup(app: &mut CpuiApp) {
 fn tools_modal_card(
     ui: &mut Ui<'_>,
     palette: &FluentPalette,
+    insets: (f32, f32, f32, f32),
     body: &mut dyn FnMut(&mut Ui<'_>),
 ) -> bool {
+    let (pad_l, pad_r, pad_t, pad_b) = insets;
     let (_, scrim_resp) = ui
-        .stack()
-        .absolute()
-        .inset(0)
+        .overlay(Place::Fill)
+        .pt(38.0 + pad_t)
+        .pl(12.0 + pad_l)
+        .pr(12.0 + pad_r)
+        .pb(12.0 + pad_b)
         .bg(palette.scrim)
         .children_with_response(|ui| {
             let _ = ui
                 .column()
-                .absolute()
-                .top(38)
-                .left(12)
-                .right(12)
-                .bottom(12)
+                .fill()
                 .p(12)
                 .gap(8)
                 .bg(palette.elevated)
@@ -199,18 +203,22 @@ fn compact_outline_button(ui: &mut Ui<'_>, palette: &FluentPalette, label: &str)
 
 #[inline(never)]
 pub fn render_overlays(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
-    // Ensure buffers are cleaned up even when MainWindow handles Escape and closes overlays.
-    if ui.input().preedit.is_empty() && ui.key_pressed(Key::Escape) {
-        logic::close_all_and_cleanup(app);
-        return;
-    }
-
+    let was_open = app.tools_state.any_open();
     if app.tools_state.discover_open {
         render_discover_overlay(app, ui, palette);
     } else if app.tools_state.broken_open {
         render_broken_overlay(app, ui, palette);
     } else if app.tools_state.conversion_open {
         render_conversion_overlay(app, ui, palette);
+    }
+
+    // Handle Escape AFTER rendering widgets so any CPUI popup/select inside a tools overlay
+    // closes first, and honor cross-frame IME commit guard.
+    let composing_blocked = !ui.input().preedit.is_empty()
+        || (app.main_view.was_composing && !ui.input().text.is_empty());
+    if was_open && app.tools_state.any_open() && !composing_blocked && ui.key_pressed(Key::Escape) {
+        let _ = ui.take_key(Key::Escape);
+        logic::close_all_and_cleanup(app);
     }
 }
 
@@ -281,7 +289,11 @@ fn render_discover_overlay(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentP
     let mut do_import = false;
     let mut toggle_index: Option<usize> = None;
 
-    let backdrop_clicked = tools_modal_card(ui, palette, &mut |ui| {
+    let insets = crate::views::main_view::dock_insets(
+        app.main_view.dock_edge,
+        app.main_view.dock_overhang_dip,
+    );
+    let backdrop_clicked = tools_modal_card(ui, palette, insets, &mut |ui| {
         // Header
         ui.row()
             .w_fill()
@@ -563,7 +575,11 @@ fn render_broken_overlay(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPal
     let mut do_undo = false;
     let mut do_dismiss_undo = false;
 
-    let backdrop_clicked = tools_modal_card(ui, palette, &mut |ui| {
+    let insets = crate::views::main_view::dock_insets(
+        app.main_view.dock_edge,
+        app.main_view.dock_overhang_dip,
+    );
+    let backdrop_clicked = tools_modal_card(ui, palette, insets, &mut |ui| {
         // Header
         ui.row()
             .w_fill()
@@ -859,7 +875,11 @@ fn render_conversion_overlay(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fluen
         && !app.main_view.busy
         && !app.importing;
 
-    let backdrop_clicked = tools_modal_card(ui, palette, &mut |ui| {
+    let insets = crate::views::main_view::dock_insets(
+        app.main_view.dock_edge,
+        app.main_view.dock_overhang_dip,
+    );
+    let backdrop_clicked = tools_modal_card(ui, palette, insets, &mut |ui| {
         if ui_helpers::modal_header(
             ui,
             palette,
@@ -1193,7 +1213,7 @@ mod tests {
         fn ui(&mut self, ui: &mut Ui<'_>) {
             let palette = FluentPalette::for_mode(false, 1.0);
             ui.stack().fill().bg(palette.canvas).children(|ui| {
-                let clicked_bg = tools_modal_card(ui, &palette, &mut |ui| {
+                let clicked_bg = tools_modal_card(ui, &palette, (0.0, 0.0, 0.0, 0.0), &mut |ui| {
                     let (_, r) = ui.row().children_with_response(|ui| {
                         if compact_outline_button(ui, &palette, "重定位") {
                             self.btn_clicks += 1;

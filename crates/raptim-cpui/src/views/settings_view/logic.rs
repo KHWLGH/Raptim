@@ -503,6 +503,7 @@ pub fn commit_settings(
             app.settings_state.protected_error.clear();
             app.settings_state.status.clear();
             app.settings_state.ui_scale_draft = None;
+            app.settings_state.strip_width_draft = None;
             app.settings_state.mark_saved();
         }
         Err(e) => {
@@ -600,16 +601,9 @@ pub fn apply_restore(app: &mut CpuiApp, ctrl: &mut AppControl<'_>) -> Result<(),
     app.browsing.selected.clear();
     app.browsing.group_categories.clear();
 
-    // Close and clean all tool overlays & transient main-window modals.
+    // Close and clean all tool overlays & transient main-window modals/batch/inline/nav state.
     tools_view::close_all_and_cleanup(app);
-    app.main_view.confirm_delete = None;
-    app.main_view.confirm_action = None;
-    app.main_view.relocate_notice = None;
-    app.main_view.inline_kind = 0;
-    app.main_view.inline_error.clear();
-    app.main_view.drop_hover = false;
-    app.main_view.batch_mode = false;
-    app.main_view.selected_id = 0;
+    app.main_view.reset_transient_state_on_restore();
     app.dismiss_search_state(ctrl);
     app.restore_dock_after_launch = None;
 

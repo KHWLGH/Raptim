@@ -615,27 +615,27 @@ pub(super) fn render_group_tabs(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fl
 
         app.main_view.group_bar_rect = bar_resp.rect();
 
-        // Scroll active or newly created group tab into view
-        if std::mem::take(&mut app.main_view.scroll_group_to_end_next) {
-            ui.scroll_to_end(&scroll_resp);
-        } else if std::mem::take(&mut app.main_view.scroll_active_group_into_view)
-            && let Some(tab) = active_tab_resp
-        {
-            ui.scroll_into_view(&tab);
+        if app.group != app.main_view.last_active_group {
+            if app.main_view.last_active_group != 0 {
+                app.main_view.scroll_active_group_into_view = true;
+            }
+            app.main_view.last_active_group = app.group;
         }
 
         // Handle mouse wheel over the group bar:
-        // When `wheel_switch_tabs` is enabled, mouse wheel steps active groups.
+        // When `wheel_switch_tabs` is enabled, inhibit CPUI's wheel glide scroll on the tab
+        // bar and step active groups cleanly instead.
         // When disabled, CPUI's native horizontal `scroll().flex_row()` converts vertical wheel
         // and horizontal trackpad deltas into smooth horizontal scrolling automatically.
         let over_group_bar = pointer.is_some_and(|(px, py)| bar_resp.rect().contains(px, py));
-        if over_group_bar
+        let wheel_switch_group = over_group_bar
             && app.settings.wheel_switch_tabs
             && !interacting
             && !app.main_view.search_open
             && !ui.input().command
-            && (ui.input().scroll != 0.0 || ui.input().scroll_x != 0.0)
-        {
+            && (ui.input().scroll != 0.0 || ui.input().scroll_x != 0.0);
+        if wheel_switch_group {
+            ui.set_scroll_offset(&scroll_resp, app.main_view.last_group_scroll_offset);
             let delta = if ui.input().scroll.abs() >= ui.input().scroll_x.abs() {
                 ui.input().scroll
             } else {
@@ -662,6 +662,21 @@ pub(super) fn render_group_tabs(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fl
                     emit(app, UiCommand::StepGroup(-1));
                 }
             }
+        } else if app.main_view.search_open
+            && (ui.input().scroll != 0.0 || ui.input().scroll_x != 0.0)
+        {
+            ui.set_scroll_offset(&scroll_resp, app.main_view.last_group_scroll_offset);
+        } else {
+            app.main_view.last_group_scroll_offset = ui.scroll_offset(&scroll_resp);
+        }
+
+        // Scroll active or newly created group tab into view
+        if std::mem::take(&mut app.main_view.scroll_group_to_end_next) {
+            ui.scroll_to_end(&scroll_resp);
+        } else if std::mem::take(&mut app.main_view.scroll_active_group_into_view)
+            && let Some(tab) = active_tab_resp
+        {
+            ui.scroll_into_view(&tab);
         }
 
         ui_helpers::hairline_h(ui, palette, palette.stroke);
@@ -728,11 +743,12 @@ pub(super) fn render_category_rail(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: 
     let mut pending_select: Option<i64> = None;
     let mut pending_menu: Option<i64> = None;
     let mut pending_drag_press: Option<(DragPayload, cpui::Rect)> = None;
+    let mut active_cat_resp: Option<cpui::Response> = None;
     let mut hovered_cat_for_switch: Option<i64> = None;
     let mut hovered_spring_cat: Option<i64> = None;
     let mut ext_hit_cat: Option<i64> = None;
 
-    let (_, rail_resp) = ui
+    let (scroll_resp, rail_resp) = ui
         .column()
         .w(76)
         .h_fill()
@@ -930,6 +946,10 @@ pub(super) fn render_category_rail(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: 
 
                             ui.local_mut(rect_key, cpui::Rect::default, |r| *r = resp.rect());
 
+                            if active {
+                                active_cat_resp = Some(resp);
+                            }
+
                             if linked {
                                 ui.tooltip(
                                     &resp,
@@ -985,8 +1005,6 @@ pub(super) fn render_category_rail(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: 
                         });
                     }
                 });
-            let _ = scroll_resp;
-
             // Bottom left-aligned 28x28 chrome icon button to create a new subcategory
             let add_cat_tip = i18n::t("新建子分类", "New Category");
             let add_btn = ui_helpers::chrome_icon_button(
@@ -1004,31 +1022,39 @@ pub(super) fn render_category_rail(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: 
             if add_btn.clicked() {
                 open_inline_new(app, false, app.group);
             }
+
+            scroll_resp
         });
 
     app.main_view.cat_rail_rect = rail_resp.rect();
 
-    // Update external OLE drop target category when hovering rail
-    if ext_hover {
-        if let Some(hit_id) = ext_hit_cat {
-            app.main_view.external_category = hit_id;
-        } else if rail_resp.rect().contains(ext_x, ext_y) {
-            app.main_view.external_category = 0;
+    if app.collection != app.main_view.last_active_category {
+        if app.main_view.last_active_category != 0 {
+            app.main_view.scroll_active_category_into_view = true;
         }
+        app.main_view.last_active_category = app.collection;
     }
 
-    // Wheel-switch categories when hovering rail with `wheel_switch_tabs` enabled
+    // Update external OLE drop target category when hovering rail
+    if ext_hover && let Some(hit_id) = ext_hit_cat {
+        app.main_view.external_category = hit_id;
+    }
+
+    // Wheel-switch categories when hovering rail with `wheel_switch_tabs` enabled, inhibiting
+    // simultaneous scroll-area glide inertia so tab switches stay crisp.
     let over_rail = pointer.is_some_and(|(px, py)| rail_resp.rect().contains(px, py));
-    if over_rail
+    let wheel_switch_cat = over_rail
         && app.settings.wheel_switch_tabs
         && !interacting
         && !app.main_view.search_open
         && !ui.input().command
-        && ui.input().scroll != 0.0
-    {
+        && ui.input().scroll != 0.0;
+    if wheel_switch_cat {
+        ui.set_scroll_offset(&scroll_resp, app.main_view.last_cat_scroll_offset);
         let delta = ui.input().scroll;
         if ui.input().scroll_notches {
             app.main_view.cat_wheel_accum = 0.0;
+            app.main_view.scroll_active_category_into_view = true;
             emit(
                 app,
                 UiCommand::StepCategory(if delta > 0.0 { 1 } else { -1 }),
@@ -1037,12 +1063,25 @@ pub(super) fn render_category_rail(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: 
             app.main_view.cat_wheel_accum += delta;
             if app.main_view.cat_wheel_accum >= 32.0 {
                 app.main_view.cat_wheel_accum = 0.0;
+                app.main_view.scroll_active_category_into_view = true;
                 emit(app, UiCommand::StepCategory(1));
             } else if app.main_view.cat_wheel_accum <= -32.0 {
                 app.main_view.cat_wheel_accum = 0.0;
+                app.main_view.scroll_active_category_into_view = true;
                 emit(app, UiCommand::StepCategory(-1));
             }
         }
+    } else if app.main_view.search_open && (ui.input().scroll != 0.0 || ui.input().scroll_x != 0.0)
+    {
+        ui.set_scroll_offset(&scroll_resp, app.main_view.last_cat_scroll_offset);
+    } else {
+        app.main_view.last_cat_scroll_offset = ui.scroll_offset(&scroll_resp);
+    }
+
+    if std::mem::take(&mut app.main_view.scroll_active_category_into_view)
+        && let Some(cat_resp) = active_cat_resp
+    {
+        ui.scroll_into_view(&cat_resp);
     }
 
     if let Some((payload, rect)) = pending_drag_press
@@ -1051,6 +1090,7 @@ pub(super) fn render_category_rail(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: 
         app.main_view.drag.begin_candidate(payload, rect, pt, now);
     }
     if let Some(id) = pending_select {
+        app.main_view.scroll_active_category_into_view = true;
         emit(app, UiCommand::SelectCategory(id));
     }
     if let Some(id) = pending_menu {
@@ -1296,10 +1336,10 @@ pub(super) fn open_context_menu(app: &mut CpuiApp, kind: i32, id: i64) {
                     return;
                 }
                 47 if id > 0 && app.settings.hide_category_rail => {
-                    let prev = app.collection;
-                    app.collection = app.category_for(id);
-                    app.handle_ui_command(UiCommand::OpenDiscover, ctrl);
-                    app.collection = prev;
+                    let col_id = app.category_for(id);
+                    crate::views::tools_view::close_all_and_cleanup(app);
+                    app.tools_state.discover_collection = col_id;
+                    crate::views::tools_view::start_discover_scan(app);
                     return;
                 }
                 _ => {}
