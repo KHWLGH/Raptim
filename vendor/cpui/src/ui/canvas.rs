@@ -635,6 +635,12 @@ impl Canvas<'_, '_> {
         }
         if self.focusable {
             (response.focused, response.ring) = ui.take_focus(id, self.keys);
+            if !ui.disabled
+                && self.role == Some(accesskit::Role::Button)
+                && ui.activated(response.focused)
+            {
+                response.activate();
+            }
         }
         let size = ui.ctx.local_rect_of(id).map_or((0.0, 0.0), |r| (r.w, r.h));
         let start = ui.ctx.cmds.len() as u32;

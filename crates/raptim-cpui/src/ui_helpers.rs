@@ -5,7 +5,7 @@
 //! generic CPUI builder chains across hundreds of call sites and keeps `.text` compact.
 
 use crate::theme::FluentPalette;
-use cpui::{Color, CursorIcon, IconName, Place, Rect, Response, Sizing, Ui};
+use cpui::{Color, CursorIcon, IconName, Key, Place, Rect, Response, Sizing, Ui};
 use raptim_core::i18n;
 
 /// Fully transparent color helper shared across views.
@@ -91,6 +91,8 @@ pub fn chrome_icon_button(
     ui.row().disabled(!enabled).children(|ui| {
         let resp = ui
             .canvas(28, 28)
+            .focusable()
+            .keys(&[Key::Enter, Key::Space])
             .rounded(palette.radius_md)
             .aria_role(cpui::accesskit::Role::Button)
             .aria_label(tooltip)
@@ -511,4 +513,71 @@ pub fn confirm_footer(
         });
     });
     (cancel, confirm)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cpui::{App, Context, Offscreen};
+
+    struct ChromeBtnHarness {
+        enabled: bool,
+        focused: bool,
+        clicks: u32,
+    }
+
+    impl App for ChromeBtnHarness {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            let palette = FluentPalette::for_mode(false, 1.0);
+            let resp = chrome_icon_button(
+                ui,
+                &palette,
+                IconName::Close,
+                "Close",
+                false,
+                true,
+                self.enabled,
+            );
+            self.focused = resp.focused();
+            if resp.clicked() {
+                self.clicks += 1;
+            }
+        }
+    }
+
+    #[test]
+    fn chrome_icon_button_supports_keyboard_focus_and_activation_when_enabled() {
+        let (light, _) = crate::theme::themes();
+        let mut renderer = Offscreen::new(120.0, 60.0, 1.0).unwrap();
+        let mut ctx = Context::new(light);
+        let mut app = ChromeBtnHarness {
+            enabled: true,
+            focused: false,
+            clicks: 0,
+        };
+
+        ctx.frame(&mut renderer, &mut app);
+        assert!(!app.focused);
+
+        ctx.input.keys.push(Key::Tab);
+        ctx.frame(&mut renderer, &mut app);
+        assert!(app.focused, "Tab should focus enabled chrome_icon_button");
+
+        ctx.input.keys.push(Key::Enter);
+        ctx.frame(&mut renderer, &mut app);
+        assert_eq!(app.clicks, 1, "Enter should activate focused button");
+
+        ctx.input.keys.push(Key::Space);
+        ctx.frame(&mut renderer, &mut app);
+        assert_eq!(app.clicks, 2, "Space should activate focused button");
+
+        app.enabled = false;
+        ctx.input.keys.push(Key::Tab);
+        ctx.frame(&mut renderer, &mut app);
+        assert!(!app.focused, "Disabled button must not keep keyboard focus");
+
+        ctx.input.keys.push(Key::Enter);
+        ctx.frame(&mut renderer, &mut app);
+        assert_eq!(app.clicks, 2, "Disabled button must not activate on Enter");
+    }
 }
