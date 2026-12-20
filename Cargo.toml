@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/raptim-core", "crates/raptim-cpui"]
+members = ["crates/raptim-core", "crates/raptim-icons-vec", "crates/raptim-cpui"]
 default-members = [".", "crates/raptim-core"]
 resolver = "3"
 

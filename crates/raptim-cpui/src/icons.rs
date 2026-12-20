@@ -4,15 +4,18 @@
 //! per `(entry_id, edge, fingerprint)` lets CPUI's dirty-rect damage tracker skip unchanged
 //! icons across frames with zero per-frame pixel copies.
 
-use cpui::{Bitmap, Color, IconName};
+use cpui::{Bitmap, IconName};
 use raptim_core::{
     icons::{Cache as CoreCache, DecodedRgba, IconKey, STORE_MAX, decode_rgba},
     model::{SystemAction, Target},
 };
 use std::{
+    cell::RefCell,
     collections::{HashMap, HashSet},
     sync::Arc,
 };
+
+const MAX_SYSTEM_BITMAP_CACHE: usize = 256;
 
 /// Converts an RGBA buffer from `raptim-core` into a `cpui::Bitmap` without copying pixels.
 pub fn decoded_to_bitmap(decoded: &DecodedRgba) -> Option<Bitmap> {
@@ -28,10 +31,12 @@ pub fn display_bitmap(bytes: &[u8]) -> Option<Bitmap> {
 }
 
 /// Wraps `raptim_core::icons::Cache` (`(id, edge)` 16 MiB LRU worker pool) and memoizes stable
-/// `cpui::Bitmap` handles keyed by `(entry_id, edge)`.
+/// `cpui::Bitmap` handles keyed by `(entry_id, edge)`, plus rasterized vector bitmaps for
+/// built-in [`SystemAction`] fallbacks keyed by `(action, edge)`.
 pub struct IconStore {
     core: CoreCache,
     bitmaps: HashMap<(i64, u32), (u64, Bitmap)>,
+    system_bitmaps: RefCell<HashMap<(usize, u32), Bitmap>>,
 }
 
 impl IconStore {
@@ -39,6 +44,7 @@ impl IconStore {
         Self {
             core: CoreCache::new(notify),
             bitmaps: HashMap::new(),
+            system_bitmaps: RefCell::new(HashMap::new()),
         }
     }
 
@@ -88,6 +94,29 @@ impl IconStore {
         self.bitmaps.get(&(id, edge)).map(|(_, bmp)| bmp.clone())
     }
 
+    /// Returns a memoized rasterized `cpui::Bitmap` for a built-in [`SystemAction`] vector icon.
+    pub fn system_action_bitmap(&mut self, action: SystemAction, edge: u32) -> Bitmap {
+        self.get_system_action_bitmap(action, edge)
+    }
+
+    /// Shared-reference memoized lookup for [`SystemAction`] vector bitmaps used during view render.
+    pub fn get_system_action_bitmap(&self, action: SystemAction, edge: u32) -> Bitmap {
+        let edge = edge.clamp(16, STORE_MAX);
+        let key = (action as usize, edge);
+        let mut cache = self.system_bitmaps.borrow_mut();
+        if let Some(bitmap) = cache.get(&key) {
+            return bitmap.clone();
+        }
+        if cache.len() >= MAX_SYSTEM_BITMAP_CACHE {
+            cache.clear();
+        }
+        let (w, h, rgba) = raptim_icons_vec::rasterize_rgba(action, edge);
+        let bitmap = Bitmap::from_rgba(w, h, Arc::<[u8]>::from(rgba))
+            .expect("clamped system action icon rgba");
+        cache.insert(key, bitmap.clone());
+        bitmap
+    }
+
     pub fn remove_all(&mut self, id: &i64) {
         self.core.remove_all(id);
         self.bitmaps.retain(|&(entry_id, _), _| entry_id != *id);
@@ -115,31 +144,6 @@ pub fn fallback_icon(target: &Target) -> IconName {
         Target::App { .. } => IconName::Sparkle,
         Target::SystemAction { .. } => IconName::Settings,
         Target::Keystroke { .. } => IconName::Keyboard,
-    }
-}
-
-/// Accent badge color for `SystemAction` entries (placeholder until `raptim-icons-vec` is wired).
-pub fn system_action_color(action: SystemAction) -> Color {
-    match action {
-        SystemAction::Restart | SystemAction::Shutdown | SystemAction::EmptyRecycleBin => {
-            Color::hex(0xc42b1c)
-        }
-        SystemAction::LockScreen
-        | SystemAction::Sleep
-        | SystemAction::Hibernate
-        | SystemAction::SignOut
-        | SystemAction::ScreenOff => Color::hex(0xd97706),
-        SystemAction::VolumeMute
-        | SystemAction::VolumeUp
-        | SystemAction::VolumeDown
-        | SystemAction::MediaPlayPause
-        | SystemAction::MediaNext
-        | SystemAction::MediaPrev => Color::hex(0x0ea5e9),
-        SystemAction::FileExplorer
-        | SystemAction::RecycleBin
-        | SystemAction::DiskCleanup
-        | SystemAction::TaskManager => Color::hex(0x16a34a),
-        _ => Color::hex(0x0067c0),
     }
 }
 
@@ -186,5 +190,19 @@ mod tests {
 
         store.remove_all(&7);
         assert!(store.get_bitmap(7, 32).is_none());
+    }
+
+    #[test]
+    fn system_action_bitmap_memoizes_all_actions() {
+        let mut store = IconStore::new(|| {});
+        for &action in SystemAction::ALL {
+            let first = store.system_action_bitmap(action, 36);
+            let second = store.get_system_action_bitmap(action, 36);
+            assert_eq!(first.size(), (36, 36));
+            assert_eq!(first, second);
+        }
+        // Clamps below minimum edge cleanly.
+        let clamped = store.system_action_bitmap(SystemAction::LockScreen, 0);
+        assert_eq!(clamped.size(), (16, 16));
     }
 }

@@ -3728,9 +3728,18 @@ version = "0.2.3"
 dependencies = [
  "cpui",
  "raptim-core",
+ "raptim-icons-vec",
  "tempfile",
  "windows",
  "windows-core",
+]
+
+[[package]]
+name = "raptim-icons-vec"
+version = "0.2.3"
+dependencies = [
+ "cpui-render",
+ "raptim-core",
 ]
 
 [[package]]

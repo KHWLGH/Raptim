@@ -7,7 +7,7 @@
 //! - Native `fluent_menu` right-click integration (titlebar, groups, categories, items, blank space)
 //! - External OLE drop visual feedback + inline collection prompt + notice toast bar
 
-use crate::icons::{fallback_icon, system_action_color};
+use crate::icons::fallback_icon;
 use crate::state::{AppEvent, CpuiApp, UiCommand};
 use crate::theme::FluentPalette;
 use crate::views::tools_view;
@@ -1036,16 +1036,8 @@ fn render_entry_icon(
     if let Some(bitmap) = app.icon_store.get_bitmap(entry.id, edge) {
         ui.image(&bitmap).size(icon_px, icon_px);
     } else if let Target::SystemAction { action } = entry.target {
-        ui.row()
-            .size(icon_px, icon_px)
-            .center()
-            .rounded((icon_px * 0.22).max(4.0))
-            .bg(system_action_color(action))
-            .children(|ui| {
-                ui.icon(IconName::Settings)
-                    .size((icon_px * 0.56).max(12.0))
-                    .text_color(cpui::Color::hex(0xffffff));
-            });
+        let bitmap = app.icon_store.get_system_action_bitmap(action, edge);
+        ui.image(&bitmap).size(icon_px, icon_px);
     } else {
         ui.row()
             .size(icon_px, icon_px)

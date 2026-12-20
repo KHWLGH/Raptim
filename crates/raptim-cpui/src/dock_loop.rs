@@ -3187,7 +3187,13 @@ impl CpuiApp {
             self.editor_state.target = existing.target.value().to_string();
             self.editor_state.collection_id = existing.collection_id;
             let bytes = self.store.icon_bytes(existing.id).unwrap_or_default();
-            self.editor_state.icon_bitmap = crate::icons::display_bitmap(&bytes);
+            self.editor_state.icon_bitmap =
+                crate::icons::display_bitmap(&bytes).or_else(|| match existing.target {
+                    Target::SystemAction { action } => {
+                        Some(self.icon_store.system_action_bitmap(action, 48))
+                    }
+                    _ => None,
+                });
             self.editor_state.icon_bytes = bytes;
         } else {
             self.editor_state.editing_id = 0;
