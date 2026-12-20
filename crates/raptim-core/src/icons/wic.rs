@@ -1,6 +1,7 @@
 //! Windows Imaging Component (WIC) codec for PNG, JPEG, and ICO decoding and PNG encoding.
 
 use super::RgbaBuffer;
+use std::sync::OnceLock;
 use windows::Win32::{
     Foundation::{E_FAIL, E_INVALIDARG, HGLOBAL, RPC_E_CHANGED_MODE},
     Graphics::Imaging::{
@@ -11,8 +12,8 @@ use windows::Win32::{
     },
     System::{
         Com::{
-            CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
-            CoUninitialize, STATFLAG_NONAME, STATSTG,
+            CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoIncrementMTAUsage,
+            CoInitializeEx, CoUninitialize, STATFLAG_NONAME, STATSTG,
             StructuredStorage::{CreateStreamOnHGlobal, GetHGlobalFromStream, IPropertyBag2},
         },
         Memory::{GlobalLock, GlobalSize, GlobalUnlock},
@@ -30,8 +31,20 @@ struct ComScope {
     uninit: bool,
 }
 
+/// Keeps the process COM MTA active across transient WIC worker pools so creating/dropping
+/// MTA worker threads does not repeatedly initialize and tear down the process MTA apartment.
+fn ensure_mta_warm() {
+    static MTA_COOKIE: OnceLock<usize> = OnceLock::new();
+    let _ = MTA_COOKIE.get_or_init(|| {
+        unsafe { CoIncrementMTAUsage() }
+            .map(|cookie| cookie.0 as usize)
+            .unwrap_or(0)
+    });
+}
+
 impl ComScope {
     fn new() -> windows_core::Result<Self> {
+        ensure_mta_warm();
         let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         if hr.is_ok() {
             Ok(Self { uninit: true })
@@ -75,14 +88,45 @@ impl WicSession {
         bytes: &[u8],
         limits: DecodeLimits,
     ) -> windows_core::Result<RgbaBuffer> {
+        let mut buf = Vec::new();
+        let (width, height, bgra) = self.decode_bytes_into(bytes, limits, &mut buf)?;
+        if bgra {
+            for px in buf.as_chunks_mut::<4>().0 {
+                px.swap(0, 2);
+            }
+        }
+        RgbaBuffer::from_raw(width, height, buf)
+            .ok_or_else(|| windows_core::Error::from(E_INVALIDARG))
+    }
+
+    /// Decodes image bytes into caller-owned reusable buffer `buf`, returning
+    /// `(width, height, is_bgra)` so downstream resamplers can skip the full-image `B<->R` swap.
+    pub(super) fn decode_bytes_into(
+        &self,
+        bytes: &[u8],
+        limits: DecodeLimits,
+        buf: &mut Vec<u8>,
+    ) -> windows_core::Result<(u32, u32, bool)> {
         if bytes.is_empty() || bytes.len() > limits.max_bytes {
             return Err(windows_core::Error::from(E_INVALIDARG));
         }
 
         // `InitializeFromMemory` borrows `bytes` for the lifetime of `stream` and any decoder
-        // attached to it; all WIC objects below drop before `decode_bytes` returns.
+        // attached to it; all WIC objects below drop before `decode_bytes_into` returns.
         let stream = unsafe { self.factory.CreateStream() }?;
         unsafe { stream.InitializeFromMemory(bytes) }?;
+
+        // Fast path for stored PNG icons: instantiate the PNG decoder directly instead of
+        // probing all registered WIC codecs.
+        if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+            let decoder = unsafe {
+                self.factory
+                    .CreateDecoder(&GUID_ContainerFormatPng, std::ptr::null())
+            }?;
+            unsafe { decoder.Initialize(&stream, WICDecodeMetadataCacheOnDemand) }?;
+            let frame = unsafe { decoder.GetFrame(0) }?;
+            return unsafe { decode_frame_into(&self.factory, &frame, limits, buf) };
+        }
 
         let decoder = unsafe {
             self.factory.CreateDecoderFromStream(
@@ -114,22 +158,29 @@ impl WicSession {
                 candidates.push(((w.max(h), w.min(h)), index, frame));
             }
             candidates.sort_by_key(|c| std::cmp::Reverse(c.0));
-            let mut fallback = None;
+            let mut fallback: Option<(u32, u32, bool, Vec<u8>)> = None;
             for (_, _, frame) in candidates {
-                if let Ok(img) = unsafe { decode_frame(&self.factory, &frame, limits) } {
-                    if img.pixels().any(|p| p[3] > 0) {
-                        return Ok(img);
+                if let Ok((w, h, bgra)) =
+                    unsafe { decode_frame_into(&self.factory, &frame, limits, buf) }
+                {
+                    // Alpha sits at byte 3 in both RGBA and BGRA.
+                    if buf.as_chunks::<4>().0.iter().any(|p| p[3] > 0) {
+                        return Ok((w, h, bgra));
                     }
                     if fallback.is_none() {
-                        fallback = Some(img);
+                        fallback = Some((w, h, bgra, buf.clone()));
                     }
                 }
             }
-            return fallback.ok_or_else(|| windows_core::Error::from(E_FAIL));
+            if let Some((w, h, bgra, saved)) = fallback {
+                *buf = saved;
+                return Ok((w, h, bgra));
+            }
+            return Err(windows_core::Error::from(E_FAIL));
         }
 
         let frame = unsafe { decoder.GetFrame(0) }?;
-        unsafe { decode_frame(&self.factory, &frame, limits) }
+        unsafe { decode_frame_into(&self.factory, &frame, limits, buf) }
     }
 
     pub(super) fn encode_png(&self, image: &RgbaBuffer) -> windows_core::Result<Vec<u8>> {
@@ -190,11 +241,12 @@ fn dimensions_within_limits(width: u32, height: u32, limits: DecodeLimits) -> bo
     total <= limits.max_alloc
 }
 
-unsafe fn decode_frame(
+unsafe fn decode_frame_into(
     factory: &IWICImagingFactory,
     frame: &IWICBitmapFrameDecode,
     limits: DecodeLimits,
-) -> windows_core::Result<RgbaBuffer> {
+    buf: &mut Vec<u8>,
+) -> windows_core::Result<(u32, u32, bool)> {
     let (mut width, mut height) = (0u32, 0u32);
     unsafe { frame.GetSize(&mut width, &mut height) }?;
     if !dimensions_within_limits(width, height, limits) {
@@ -206,16 +258,17 @@ unsafe fn decode_frame(
         .ok_or_else(|| windows_core::Error::from(E_INVALIDARG))?;
     let total = usize::try_from(u64::from(stride) * u64::from(height))
         .map_err(|_| windows_core::Error::from(E_INVALIDARG))?;
-    let mut buf = vec![0u8; total];
+    if buf.len() < total {
+        buf.resize(total, 0);
+    }
 
     let pixel_format = unsafe { frame.GetPixelFormat() }?;
-    if pixel_format == GUID_WICPixelFormat32bppRGBA {
-        unsafe { frame.CopyPixels(std::ptr::null(), stride, &mut buf) }?;
-    } else if pixel_format == GUID_WICPixelFormat32bppBGRA {
-        unsafe { frame.CopyPixels(std::ptr::null(), stride, &mut buf) }?;
-        for px in buf.as_chunks_mut::<4>().0 {
-            px.swap(0, 2);
-        }
+    let is_bgra = if pixel_format == GUID_WICPixelFormat32bppBGRA {
+        unsafe { frame.CopyPixels(std::ptr::null(), stride, &mut buf[..total]) }?;
+        true
+    } else if pixel_format == GUID_WICPixelFormat32bppRGBA {
+        unsafe { frame.CopyPixels(std::ptr::null(), stride, &mut buf[..total]) }?;
+        false
     } else {
         let converter = unsafe { factory.CreateFormatConverter() }?;
         if unsafe {
@@ -230,7 +283,8 @@ unsafe fn decode_frame(
         }
         .is_ok()
         {
-            unsafe { converter.CopyPixels(std::ptr::null(), stride, &mut buf) }?;
+            unsafe { converter.CopyPixels(std::ptr::null(), stride, &mut buf[..total]) }?;
+            false
         } else {
             let converter = unsafe { factory.CreateFormatConverter() }?;
             unsafe {
@@ -243,14 +297,13 @@ unsafe fn decode_frame(
                     WICBitmapPaletteTypeCustom,
                 )
             }?;
-            unsafe { converter.CopyPixels(std::ptr::null(), stride, &mut buf) }?;
-            for px in buf.as_chunks_mut::<4>().0 {
-                px.swap(0, 2);
-            }
+            unsafe { converter.CopyPixels(std::ptr::null(), stride, &mut buf[..total]) }?;
+            true
         }
-    }
+    };
 
-    RgbaBuffer::from_raw(width, height, buf).ok_or_else(|| windows_core::Error::from(E_INVALIDARG))
+    buf.truncate(total);
+    Ok((width, height, is_bgra))
 }
 
 struct GlobalLockGuard {

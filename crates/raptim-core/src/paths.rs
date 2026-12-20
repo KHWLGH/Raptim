@@ -5,30 +5,38 @@ use std::path::{Component, Path, PathBuf};
 #[inline]
 pub fn is_clean_drive_absolute(value: &str) -> bool {
     let bytes = value.as_bytes();
-    if bytes.len() < 3
-        || !bytes[0].is_ascii_alphabetic()
-        || bytes[1] != b':'
-        || bytes[2] != b'\\'
-        || (bytes.len() > 3 && bytes[bytes.len() - 1] == b'\\')
-    {
+    let len = bytes.len();
+    if len < 3 || !bytes[0].is_ascii_alphabetic() || bytes[1] != b':' || bytes[2] != b'\\' {
         return false;
     }
-    let mut segment_start = 3;
-    for (offset, byte) in bytes[3..].iter().enumerate() {
-        match byte {
-            b'/' => return false,
-            b'\\' => {
-                let index = offset + 3;
-                let segment = &bytes[segment_start..index];
-                if segment.is_empty() || matches!(segment, b"." | b"..") {
-                    return false;
-                }
-                segment_start = index + 1;
-            }
-            _ => {}
-        }
+    if len == 3 {
+        return true;
     }
-    !matches!(&bytes[segment_start..], b"." | b"..")
+    if bytes[len - 1] == b'\\' {
+        return false;
+    }
+    let mut seg_start = 3;
+    let mut i = 3;
+    while i < len {
+        let b = bytes[i];
+        if b == b'/' {
+            return false;
+        }
+        if b == b'\\' {
+            let seg_len = i - seg_start;
+            if seg_len == 0
+                || (seg_len <= 2
+                    && bytes[seg_start] == b'.'
+                    && (seg_len == 1 || bytes[seg_start + 1] == b'.'))
+            {
+                return false;
+            }
+            seg_start = i + 1;
+        }
+        i += 1;
+    }
+    let tail_len = len - seg_start;
+    !(tail_len <= 2 && bytes[seg_start] == b'.' && (tail_len == 1 || bytes[seg_start + 1] == b'.'))
 }
 
 pub fn normal_path(path: &Path) -> PathBuf {
@@ -72,22 +80,23 @@ pub(crate) fn absolute_normalized_base(value: &str, base: &Path) -> PathBuf {
     out
 }
 /// Tooltip 显示目标：网址、应用标识、系统功能与快捷键原样/语义显示，文件路径按数据库目录解析为绝对路径。
+#[inline]
 pub fn display_target<'a>(target: &'a Target, base: &Path) -> Cow<'a, str> {
-    if let Target::SystemAction { action } = target {
-        return Cow::Borrowed(action.label());
-    }
-    if matches!(
-        target,
-        Target::Url { .. } | Target::App { .. } | Target::Keystroke { .. }
-    ) || is_clean_drive_absolute(target.value())
-    {
-        Cow::Borrowed(target.value())
-    } else {
-        Cow::Owned(
-            absolute(target.value(), base)
-                .to_string_lossy()
-                .into_owned(),
-        )
+    match target {
+        Target::SystemAction { action } => Cow::Borrowed(action.label()),
+        Target::Url { url } => Cow::Borrowed(url),
+        Target::App { aumid } => Cow::Borrowed(aumid),
+        Target::Keystroke { keys } => Cow::Borrowed(keys),
+        Target::Program { path, .. }
+        | Target::File { path }
+        | Target::Folder { path }
+        | Target::Shortcut { path, .. } => {
+            if is_clean_drive_absolute(path) {
+                Cow::Borrowed(path)
+            } else {
+                Cow::Owned(absolute(path, base).to_string_lossy().into_owned())
+            }
+        }
     }
 }
 /// Resolve portable protection rules once when applying settings. Input validation still

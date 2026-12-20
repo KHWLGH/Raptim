@@ -320,8 +320,8 @@ impl SystemAction {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Target {
     Program {
         path: String,
@@ -352,6 +352,301 @@ pub enum Target {
     Keystroke {
         keys: String,
     },
+}
+
+/// Single-pass `Deserialize` for `Target`: avoids Serde's internally-tagged `Content` heap
+/// buffering while enforcing exact `deny_unknown_fields`, duplicate-field, and missing-field
+/// semantics regardless of JSON field order.
+impl<'de> Deserialize<'de> for Target {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        #[derive(Clone, Copy)]
+        enum TargetKind {
+            Program,
+            File,
+            Folder,
+            Url,
+            Shortcut,
+            App,
+            SystemAction,
+            Keystroke,
+        }
+
+        const KINDS: &[&str] = &[
+            "program",
+            "file",
+            "folder",
+            "url",
+            "shortcut",
+            "app",
+            "system_action",
+            "keystroke",
+        ];
+
+        impl<'de> Deserialize<'de> for TargetKind {
+            fn deserialize<D: serde::Deserializer<'de>>(
+                deserializer: D,
+            ) -> std::result::Result<Self, D::Error> {
+                struct KindVisitor;
+                impl serde::de::Visitor<'_> for KindVisitor {
+                    type Value = TargetKind;
+                    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                        f.write_str("a target kind")
+                    }
+                    fn visit_str<E: serde::de::Error>(
+                        self,
+                        v: &str,
+                    ) -> std::result::Result<Self::Value, E> {
+                        match v {
+                            "program" => Ok(TargetKind::Program),
+                            "file" => Ok(TargetKind::File),
+                            "folder" => Ok(TargetKind::Folder),
+                            "url" => Ok(TargetKind::Url),
+                            "shortcut" => Ok(TargetKind::Shortcut),
+                            "app" => Ok(TargetKind::App),
+                            "system_action" => Ok(TargetKind::SystemAction),
+                            "keystroke" => Ok(TargetKind::Keystroke),
+                            other => Err(E::unknown_variant(other, KINDS)),
+                        }
+                    }
+                }
+                deserializer.deserialize_str(KindVisitor)
+            }
+        }
+
+        enum Field {
+            Kind,
+            Path,
+            Arguments,
+            WorkingDir,
+            Elevated,
+            Show,
+            Url,
+            Aumid,
+            Action,
+            Keys,
+        }
+
+        const ALL_FIELDS: &[&str] = &[
+            "kind",
+            "path",
+            "arguments",
+            "working_dir",
+            "elevated",
+            "show",
+            "url",
+            "aumid",
+            "action",
+            "keys",
+        ];
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D: serde::Deserializer<'de>>(
+                deserializer: D,
+            ) -> std::result::Result<Self, D::Error> {
+                struct FieldVisitor;
+                impl serde::de::Visitor<'_> for FieldVisitor {
+                    type Value = Field;
+                    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                        f.write_str("a target field")
+                    }
+                    fn visit_str<E: serde::de::Error>(
+                        self,
+                        v: &str,
+                    ) -> std::result::Result<Self::Value, E> {
+                        match v {
+                            "kind" => Ok(Field::Kind),
+                            "path" => Ok(Field::Path),
+                            "arguments" => Ok(Field::Arguments),
+                            "working_dir" => Ok(Field::WorkingDir),
+                            "elevated" => Ok(Field::Elevated),
+                            "show" => Ok(Field::Show),
+                            "url" => Ok(Field::Url),
+                            "aumid" => Ok(Field::Aumid),
+                            "action" => Ok(Field::Action),
+                            "keys" => Ok(Field::Keys),
+                            other => Err(E::unknown_field(other, ALL_FIELDS)),
+                        }
+                    }
+                }
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct TargetVisitor;
+        impl<'de> serde::de::Visitor<'de> for TargetVisitor {
+            type Value = Target;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a Target object")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                use serde::de::Error as _;
+
+                let mut kind: Option<TargetKind> = None;
+                let mut path: Option<String> = None;
+                let mut arguments: Option<String> = None;
+                let mut working_dir: Option<String> = None;
+                let mut elevated: Option<bool> = None;
+                let mut show: Option<ShowMode> = None;
+                let mut url: Option<String> = None;
+                let mut aumid: Option<String> = None;
+                let mut action: Option<SystemAction> = None;
+                let mut keys: Option<String> = None;
+
+                while let Some(field) = map.next_key::<Field>()? {
+                    match field {
+                        Field::Kind => {
+                            if kind.is_some() {
+                                return Err(A::Error::duplicate_field("kind"));
+                            }
+                            kind = Some(map.next_value()?);
+                        }
+                        Field::Path => {
+                            if path.is_some() {
+                                return Err(A::Error::duplicate_field("path"));
+                            }
+                            path = Some(map.next_value()?);
+                        }
+                        Field::Arguments => {
+                            if arguments.is_some() {
+                                return Err(A::Error::duplicate_field("arguments"));
+                            }
+                            arguments = Some(map.next_value()?);
+                        }
+                        Field::WorkingDir => {
+                            if working_dir.is_some() {
+                                return Err(A::Error::duplicate_field("working_dir"));
+                            }
+                            working_dir = Some(map.next_value()?);
+                        }
+                        Field::Elevated => {
+                            if elevated.is_some() {
+                                return Err(A::Error::duplicate_field("elevated"));
+                            }
+                            elevated = Some(map.next_value()?);
+                        }
+                        Field::Show => {
+                            if show.is_some() {
+                                return Err(A::Error::duplicate_field("show"));
+                            }
+                            show = Some(map.next_value()?);
+                        }
+                        Field::Url => {
+                            if url.is_some() {
+                                return Err(A::Error::duplicate_field("url"));
+                            }
+                            url = Some(map.next_value()?);
+                        }
+                        Field::Aumid => {
+                            if aumid.is_some() {
+                                return Err(A::Error::duplicate_field("aumid"));
+                            }
+                            aumid = Some(map.next_value()?);
+                        }
+                        Field::Action => {
+                            if action.is_some() {
+                                return Err(A::Error::duplicate_field("action"));
+                            }
+                            action = Some(map.next_value()?);
+                        }
+                        Field::Keys => {
+                            if keys.is_some() {
+                                return Err(A::Error::duplicate_field("keys"));
+                            }
+                            keys = Some(map.next_value()?);
+                        }
+                    }
+                }
+
+                let seen = u16::from(path.is_some())
+                    | (u16::from(arguments.is_some()) << 1)
+                    | (u16::from(working_dir.is_some()) << 2)
+                    | (u16::from(elevated.is_some()) << 3)
+                    | (u16::from(show.is_some()) << 4)
+                    | (u16::from(url.is_some()) << 5)
+                    | (u16::from(aumid.is_some()) << 6)
+                    | (u16::from(action.is_some()) << 7)
+                    | (u16::from(keys.is_some()) << 8);
+
+                let reject_extras = |allowed: u16, expected: &'static [&'static str]| {
+                    let extra = seen & !allowed;
+                    if extra != 0 {
+                        let idx = extra.trailing_zeros() as usize;
+                        return Err(A::Error::unknown_field(ALL_FIELDS[idx + 1], expected));
+                    }
+                    Ok(())
+                };
+
+                match kind.ok_or_else(|| A::Error::missing_field("kind"))? {
+                    TargetKind::Program => {
+                        reject_extras(
+                            0b0_0001_1111,
+                            &["path", "arguments", "working_dir", "elevated", "show"],
+                        )?;
+                        Ok(Target::Program {
+                            path: path.ok_or_else(|| A::Error::missing_field("path"))?,
+                            arguments: arguments
+                                .ok_or_else(|| A::Error::missing_field("arguments"))?,
+                            working_dir: working_dir
+                                .ok_or_else(|| A::Error::missing_field("working_dir"))?,
+                            elevated: elevated
+                                .ok_or_else(|| A::Error::missing_field("elevated"))?,
+                            show: show.ok_or_else(|| A::Error::missing_field("show"))?,
+                        })
+                    }
+                    TargetKind::File => {
+                        reject_extras(0b0_0000_0001, &["path"])?;
+                        Ok(Target::File {
+                            path: path.ok_or_else(|| A::Error::missing_field("path"))?,
+                        })
+                    }
+                    TargetKind::Folder => {
+                        reject_extras(0b0_0000_0001, &["path"])?;
+                        Ok(Target::Folder {
+                            path: path.ok_or_else(|| A::Error::missing_field("path"))?,
+                        })
+                    }
+                    TargetKind::Url => {
+                        reject_extras(0b0_0010_0000, &["url"])?;
+                        Ok(Target::Url {
+                            url: url.ok_or_else(|| A::Error::missing_field("url"))?,
+                        })
+                    }
+                    TargetKind::Shortcut => {
+                        reject_extras(0b0_0001_0001, &["path", "show"])?;
+                        Ok(Target::Shortcut {
+                            path: path.ok_or_else(|| A::Error::missing_field("path"))?,
+                            show: show.ok_or_else(|| A::Error::missing_field("show"))?,
+                        })
+                    }
+                    TargetKind::App => {
+                        reject_extras(0b0_0100_0000, &["aumid"])?;
+                        Ok(Target::App {
+                            aumid: aumid.ok_or_else(|| A::Error::missing_field("aumid"))?,
+                        })
+                    }
+                    TargetKind::SystemAction => {
+                        reject_extras(0b0_1000_0000, &["action"])?;
+                        Ok(Target::SystemAction {
+                            action: action.ok_or_else(|| A::Error::missing_field("action"))?,
+                        })
+                    }
+                    TargetKind::Keystroke => {
+                        reject_extras(0b1_0000_0000, &["keys"])?;
+                        Ok(Target::Keystroke {
+                            keys: keys.ok_or_else(|| A::Error::missing_field("keys"))?,
+                        })
+                    }
+                }
+            }
+        }
+
+        deserializer.deserialize_map(TargetVisitor)
+    }
 }
 fn has_unsafe_url_char(text: &str) -> bool {
     text.chars()
@@ -389,7 +684,7 @@ pub fn normalize_url(input: &str) -> Option<String> {
         }
         format!("https://{text}")
     };
-    let parsed = url::Url::parse(&candidate).ok()?;
+    let parsed = crate::url_norm::Url::parse(&candidate).ok()?;
     if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
         return None;
     }
@@ -449,7 +744,7 @@ impl Target {
                         .into(),
                     ));
                 }
-                let parsed = url::Url::parse(url).map_err(|_| {
+                let parsed = crate::url_norm::Url::parse(url).map_err(|_| {
                     Error::Invalid(
                         crate::i18n::t(
                             "网址格式无效，可省略协议直接写 example.com",
@@ -566,7 +861,7 @@ impl Target {
     pub fn duplicate_key(&self) -> String {
         match self {
             // URL path and query can be case-sensitive.
-            Self::Url { url } => url::Url::parse(url)
+            Self::Url { url } => crate::url_norm::Url::parse(url)
                 .map(|u| u.to_string())
                 .unwrap_or_else(|_| url.clone()),
             Self::SystemAction { action } => format!("6|{}", action.code()),
@@ -739,33 +1034,45 @@ mod base64_bytes {
     }
 }
 impl Entry {
+    #[inline]
     pub fn list_detail(&self) -> std::borrow::Cow<'_, str> {
-        let fallback = || match &self.target {
-            Target::SystemAction { action } => std::borrow::Cow::Borrowed(action.label()),
-            _ => std::borrow::Cow::Borrowed(self.target.value()),
-        };
-        if self.notes.is_empty() {
-            return fallback();
-        }
-        if !self.notes.contains(['\n', '\r']) {
-            let note = self.notes.trim();
-            return if note.is_empty() {
-                fallback()
+        if !self.notes.is_empty() {
+            let bytes = self.notes.as_bytes();
+            if !bytes.contains(&b'\n') && !bytes.contains(&b'\r') {
+                let len = bytes.len();
+                let first_ok = matches!(bytes[0], 0x21..=0x7E | 0xE4..=0xE9);
+                let last = bytes[len - 1];
+                let last_ok = (0x21..=0x7E).contains(&last)
+                    || (last >= 0x80 && len >= 3 && (0xE4..=0xE9).contains(&bytes[len - 3]));
+                if first_ok && last_ok {
+                    return std::borrow::Cow::Borrowed(&self.notes);
+                }
+                let note = self.notes.trim();
+                if !note.is_empty() {
+                    return std::borrow::Cow::Borrowed(note);
+                }
             } else {
-                std::borrow::Cow::Borrowed(note)
-            };
-        }
-        let mut out = String::new();
-        for line in self.notes.lines().map(str::trim).filter(|l| !l.is_empty()) {
-            if !out.is_empty() {
-                out.push(' ');
+                let mut out = String::new();
+                for line in self.notes.lines().map(str::trim).filter(|l| !l.is_empty()) {
+                    if !out.is_empty() {
+                        out.push(' ');
+                    }
+                    out.push_str(line);
+                }
+                if !out.is_empty() {
+                    return std::borrow::Cow::Owned(out);
+                }
             }
-            out.push_str(line);
         }
-        if out.is_empty() {
-            fallback()
-        } else {
-            std::borrow::Cow::Owned(out)
+        match &self.target {
+            Target::SystemAction { action } => std::borrow::Cow::Borrowed(action.label()),
+            Target::Program { path, .. }
+            | Target::File { path }
+            | Target::Folder { path }
+            | Target::Shortcut { path, .. } => std::borrow::Cow::Borrowed(path),
+            Target::Url { url } => std::borrow::Cow::Borrowed(url),
+            Target::App { aumid } => std::borrow::Cow::Borrowed(aumid),
+            Target::Keystroke { keys } => std::borrow::Cow::Borrowed(keys),
         }
     }
     pub fn validate(&self) -> Result<()> {
@@ -1492,5 +1799,100 @@ mod tests {
             .validate()
             .is_err()
         );
+    }
+
+    #[test]
+    fn target_single_pass_deserialize_enforces_strict_schema_and_field_order() {
+        // Every variant round-trips and supports `kind` appearing last as well as first.
+        let cases = [
+            Target::Program {
+                path: r"C:\Apps\tool.exe".into(),
+                arguments: "--flag".into(),
+                working_dir: r"C:\Apps".into(),
+                elevated: true,
+                show: ShowMode::Maximized,
+            },
+            Target::File {
+                path: r"C:\Docs\readme.md".into(),
+            },
+            Target::Folder {
+                path: r"C:\Docs".into(),
+            },
+            Target::Url {
+                url: "https://example.com/a?b=1".into(),
+            },
+            Target::Shortcut {
+                path: r"C:\Links\a.lnk".into(),
+                show: ShowMode::Minimized,
+            },
+            Target::App {
+                aumid: "Example.App!Entry".into(),
+            },
+            Target::SystemAction {
+                action: SystemAction::TaskManager,
+            },
+            Target::Keystroke {
+                keys: "Ctrl+Shift+S".into(),
+            },
+        ];
+        for target in &cases {
+            let json = serde_json::to_string(target).unwrap();
+            let parsed: Target = serde_json::from_str(&json).unwrap();
+            assert_eq!(&parsed, target);
+        }
+
+        // `kind` placed last in JSON object.
+        assert_eq!(
+            serde_json::from_str::<Target>(
+                r#"{"show":"maximized","elevated":false,"working_dir":"C:\\","arguments":"","path":"C:\\a.exe","kind":"program"}"#
+            )
+            .unwrap(),
+            Target::Program {
+                path: r"C:\a.exe".into(),
+                arguments: String::new(),
+                working_dir: r"C:\".into(),
+                elevated: false,
+                show: ShowMode::Maximized,
+            }
+        );
+
+        // Unknown fields, cross-variant extra fields, duplicate fields, and missing fields all fail.
+        for bad in [
+            r#"{"kind":"file","path":"C:\\a","extra":1}"#,
+            r#"{"kind":"file","path":"C:\\a","url":"https://example.com"}"#,
+            r#"{"kind":"url","url":"https://example.com","path":"C:\\a"}"#,
+            r#"{"kind":"shortcut","path":"C:\\a.lnk","show":"normal","elevated":false}"#,
+            r#"{"kind":"file","kind":"file","path":"C:\\a"}"#,
+            r#"{"kind":"file","path":"C:\\a","path":"C:\\b"}"#,
+            r#"{"path":"C:\\a"}"#,
+            r#"{"kind":"file"}"#,
+            r#"{"kind":"program","path":"C:\\a.exe","arguments":"","working_dir":"","elevated":false}"#,
+            r#"{"kind":"unknown_variant","path":"C:\\a"}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<Target>(bad).is_err(),
+                "expected error for {bad}"
+            );
+        }
+
+        // list_detail trims Unicode ideographic space (U+3000) while fast-pathing CJK text.
+        let mut entry = Entry {
+            icon: Vec::new(),
+            id: 1,
+            collection_id: 2,
+            name: "Tool".into(),
+            aliases: String::new(),
+            notes: "\u{3000}中文备注\u{3000}".into(),
+            target: Target::File {
+                path: r"C:\a.exe".into(),
+            },
+            position: 0,
+        };
+        assert_eq!(entry.list_detail(), "中文备注");
+        entry.notes = "基准项目 中文".into();
+        assert!(matches!(
+            entry.list_detail(),
+            std::borrow::Cow::Borrowed("基准项目 中文")
+        ));
     }
 }

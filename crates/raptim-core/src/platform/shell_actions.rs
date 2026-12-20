@@ -254,7 +254,7 @@ pub fn create_shortcut_in(
     let result: Result<(), String> = (|| {
         if let Target::Url { url } = target {
             use std::io::Write;
-            let url = url::Url::parse(url).map_err(|e| e.to_string())?;
+            let url = crate::url_norm::Url::parse(url).map_err(|e| e.to_string())?;
             let mut file = file;
             write!(file, "[InternetShortcut]\r\nURL={url}\r\n").map_err(|e| e.to_string())?;
             file.sync_all().map_err(|e| e.to_string())?;

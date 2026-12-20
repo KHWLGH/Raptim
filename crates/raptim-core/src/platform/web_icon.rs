@@ -3,8 +3,8 @@
 //! loop. Any failure — offline, dead host, undecodable image — means "no icon", the same silent
 //! outcome a missing executable has.
 
+use crate::url_norm::Url;
 use core::ffi::c_void;
-use url::Url;
 use windows::{Win32::Networking::WinHttp::*, core::PCWSTR};
 
 /// HTML is only read to find the icon links inside it.

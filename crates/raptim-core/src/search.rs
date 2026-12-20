@@ -1,5 +1,5 @@
 use crate::model::Entry;
-use pinyin::ToPinyin;
+use crate::pinyin_table::plain_pinyin;
 use std::{
     borrow::Cow,
     cell::OnceCell,
@@ -146,9 +146,8 @@ fn romanize_token(token: &str, token_lower_len: usize, scratch: &mut BuildScratc
                 at_word_start = true;
                 prev_ascii_lower = false;
             }
-        } else if let Some(pinyin) = character.to_pinyin() {
+        } else if let Some(plain) = plain_pinyin(character) {
             has_pinyin = true;
-            let plain = pinyin.plain();
             scratch.tok_full.push_str(plain);
             if let Some(first) = plain.chars().next() {
                 scratch.tok_char.push(first);
