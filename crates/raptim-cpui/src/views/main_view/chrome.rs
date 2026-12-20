@@ -752,7 +752,9 @@ pub(super) fn render_category_rail(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: 
         .column()
         .w(76)
         .h_fill()
-        .p(4)
+        .pl(5)
+        .pr(3)
+        .py(4)
         .gap(2)
         .bg(palette.navigation)
         .children_with_response(|ui| {

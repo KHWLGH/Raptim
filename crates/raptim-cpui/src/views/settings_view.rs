@@ -327,11 +327,14 @@ pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
                 ui.key(("settings_page", page), |ui| {
                     ui.scroll()
                         .fill()
-                        .scrollbar(Scrollbar::Hover)
-                        .px(14)
+                        .mr(5)
+                        .pl(14)
+                        .pr(0)
                         .pt(6)
                         .pb(14)
                         .gap(12)
+                        .scrollbar(Scrollbar::Auto)
+                        .scrollbar_gutter()
                         .children(|ui| match page {
                             0 => render_general_tab(app, ui, &palette),
                             1 => render_summon_window_tab(app, ui, &palette),
@@ -389,7 +392,7 @@ fn header_tab_pill(
     tooltip: &str,
     width: f32,
     active: bool,
-) -> (bool, i32) {
+) -> (bool, i32, cpui::Response) {
     let border_col = control_border(ui, palette);
     let resp = ui.stack().w(width).h(26).children(|ui| {
         let resp = ui
@@ -407,10 +410,11 @@ fn header_tab_pill(
         } else {
             ui_helpers::transparent()
         };
+        // Rely solely on the focusable canvas's outer `focus_ring` (`response.ring > 0.0`)
+        // for keyboard focus so mouse clicks never draw a blue box and Tab focus renders one
+        // clean focus ring with no double border.
         let mut pill = ui.row().fill().px(4).center().rounded(5).bg(bg);
-        if resp.focused() {
-            pill = pill.border(1, palette.accent);
-        } else if active {
+        if active {
             pill = pill.border(palette.hairline, border_col);
         }
         pill.children(|ui| {
@@ -447,7 +451,7 @@ fn header_tab_pill(
             step = 1;
         }
     }
-    (activated, step)
+    (activated, step, resp)
 }
 
 #[inline(never)]
@@ -495,7 +499,7 @@ fn render_header(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
                 .rounded(7)
                 .children(|ui| {
                     for &(idx, label, tip, width) in &tabs {
-                        let (activated, step) =
+                        let (activated, step, _) =
                             header_tab_pill(ui, palette, label, tip, width, idx == current_page);
                         if activated {
                             next_page = idx;
@@ -641,7 +645,7 @@ fn stepper_button(
             } else {
                 palette.control_bg
             };
-            let stroke = if enabled && resp.focused() {
+            let stroke = if enabled && resp.focus_visible() {
                 palette.accent
             } else if enabled {
                 border_col
@@ -712,7 +716,7 @@ fn scale_percent_box(
         } else {
             palette.navigation
         };
-        let border = if can_reset && resp.focused() {
+        let border = if can_reset && resp.focus_visible() {
             palette.accent
         } else {
             rest_border
@@ -2660,7 +2664,7 @@ mod tests {
             let palette = FluentPalette::for_mode(false, 1.0);
             ui.column().fill().gap(8).p(8).children(|ui| {
                 ui.row().gap(2).children(|ui| {
-                    let (act, step) =
+                    let (act, step, _) =
                         header_tab_pill(ui, &palette, "常规", "常规", 52.0, self.active_tab == 0);
                     if act {
                         self.active_tab = 0;
@@ -2791,5 +2795,82 @@ mod tests {
                 "Escape while legal modal is open must not close SettingsWindow"
             );
         }
+    }
+
+    #[test]
+    fn clicking_settings_tab_hides_focus_ring_while_tab_key_shows_it() {
+        struct TabsFocusHarness {
+            active: i32,
+            tab0_rect: cpui::Rect,
+            tab0_focused: bool,
+            tab0_focus_visible: bool,
+            tab1_focused: bool,
+            tab1_focus_visible: bool,
+        }
+
+        impl App for TabsFocusHarness {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                let palette = FluentPalette::for_mode(false, 1.0);
+                ui.row().p(8).gap(4).children(|ui| {
+                    let (act0, _, r0) =
+                        header_tab_pill(ui, &palette, "常规", "常规", 52.0, self.active == 0);
+                    self.tab0_rect = r0.rect();
+                    self.tab0_focused = r0.focused();
+                    self.tab0_focus_visible = r0.focus_visible();
+                    if act0 {
+                        self.active = 0;
+                    }
+
+                    let (act1, _, r1) =
+                        header_tab_pill(ui, &palette, "勿扰", "勿扰", 52.0, self.active == 1);
+                    self.tab1_focused = r1.focused();
+                    self.tab1_focus_visible = r1.focus_visible();
+                    if act1 {
+                        self.active = 1;
+                    }
+                });
+            }
+        }
+
+        let (light, _) = crate::theme::themes();
+        let mut renderer = Offscreen::new(200.0, 60.0, 1.0).unwrap();
+        let mut ctx = Context::new(light);
+        let mut app = TabsFocusHarness {
+            active: 1,
+            tab0_rect: cpui::Rect::default(),
+            tab0_focused: false,
+            tab0_focus_visible: false,
+            tab1_focused: false,
+            tab1_focus_visible: false,
+        };
+
+        ctx.frame(&mut renderer, &mut app);
+        ctx.frame(&mut renderer, &mut app);
+
+        // Pointer click on Tab 0 activates it with ZERO visible focus ring.
+        let cx = app.tab0_rect.x + app.tab0_rect.w * 0.5;
+        let cy = app.tab0_rect.y + app.tab0_rect.h * 0.5;
+        ctx.input.pointer = Some((cx, cy));
+        ctx.input.pressed = true;
+        ctx.input.down = true;
+        ctx.frame(&mut renderer, &mut app);
+        ctx.input.released = true;
+        ctx.input.down = false;
+        ctx.frame(&mut renderer, &mut app);
+        assert_eq!(app.active, 0);
+        assert!(app.tab0_focused);
+        assert!(
+            !app.tab0_focus_visible,
+            "clicking a Settings tab with mouse must leave focus_visible() == false"
+        );
+
+        // Pressing Tab moves keyboard focus to Tab 1 and shows the focus ring.
+        ctx.input.keys.push(Key::Tab);
+        ctx.frame(&mut renderer, &mut app);
+        assert!(app.tab1_focused);
+        assert!(
+            app.tab1_focus_visible,
+            "Tab-focusing a Settings tab must set focus_visible() == true"
+        );
     }
 }

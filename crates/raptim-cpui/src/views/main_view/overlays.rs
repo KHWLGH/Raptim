@@ -12,7 +12,9 @@ use super::{
 use crate::state::{CpuiApp, UiCommand};
 use crate::theme::FluentPalette;
 use crate::ui_helpers::{self, transparent};
-use cpui::{Align, CursorIcon, FontWeight, IconName, Key, Place, Rect, Side, Sizing, Ui};
+use cpui::{
+    Align, CursorIcon, FontWeight, IconName, Key, Place, Rect, Scrollbar, Side, Sizing, Ui,
+};
 use raptim_core::{
     i18n,
     icons::target_physical_edge,
@@ -302,115 +304,132 @@ pub(super) fn render_search_overlay(app: &mut CpuiApp, ui: &mut Ui<'_>, palette:
                         // Scrollable search results
                         let mut selected_row_resp: Option<cpui::Response> = None;
                         let results_snapshot: Vec<i64> = app.search_results.clone();
-                        ui.scroll().fill().gap(2).children(|ui| {
-                            for id in results_snapshot {
-                                let Some(entry) = app
-                                    .icon_index
-                                    .get(&id)
-                                    .and_then(|slot| app.entries.get(slot.index))
-                                    .cloned()
-                                else {
-                                    continue;
-                                };
-                                let selected = app.main_view.selected_id == id;
-                                let checked = app.browsing.selected.contains(&id);
-                                let linked = app.settings.is_linked_category(entry.collection_id);
-                                let col_name = app.collection_name(entry.collection_id).to_string();
-                                let hint = search::match_hint(&entry, &query);
-                                let row_batch_checked = batch_mode && checked;
+                        ui.scroll()
+                            .fill()
+                            .gap(2)
+                            .scrollbar(Scrollbar::Auto)
+                            .scrollbar_gutter()
+                            .children(|ui| {
+                                for id in results_snapshot {
+                                    let Some(entry) = app
+                                        .icon_index
+                                        .get(&id)
+                                        .and_then(|slot| app.entries.get(slot.index))
+                                        .cloned()
+                                    else {
+                                        continue;
+                                    };
+                                    let selected = app.main_view.selected_id == id;
+                                    let checked = app.browsing.selected.contains(&id);
+                                    let linked =
+                                        app.settings.is_linked_category(entry.collection_id);
+                                    let col_name =
+                                        app.collection_name(entry.collection_id).to_string();
+                                    let hint = search::match_hint(&entry, &query);
+                                    let row_batch_checked = batch_mode && checked;
 
-                                ui.key(("sr", id), |ui| {
-                                    let (_, resp) = ui
-                                        .row()
-                                        .w_fill()
-                                        .h(48)
-                                        .px(8)
-                                        .gap(8)
-                                        .items_center()
-                                        .rounded(palette.radius_md)
-                                        .bg(if selected || row_batch_checked {
-                                            palette.selection
-                                        } else {
-                                            transparent()
-                                        })
-                                        .border(
-                                            if row_batch_checked { 1.5 } else { 0.0 },
-                                            if row_batch_checked {
-                                                palette.accent.alpha(0.5)
+                                    ui.key(("sr", id), |ui| {
+                                        let (_, resp) = ui
+                                            .row()
+                                            .w_fill()
+                                            .h(48)
+                                            .px(8)
+                                            .gap(8)
+                                            .items_center()
+                                            .rounded(palette.radius_md)
+                                            .bg(if selected || row_batch_checked {
+                                                palette.selection
                                             } else {
                                                 transparent()
-                                            },
-                                        )
-                                        .hover(|s| {
-                                            if selected || row_batch_checked {
-                                                s
-                                            } else {
-                                                s.bg(palette.hover)
-                                            }
-                                        })
-                                        .active(|s| s.bg(palette.active))
-                                        .children_with_response(|ui| {
-                                            if batch_mode && !linked {
-                                                render_small_checkbox(ui, checked, palette);
-                                            }
-                                            render_entry_icon(app, ui, &entry, 24.0, edge, palette);
-                                            ui.column().w(Sizing::FILL).gap(1).children(|ui| {
-                                                render_highlighted_name(
-                                                    ui,
-                                                    &entry.name,
-                                                    &query,
-                                                    palette,
-                                                );
-                                                let detail_line = if let Some(h) = &hint {
-                                                    if col_name.is_empty() {
-                                                        h.clone()
-                                                    } else {
-                                                        format!("{h} · {col_name}")
-                                                    }
+                                            })
+                                            .border(
+                                                if row_batch_checked { 1.5 } else { 0.0 },
+                                                if row_batch_checked {
+                                                    palette.accent.alpha(0.5)
                                                 } else {
-                                                    col_name.clone()
-                                                };
-                                                ui.text(&detail_line)
-                                                    .text_size(12)
-                                                    .text_color(palette.muted)
-                                                    .w_fill()
-                                                    .truncate();
+                                                    transparent()
+                                                },
+                                            )
+                                            .hover(|s| {
+                                                if selected || row_batch_checked {
+                                                    s
+                                                } else {
+                                                    s.bg(palette.hover)
+                                                }
+                                            })
+                                            .active(|s| s.bg(palette.active))
+                                            .children_with_response(|ui| {
+                                                if batch_mode && !linked {
+                                                    render_small_checkbox(ui, checked, palette);
+                                                }
+                                                render_entry_icon(
+                                                    app, ui, &entry, 24.0, edge, palette,
+                                                );
+                                                ui.column().w(Sizing::FILL).gap(1).children(|ui| {
+                                                    render_highlighted_name(
+                                                        ui,
+                                                        &entry.name,
+                                                        &query,
+                                                        palette,
+                                                    );
+                                                    let detail_line = if let Some(h) = &hint {
+                                                        if col_name.is_empty() {
+                                                            h.clone()
+                                                        } else {
+                                                            format!("{h} · {col_name}")
+                                                        }
+                                                    } else {
+                                                        col_name.clone()
+                                                    };
+                                                    ui.text(&detail_line)
+                                                        .text_size(12)
+                                                        .text_color(palette.muted)
+                                                        .w_fill()
+                                                        .truncate();
+                                                });
                                             });
-                                        });
-                                    if selected {
-                                        selected_row_resp = Some(resp);
-                                    }
-                                    attach_entry_tooltip(app, ui, &resp, &entry);
-                                    if resp.hovered() {
-                                        ui.set_cursor(CursorIcon::Pointer);
-                                    }
-                                    if resp.double_clicked() {
-                                        pending_entry_click =
-                                            Some((id, true, ui.input().command, ui.input().shift));
-                                    } else if resp.clicked() {
-                                        pending_entry_click =
-                                            Some((id, false, ui.input().command, ui.input().shift));
-                                    }
-                                    if resp.middle_clicked()
-                                        && app.settings.middle_reveal
-                                        && !app.settings.middle_click_summon
-                                        && !batch_mode
-                                        && matches!(
-                                            entry.target,
-                                            Target::Program { .. }
-                                                | Target::File { .. }
-                                                | Target::Folder { .. }
-                                                | Target::Shortcut { .. }
-                                        )
-                                    {
-                                        pending_middle = Some(id);
-                                    }
-                                    if resp.secondary_clicked() && !batch_mode {
-                                        pending_menu = Some(id);
-                                    }
-                                });
-                            }
-                        });
+                                        if selected {
+                                            selected_row_resp = Some(resp);
+                                        }
+                                        attach_entry_tooltip(app, ui, &resp, &entry);
+                                        if resp.hovered() {
+                                            ui.set_cursor(CursorIcon::Pointer);
+                                        }
+                                        if resp.double_clicked() {
+                                            pending_entry_click = Some((
+                                                id,
+                                                true,
+                                                ui.input().command,
+                                                ui.input().shift,
+                                            ));
+                                        } else if resp.clicked() {
+                                            pending_entry_click = Some((
+                                                id,
+                                                false,
+                                                ui.input().command,
+                                                ui.input().shift,
+                                            ));
+                                        }
+                                        if resp.middle_clicked()
+                                            && app.settings.middle_reveal
+                                            && !app.settings.middle_click_summon
+                                            && !batch_mode
+                                            && matches!(
+                                                entry.target,
+                                                Target::Program { .. }
+                                                    | Target::File { .. }
+                                                    | Target::Folder { .. }
+                                                    | Target::Shortcut { .. }
+                                            )
+                                        {
+                                            pending_middle = Some(id);
+                                        }
+                                        if resp.secondary_clicked() && !batch_mode {
+                                            pending_menu = Some(id);
+                                        }
+                                    });
+                                }
+                            });
 
                         if std::mem::take(&mut app.main_view.reveal_selected_search)
                             && let Some(row_resp) = selected_row_resp

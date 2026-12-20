@@ -21,12 +21,14 @@ use crate::platform::Instant;
 use crate::style::{Align, Edges, Sizing, Style};
 
 /// How long the pointer rests on a widget before its tooltip shows.
-const TOOLTIP_DELAY: Duration = Duration::from_millis(100);
+const TOOLTIP_DELAY: Duration = Duration::from_millis(600);
 /// The widest a tooltip grows before its text wraps.
 const TOOLTIP_WIDTH: f32 = 320.0;
-/// After a tooltip, how long the next one shows without that wait: moving along a toolbar
-/// names each button at once.
-const TOOLTIP_WARM: Duration = Duration::from_millis(500);
+/// Disabled warm-chaining (0 ms) so moving across items toward a scrollbar never pops instant
+/// tooltips.
+const TOOLTIP_WARM: Duration = Duration::ZERO;
+/// Quiet period after wheel/drag scrolling before pointer tooltips may open again.
+const TOOLTIP_SCROLL_QUIET: Duration = Duration::from_millis(300);
 /// How long the pointer rests on the trigger of a hover card before the card opens: longer than
 /// for a tooltip, so that passing over the trigger does not open it.
 const HOVER_CARD_OPEN: Duration = Duration::from_millis(500);
@@ -128,9 +130,8 @@ impl<'u, 'a> Tooltip<'u, 'a> {
         self
     }
 
-    /// How long the pointer rests on the widget before the tooltip shows, 100 ms by default.
-    /// A set delay applies to every showing; only the default keeps the quicker repeat after
-    /// another tooltip.
+    /// How long the pointer rests on the widget before the tooltip shows, 600 ms by default.
+    /// A set delay applies to every showing.
     ///
     /// # Examples
     ///
@@ -293,17 +294,42 @@ impl<'a> Ui<'a> {
             ctx.tooltip_hidden = Some(closer);
         }
         let hidden = ctx.tooltip_hidden == Some(closer);
-        let resting = hovered && !ctx.input.down && !ctx.tooltip_pressed;
+        let on_scrollbar_or_grabber = ctx.hot_edge.iter().any(Option::is_some)
+            || ctx.active.is_some_and(|id| ctx.is_grabber(id))
+            || ctx.hot.is_some_and(|id| ctx.is_grabber(id));
+        let scroll_quiet_until = ctx
+            .scroll
+            .values()
+            .filter_map(|s| s.moved_at)
+            .filter_map(|at| at.checked_add(TOOLTIP_SCROLL_QUIET))
+            .max();
+        let active_scroll =
+            ctx.input.scroll != 0.0 || ctx.input.scroll_x != 0.0 || ctx.any_scrolling();
+        let scrolling = active_scroll || scroll_quiet_until.is_some_and(|until| now < until);
+        let resting = hovered
+            && !ctx.input.down
+            && !ctx.tooltip_pressed
+            && !on_scrollbar_or_grabber
+            && !scrolling;
+        if hovered
+            && !ctx.input.down
+            && !ctx.tooltip_pressed
+            && !on_scrollbar_or_grabber
+            && !active_scroll
+            && let Some(until) = scroll_quiet_until.filter(|&until| now < until)
+        {
+            ctx.wake_at(until);
+        }
         let wait = delay.unwrap_or(TOOLTIP_DELAY);
         let rested = resting
             && ctx.hot_since.is_some_and(|since| {
                 // A delay too long for the clock never comes due.
                 let at = since.checked_add(wait);
-                // Moving along a toolbar after another tooltip skips the default wait.
                 let warm = delay.is_none()
+                    && !TOOLTIP_WARM.is_zero()
                     && ctx
                         .tooltip_at
-                        .is_some_and(|shown| now < shown + TOOLTIP_WARM);
+                        .is_some_and(|shown| now.saturating_duration_since(shown) < TOOLTIP_WARM);
                 let due = at.is_some_and(|at| now >= at);
                 if let Some(at) = at.filter(|at| now < *at && !warm) {
                     ctx.wake_at(at);
@@ -2201,5 +2227,181 @@ impl Drop for AlertDialog<'_, '_> {
         if !self.shown && !std::thread::panicking() {
             self.show();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{App, Context, Offscreen, Scrollbar, Theme};
+
+    #[derive(Default)]
+    struct TooltipScrollApp {
+        btn_a: Rect,
+        btn_b: Rect,
+        scroll_rect: Rect,
+        row_rect: Rect,
+    }
+
+    impl App for TooltipScrollApp {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            ui.column().p(8).gap(8).children(|ui| {
+                ui.row().gap(8).children(|ui| {
+                    let a = ui.button("Alpha").tooltip("Tip A").response();
+                    self.btn_a = a.rect();
+                    let b = ui.button("Beta").tooltip("Tip B").response();
+                    self.btn_b = b.rect();
+                });
+                let (_, scroll_resp) = ui
+                    .scroll()
+                    .w(200)
+                    .h(120)
+                    .scrollbar(Scrollbar::Auto)
+                    .children_with_response(|ui| {
+                        for i in 0..20 {
+                            let r = ui
+                                .button(format_args!("Row {i}"))
+                                .w_fill()
+                                .tooltip("Row tip")
+                                .response();
+                            if i == 0 {
+                                self.row_rect = r.rect();
+                            }
+                        }
+                    });
+                self.scroll_rect = scroll_resp.rect();
+            });
+        }
+    }
+
+    fn center(r: Rect) -> (f32, f32) {
+        (r.x + r.w * 0.5, r.y + r.h * 0.5)
+    }
+
+    fn has_tooltip(ctx: &Context) -> bool {
+        ctx.accessibility()
+            .nodes
+            .iter()
+            .any(|(_, n)| n.role() == accesskit::Role::Tooltip)
+    }
+
+    #[test]
+    fn tooltip_respects_600ms_delay_no_warm_bypass_and_scrollbar_suppression() {
+        let mut renderer = Offscreen::new(320.0, 260.0, 1.0).unwrap();
+        let mut ctx = Context::new(Theme {
+            motion: 0.0,
+            ..Theme::light()
+        });
+        let mut app = TooltipScrollApp::default();
+        let t0 = Instant::now();
+
+        ctx.input.time = Some(t0);
+        ctx.frame(&mut renderer, &mut app);
+        ctx.input.time = Some(t0 + Duration::from_millis(16));
+        ctx.frame(&mut renderer, &mut app);
+
+        // Hover Alpha: must NOT show at 0ms, 100ms, or 400ms; MUST show at 600ms.
+        let hover_a_start = t0 + Duration::from_millis(50);
+        ctx.input.pointer = Some(center(app.btn_a));
+        ctx.input.time = Some(hover_a_start);
+        ctx.frame(&mut renderer, &mut app);
+        assert!(!has_tooltip(&ctx), "tooltip must not show immediately");
+
+        for ms in [100, 400, 599] {
+            ctx.input.time = Some(hover_a_start + Duration::from_millis(ms));
+            ctx.frame(&mut renderer, &mut app);
+            assert!(
+                !has_tooltip(&ctx),
+                "tooltip must not show after only {ms} ms"
+            );
+        }
+
+        ctx.input.time = Some(hover_a_start + Duration::from_millis(600));
+        ctx.frame(&mut renderer, &mut app);
+        assert!(has_tooltip(&ctx), "tooltip must show at 600 ms");
+
+        // Immediately move to Beta: warm bypass is disabled so it must wait the full 600ms again.
+        let hover_b_start = hover_a_start + Duration::from_millis(650);
+        ctx.input.pointer = Some(center(app.btn_b));
+        ctx.input.time = Some(hover_b_start);
+        ctx.frame(&mut renderer, &mut app);
+        assert!(
+            !has_tooltip(&ctx),
+            "moving to another widget must not pop an instant 0 ms warm tooltip"
+        );
+
+        ctx.input.time = Some(hover_b_start + Duration::from_millis(400));
+        ctx.frame(&mut renderer, &mut app);
+        assert!(
+            !has_tooltip(&ctx),
+            "subsequent widget tooltip must still wait past 400 ms"
+        );
+
+        ctx.input.time = Some(hover_b_start + Duration::from_millis(600));
+        ctx.frame(&mut renderer, &mut app);
+        assert!(
+            has_tooltip(&ctx),
+            "subsequent widget tooltip must appear at 600 ms"
+        );
+
+        // Move pointer into the right 14 DIP scrollbar edge strip over Row 0: tooltip suppressed!
+        let edge_pt = (app.scroll_rect.right() - 8.0, app.row_rect.y + 8.0);
+        let edge_start = hover_b_start + Duration::from_millis(700);
+        ctx.input.pointer = Some(edge_pt);
+        ctx.input.time = Some(edge_start);
+        ctx.frame(&mut renderer, &mut app);
+        ctx.input.time = Some(edge_start + Duration::from_millis(1000));
+        ctx.frame(&mut renderer, &mut app);
+        assert!(
+            !has_tooltip(&ctx),
+            "tooltip must be suppressed while pointer is on the scrollbar edge"
+        );
+
+        // Press and drag on the scrollbar strip: tooltip stays suppressed while dragging.
+        let drag_start = edge_start + Duration::from_millis(1100);
+        ctx.input.pointer = Some(edge_pt);
+        ctx.input.pressed = true;
+        ctx.input.down = true;
+        ctx.input.time = Some(drag_start);
+        ctx.frame(&mut renderer, &mut app);
+        ctx.input.pointer = Some((edge_pt.0, edge_pt.1 + 30.0));
+        ctx.input.time = Some(drag_start + Duration::from_millis(800));
+        ctx.frame(&mut renderer, &mut app);
+        assert!(
+            !has_tooltip(&ctx),
+            "tooltip must stay suppressed while dragging scrollbar"
+        );
+        ctx.input.released = true;
+        ctx.input.down = false;
+        ctx.input.time = Some(drag_start + Duration::from_millis(850));
+        ctx.frame(&mut renderer, &mut app);
+
+        // Hover Row 0 center and wheel-scroll: tooltip suppressed during scroll quiet window.
+        let row_pt = (app.scroll_rect.x + 40.0, app.scroll_rect.y + 12.0);
+        let wheel_at = drag_start + Duration::from_millis(1500);
+        ctx.input.pointer = Some(row_pt);
+        ctx.input.time = Some(wheel_at);
+        ctx.frame(&mut renderer, &mut app);
+        ctx.input.time = Some(wheel_at + Duration::from_millis(650));
+        ctx.frame(&mut renderer, &mut app);
+        assert!(
+            has_tooltip(&ctx),
+            "row tooltip should open after resting 650 ms away from scrollbar"
+        );
+
+        let scroll_at = wheel_at + Duration::from_millis(700);
+        ctx.input.scroll = 40.0;
+        ctx.input.time = Some(scroll_at);
+        ctx.frame(&mut renderer, &mut app);
+        assert!(
+            !has_tooltip(&ctx),
+            "active wheel scroll must suppress tooltips immediately"
+        );
+        ctx.input.time = Some(scroll_at + Duration::from_millis(150));
+        ctx.frame(&mut renderer, &mut app);
+        assert!(
+            !has_tooltip(&ctx),
+            "tooltip must stay suppressed within 300 ms scroll quiet period"
+        );
     }
 }

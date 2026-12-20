@@ -13,7 +13,7 @@ use crate::icons::fallback_icon;
 use crate::state::{CpuiApp, UiCommand};
 use crate::theme::FluentPalette;
 use crate::ui_helpers::transparent;
-use cpui::{Align, Color, CursorIcon, FontWeight, IconName, Sizing, Ui};
+use cpui::{Align, Color, CursorIcon, FontWeight, IconName, Scrollbar, Sizing, Ui};
 use raptim_core::{
     i18n,
     icons::{IconKey, target_physical_edge},
@@ -383,7 +383,9 @@ pub(super) fn render_entry_area(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fl
     } else {
         expected_area_w
     };
-    let avail_w = (area_w - 16.0).max(120.0);
+    // Subtract scroll container right margin (5 DIP, clearing the 5 DIP native resize edge),
+    // left padding (8 DIP), and the dedicated 14 DIP scrollbar gutter (`5 + 8 + 14 = 27`).
+    let avail_w = (area_w - 27.0).max(120.0);
     let (columns, row_height) = grid_metrics(
         avail_w,
         list_view,
@@ -605,196 +607,206 @@ pub(super) fn render_entry_area(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fl
                 0.0
             };
 
-            let (_, scroll_resp) = ui.scroll().fill().p(8).gap(0).children_with_response(|ui| {
-                if top_spacer > 0.0 {
-                    ui.row().w_fill().h(top_spacer);
-                }
-
-                let dragging_entry = match &app.main_view.drag.active {
-                    Some(DragPayload::Entry {
-                        id,
-                        source_category,
-                        ..
-                    }) => Some((*id, *source_category)),
-                    _ => None,
-                };
-                let dragging_col = match &app.main_view.drag.active {
-                    Some(DragPayload::Collection { id, .. }) => Some(*id),
-                    _ => None,
-                };
-
-                for (row_idx, row) in layout.rows[row_start..row_end].iter().enumerate() {
-                    let abs_row_idx = row_start + row_idx;
-                    let row_h = (row.y_end - row.y_start).max(1) as f32;
-                    let (cat_linked, cat_linked_path) = linked_by_cat
-                        .get(&row.category_id)
-                        .cloned()
-                        .unwrap_or((false, String::new()));
-
-                    if row.spacer {
-                        ui.row().w_fill().h(row_h);
-                        continue;
+            let (_, scroll_resp) = ui
+                .scroll()
+                .fill()
+                .mr(5)
+                .pl(8)
+                .pr(0)
+                .py(8)
+                .gap(0)
+                .scrollbar(Scrollbar::Auto)
+                .scrollbar_gutter()
+                .children_with_response(|ui| {
+                    if top_spacer > 0.0 {
+                        ui.row().w_fill().h(top_spacer);
                     }
 
-                    if row.is_header {
-                        let selected_count =
-                            selected_counts.get(&row.category_id).copied().unwrap_or(0);
-                        ui.key(("whdr", row.category_id), |ui| {
-                            render_waterfall_header_bar(
-                                app,
-                                ui,
-                                palette,
-                                WaterfallHeaderProps {
-                                    category_id: row.category_id,
-                                    title: &row.title,
-                                    collapsed: row.collapsed,
-                                    total_count: row.section_count,
-                                    selected_count,
-                                    linked: cat_linked,
-                                    linked_path: &cat_linked_path,
-                                    batch_mode,
-                                    sortable,
-                                    sticky: false,
-                                    pointer,
-                                    ext_hover,
-                                    ext_pos: (ext_x, ext_y),
-                                    dragging_entry,
-                                    dragging_col,
-                                },
-                                WaterfallHeaderActions {
-                                    on_fold: &mut pending_toggle_fold,
-                                    on_batch_toggle: &mut pending_batch_toggle_cat,
-                                    on_add: &mut pending_add_in_cat,
-                                    on_menu: &mut pending_menu,
-                                    on_drag_press: &mut pending_drag_press,
-                                    on_ext_hit: &mut pending_ext_cat,
-                                },
-                            );
-                        });
-                        continue;
-                    }
+                    let dragging_entry = match &app.main_view.drag.active {
+                        Some(DragPayload::Entry {
+                            id,
+                            source_category,
+                            ..
+                        }) => Some((*id, *source_category)),
+                        _ => None,
+                    };
+                    let dragging_col = match &app.main_view.drag.active {
+                        Some(DragPayload::Collection { id, .. }) => Some(*id),
+                        _ => None,
+                    };
 
-                    if row.empty_slot {
-                        ui.key(("eslot", row.category_id), |ui| {
-                            let rect_key = ("eslot_rect", row.category_id);
-                            let prev_rect: cpui::Rect = ui.local(rect_key, cpui::Rect::default);
-                            let ext_inside =
-                                ext_hover && !cat_linked && prev_rect.contains(ext_x, ext_y);
-                            if ext_inside {
-                                pending_ext_cat = Some(row.category_id);
-                            }
-                            let mut slot_drag_valid = false;
-                            let mut slot_clash = false;
-                            if let Some((src_id, src_cat)) = dragging_entry
-                                && pointer.is_some_and(|(px, py)| prev_rect.contains(px, py))
-                            {
-                                let (valid, clash, hint) = preview_entry_drop(
+                    for (row_idx, row) in layout.rows[row_start..row_end].iter().enumerate() {
+                        let abs_row_idx = row_start + row_idx;
+                        let row_h = (row.y_end - row.y_start).max(1) as f32;
+                        let (cat_linked, cat_linked_path) = linked_by_cat
+                            .get(&row.category_id)
+                            .cloned()
+                            .unwrap_or((false, String::new()));
+
+                        if row.spacer {
+                            ui.row().w_fill().h(row_h);
+                            continue;
+                        }
+
+                        if row.is_header {
+                            let selected_count =
+                                selected_counts.get(&row.category_id).copied().unwrap_or(0);
+                            ui.key(("whdr", row.category_id), |ui| {
+                                render_waterfall_header_bar(
                                     app,
-                                    src_id,
-                                    src_cat,
-                                    row.category_id,
-                                    app.main_view.drag.copy_mode,
+                                    ui,
+                                    palette,
+                                    WaterfallHeaderProps {
+                                        category_id: row.category_id,
+                                        title: &row.title,
+                                        collapsed: row.collapsed,
+                                        total_count: row.section_count,
+                                        selected_count,
+                                        linked: cat_linked,
+                                        linked_path: &cat_linked_path,
+                                        batch_mode,
+                                        sortable,
+                                        sticky: false,
+                                        pointer,
+                                        ext_hover,
+                                        ext_pos: (ext_x, ext_y),
+                                        dragging_entry,
+                                        dragging_col,
+                                    },
+                                    WaterfallHeaderActions {
+                                        on_fold: &mut pending_toggle_fold,
+                                        on_batch_toggle: &mut pending_batch_toggle_cat,
+                                        on_add: &mut pending_add_in_cat,
+                                        on_menu: &mut pending_menu,
+                                        on_drag_press: &mut pending_drag_press,
+                                        on_ext_hit: &mut pending_ext_cat,
+                                    },
                                 );
-                                slot_drag_valid = valid;
-                                slot_clash = clash;
-                                app.main_view.drag.drop_clash = clash;
-                                app.main_view.drag.drop_hint = hint;
-                                if valid {
-                                    app.main_view.drag.drop_action =
-                                        Some(DropAction::CategoryEnd {
-                                            dest_cat: row.category_id,
-                                        });
+                            });
+                            continue;
+                        }
+
+                        if row.empty_slot {
+                            ui.key(("eslot", row.category_id), |ui| {
+                                let rect_key = ("eslot_rect", row.category_id);
+                                let prev_rect: cpui::Rect = ui.local(rect_key, cpui::Rect::default);
+                                let ext_inside =
+                                    ext_hover && !cat_linked && prev_rect.contains(ext_x, ext_y);
+                                if ext_inside {
+                                    pending_ext_cat = Some(row.category_id);
                                 }
-                            }
-                            let highlight = ext_inside || slot_drag_valid;
-                            let label = if cat_linked {
-                                i18n::t("关联文件夹为空", "Linked folder is empty")
-                            } else if batch_mode {
-                                i18n::t("此分类暂无项目", "No items in this category")
-                            } else if highlight {
-                                i18n::t("松开放入此分类", "Release to place here")
-                            } else {
-                                i18n::t(
-                                    "拖入项目或右键添加到此分类",
-                                    "Drop items here or right-click to add",
-                                )
-                            };
-                            let (_, resp) = ui
-                                .row()
-                                .w_fill()
-                                .h(row_h)
-                                .py(3)
-                                .px(2)
-                                .children_with_response(|ui| {
-                                    ui.row()
-                                        .fill()
-                                        .center()
-                                        .rounded(palette.radius_md)
-                                        .bg(if highlight {
-                                            palette.selection
-                                        } else {
-                                            transparent()
-                                        })
-                                        .border(
-                                            if highlight || slot_clash {
-                                                1.5
+                                let mut slot_drag_valid = false;
+                                let mut slot_clash = false;
+                                if let Some((src_id, src_cat)) = dragging_entry
+                                    && pointer.is_some_and(|(px, py)| prev_rect.contains(px, py))
+                                {
+                                    let (valid, clash, hint) = preview_entry_drop(
+                                        app,
+                                        src_id,
+                                        src_cat,
+                                        row.category_id,
+                                        app.main_view.drag.copy_mode,
+                                    );
+                                    slot_drag_valid = valid;
+                                    slot_clash = clash;
+                                    app.main_view.drag.drop_clash = clash;
+                                    app.main_view.drag.drop_hint = hint;
+                                    if valid {
+                                        app.main_view.drag.drop_action =
+                                            Some(DropAction::CategoryEnd {
+                                                dest_cat: row.category_id,
+                                            });
+                                    }
+                                }
+                                let highlight = ext_inside || slot_drag_valid;
+                                let label = if cat_linked {
+                                    i18n::t("关联文件夹为空", "Linked folder is empty")
+                                } else if batch_mode {
+                                    i18n::t("此分类暂无项目", "No items in this category")
+                                } else if highlight {
+                                    i18n::t("松开放入此分类", "Release to place here")
+                                } else {
+                                    i18n::t(
+                                        "拖入项目或右键添加到此分类",
+                                        "Drop items here or right-click to add",
+                                    )
+                                };
+                                let (_, resp) = ui
+                                    .row()
+                                    .w_fill()
+                                    .h(row_h)
+                                    .py(3)
+                                    .px(2)
+                                    .children_with_response(|ui| {
+                                        ui.row()
+                                            .fill()
+                                            .center()
+                                            .rounded(palette.radius_md)
+                                            .bg(if highlight {
+                                                palette.selection
                                             } else {
-                                                palette.hairline
-                                            },
-                                            if slot_clash {
-                                                palette.danger
-                                            } else if highlight {
-                                                palette.accent
-                                            } else {
-                                                palette.subtle_stroke
-                                            },
-                                        )
-                                        .children(|ui| {
-                                            ui.text(label)
-                                                .text_size(12)
-                                                .text_color(if slot_clash {
+                                                transparent()
+                                            })
+                                            .border(
+                                                if highlight || slot_clash {
+                                                    1.5
+                                                } else {
+                                                    palette.hairline
+                                                },
+                                                if slot_clash {
                                                     palette.danger
                                                 } else if highlight {
                                                     palette.accent
                                                 } else {
-                                                    palette.muted
-                                                })
-                                                .truncate();
-                                        });
-                                });
-                            ui.local_mut(rect_key, cpui::Rect::default, |r| *r = resp.rect());
-                            if resp.secondary_clicked() && !batch_mode {
-                                pending_menu = Some((4, row.category_id));
-                            }
-                            if resp.double_clicked()
-                                && app.settings.double_click_add
-                                && !interacting
-                                && !app.main_view.busy
-                                && !cat_linked
-                            {
-                                pending_add_in_cat = Some(row.category_id);
-                            }
-                        });
-                        continue;
-                    }
+                                                    palette.subtle_stroke
+                                                },
+                                            )
+                                            .children(|ui| {
+                                                ui.text(label)
+                                                    .text_size(12)
+                                                    .text_color(if slot_clash {
+                                                        palette.danger
+                                                    } else if highlight {
+                                                        palette.accent
+                                                    } else {
+                                                        palette.muted
+                                                    })
+                                                    .truncate();
+                                            });
+                                    });
+                                ui.local_mut(rect_key, cpui::Rect::default, |r| *r = resp.rect());
+                                if resp.secondary_clicked() && !batch_mode {
+                                    pending_menu = Some((4, row.category_id));
+                                }
+                                if resp.double_clicked()
+                                    && app.settings.double_click_add
+                                    && !interacting
+                                    && !app.main_view.busy
+                                    && !cat_linked
+                                {
+                                    pending_add_in_cat = Some(row.category_id);
+                                }
+                            });
+                            continue;
+                        }
 
-                    // Item row (1 item in list mode, up to `columns` items in grid mode)
-                    ui.key(
-                        ("grow", abs_row_idx, row.category_id, row.item_start),
-                        |ui| {
-                            let row_rect_key = ("grow_rect", abs_row_idx);
-                            let prev_row_rect: cpui::Rect =
-                                ui.local(row_rect_key, cpui::Rect::default);
-                            let row_ext_hit = ext_hover
-                                && show_headers
-                                && !cat_linked
-                                && prev_row_rect.contains(ext_x, ext_y);
-                            if row_ext_hit {
-                                pending_ext_cat = Some(row.category_id);
-                            }
+                        // Item row (1 item in list mode, up to `columns` items in grid mode)
+                        ui.key(
+                            ("grow", abs_row_idx, row.category_id, row.item_start),
+                            |ui| {
+                                let row_rect_key = ("grow_rect", abs_row_idx);
+                                let prev_row_rect: cpui::Rect =
+                                    ui.local(row_rect_key, cpui::Rect::default);
+                                let row_ext_hit = ext_hover
+                                    && show_headers
+                                    && !cat_linked
+                                    && prev_row_rect.contains(ext_x, ext_y);
+                                if row_ext_hit {
+                                    pending_ext_cat = Some(row.category_id);
+                                }
 
-                            let mut trailing_drop_highlight = false;
-                            let (_, row_resp) = ui
+                                let mut trailing_drop_highlight = false;
+                                let (_, row_resp) = ui
                                 .row()
                                 .w_fill()
                                 .h(row_h)
@@ -1055,17 +1067,17 @@ pub(super) fn render_entry_area(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fl
                                         }
                                     }
                                 });
-                            ui.local_mut(row_rect_key, cpui::Rect::default, |r| {
-                                *r = row_resp.rect();
-                            });
-                        },
-                    );
-                }
+                                ui.local_mut(row_rect_key, cpui::Rect::default, |r| {
+                                    *r = row_resp.rect();
+                                });
+                            },
+                        );
+                    }
 
-                if bottom_spacer > 0.0 {
-                    ui.row().w_fill().h(bottom_spacer);
-                }
-            });
+                    if bottom_spacer > 0.0 {
+                        ui.row().w_fill().h(bottom_spacer);
+                    }
+                });
 
             // Sticky waterfall header pinned smoothly at the top of the viewport while scrolled inside a section
             if show_headers && scroll_offset > 1.0 {
@@ -1096,7 +1108,7 @@ pub(super) fn render_entry_area(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fl
                         ui.column()
                             .absolute()
                             .left(8)
-                            .right(8)
+                            .right(19)
                             .top(sticky_top)
                             .bg(palette.surface)
                             .children(|ui| {
@@ -1155,7 +1167,7 @@ pub(super) fn render_entry_area(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fl
                     .row()
                     .absolute()
                     .left(8)
-                    .right(8)
+                    .right(19)
                     .h(28)
                     .px(10)
                     .items_center()

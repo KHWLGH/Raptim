@@ -294,9 +294,9 @@ pub const RESIZE_TOP: u8 = 1 << 2;
 pub const RESIZE_BOTTOM: u8 = 1 << 3;
 pub const RESIZE_ALL: u8 = RESIZE_LEFT | RESIZE_RIGHT | RESIZE_TOP | RESIZE_BOTTOM;
 
-pub const RESIZE_BORDER_DIP: f32 = 8.0;
-pub const RESIZE_TOP_BORDER_DIP: f32 = 6.0;
-pub const RESIZE_CORNER_DIP: f32 = 18.0;
+pub const RESIZE_BORDER_DIP: f32 = 5.0;
+pub const RESIZE_TOP_BORDER_DIP: f32 = 5.0;
+pub const RESIZE_CORNER_DIP: f32 = 16.0;
 pub const EDGE_NEAR_MARGIN_DIP: f32 = 16.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -329,15 +329,15 @@ pub fn allowed_resize_edges(dock: Option<Edge>, hidden: bool, moving: bool) -> u
 }
 
 pub fn resize_border_px(os_scale: f32) -> i32 {
-    (RESIZE_BORDER_DIP * os_scale.max(1.0)).round().max(8.0) as i32
+    (RESIZE_BORDER_DIP * os_scale.max(1.0)).round().max(5.0) as i32
 }
 
 pub fn resize_top_border_px(os_scale: f32) -> i32 {
-    (RESIZE_TOP_BORDER_DIP * os_scale.max(1.0)).round().max(6.0) as i32
+    (RESIZE_TOP_BORDER_DIP * os_scale.max(1.0)).round().max(5.0) as i32
 }
 
 pub fn resize_corner_px(os_scale: f32) -> i32 {
-    (RESIZE_CORNER_DIP * os_scale.max(1.0)).round().max(18.0) as i32
+    (RESIZE_CORNER_DIP * os_scale.max(1.0)).round().max(16.0) as i32
 }
 
 pub fn edge_near_margin_px(os_scale: f32) -> i32 {
@@ -921,6 +921,10 @@ mod tests {
 
     #[test]
     fn resize_hit_test_and_docked_edge_grace_behave_cleanly() {
+        assert_eq!(resize_border_px(1.0), 5);
+        assert_eq!(resize_top_border_px(1.0), 5);
+        assert_eq!(resize_corner_px(1.0), 16);
+
         let rect = Rect {
             x: 100,
             y: 200,
@@ -929,48 +933,53 @@ mod tests {
         };
         // Center and interior beyond border_px stay client even inside corner_px x corner_px.
         assert_eq!(
-            resize_hit_test(rect, (112, 212), 8, 6, 18, RESIZE_ALL),
+            resize_hit_test(rect, (112, 212), 5, 5, 16, RESIZE_ALL),
             ResizeHit::Client
         );
-        // Top title-bar area below top_border_px (y=206) stays client so buttons remain crisp.
+        // Interior scrollbars inset >= 6 px from the right edge stay strictly Client.
         assert_eq!(
-            resize_hit_test(rect, (250, 206), 8, 6, 18, RESIZE_ALL),
+            resize_hit_test(rect, (494, 450), 5, 5, 16, RESIZE_ALL),
+            ResizeHit::Client
+        );
+        // Top title-bar area below top_border_px (y=205) stays client so buttons remain crisp.
+        assert_eq!(
+            resize_hit_test(rect, (250, 205), 5, 5, 16, RESIZE_ALL),
             ResizeHit::Client
         );
         // L-shaped corners trigger when within border_px of one edge and corner_px of the other.
         assert_eq!(
-            resize_hit_test(rect, (112, 202), 8, 6, 18, RESIZE_ALL),
+            resize_hit_test(rect, (112, 202), 5, 5, 16, RESIZE_ALL),
             ResizeHit::TopLeft
         );
         assert_eq!(
-            resize_hit_test(rect, (497, 212), 8, 6, 18, RESIZE_ALL),
+            resize_hit_test(rect, (497, 212), 5, 5, 16, RESIZE_ALL),
             ResizeHit::TopRight
         );
         assert_eq!(
-            resize_hit_test(rect, (103, 688), 8, 6, 18, RESIZE_ALL),
+            resize_hit_test(rect, (103, 688), 5, 5, 16, RESIZE_ALL),
             ResizeHit::BottomLeft
         );
         assert_eq!(
-            resize_hit_test(rect, (486, 696), 8, 6, 18, RESIZE_ALL),
+            resize_hit_test(rect, (486, 696), 5, 5, 16, RESIZE_ALL),
             ResizeHit::BottomRight
         );
-        // Mid-edges trigger single-axis resize.
+        // Mid-edges trigger single-axis resize inside the 5 px border.
         assert_eq!(
-            resize_hit_test(rect, (104, 450), 8, 6, 18, RESIZE_ALL),
+            resize_hit_test(rect, (104, 450), 5, 5, 16, RESIZE_ALL),
             ResizeHit::Left
         );
         assert_eq!(
-            resize_hit_test(rect, (495, 450), 8, 6, 18, RESIZE_ALL),
+            resize_hit_test(rect, (495, 450), 5, 5, 16, RESIZE_ALL),
             ResizeHit::Right
         );
         // Docked left disables the off-screen left edge and promotes top-left to Top only.
         let left_mask = allowed_resize_edges(Some(Edge::Left), false, false);
         assert_eq!(
-            resize_hit_test(rect, (102, 450), 8, 6, 18, left_mask),
+            resize_hit_test(rect, (102, 450), 5, 5, 16, left_mask),
             ResizeHit::Client
         );
         assert_eq!(
-            resize_hit_test(rect, (102, 202), 8, 6, 18, left_mask),
+            resize_hit_test(rect, (102, 202), 5, 5, 16, left_mask),
             ResizeHit::Top
         );
         // Hidden or sliding windows disable resize completely.

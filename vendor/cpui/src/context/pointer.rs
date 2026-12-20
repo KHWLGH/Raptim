@@ -120,7 +120,8 @@ impl Context {
             .input
             .pointer
             .map_or((None, None), |at| self.pointer_hit(at));
-        let tooltip = if self.input.touch || self.tooltip_labels.is_empty() {
+        let on_scrollbar_edge = edges.iter().any(Option::is_some);
+        let tooltip = if self.input.touch || self.tooltip_labels.is_empty() || on_scrollbar_edge {
             None
         } else {
             self.input
@@ -186,6 +187,11 @@ impl Context {
         }
     }
 
+    /// Whether `id` is a grabber (such as a scrollbar or slider) in this or the previous pass.
+    pub(crate) fn is_grabber(&self, id: Id) -> bool {
+        self.grabbers.contains(&id) || self.grabbers_before.contains(&id)
+    }
+
     /// Returns whether the hovered widget handles drags, so touch movement should not scroll.
     ///
     /// # Examples
@@ -215,6 +221,13 @@ impl Context {
                 .0
                 .is_some_and(|id| self.grabbers.contains(&id))
         })
+    }
+
+    /// Whether any scroll area is currently gliding, flinging, or touch-dragging.
+    pub(crate) fn any_scrolling(&self) -> bool {
+        self.inertia
+            .iter()
+            .any(|i| i.active() || i.dragging().is_some())
     }
 
     /// Whether the scroll area `id` is being dragged or flinging.

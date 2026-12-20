@@ -185,6 +185,8 @@ pub(crate) struct ScrollState {
     /// shows a moment after both. Code scrolling it does not show it.
     pub(crate) moved_at: Option<Instant>,
     pub(crate) wanted_at: Option<Instant>,
+    /// Whether this scroll area currently shows a scrollbar (`show != Scrollbar::Never`).
+    pub(crate) has_scrollbar: bool,
     /// When a snapping area last came to rest on a snap point: it snaps again only once input has
     /// moved it since, not when code or new content does.
     pub(crate) settled_at: Option<Instant>,
@@ -571,6 +573,8 @@ pub struct Context {
     pub(crate) last_tree_lines: Vec<TreeLine>,
     /// Widgets that handle drags themselves: dragging on them does not scroll.
     pub(crate) grabbers: Vec<Id>,
+    /// `grabbers` of the previous pass, so tooltips declared before scrollbars see them.
+    pub(crate) grabbers_before: Vec<Id>,
     /// Widgets in a title bar, such as its window buttons, which keep the pointer over the edges
     /// that resize a window without decorations.
     pub(crate) title_bar_widgets: IdSet<Id>,
@@ -962,6 +966,7 @@ impl Context {
             tree_lines: Vec::new(),
             last_tree_lines: Vec::new(),
             grabbers: Vec::new(),
+            grabbers_before: Vec::new(),
             title_bar_widgets: IdSet::default(),
             maximize_button: None,
             scrollers: Vec::new(),
@@ -1542,6 +1547,7 @@ impl Context {
         self.closers.clear();
         std::mem::swap(&mut self.tree_lines, &mut self.last_tree_lines);
         self.tree_lines.clear();
+        std::mem::swap(&mut self.grabbers, &mut self.grabbers_before);
         self.grabbers.clear();
         self.title_bar_widgets.clear();
         self.maximize_button = None;
@@ -1954,6 +1960,7 @@ impl Context {
                 moved_at: state.moved_at,
                 settled_at: state.settled_at,
                 wanted_at: state.wanted_at,
+                has_scrollbar: state.has_scrollbar,
             };
             if stops {
                 self.inertia.iter_mut().for_each(|i| i.stop(id));

@@ -10,7 +10,7 @@ mod modals;
 use crate::state::{AppEvent, CpuiApp};
 use crate::theme::FluentPalette;
 use crate::ui_helpers;
-use cpui::{Bitmap, CursorIcon, IconName, Key, KeyCode, Ui};
+use cpui::{Bitmap, CursorIcon, IconName, Key, KeyCode, Scrollbar, Ui};
 use logic::{
     PeIconItem, TreeKeyStep, build_category_tree_nodes, build_entry_draft_unchecked,
     detect_target_kind_for_path, first_regular_category, icon_reset_button_label,
@@ -641,15 +641,18 @@ fn render_form_shell(
                     }
                 });
 
-            // Scrollable form body + inline error banner (outer pr(4) + scroll pr(10) = 14px symmetry)
-            ui.column().fill().pr(4).children(|ui| {
+            // Scrollable form body + inline error banner (outer pr(5) keeps the 14 DIP scrollbar
+            // gutter cleanly clear of the 5 DIP native right resize edge).
+            ui.column().fill().pr(5).children(|ui| {
                 ui.scroll()
                     .fill()
                     .pl(14)
-                    .pr(10)
+                    .pr(0)
                     .pt(2)
                     .pb(6)
                     .gap(8)
+                    .scrollbar(Scrollbar::Auto)
+                    .scrollbar_gutter()
                     .children(|ui| {
                         let saving = state.saving;
                         let control_border = ui.theme().border;
@@ -1302,7 +1305,7 @@ fn render_form_shell(
 
                 // Inline error banner above sticky footer
                 if !state.error.is_empty() {
-                    ui.row().w_fill().pl(14).pr(10).pb(8).children(|ui| {
+                    ui.row().w_fill().pl(14).pr(9).pb(8).children(|ui| {
                         ui_helpers::error_banner(ui, palette, &state.error);
                     });
                 }

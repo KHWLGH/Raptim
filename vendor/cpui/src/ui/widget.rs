@@ -117,6 +117,21 @@ impl Response {
         self.ring
     }
 
+    /// Whether a [focusable canvas](crate::Canvas::focusable) currently has keyboard-visible
+    /// focus (`true` on Tab/arrow navigation, `false` on mouse clicks).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # cpui::doctest::show(move |ui| {
+    /// let dial = ui.canvas(40, 40).focusable().paint(|_| {});
+    /// assert!(!dial.focus_visible());
+    /// # });
+    /// ```
+    pub fn focus_visible(&self) -> bool {
+        self.ring > 0.0
+    }
+
     /// The mouse pointer is over the widget. A touch does not hover; see
     /// [`pressed`](Response::pressed).
     ///
@@ -1264,5 +1279,68 @@ impl<W: Widget> Drop for Element<'_, '_, W> {
         if self.widget.is_some() && !std::thread::panicking() {
             self.place();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{App, Context, Key, Offscreen, Rect, Theme, Ui};
+
+    #[derive(Default)]
+    struct FocusVisApp {
+        rect_a: Rect,
+        a_focused: bool,
+        a_focus_visible: bool,
+        b_focused: bool,
+        b_focus_visible: bool,
+    }
+
+    impl App for FocusVisApp {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            ui.row().p(8).gap(8).children(|ui| {
+                let a = ui.canvas(40, 24).focusable().paint(|_| {});
+                self.rect_a = a.rect();
+                self.a_focused = a.focused();
+                self.a_focus_visible = a.focus_visible();
+                let b = ui.canvas(40, 24).focusable().paint(|_| {});
+                self.b_focused = b.focused();
+                self.b_focus_visible = b.focus_visible();
+            });
+        }
+    }
+
+    #[test]
+    fn focus_visible_is_false_on_pointer_click_and_true_on_tab() {
+        let mut renderer = Offscreen::new(160.0, 60.0, 1.0).unwrap();
+        let mut ctx = Context::new(Theme::light());
+        let mut app = FocusVisApp::default();
+
+        ctx.frame(&mut renderer, &mut app);
+        ctx.frame(&mut renderer, &mut app);
+
+        // Mouse click on canvas A focuses it without setting focus_visible.
+        let cx = app.rect_a.x + app.rect_a.w * 0.5;
+        let cy = app.rect_a.y + app.rect_a.h * 0.5;
+        ctx.input.pointer = Some((cx, cy));
+        ctx.input.pressed = true;
+        ctx.input.down = true;
+        ctx.frame(&mut renderer, &mut app);
+        ctx.input.released = true;
+        ctx.input.down = false;
+        ctx.frame(&mut renderer, &mut app);
+        assert!(app.a_focused, "clicking canvas A should focus it");
+        assert!(
+            !app.a_focus_visible,
+            "clicking canvas A with mouse must leave focus_visible() == false"
+        );
+
+        // Pressing Tab moves keyboard focus to canvas B and sets focus_visible() == true.
+        ctx.input.keys.push(Key::Tab);
+        ctx.frame(&mut renderer, &mut app);
+        assert!(app.b_focused, "Tab should focus canvas B");
+        assert!(
+            app.b_focus_visible,
+            "Tab-focusing canvas B must set focus_visible() == true"
+        );
     }
 }

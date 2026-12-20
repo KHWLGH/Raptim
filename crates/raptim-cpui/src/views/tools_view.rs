@@ -176,7 +176,7 @@ fn compact_outline_button(ui: &mut Ui<'_>, palette: &FluentPalette, label: &str)
         } else {
             palette.control_bg
         };
-        let border = if resp.focused() {
+        let border = if resp.focus_visible() {
             palette.accent
         } else if resp.hovered() {
             t.border_strong

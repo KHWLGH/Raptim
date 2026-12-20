@@ -26,9 +26,25 @@ pub(super) fn with_body_viewport<'a, R>(
 const BAR: f32 = 6.0;
 const BAR_WIDE: f32 = 10.0;
 const BAR_INSET: f32 = 2.0;
-const BAR_MIN: f32 = 24.0;
+const BAR_MIN: f32 = 32.0;
 /// The space a gutter keeps for the bar at its widest.
 const GUTTER: f32 = BAR_WIDE + 2.0 * BAR_INSET;
+
+/// Width (for vertical) or height (for horizontal) of the interactive scrollbar hit strip.
+/// Uses the full 14 DIP `GUTTER` on normal scroll areas while keeping very thin single-row
+/// horizontal strips clickable through their vertical center.
+fn strip_thickness(state: &ScrollState) -> f32 {
+    let cross = if state.horizontal {
+        state.frame.h
+    } else {
+        state.frame.w
+    };
+    if cross >= GUTTER * 2.5 {
+        GUTTER
+    } else {
+        GUTTER.min((cross * 0.4).max(BAR + BAR_INSET))
+    }
+}
 /// How long a scrollbar stays after what showed it stops.
 const HIDE_DELAY: Duration = Duration::from_millis(600);
 
@@ -557,7 +573,23 @@ impl<'a> Ui<'a> {
             y - state.frame.y - BAR_INSET
         };
         if ctx.input.pressed && ctx.hot == Some(thumb) {
-            state.grab = at - start;
+            if at >= start && at <= start + len {
+                // Pressed inside the thumb's longitudinal span (anywhere within the 14 DIP strip):
+                // grab at its exact offset without jumping.
+                state.grab = at - start;
+            } else if track > len {
+                // Pressed on the track outside the thumb: immediately jump the thumb center
+                // to the pointer and begin dragging smoothly.
+                state.grab = len * 0.5;
+                let t = ((at - state.grab) / (track - len)).clamp(0.0, 1.0);
+                state.offset = t * (state.extent - state.viewport);
+                state.moved_at = Some(now);
+                let dragged = *state;
+                ctx.stop_scrolling(id);
+                return dragged;
+            } else {
+                state.grab = len * 0.5;
+            }
         } else if ctx.active == Some(thumb) && track > len {
             let t = ((at - state.grab) / (track - len)).clamp(0.0, 1.0);
             state.offset = t * (state.extent - state.viewport);
@@ -572,6 +604,11 @@ impl<'a> Ui<'a> {
     /// Places the scrollbar of the open area `id` on overflow, shown as `show` says and while
     /// dragged or scrolled, and for [`HIDE_DELAY`] after; wider under the pointer.
     pub(super) fn scrollbar(&mut self, id: Id, state: ScrollState, corner: bool, show: Scrollbar) {
+        let enabled = show != Scrollbar::Never;
+        self.ctx.scroll.entry(id).or_default().has_scrollbar = enabled;
+        if !enabled {
+            return;
+        }
         let Some((start, len, _)) = thumb_of(&state, corner) else {
             return;
         };
@@ -581,17 +618,17 @@ impl<'a> Ui<'a> {
         let ctx = &mut *self.ctx;
         let over_area = ctx.hot_scroll.contains(&Some(id));
         let on_edge = ctx.hot_edge.contains(&Some(id));
+        let over_track = on_edge || ctx.hot == Some(thumb);
         let pressed = ctx.active == Some(thumb);
         // Pressing a scrollbar leaves the focus where it is.
         ctx.focus_claimed |= pressed && ctx.input.pressed;
-        let wanted = show != Scrollbar::Never
-            && (pressed
-                || ctx.scrolls(id)
-                || match show {
-                    Scrollbar::Hover => over_area,
-                    Scrollbar::Scroll => on_edge,
-                    _ => true,
-                });
+        let wanted = pressed
+            || ctx.scrolls(id)
+            || match show {
+                Scrollbar::Hover => over_area || over_track,
+                Scrollbar::Scroll => over_track,
+                _ => true,
+            };
         let now = ctx.now();
         let wanted_at = match wanted {
             true => Some(now),
@@ -601,7 +638,7 @@ impl<'a> Ui<'a> {
             state.wanted_at = wanted_at;
         }
         // Scrolled by input or its momentum, or wanted, a moment ago.
-        let last = wanted_at.max(state.moved_at.filter(|_| show != Scrollbar::Never));
+        let last = wanted_at.max(state.moved_at);
         let lingers = last.is_some_and(|at| now.saturating_duration_since(at) < HIDE_DELAY);
         let shown = wanted || lingers;
         if lingers
@@ -611,30 +648,72 @@ impl<'a> Ui<'a> {
             ctx.wake_at(at + HIDE_DELAY);
         }
         let alpha = ctx.animate(thumb, 0, if shown { 1.0 } else { 0.0 });
-        if alpha <= 0.0 {
+        if alpha <= 0.0 && !over_track && !pressed {
             return;
         }
-        let wide = ctx.animate(thumb, 1, if on_edge || pressed { 1.0 } else { 0.0 });
-        let width = BAR + (BAR_WIDE - BAR) * wide;
-        let color = self.ctx.theme.foreground.alpha((0.3 + 0.2 * wide) * alpha);
-        let style = Style::default().bg(color).rounded(width / 2.0);
-        let (size, pin) = if state.horizontal {
-            let pin = Pin::Bottom {
-                left: BAR_INSET + start,
-                bottom: BAR_INSET,
-            };
-            ((len, width), pin)
+        let wide = if alpha > 0.0 {
+            ctx.animate(thumb, 1, if over_track || pressed { 1.0 } else { 0.0 })
         } else {
-            let pin = Pin::Right {
-                right: BAR_INSET,
-                top: BAR_INSET + start,
-            };
-            ((width, len), pin)
+            0.0
         };
-        let node = self.ctx.tree.pinned(style, size, pin);
+        // Register the full-track transparent interactive strip first so hovering or pressing
+        // anywhere in the 14 DIP gutter absorbs pointer input and suppresses item hover/tooltips.
+        let strip = strip_thickness(&state);
+        let (track_size, track_pin) = if state.horizontal {
+            let span = if corner {
+                (state.frame.w - GUTTER).max(0.0)
+            } else {
+                state.frame.w
+            };
+            (
+                (span, strip),
+                Pin::Bottom {
+                    left: 0.0,
+                    bottom: 0.0,
+                },
+            )
+        } else {
+            let span = if corner {
+                (state.frame.h - GUTTER).max(0.0)
+            } else {
+                state.frame.h
+            };
+            (
+                (strip, span),
+                Pin::Right {
+                    right: 0.0,
+                    top: 0.0,
+                },
+            )
+        };
+        let track_node = self
+            .ctx
+            .tree
+            .pinned(Style::default(), track_size, track_pin);
         self.ctx.elements.push(Content::Box);
-        self.ctx.widgets.push((thumb, node));
+        self.ctx.widgets.push((thumb, track_node));
         self.ctx.grabbers.push(thumb);
+
+        if alpha > 0.0 {
+            let width = BAR + (BAR_WIDE - BAR) * wide;
+            let color = self.ctx.theme.foreground.alpha((0.3 + 0.2 * wide) * alpha);
+            let style = Style::default().bg(color).rounded(width / 2.0);
+            let (size, pin) = if state.horizontal {
+                let pin = Pin::Bottom {
+                    left: BAR_INSET + start,
+                    bottom: BAR_INSET,
+                };
+                ((len, width), pin)
+            } else {
+                let pin = Pin::Right {
+                    right: BAR_INSET,
+                    top: BAR_INSET + start,
+                };
+                ((width, len), pin)
+            };
+            self.ctx.tree.pinned(style, size, pin);
+            self.ctx.elements.push(Content::Box);
+        }
     }
 }
 
@@ -647,15 +726,118 @@ impl Context {
     /// Whether the pointer is in the strip along the edge of the scroll area `id` where its bar
     /// is, at its widest.
     pub(crate) fn on_scrollbar_edge(&self, id: Id) -> bool {
-        let area = self.scroll.get(&id).filter(|state| state.overflows());
+        let area = self
+            .scroll
+            .get(&id)
+            .filter(|state| state.overflows() && state.has_scrollbar);
         area.zip(self.input.pointer)
             .is_some_and(|(state, pointer)| {
                 let (x, y) = state.transform.inverse_point(pointer);
+                let strip = strip_thickness(state);
                 match state.horizontal {
-                    true => y >= state.frame.bottom() - GUTTER && x >= state.frame.x,
+                    true => y >= state.frame.bottom() - strip && x >= state.frame.x,
                     // Not over a header above the area.
-                    false => x >= state.frame.right() - GUTTER && y >= state.frame.y,
+                    false => x >= state.frame.right() - strip && y >= state.frame.y,
                 }
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{App, Offscreen, Theme};
+
+    #[derive(Default)]
+    struct ScrollTrackApp {
+        scroll_rect: Rect,
+        offset: f32,
+        any_row_hovered: bool,
+        row_clicks: u32,
+    }
+
+    impl App for ScrollTrackApp {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            self.any_row_hovered = false;
+            let (_, area) = ui
+                .scroll()
+                .w(200)
+                .h(120)
+                .scrollbar(Scrollbar::Auto)
+                .children_with_response(|ui| {
+                    for i in 0..30 {
+                        let r = ui.button(format_args!("Item {i}")).w_fill().response();
+                        self.any_row_hovered |= r.hovered();
+                        if r.clicked() {
+                            self.row_clicks += 1;
+                        }
+                    }
+                });
+            self.scroll_rect = area.rect();
+            self.offset = ui.scroll_offset(&area);
+        }
+    }
+
+    #[test]
+    fn full_14dip_scrollbar_track_absorbs_hover_grabs_thumb_and_jumps_on_track_click() {
+        let mut renderer = Offscreen::new(240.0, 160.0, 1.0).unwrap();
+        let mut ctx = Context::new(Theme {
+            motion: 0.0,
+            ..Theme::light()
+        });
+        let mut app = ScrollTrackApp::default();
+
+        ctx.frame(&mut renderer, &mut app);
+        ctx.frame(&mut renderer, &mut app);
+        assert!(app.scroll_rect.w >= 199.0);
+
+        // Hover at x = right - 11 DIP (inside the 14 DIP track, outside the 6 DIP idle thumb).
+        let track_x = app.scroll_rect.right() - 11.0;
+        let thumb_y = app.scroll_rect.y + 10.0;
+        ctx.input.pointer = Some((track_x, thumb_y));
+        ctx.frame(&mut renderer, &mut app);
+        assert!(
+            !app.any_row_hovered,
+            "14 DIP scrollbar track strip must absorb pointer hover over underlying rows"
+        );
+
+        // Press inside the thumb's vertical span at track_x: grabs without jumping and drags smoothly.
+        ctx.input.pressed = true;
+        ctx.input.down = true;
+        ctx.frame(&mut renderer, &mut app);
+        assert_eq!(app.offset, 0.0, "grabbing inside thumb must not jump");
+        assert_eq!(app.row_clicks, 0);
+
+        ctx.input.pointer = Some((track_x, thumb_y + 30.0));
+        ctx.frame(&mut renderer, &mut app);
+        let dragged_offset = app.offset;
+        assert!(
+            dragged_offset > 50.0,
+            "dragging from anywhere in the 14 DIP track must scroll smoothly (got {dragged_offset})"
+        );
+
+        ctx.input.released = true;
+        ctx.input.down = false;
+        ctx.frame(&mut renderer, &mut app);
+        assert_eq!(
+            app.row_clicks, 0,
+            "releasing scrollbar drag must not click underlying items"
+        );
+
+        // Press on the track well below the thumb: immediately jumps thumb center to pointer!
+        let track_bottom_y = app.scroll_rect.bottom() - 15.0;
+        ctx.input.pointer = Some((track_x, track_bottom_y));
+        ctx.input.pressed = true;
+        ctx.input.down = true;
+        ctx.frame(&mut renderer, &mut app);
+        assert!(
+            app.offset > dragged_offset + 100.0,
+            "clicking track outside thumb must jump immediately (was {dragged_offset}, now {})",
+            app.offset
+        );
+        ctx.input.released = true;
+        ctx.input.down = false;
+        ctx.frame(&mut renderer, &mut app);
+        assert_eq!(app.row_clicks, 0);
     }
 }

@@ -13,6 +13,7 @@
 - 修复设置窗口与编辑窗口首次点击无法显示（需二次点击才弹出）的问题：在 `CpuiApp` 中追踪 `settings_open_pending` / `editor_open_pending` 待创建状态，避免 `on_update` 末尾 `ensure_child_windows_decorated` 在 `Runner::apply` 创建隐藏 HWND 前清空 `*_state.open`，在 `mark_flushed` 后主动唤醒下一轮完成装饰、居中、置顶与聚焦显示，同时防止 `PostShowSync` 将焦点抢回主窗口，并对建窗失败做防空转复位。
 - 修复「设置 → 数据与关于」页脚技术归属图标：在 `crates/raptim-icons-vec` 中以 `cpui-render` 离线光栅化 Rust 官方标志（`ui/icons/rust.svg`，CC BY 4.0，含 32 齿轮齿、5 内扣与 5 个抗锯齿透明镂空孔）与 CPUI 官方等轴 3D「C」标志（浅/深色独立配色），替代占位通用图标并同步更新 `THIRD_PARTY_NOTICES.md` 与窗内第三方声明。
 - 修复 Windows 壳层与生命周期边界问题：修正 `PostShowSync` 首显后的焦点/拖放/状态同步顺序与隐藏窗口聚焦保护、修正混合 DPI 贴边折叠时的 `WM_DPICHANGED` 锚定显示器校验与重定位抑制、确保退出及关闭窗口前先注销主窗口与编辑窗口 OLE 拖放目标（并加装 `WM_DESTROY` 兜底 `RevokeDragDrop`）、补齐 `WM_ENDSESSION` 同步落盘与确认及 `file_dialog_open` 异常复位保护。
+- 修复三项高频桌面交互体验问题：将悬停提示等待时间由 100 ms 提高至 600 ms 并取消 0 ms 连续弹出的预热旁路，在指针位于滚动条区域、拖拽滚动条或滚动静默期（300 ms）内抑制悬停提示；为 `cpui::Response` 暴露 `focus_visible()` 并将设置页标签、步进/重置与工具按钮视觉焦点框迁离 `focused()`，点击标签页不再残留蓝色焦点框而键盘 `Tab` 仍显示单层焦点环；将窗口左右缩放热区收紧至 `5 DIP`、升级 CPUI 滚动条为 `14 DIP` 全轨交互热区（`BAR_MIN = 32 DIP`，轨道点击直跳并支持连续拖拽）并为各主滚动区域留出距右边缘的独立滚动条槽位，消除滚动条与悬停提示及窗口缩放边框的冲突。
 
 ## 性能与维护
 
