@@ -115,20 +115,30 @@ impl CpuiApp {
         self.ensure_child_windows_decorated(app);
 
         loop {
-            match self.events_rx.try_recv() {
-                Ok(event) => self.handle_event(event, app),
-                Err(std::sync::mpsc::TryRecvError::Empty)
-                | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    self.events.mark_flushed();
-                    match self.events_rx.try_recv() {
-                        Ok(event) => {
-                            self.events.mark_scheduled();
-                            self.handle_event(event, app);
-                        }
-                        Err(std::sync::mpsc::TryRecvError::Empty)
-                        | Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
-                    }
+            let mut progressed = false;
+            while let Ok(event) = self.events_rx.try_recv() {
+                progressed = true;
+                self.handle_event(event, app);
+            }
+            while !self.deferred_control.is_empty() {
+                progressed = true;
+                let batch = std::mem::take(&mut self.deferred_control);
+                for task in batch {
+                    task(self, app);
                 }
+            }
+            if !progressed {
+                self.events.mark_flushed();
+                if let Ok(event) = self.events_rx.try_recv() {
+                    self.events.mark_scheduled();
+                    self.handle_event(event, app);
+                    continue;
+                }
+                if !self.deferred_control.is_empty() {
+                    self.events.mark_scheduled();
+                    continue;
+                }
+                break;
             }
         }
 
@@ -136,7 +146,7 @@ impl CpuiApp {
         self.ensure_child_windows_decorated(app);
     }
 
-    fn ensure_child_windows_decorated(&mut self, app: &AppControl<'_>) {
+    fn ensure_child_windows_decorated(&mut self, app: &mut AppControl<'_>) {
         let main_hwnd = self.main_hwnd(app);
         let settings_win = window_settings();
         if app.windows().contains(&settings_win) {
@@ -166,6 +176,10 @@ impl CpuiApp {
                 }
                 shell::topmost(hwnd, self.child_topmost(app));
                 shell::apply_native_dark_mode(hwnd, self.settings.theme_mode);
+                if self.settings_state.open {
+                    app.show_window(settings_win);
+                    app.focus_window(settings_win);
+                }
             }
         } else {
             self.settings_hwnd_initialized = false;
@@ -200,6 +214,10 @@ impl CpuiApp {
                 }
                 shell::topmost(hwnd, self.child_topmost(app));
                 shell::apply_native_dark_mode(hwnd, self.settings.theme_mode);
+                if self.editor_state.open {
+                    app.show_window(editor_win);
+                    app.focus_window(editor_win);
+                }
             }
         } else {
             self.editor_hwnd_initialized = false;
@@ -544,6 +562,9 @@ impl CpuiApp {
                 let _ = (generation, status);
                 self.settings_state.checking_update = false;
             }
+            AppEvent::Callback(cb) => {
+                cb(self);
+            }
         }
     }
 
@@ -852,6 +873,22 @@ impl CpuiApp {
             shell::topmost(hwnd, enabled);
         }
         self.sync_child_layering(app);
+    }
+
+    #[allow(dead_code)]
+    pub fn set_file_dialog_open(&mut self, open: bool, app: &mut AppControl<'_>) {
+        self.custom_file_dialog_open = open;
+        if open {
+            self.user_summon_edge(app);
+            self.apply_main_topmost(false, app);
+        } else {
+            self.focus_hide.reset();
+            self.edge_since = Instant::now();
+            self.restore_topmost_after_dialog(app);
+            self.evaluate(app);
+            self.schedule_interaction(app);
+            self.sync_poll_timer(app);
+        }
     }
 
     pub fn restore_topmost_after_dialog(&self, app: &AppControl<'_>) {
@@ -3080,11 +3117,13 @@ impl CpuiApp {
 
         let win = window_settings();
         if app.windows().contains(&win) {
-            app.focus_window(win);
             let hwnd = self.settings_hwnd(app);
             if hwnd != 0 {
                 shell::topmost(hwnd, self.child_topmost(app));
+                shell::apply_native_dark_mode(hwnd, self.settings.theme_mode);
             }
+            app.show_window(win);
+            app.focus_window(win);
         } else {
             let main_hwnd = self.main_hwnd(app);
             let os_scale = if main_hwnd != 0 {
@@ -3113,16 +3152,24 @@ impl CpuiApp {
                 win,
                 shell::settings_window_options(title, (init_w, init_h), damped_zoom),
             );
-            app.focus_window(win);
+            // Wake on the next turn so `ensure_child_windows_decorated` decorates, centers,
+            // and applies theme/topmost to the hidden HWND before showing and focusing it.
+            self.events.wake_now();
         }
         self.sync_poll_timer(app);
     }
 
     pub fn close_settings(&mut self, app: &mut AppControl<'_>) {
-        if matches!(
-            self.file_dialog_kind,
-            Some(DialogKind::ProtectedApp | DialogKind::BackupDatabase | DialogKind::RestoreBackup)
-        ) {
+        if self.custom_file_dialog_open
+            || matches!(
+                self.file_dialog_kind,
+                Some(
+                    DialogKind::ProtectedApp
+                        | DialogKind::BackupDatabase
+                        | DialogKind::RestoreBackup
+                )
+            )
+        {
             self.status(i18n::t(
                 "请先关闭文件选择窗口",
                 "Please close the file dialog first",
@@ -3154,6 +3201,9 @@ impl CpuiApp {
         self.focus_hide.reset();
         self.edge_since = Instant::now();
         app.close_window(window_settings());
+        if self.is_main_visible(app) && !self.phase.is_collapsed() && !self.editor_state.open {
+            app.focus_window(WINDOW_MAIN);
+        }
         self.evaluate(app);
         self.schedule_interaction(app);
         self.sync_poll_timer(app);
@@ -3210,6 +3260,12 @@ impl CpuiApp {
 
         let win = window_editor();
         if app.windows().contains(&win) {
+            let hwnd = self.editor_hwnd(app);
+            if hwnd != 0 {
+                shell::topmost(hwnd, self.child_topmost(app));
+                shell::apply_native_dark_mode(hwnd, self.settings.theme_mode);
+            }
+            app.show_window(win);
             app.focus_window(win);
         } else {
             let main_hwnd = self.main_hwnd(app);
@@ -3232,12 +3288,31 @@ impl CpuiApp {
                 i18n::t("编辑项目", "Edit Item")
             };
             app.open_window(win, shell::editor_window_options(title, (init_w, init_h)));
-            app.focus_window(win);
+            // Wake on the next turn so `ensure_child_windows_decorated` decorates, centers,
+            // and applies theme/topmost to the hidden HWND before showing and focusing it.
+            self.events.wake_now();
         }
         self.sync_poll_timer(app);
     }
 
     pub fn close_editor(&mut self, app: &mut AppControl<'_>) {
+        if self.custom_file_dialog_open
+            || matches!(
+                self.file_dialog_kind,
+                Some(
+                    DialogKind::EditorTarget
+                        | DialogKind::EditorIcon
+                        | DialogKind::EditorPeIcon
+                        | DialogKind::EditorWorkingDir
+                )
+            )
+        {
+            self.status(i18n::t(
+                "请先关闭文件选择窗口",
+                "Please close the file dialog first",
+            ));
+            return;
+        }
         self.editor_state.open = false;
         self.editor_state.dirty = false;
         self.editor_state.discard_confirm = false;
@@ -3246,6 +3321,9 @@ impl CpuiApp {
         self.focus_hide.reset();
         self.edge_since = Instant::now();
         app.close_window(window_editor());
+        if self.is_main_visible(app) && !self.phase.is_collapsed() && !self.settings_state.open {
+            app.focus_window(WINDOW_MAIN);
+        }
         self.evaluate(app);
         self.schedule_interaction(app);
         self.sync_poll_timer(app);

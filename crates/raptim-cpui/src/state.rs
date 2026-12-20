@@ -2,9 +2,15 @@
 //! per-window view state structs designed for parallel Wave 3 feature work.
 
 use crate::icons::IconStore;
-use cpui::{Bitmap, Waker};
+#[allow(unused_imports)]
+pub use crate::views::{
+    editor_view::EditorState,
+    main_view::MainViewState,
+    settings_view::SettingsState,
+    tools_view::{BrokenItem, ToolsState},
+};
+use cpui::{AppControl, Waker};
 use raptim_core::{
-    commands::ConversionPreview,
     docking::{DockAnchor, Edge, EdgeHold, FocusHide, Motion},
     icons::IconKey,
     importing::{ExternalDrop, ScannedFolder},
@@ -189,6 +195,8 @@ pub enum AppEvent {
         generation: u64,
         status: UpdateStatus,
     },
+    /// View-owned async completion callback delivered on the UI thread inside `App::update`.
+    Callback(Box<dyn FnOnce(&mut CpuiApp) + Send>),
 }
 
 /// Coalesced thread-safe event sender paired with CPUI's `Waker`.
@@ -239,6 +247,16 @@ impl EventSink {
 
     pub fn mark_scheduled(&self) {
         self.wake_pending.store(true, Ordering::SeqCst);
+    }
+
+    /// Unconditionally wakes the CPUI event loop (even when called from inside `App::update`),
+    /// ensuring deferred control tasks and newly opened child HWNDs run on the very next turn.
+    pub fn wake_now(&self) {
+        self.wake_pending.store(true, Ordering::SeqCst);
+        let waker = self.waker.lock().unwrap().clone();
+        if let Some(waker) = waker {
+            waker.wake();
+        }
     }
 }
 
@@ -429,117 +447,8 @@ fn scheduler_loop(shared: Arc<(Mutex<SchedulerState>, Condvar)>, sink: EventSink
     }
 }
 
-/// Main launcher UI view state (owned by `views/main_view.rs`).
-#[derive(Default)]
-#[allow(dead_code)]
-pub struct MainViewState {
-    pub pinned: bool,
-    pub search_open: bool,
-    pub search_query: String,
-    pub search_scope: SearchScope,
-    pub focus_search_next: bool,
-    pub composing: bool,
-    pub selected_id: i64,
-    pub keyboard_focus: bool,
-    pub batch_mode: bool,
-    pub busy: bool,
-    pub more_open: bool,
-    pub drop_hover: bool,
-    pub external_pos: (f32, f32),
-    pub external_category: i64,
-    pub status: String,
-    pub dock_edge: Option<Edge>,
-    pub dock_overhang_dip: f32,
-    pub edge_progress: f32,
-    pub edge_strip_dip: f32,
-    pub inline_kind: i32,
-    pub inline_id: i64,
-    pub inline_text: String,
-    pub inline_error: String,
-    pub confirm_delete: Option<(i64, String)>,
-    pub confirm_action: Option<(i64, String)>,
-    pub relocate_notice: Option<(i64, String, bool)>,
-    pub titlebar_pressed: bool,
-}
-
-impl MainViewState {
-    pub fn modal_open(&self) -> bool {
-        self.confirm_delete.is_some()
-            || self.confirm_action.is_some()
-            || self.relocate_notice.is_some()
-    }
-}
-
-/// Editor child window state (owned by `views/editor_view.rs` for Wave 3 expansion).
-#[derive(Default)]
-#[allow(dead_code)]
-pub struct EditorState {
-    pub open: bool,
-    pub editing_id: i64,
-    pub generation: u64,
-    pub dirty: bool,
-    pub name: String,
-    pub target: String,
-    pub aliases: String,
-    pub notes: String,
-    pub kind: i32,
-    pub collection_id: i64,
-    pub error: String,
-    pub discard_confirm: bool,
-    pub icon_bytes: Vec<u8>,
-    pub icon_bitmap: Option<Bitmap>,
-}
-
-/// Settings child window state (owned by `views/settings_view.rs` for Wave 3 expansion).
-#[derive(Default)]
-#[allow(dead_code)]
-pub struct SettingsState {
-    pub open: bool,
-    pub page: i32,
-    pub status: String,
-    pub recording_hotkey: bool,
-    pub recording_pin_shortcut: bool,
-    pub restore_confirm: bool,
-    pub legal_open: bool,
-    pub checking_update: bool,
-    pub update_version: String,
-    pub update_release_url: Option<String>,
-}
-
-#[derive(Clone, Debug)]
-#[allow(dead_code)]
-pub struct BrokenItem {
-    pub id: i64,
-    pub name: String,
-    pub target: String,
-    pub reason: String,
-}
-
-/// Tools overlay state (owned by `views/tools_view.rs` for Wave 3 expansion).
-#[derive(Default)]
-#[allow(dead_code)]
-pub struct ToolsState {
-    pub discover_open: bool,
-    pub discover_loading: bool,
-    pub discover_filter: String,
-    pub discovered: Vec<DiscoveredApp>,
-    pub discovered_checked: Vec<bool>,
-    pub discover_generation: u64,
-    pub discover_collection: i64,
-    pub broken_open: bool,
-    pub broken_loading: bool,
-    pub broken_items: Vec<BrokenItem>,
-    pub broken_generation: u64,
-    pub conversion_open: bool,
-    pub conversion_relative: bool,
-    pub conversion_preview: Option<ConversionPreview>,
-}
-
-impl ToolsState {
-    pub fn any_open(&self) -> bool {
-        self.discover_open || self.broken_open || self.conversion_open
-    }
-}
+/// Deferred UI-thread task invoked inside `App::update` with full `&mut AppControl<'_>` access.
+pub type DeferredControl = Box<dyn FnOnce(&mut CpuiApp, &mut AppControl<'_>)>;
 
 /// Root CPUI application object implementing `cpui::App`.
 #[allow(dead_code)]
@@ -622,6 +531,7 @@ pub struct CpuiApp {
 
     // Dialog / import / linked-folder async state
     pub file_dialog_kind: Option<DialogKind>,
+    pub custom_file_dialog_open: bool,
     pub dialog_collection: i64,
     pub pending_files: Vec<(PathBuf, i64)>,
     pub last_drop: Instant,
@@ -633,6 +543,9 @@ pub struct CpuiApp {
     pub linked_sync_gen: HashMap<i64, u64>,
     pub linked_sync_seq: u64,
 
+    // Deferred UI-thread callbacks requiring `&mut AppControl<'_>` (drained in `App::update`).
+    pub deferred_control: Vec<DeferredControl>,
+
     // Modular per-window view states (Wave 3 parallel ownership)
     pub main_view: MainViewState,
     pub editor_state: EditorState,
@@ -642,7 +555,74 @@ pub struct CpuiApp {
 
 impl CpuiApp {
     pub fn file_dialog_open(&self) -> bool {
-        self.file_dialog_kind.is_some()
+        self.file_dialog_kind.is_some() || self.custom_file_dialog_open
+    }
+
+    /// Enqueues a closure to execute on the next `App::update` turn with full `&mut AppControl<'_>`
+    /// access and schedules an immediate event-loop wakeup.
+    #[allow(dead_code)]
+    pub fn defer_control(&mut self, f: impl FnOnce(&mut CpuiApp, &mut AppControl<'_>) + 'static) {
+        self.deferred_control.push(Box::new(f));
+        self.events.wake_now();
+    }
+
+    /// Runs a blocking native file/folder dialog on a background thread while dropping main and
+    /// child topmost state and keeping auto-hide guarded, then delivers the result on the UI
+    /// thread via `AppEvent::Callback` and restores topmost/protection state.
+    ///
+    /// Returns `false` without spawning when another native file dialog is already open.
+    #[allow(dead_code)]
+    pub fn run_file_dialog<T, F, C>(&mut self, pick: F, on_done: C) -> bool
+    where
+        T: Send + 'static,
+        F: FnOnce() -> T + Send + 'static,
+        C: FnOnce(&mut CpuiApp, T) + Send + 'static,
+    {
+        if self.file_dialog_open() {
+            return false;
+        }
+        self.custom_file_dialog_open = true;
+        self.defer_control(move |app, ctrl| {
+            app.user_summon_edge(ctrl);
+            app.apply_main_topmost(false, ctrl);
+            let sink = app.events.clone();
+            std::thread::spawn(move || {
+                struct PanicReset(Option<EventSink>);
+                impl Drop for PanicReset {
+                    fn drop(&mut self) {
+                        if let Some(sink) = self.0.take() {
+                            sink.send(AppEvent::Callback(Box::new(|app| {
+                                app.custom_file_dialog_open = false;
+                                app.focus_hide.reset();
+                                app.edge_since = Instant::now();
+                                app.defer_control(|app, ctrl| {
+                                    app.restore_topmost_after_dialog(ctrl);
+                                    app.evaluate(ctrl);
+                                    app.schedule_interaction(ctrl);
+                                    app.sync_poll_timer(ctrl);
+                                });
+                            })));
+                        }
+                    }
+                }
+                let mut guard = PanicReset(Some(sink.clone()));
+                let result = pick();
+                guard.0 = None;
+                sink.send(AppEvent::Callback(Box::new(move |app| {
+                    app.custom_file_dialog_open = false;
+                    app.focus_hide.reset();
+                    app.edge_since = Instant::now();
+                    on_done(app, result);
+                    app.defer_control(|app, ctrl| {
+                        app.restore_topmost_after_dialog(ctrl);
+                        app.evaluate(ctrl);
+                        app.schedule_interaction(ctrl);
+                        app.sync_poll_timer(ctrl);
+                    });
+                })));
+            });
+        });
+        true
     }
 
     pub fn is_dark(&self) -> bool {
@@ -736,6 +716,25 @@ mod tests {
         }));
         assert!(woken.load(Ordering::SeqCst));
         assert!(matches!(rx.try_recv(), Ok(AppEvent::StartupShow)));
+    }
+
+    #[test]
+    fn event_sink_wake_now_wakes_even_while_pending() {
+        let (tx, _rx) = mpsc::channel();
+        let sink = EventSink::new(tx);
+        let wakes = Arc::new(AtomicU64::new(0));
+        let wakes_ref = Arc::clone(&wakes);
+        sink.attach_waker(Waker::new(move || {
+            wakes_ref.fetch_add(1, Ordering::SeqCst);
+        }));
+
+        sink.send(AppEvent::PollTick);
+        assert_eq!(wakes.load(Ordering::SeqCst), 1);
+        // Coalesced send does not wake again, but `wake_now` always forces a wake.
+        sink.send(AppEvent::InteractionTick);
+        assert_eq!(wakes.load(Ordering::SeqCst), 1);
+        sink.wake_now();
+        assert_eq!(wakes.load(Ordering::SeqCst), 2);
     }
 
     #[test]

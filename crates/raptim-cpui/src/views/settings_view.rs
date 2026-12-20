@@ -6,6 +6,22 @@ use crate::theme::FluentPalette;
 use cpui::{IconName, Key, Shortcut, Ui};
 use raptim_core::i18n;
 
+/// Settings child window state (owned by `views/settings_view.rs` for Wave 3 expansion).
+#[derive(Default)]
+#[allow(dead_code)]
+pub struct SettingsState {
+    pub open: bool,
+    pub page: i32,
+    pub status: String,
+    pub recording_hotkey: bool,
+    pub recording_pin_shortcut: bool,
+    pub restore_confirm: bool,
+    pub legal_open: bool,
+    pub checking_update: bool,
+    pub update_version: String,
+    pub update_release_url: Option<String>,
+}
+
 pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
     let dark = ui.theme().is_dark();
     let palette = FluentPalette::for_mode(dark, ui.zoom());

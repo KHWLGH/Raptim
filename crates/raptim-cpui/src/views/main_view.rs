@@ -21,6 +21,47 @@ use raptim_core::{
     session::SearchScope,
 };
 
+/// Main launcher UI view state (owned by `views/main_view.rs`).
+#[derive(Default)]
+#[allow(dead_code)]
+pub struct MainViewState {
+    pub pinned: bool,
+    pub search_open: bool,
+    pub search_query: String,
+    pub search_scope: SearchScope,
+    pub focus_search_next: bool,
+    pub composing: bool,
+    pub selected_id: i64,
+    pub keyboard_focus: bool,
+    pub batch_mode: bool,
+    pub busy: bool,
+    pub more_open: bool,
+    pub drop_hover: bool,
+    pub external_pos: (f32, f32),
+    pub external_category: i64,
+    pub status: String,
+    pub dock_edge: Option<Edge>,
+    pub dock_overhang_dip: f32,
+    pub edge_progress: f32,
+    pub edge_strip_dip: f32,
+    pub inline_kind: i32,
+    pub inline_id: i64,
+    pub inline_text: String,
+    pub inline_error: String,
+    pub confirm_delete: Option<(i64, String)>,
+    pub confirm_action: Option<(i64, String)>,
+    pub relocate_notice: Option<(i64, String, bool)>,
+    pub titlebar_pressed: bool,
+}
+
+impl MainViewState {
+    pub fn modal_open(&self) -> bool {
+        self.confirm_delete.is_some()
+            || self.confirm_action.is_some()
+            || self.relocate_notice.is_some()
+    }
+}
+
 fn emit(app: &CpuiApp, cmd: UiCommand) {
     app.events.send(AppEvent::UiCommand(cmd));
 }

@@ -4,9 +4,44 @@
 use crate::state::{AppEvent, CpuiApp, UiCommand};
 use crate::theme::FluentPalette;
 use cpui::{IconName, Ui};
-use raptim_core::i18n;
+use raptim_core::{commands::ConversionPreview, i18n, platform::DiscoveredApp};
 
-pub fn render_overlays(app: &CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
+#[derive(Clone, Debug)]
+#[allow(dead_code)]
+pub struct BrokenItem {
+    pub id: i64,
+    pub name: String,
+    pub target: String,
+    pub reason: String,
+}
+
+/// Tools overlay state (owned by `views/tools_view.rs` for Wave 3 expansion).
+#[derive(Default)]
+#[allow(dead_code)]
+pub struct ToolsState {
+    pub discover_open: bool,
+    pub discover_loading: bool,
+    pub discover_filter: String,
+    pub discovered: Vec<DiscoveredApp>,
+    pub discovered_checked: Vec<bool>,
+    pub discover_generation: u64,
+    pub discover_collection: i64,
+    pub broken_open: bool,
+    pub broken_loading: bool,
+    pub broken_items: Vec<BrokenItem>,
+    pub broken_generation: u64,
+    pub conversion_open: bool,
+    pub conversion_relative: bool,
+    pub conversion_preview: Option<ConversionPreview>,
+}
+
+impl ToolsState {
+    pub fn any_open(&self) -> bool {
+        self.discover_open || self.broken_open || self.conversion_open
+    }
+}
+
+pub fn render_overlays(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
     let title = if app.tools_state.discover_open {
         i18n::t("扫描导入已安装软件", "Scan Installed Apps")
     } else if app.tools_state.broken_open {

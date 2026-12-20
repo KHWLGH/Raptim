@@ -2,8 +2,28 @@
 
 use crate::state::{AppEvent, CpuiApp, UiCommand};
 use crate::theme::FluentPalette;
-use cpui::{IconName, Key, Sizing, Ui};
+use cpui::{Bitmap, IconName, Key, Sizing, Ui};
 use raptim_core::i18n;
+
+/// Editor child window state (owned by `views/editor_view.rs` for Wave 3 expansion).
+#[derive(Default)]
+#[allow(dead_code)]
+pub struct EditorState {
+    pub open: bool,
+    pub editing_id: i64,
+    pub generation: u64,
+    pub dirty: bool,
+    pub name: String,
+    pub target: String,
+    pub aliases: String,
+    pub notes: String,
+    pub kind: i32,
+    pub collection_id: i64,
+    pub error: String,
+    pub discard_confirm: bool,
+    pub icon_bytes: Vec<u8>,
+    pub icon_bitmap: Option<Bitmap>,
+}
 
 pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
     let dark = ui.theme().is_dark();
