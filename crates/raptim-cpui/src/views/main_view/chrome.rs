@@ -1,0 +1,1488 @@
+//! MainWindow chrome: Fluent titlebar, horizontal group tab bar, left category rail,
+//! and full M3 native Fluent context-menu routing.
+
+use super::{
+    ConfirmLinkModal, DragPayload, DropAction, NavFocus, app_logo_bitmap, begin_relocate_dialog,
+    emit, exit_batch_mode, input::try_enter_batch_mode, open_delete_collection_modal,
+    open_inline_new, open_inline_rename, preview_entry_drop,
+};
+use crate::shell;
+use crate::state::{AppEvent, CpuiApp, DialogKind, UiCommand};
+use crate::theme::FluentPalette;
+use cpui::{Bitmap, Color, CursorIcon, FontWeight, IconName, Sizing, Ui};
+use raptim_core::{
+    diagnostics, i18n,
+    menus::{self, MenuContext, MenuDestination, MenuEntry, MenuNode, Region},
+    paths, platform,
+    policy::ShowSource,
+    session::nav_collection_drop_mode,
+};
+use std::time::{Duration, Instant};
+
+const SPRING_LOAD_MS: u64 = 350;
+
+fn transparent() -> Color {
+    Color::hex(0x000000).alpha(0.0)
+}
+
+fn movement(ids: &[i64], id: i64) -> (bool, bool) {
+    match ids.iter().position(|other| *other == id) {
+        Some(index) => (index > 0, index + 1 < ids.len()),
+        None => (false, false),
+    }
+}
+
+/// Renders the custom Fluent titlebar (app icon, draggable blank caption, right icon controls).
+pub(super) fn render_titlebar(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
+    let logo: Option<Bitmap> = app_logo_bitmap();
+
+    ui.column().w_fill().children(|ui| {
+        ui.row()
+            .w_fill()
+            .h(36)
+            .pl(10)
+            .pr(6)
+            .gap(2)
+            .items_center()
+            .bg(palette.canvas)
+            .children(|ui| {
+                // App icon + draggable caption area (`begin_launcher_drag` w/ DRAG_THRESHOLD_DIP).
+                let (_, drag_resp) = ui
+                    .row()
+                    .w(Sizing::FILL)
+                    .h(28)
+                    .gap(7)
+                    .items_center()
+                    .children_with_response(|ui| {
+                        if let Some(bmp) = &logo {
+                            ui.image(bmp).size(16.0, 16.0);
+                        } else {
+                            ui.icon(IconName::Rocket)
+                                .size(15)
+                                .text_color(palette.accent);
+                        }
+                        ui.text("Raptim")
+                            .font_semibold()
+                            .text_size(13)
+                            .text_color(palette.foreground)
+                            .truncate();
+                    });
+                if drag_resp.pressed() && !app.main_view.titlebar_pressed {
+                    app.main_view.titlebar_pressed = true;
+                    emit(app, UiCommand::StartTitleDrag);
+                } else if !drag_resp.pressed() {
+                    app.main_view.titlebar_pressed = false;
+                }
+                if drag_resp.secondary_clicked() {
+                    open_context_menu(app, 0, 0);
+                }
+
+                // Search button (active accent highlight when search overlay is open)
+                let search_tip = i18n::t("搜索 · Ctrl+F", "Search · Ctrl+F");
+                let search_resp = titlebar_icon_btn(
+                    ui,
+                    IconName::Search,
+                    search_tip,
+                    app.main_view.search_open,
+                    false,
+                    palette,
+                );
+                if search_resp.focused() {
+                    app.main_view.non_grid_focused = true;
+                }
+                if search_resp.clicked() {
+                    if app.main_view.search_open {
+                        super::close_search_and_restore(app);
+                    } else {
+                        app.main_view.search_saved_selection = app.main_view.selected_id;
+                        app.main_view.search_open = true;
+                        app.main_view.focus_search_next = true;
+                        app.main_view.search_select_all_next = true;
+                        app.refresh_search_results();
+                    }
+                }
+
+                // Add (+) button
+                let add_tip = i18n::t("添加项目 · Ctrl+N", "Add Item · Ctrl+N");
+                let add_resp =
+                    titlebar_icon_btn(ui, IconName::Plus, add_tip, false, false, palette);
+                if add_resp.focused() {
+                    app.main_view.non_grid_focused = true;
+                }
+                if add_resp.clicked() {
+                    emit(app, UiCommand::OpenEditor(0));
+                }
+
+                // Pin toggle (active accent highlight when pinned, shows custom pin shortcut)
+                let pin_base = if app.main_view.pinned {
+                    i18n::t("取消固定", "Unpin Window")
+                } else {
+                    i18n::t("临时固定（暂停自动隐藏）", "Pin Window (Pause Auto-Hide)")
+                };
+                let pin_tip = if app.settings.pin_shortcut_enabled
+                    && !app.settings.pin_shortcut.trim().is_empty()
+                {
+                    format!("{pin_base} · {}", app.settings.pin_shortcut.trim())
+                } else {
+                    pin_base.to_string()
+                };
+                let pin_icon = if app.main_view.pinned {
+                    IconName::Pin
+                } else {
+                    IconName::PinOff
+                };
+                let pin_resp =
+                    titlebar_icon_btn(ui, pin_icon, &pin_tip, app.main_view.pinned, false, palette);
+                if pin_resp.focused() {
+                    app.main_view.non_grid_focused = true;
+                }
+                if pin_resp.clicked() {
+                    emit(app, UiCommand::TogglePin);
+                }
+
+                // More button -> native Win32 Fluent menu (kind = 0)
+                let more_tip = i18n::t("更多", "More");
+                let more_resp = titlebar_icon_btn(
+                    ui,
+                    IconName::More,
+                    more_tip,
+                    app.main_view.more_open,
+                    false,
+                    palette,
+                );
+                if more_resp.focused() {
+                    app.main_view.non_grid_focused = true;
+                }
+                if more_resp.clicked() {
+                    open_context_menu(app, 0, 0);
+                }
+
+                // Close button (hides main window to tray; no minimize button)
+                let close_tip = i18n::t("隐藏到托盘", "Hide to Tray");
+                let close_resp =
+                    titlebar_icon_btn(ui, IconName::Close, close_tip, false, true, palette);
+                if close_resp.focused() {
+                    app.main_view.non_grid_focused = true;
+                }
+                if close_resp.clicked() {
+                    emit(app, UiCommand::RequestHideMain);
+                }
+            });
+
+        ui.row().w_fill().h(palette.hairline).bg(palette.stroke);
+    });
+}
+
+fn titlebar_icon_btn(
+    ui: &mut Ui<'_>,
+    icon: IconName,
+    tooltip: &str,
+    checked: bool,
+    danger: bool,
+    palette: &FluentPalette,
+) -> cpui::Response {
+    let base_bg = if checked {
+        palette.selection
+    } else {
+        transparent()
+    };
+    let hover_bg = if danger {
+        palette.danger_hover
+    } else if checked {
+        palette.selection
+    } else {
+        palette.hover
+    };
+    let active_bg = if danger {
+        palette.danger_hover
+    } else {
+        palette.active
+    };
+    let (_, resp) = ui
+        .row()
+        .size(28, 28)
+        .center()
+        .rounded(palette.radius_md)
+        .bg(base_bg)
+        .border(
+            if checked { palette.hairline } else { 0.0 },
+            if checked {
+                palette.accent.alpha(0.45)
+            } else {
+                transparent()
+            },
+        )
+        .hover(|s| s.bg(hover_bg))
+        .active(|s| s.bg(active_bg))
+        .children_with_response(|ui| {
+            let color = if checked {
+                palette.accent
+            } else {
+                palette.foreground
+            };
+            ui.icon(icon).size(14).text_color(color);
+        });
+    if resp.hovered() {
+        ui.set_cursor(CursorIcon::Pointer);
+    }
+    ui.tooltip(&resp, tooltip);
+    resp
+}
+
+/// Renders the horizontal scrollable Group Tab Bar + `+` new group button.
+pub(super) fn render_group_tabs(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
+    let groups: Vec<(i64, String)> = app
+        .collections
+        .iter()
+        .filter(|c| c.parent_id.is_none())
+        .map(|c| (c.id, c.name.clone()))
+        .collect();
+
+    let interacting =
+        app.main_view.modal_open() || app.main_view.inline_kind != 0 || app.tools_state.any_open();
+    let dragging_active = app.main_view.drag.active.is_some();
+    let pointer = ui.pointer();
+    let now = Instant::now();
+
+    let mut pending_select: Option<i64> = None;
+    let mut pending_menu: Option<i64> = None;
+    let mut pending_drag_press: Option<(DragPayload, cpui::Rect)> = None;
+    let mut active_tab_resp: Option<cpui::Response> = None;
+    let mut hovered_tab_for_switch: Option<i64> = None;
+    let mut hovered_spring_group: Option<i64> = None;
+
+    ui.column().w_fill().children(|ui| {
+        let (scroll_resp, bar_resp) = ui
+            .row()
+            .w_fill()
+            .h(34)
+            .pl(6)
+            .pr(6)
+            .gap(4)
+            .items_center()
+            .bg(palette.navigation)
+            .children_with_response(|ui| {
+                let (_, scroll_resp) = ui
+                    .scroll()
+                    .flex_row()
+                    .w(Sizing::FILL)
+                    .h(32)
+                    .gap(3)
+                    .items_center()
+                    .children_with_response(|ui| {
+                        for (id, name) in &groups {
+                            let id = *id;
+                            let active = id == app.group;
+
+                            // Check if current active drag targets this group tab
+                            let mut drop_mode = 0i32;
+                            let mut insert_after = false;
+                            let mut entry_clash = false;
+
+                            ui.key(("group", id), |ui| {
+                                // Peek drop state based on previous frame's rect if pointer is inside
+                                let tab_id_key = ("group_rect", id);
+                                let prev_rect: cpui::Rect =
+                                    ui.local(tab_id_key, cpui::Rect::default);
+                                let pointer_over =
+                                    pointer.is_some_and(|(px, py)| prev_rect.contains(px, py));
+
+                                if pointer_over
+                                    && let Some(payload) = app.main_view.drag.active.clone()
+                                {
+                                    match payload {
+                                        DragPayload::Collection { id: src_id, .. } => {
+                                            drop_mode = nav_collection_drop_mode(
+                                                &app.collections,
+                                                src_id,
+                                                id,
+                                            );
+                                            if let Some((px, _)) = pointer {
+                                                insert_after = px > prev_rect.x + prev_rect.w * 0.5;
+                                            }
+                                            if drop_mode == 1 {
+                                                app.main_view.drag.drop_action =
+                                                    Some(DropAction::ReorderCollection {
+                                                        target_id: id,
+                                                        after: insert_after,
+                                                    });
+                                                app.main_view.drag.drop_clash = false;
+                                                app.main_view.drag.drop_hint.clear();
+                                            } else if drop_mode == 3 {
+                                                app.main_view.drag.drop_action =
+                                                    Some(DropAction::MoveCategoryToGroup {
+                                                        group_id: id,
+                                                    });
+                                                app.main_view.drag.drop_clash = false;
+                                                app.main_view.drag.drop_hint = format!(
+                                                    "{} · {name}",
+                                                    i18n::t("移动到分组", "Move to group")
+                                                );
+                                            }
+                                        }
+                                        DragPayload::Entry {
+                                            id: entry_id,
+                                            source_category,
+                                            ..
+                                        } => {
+                                            let dest_cat = app.category_for(id);
+                                            let copy = app.main_view.drag.copy_mode;
+                                            let (valid, clash, hint) = preview_entry_drop(
+                                                app,
+                                                entry_id,
+                                                source_category,
+                                                dest_cat,
+                                                copy,
+                                            );
+                                            entry_clash = clash;
+                                            app.main_view.drag.drop_clash = clash;
+                                            app.main_view.drag.drop_hint = hint;
+                                            if valid {
+                                                drop_mode = 2;
+                                                app.main_view.drag.drop_action =
+                                                    Some(DropAction::CategoryEnd { dest_cat });
+                                                if !active {
+                                                    hovered_spring_group = Some(id);
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                let highlight_drop = drop_mode >= 2;
+                                let bg_color = if highlight_drop {
+                                    palette.selection
+                                } else if active {
+                                    palette.elevated
+                                } else {
+                                    transparent()
+                                };
+                                let border_color = if entry_clash && pointer_over && dragging_active
+                                {
+                                    palette.danger
+                                } else if highlight_drop {
+                                    palette.accent
+                                } else if active {
+                                    palette.subtle_stroke
+                                } else {
+                                    transparent()
+                                };
+                                let border_w = if highlight_drop
+                                    || (entry_clash && pointer_over && dragging_active)
+                                {
+                                    1.0
+                                } else if active {
+                                    palette.hairline
+                                } else {
+                                    0.0
+                                };
+
+                                let (_, resp) = ui
+                                    .stack()
+                                    .min_w(52)
+                                    .h(28)
+                                    .rounded(palette.radius_sm)
+                                    .bg(bg_color)
+                                    .border(border_w, border_color)
+                                    .hover(|s| {
+                                        if active || highlight_drop {
+                                            s
+                                        } else {
+                                            s.bg(palette.hover)
+                                        }
+                                    })
+                                    .active(|s| s.bg(palette.active))
+                                    .children_with_response(|ui| {
+                                        ui.row()
+                                            .h(28)
+                                            .px(10)
+                                            .items_center()
+                                            .justify_center()
+                                            .children(|ui| {
+                                                ui.text(name)
+                                                    .text_size(12)
+                                                    .text_color(if active || highlight_drop {
+                                                        palette.accent
+                                                    } else {
+                                                        palette.foreground
+                                                    })
+                                                    .font_weight(if active {
+                                                        FontWeight::SEMIBOLD
+                                                    } else {
+                                                        FontWeight::NORMAL
+                                                    })
+                                                    .truncate();
+                                            });
+                                        // Fluent active underline indicator
+                                        if active {
+                                            ui.row()
+                                                .absolute()
+                                                .left(8)
+                                                .right(8)
+                                                .bottom(0)
+                                                .h(2.5)
+                                                .rounded(2)
+                                                .bg(palette.accent);
+                                        }
+                                        // Reorder insertion bar
+                                        if drop_mode == 1 {
+                                            let bar = ui
+                                                .column()
+                                                .absolute()
+                                                .top(3)
+                                                .bottom(3)
+                                                .w(2.0)
+                                                .rounded(1)
+                                                .bg(palette.accent);
+                                            if insert_after {
+                                                bar.right(0);
+                                            } else {
+                                                bar.left(0);
+                                            }
+                                        }
+                                    });
+
+                                ui.local_mut(tab_id_key, cpui::Rect::default, |r| *r = resp.rect());
+
+                                if active {
+                                    active_tab_resp = Some(resp);
+                                }
+                                if resp.hovered() {
+                                    ui.set_cursor(CursorIcon::Pointer);
+                                    if app.settings.hover_switch
+                                        && !interacting
+                                        && !dragging_active
+                                        && !active
+                                        && !app.main_view.search_open
+                                    {
+                                        hovered_tab_for_switch = Some(id);
+                                    }
+                                }
+                                if resp.pressed()
+                                    && ui.input().pressed
+                                    && !interacting
+                                    && !app.main_view.batch_mode
+                                    && !app.main_view.search_open
+                                {
+                                    pending_drag_press = Some((
+                                        DragPayload::Collection {
+                                            id,
+                                            name: name.clone(),
+                                            is_group: true,
+                                        },
+                                        resp.rect(),
+                                    ));
+                                }
+                                if resp.clicked()
+                                    && !app.main_view.drag.suppress_click_until_release
+                                {
+                                    app.main_view.nav_focus = Some(NavFocus::Group(id));
+                                    app.main_view.non_grid_focused = true;
+                                    if !active {
+                                        pending_select = Some(id);
+                                    }
+                                }
+                                if resp.secondary_clicked() {
+                                    app.main_view.nav_focus = Some(NavFocus::Group(id));
+                                    pending_menu = Some(id);
+                                }
+                            });
+                        }
+                    });
+
+                // Fixed "+" new group button
+                let add_group_tip = i18n::t("新建分组", "New Group");
+                let (_, add_btn) = ui
+                    .row()
+                    .size(26, 26)
+                    .center()
+                    .rounded(palette.radius_sm)
+                    .bg(transparent())
+                    .hover(|s| s.bg(palette.hover))
+                    .active(|s| s.bg(palette.active))
+                    .children_with_response(|ui| {
+                        ui.icon(IconName::Plus)
+                            .size(13)
+                            .text_color(palette.foreground);
+                    });
+                if add_btn.hovered() {
+                    ui.set_cursor(CursorIcon::Pointer);
+                }
+                ui.tooltip(&add_btn, add_group_tip);
+                if add_btn.clicked() {
+                    open_inline_new(app, true, 0);
+                }
+
+                scroll_resp
+            });
+
+        app.main_view.group_bar_rect = bar_resp.rect();
+
+        // Scroll active or newly created group tab into view
+        if std::mem::take(&mut app.main_view.scroll_group_to_end_next) {
+            ui.scroll_to_end(&scroll_resp);
+        } else if std::mem::take(&mut app.main_view.scroll_active_group_into_view)
+            && let Some(tab) = active_tab_resp
+        {
+            ui.scroll_into_view(&tab);
+        }
+
+        // Handle mouse wheel over the group bar:
+        // When `wheel_switch_tabs` is enabled, mouse wheel steps active groups.
+        // When disabled, CPUI's native horizontal `scroll().flex_row()` converts vertical wheel
+        // and horizontal trackpad deltas into smooth horizontal scrolling automatically.
+        let over_group_bar = pointer.is_some_and(|(px, py)| bar_resp.rect().contains(px, py));
+        if over_group_bar
+            && app.settings.wheel_switch_tabs
+            && !interacting
+            && !app.main_view.search_open
+            && !ui.input().command
+            && (ui.input().scroll != 0.0 || ui.input().scroll_x != 0.0)
+        {
+            let delta = if ui.input().scroll.abs() >= ui.input().scroll_x.abs() {
+                ui.input().scroll
+            } else {
+                ui.input().scroll_x
+            };
+            if ui.input().scroll_notches {
+                app.main_view.group_wheel_accum = 0.0;
+                if delta > 0.0 {
+                    app.main_view.scroll_active_group_into_view = true;
+                    emit(app, UiCommand::StepGroup(1));
+                } else if delta < 0.0 {
+                    app.main_view.scroll_active_group_into_view = true;
+                    emit(app, UiCommand::StepGroup(-1));
+                }
+            } else {
+                app.main_view.group_wheel_accum += delta;
+                if app.main_view.group_wheel_accum >= 32.0 {
+                    app.main_view.group_wheel_accum = 0.0;
+                    app.main_view.scroll_active_group_into_view = true;
+                    emit(app, UiCommand::StepGroup(1));
+                } else if app.main_view.group_wheel_accum <= -32.0 {
+                    app.main_view.group_wheel_accum = 0.0;
+                    app.main_view.scroll_active_group_into_view = true;
+                    emit(app, UiCommand::StepGroup(-1));
+                }
+            }
+        }
+
+        ui.row()
+            .w_fill()
+            .h(palette.hairline)
+            .bg(palette.subtle_stroke);
+    });
+
+    // Apply deferred actions from group tabs
+    if let Some((payload, rect)) = pending_drag_press
+        && let Some(pt) = pointer
+    {
+        app.main_view.drag.begin_candidate(payload, rect, pt, now);
+    }
+    if let Some(id) = pending_select {
+        app.main_view.scroll_active_group_into_view = true;
+        emit(app, UiCommand::SelectGroup(id));
+    }
+    if let Some(id) = pending_menu {
+        open_context_menu(app, 2, id);
+    }
+
+    // Hover-to-switch group timer
+    if let Some(target_id) = hovered_tab_for_switch {
+        update_hover_switch(app, ui, target_id, true, now);
+    } else if matches!(app.main_view.hover_switch_target, Some((_, true, _))) {
+        app.main_view.hover_switch_target = None;
+    }
+
+    // Spring-load group during entry drag
+    if let Some(group_id) = hovered_spring_group {
+        update_spring_load(app, ui, group_id, true, now);
+    } else if matches!(app.main_view.drag.spring_target, Some((_, true, _))) {
+        app.main_view.drag.spring_target = None;
+    }
+}
+
+/// Renders the vertical Left Category Rail (standard mode when `!settings.hide_category_rail`).
+pub(super) fn render_category_rail(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
+    let categories: Vec<(i64, String, bool, String)> = app
+        .collections
+        .iter()
+        .filter(|c| c.parent_id == Some(app.group))
+        .map(|c| {
+            let linked_path = app
+                .settings
+                .linked_folder(c.id)
+                .map(|p| {
+                    paths::absolute(p, &app.data_dir)
+                        .to_string_lossy()
+                        .into_owned()
+                })
+                .unwrap_or_default();
+            (c.id, c.name.clone(), !linked_path.is_empty(), linked_path)
+        })
+        .collect();
+
+    let interacting =
+        app.main_view.modal_open() || app.main_view.inline_kind != 0 || app.tools_state.any_open();
+    let dragging_active = app.main_view.drag.active.is_some();
+    let pointer = ui.pointer();
+    let now = Instant::now();
+    let ext_hover = app.main_view.drop_hover;
+    let (ext_x, ext_y) = app.main_view.external_pos;
+
+    let mut pending_select: Option<i64> = None;
+    let mut pending_menu: Option<i64> = None;
+    let mut pending_drag_press: Option<(DragPayload, cpui::Rect)> = None;
+    let mut hovered_cat_for_switch: Option<i64> = None;
+    let mut hovered_spring_cat: Option<i64> = None;
+    let mut ext_hit_cat: Option<i64> = None;
+
+    let (_, rail_resp) = ui
+        .column()
+        .w(88)
+        .h_fill()
+        .p(4)
+        .gap(4)
+        .bg(palette.navigation)
+        .children_with_response(|ui| {
+            let (_, scroll_resp) = ui
+                .scroll()
+                .w_fill()
+                .h(Sizing::FILL)
+                .gap(2)
+                .children_with_response(|ui| {
+                    for (id, name, linked, linked_path) in &categories {
+                        let id = *id;
+                        let linked = *linked;
+                        let active = id == app.collection;
+
+                        ui.key(("cat", id), |ui| {
+                            let rect_key = ("cat_rect", id);
+                            let prev_rect: cpui::Rect = ui.local(rect_key, cpui::Rect::default);
+                            let pointer_over =
+                                pointer.is_some_and(|(px, py)| prev_rect.contains(px, py));
+                            let ext_inside = ext_hover
+                                && app.main_view.cat_rail_rect.contains(ext_x, ext_y)
+                                && prev_rect.contains(ext_x, ext_y);
+                            if ext_inside {
+                                ext_hit_cat = Some(id);
+                            }
+
+                            let mut drop_mode = 0i32;
+                            let mut insert_after = false;
+                            let mut entry_clash = false;
+
+                            if pointer_over && let Some(payload) = app.main_view.drag.active.clone()
+                            {
+                                match payload {
+                                    DragPayload::Collection { id: src_id, .. } => {
+                                        drop_mode =
+                                            nav_collection_drop_mode(&app.collections, src_id, id);
+                                        if let Some((_, py)) = pointer {
+                                            insert_after = py > prev_rect.y + prev_rect.h * 0.5;
+                                        }
+                                        if drop_mode == 1 {
+                                            app.main_view.drag.drop_action =
+                                                Some(DropAction::ReorderCollection {
+                                                    target_id: id,
+                                                    after: insert_after,
+                                                });
+                                            app.main_view.drag.drop_clash = false;
+                                            app.main_view.drag.drop_hint.clear();
+                                        }
+                                    }
+                                    DragPayload::Entry {
+                                        id: entry_id,
+                                        source_category,
+                                        ..
+                                    } => {
+                                        let copy = app.main_view.drag.copy_mode;
+                                        let (valid, clash, hint) = preview_entry_drop(
+                                            app,
+                                            entry_id,
+                                            source_category,
+                                            id,
+                                            copy,
+                                        );
+                                        entry_clash = clash;
+                                        app.main_view.drag.drop_clash = clash;
+                                        app.main_view.drag.drop_hint = hint;
+                                        if valid {
+                                            drop_mode = 2;
+                                            app.main_view.drag.drop_action =
+                                                Some(DropAction::CategoryEnd { dest_cat: id });
+                                            if !active {
+                                                hovered_spring_cat = Some(id);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            let ext_blocked = ext_inside && linked;
+                            let drop_highlight = (ext_inside && !linked) || drop_mode >= 2;
+                            let bg = if active || drop_highlight {
+                                palette.selection
+                            } else {
+                                transparent()
+                            };
+                            let border_color = if ext_blocked
+                                || (entry_clash && pointer_over && dragging_active)
+                            {
+                                palette.danger
+                            } else if drop_highlight {
+                                palette.accent
+                            } else {
+                                transparent()
+                            };
+                            let border_w = if drop_highlight
+                                || ext_blocked
+                                || (entry_clash && pointer_over && dragging_active)
+                            {
+                                1.0
+                            } else {
+                                0.0
+                            };
+
+                            let (_, resp) =
+                                ui.stack()
+                                    .w_fill()
+                                    .rounded(palette.radius_sm)
+                                    .bg(bg)
+                                    .border(border_w, border_color)
+                                    .hover(|s| {
+                                        if active || drop_highlight {
+                                            s
+                                        } else {
+                                            s.bg(palette.hover)
+                                        }
+                                    })
+                                    .active(|s| s.bg(palette.active))
+                                    .children_with_response(|ui| {
+                                        ui.column().w_fill().pl(9).pr(6).py(6).gap(2).children(
+                                            |ui| {
+                                                // Wrapping category name (never truncated single-line)
+                                                ui.text(name)
+                                                    .text_size(12)
+                                                    .w_fill()
+                                                    .text_color(if active || drop_highlight {
+                                                        palette.accent
+                                                    } else {
+                                                        palette.foreground
+                                                    })
+                                                    .font_weight(if active {
+                                                        FontWeight::SEMIBOLD
+                                                    } else {
+                                                        FontWeight::NORMAL
+                                                    });
+                                                if linked {
+                                                    ui.row()
+                                                        .w_fill()
+                                                        .gap(3)
+                                                        .items_center()
+                                                        .children(|ui| {
+                                                            ui.icon(IconName::Folder)
+                                                                .size(10)
+                                                                .text_color(if active {
+                                                                    palette.accent
+                                                                } else {
+                                                                    palette.muted
+                                                                });
+                                                            ui.text(i18n::t("镜像", "Link"))
+                                                                .text_size(10)
+                                                                .text_color(if active {
+                                                                    palette.accent.alpha(0.85)
+                                                                } else {
+                                                                    palette.muted
+                                                                })
+                                                                .truncate();
+                                                        });
+                                                }
+                                            },
+                                        );
+                                        // Fluent active vertical accent pill
+                                        if active {
+                                            ui.column()
+                                                .absolute()
+                                                .left(1)
+                                                .top(6)
+                                                .bottom(6)
+                                                .w(3)
+                                                .rounded(1.5)
+                                                .bg(palette.accent);
+                                        }
+                                        // Reorder insertion bar
+                                        if drop_mode == 1 {
+                                            let bar = ui
+                                                .row()
+                                                .absolute()
+                                                .left(2)
+                                                .right(2)
+                                                .h(2.0)
+                                                .rounded(1)
+                                                .bg(palette.accent);
+                                            if insert_after {
+                                                bar.bottom(0);
+                                            } else {
+                                                bar.top(0);
+                                            }
+                                        }
+                                    });
+
+                            ui.local_mut(rect_key, cpui::Rect::default, |r| *r = resp.rect());
+
+                            if linked {
+                                ui.tooltip(
+                                    &resp,
+                                    format!(
+                                        "{}\n{linked_path}",
+                                        i18n::t(
+                                            "关联文件夹（只读镜像）",
+                                            "Linked folder (read-only)"
+                                        )
+                                    ),
+                                );
+                            } else if resp.hovered() {
+                                ui.tooltip(&resp, name);
+                            }
+
+                            if resp.hovered() {
+                                ui.set_cursor(CursorIcon::Pointer);
+                                if app.settings.hover_switch
+                                    && !interacting
+                                    && !dragging_active
+                                    && !active
+                                    && !app.main_view.search_open
+                                {
+                                    hovered_cat_for_switch = Some(id);
+                                }
+                            }
+                            if resp.pressed()
+                                && ui.input().pressed
+                                && !interacting
+                                && !app.main_view.batch_mode
+                                && !app.main_view.search_open
+                            {
+                                pending_drag_press = Some((
+                                    DragPayload::Collection {
+                                        id,
+                                        name: name.clone(),
+                                        is_group: false,
+                                    },
+                                    resp.rect(),
+                                ));
+                            }
+                            if resp.clicked() && !app.main_view.drag.suppress_click_until_release {
+                                app.main_view.nav_focus = Some(NavFocus::Category(id));
+                                app.main_view.non_grid_focused = true;
+                                if !active {
+                                    pending_select = Some(id);
+                                }
+                            }
+                            if resp.secondary_clicked() {
+                                app.main_view.nav_focus = Some(NavFocus::Category(id));
+                                pending_menu = Some(id);
+                            }
+                        });
+                    }
+                });
+            let _ = scroll_resp;
+
+            // Bottom "+" button to create a new subcategory
+            let add_cat_tip = i18n::t("新建子分类", "New Category");
+            let (_, add_btn) = ui
+                .row()
+                .w_fill()
+                .h(26)
+                .center()
+                .gap(4)
+                .rounded(palette.radius_sm)
+                .bg(transparent())
+                .hover(|s| s.bg(palette.hover))
+                .active(|s| s.bg(palette.active))
+                .children_with_response(|ui| {
+                    ui.icon(IconName::Plus).size(13).text_color(palette.muted);
+                });
+            if add_btn.hovered() {
+                ui.set_cursor(CursorIcon::Pointer);
+            }
+            ui.tooltip(&add_btn, add_cat_tip);
+            if add_btn.clicked() {
+                open_inline_new(app, false, app.group);
+            }
+        });
+
+    app.main_view.cat_rail_rect = rail_resp.rect();
+
+    // Update external OLE drop target category when hovering rail
+    if ext_hover {
+        if let Some(hit_id) = ext_hit_cat {
+            app.main_view.external_category = hit_id;
+        } else if rail_resp.rect().contains(ext_x, ext_y) {
+            app.main_view.external_category = 0;
+        }
+    }
+
+    // Wheel-switch categories when hovering rail with `wheel_switch_tabs` enabled
+    let over_rail = pointer.is_some_and(|(px, py)| rail_resp.rect().contains(px, py));
+    if over_rail
+        && app.settings.wheel_switch_tabs
+        && !interacting
+        && !app.main_view.search_open
+        && !ui.input().command
+        && ui.input().scroll != 0.0
+    {
+        let delta = ui.input().scroll;
+        if ui.input().scroll_notches {
+            app.main_view.cat_wheel_accum = 0.0;
+            emit(
+                app,
+                UiCommand::StepCategory(if delta > 0.0 { 1 } else { -1 }),
+            );
+        } else {
+            app.main_view.cat_wheel_accum += delta;
+            if app.main_view.cat_wheel_accum >= 32.0 {
+                app.main_view.cat_wheel_accum = 0.0;
+                emit(app, UiCommand::StepCategory(1));
+            } else if app.main_view.cat_wheel_accum <= -32.0 {
+                app.main_view.cat_wheel_accum = 0.0;
+                emit(app, UiCommand::StepCategory(-1));
+            }
+        }
+    }
+
+    if let Some((payload, rect)) = pending_drag_press
+        && let Some(pt) = pointer
+    {
+        app.main_view.drag.begin_candidate(payload, rect, pt, now);
+    }
+    if let Some(id) = pending_select {
+        emit(app, UiCommand::SelectCategory(id));
+    }
+    if let Some(id) = pending_menu {
+        open_context_menu(app, 3, id);
+    }
+
+    // Hover-to-switch category timer
+    if let Some(target_id) = hovered_cat_for_switch {
+        update_hover_switch(app, ui, target_id, false, now);
+    } else if matches!(app.main_view.hover_switch_target, Some((_, false, _))) {
+        app.main_view.hover_switch_target = None;
+    }
+
+    // Spring-load category during entry drag
+    if let Some(cat_id) = hovered_spring_cat {
+        update_spring_load(app, ui, cat_id, false, now);
+    } else if matches!(app.main_view.drag.spring_target, Some((_, false, _))) {
+        app.main_view.drag.spring_target = None;
+    }
+}
+
+fn update_hover_switch(
+    app: &mut CpuiApp,
+    ui: &mut Ui<'_>,
+    target_id: i64,
+    is_group: bool,
+    now: Instant,
+) {
+    let delay = Duration::from_millis(u64::from(app.settings.hover_delay_ms.max(50)));
+    match app.main_view.hover_switch_target {
+        Some((prev_id, prev_group, since)) if prev_id == target_id && prev_group == is_group => {
+            let elapsed = now.saturating_duration_since(since);
+            if elapsed >= delay {
+                app.main_view.hover_switch_target = None;
+                if is_group {
+                    app.main_view.scroll_active_group_into_view = true;
+                    emit(app, UiCommand::SelectGroup(target_id));
+                } else {
+                    emit(app, UiCommand::SelectCategory(target_id));
+                }
+            } else {
+                ui.request_repaint_after(delay - elapsed);
+            }
+        }
+        _ => {
+            app.main_view.hover_switch_target = Some((target_id, is_group, now));
+            ui.request_repaint_after(delay);
+        }
+    }
+}
+
+fn update_spring_load(
+    app: &mut CpuiApp,
+    ui: &mut Ui<'_>,
+    target_id: i64,
+    is_group: bool,
+    now: Instant,
+) {
+    let delay = Duration::from_millis(SPRING_LOAD_MS);
+    match app.main_view.drag.spring_target {
+        Some((prev_id, prev_group, since)) if prev_id == target_id && prev_group == is_group => {
+            let elapsed = now.saturating_duration_since(since);
+            if elapsed >= delay {
+                app.main_view.drag.spring_target = None;
+                if is_group {
+                    app.main_view.scroll_active_group_into_view = true;
+                    emit(app, UiCommand::SelectGroup(target_id));
+                } else {
+                    emit(app, UiCommand::SelectCategory(target_id));
+                }
+            } else {
+                ui.request_repaint_after(delay - elapsed);
+            }
+        }
+        _ => {
+            app.main_view.drag.spring_target = Some((target_id, is_group, now));
+            ui.request_repaint_after(delay);
+        }
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Full M3 Native Fluent Context Menu Integration (via `app.defer_control`)
+// -----------------------------------------------------------------------------
+
+fn build_menu_context(app: &CpuiApp, kind: i32, id: i64) -> MenuContext {
+    let selected = app
+        .icon_index
+        .get(&id)
+        .and_then(|key| app.entries.get(key.index));
+    let destinations = app
+        .collections
+        .iter()
+        .filter_map(|c| Some((c, c.parent_id?)))
+        .map(|(c, parent)| MenuDestination {
+            id: c.id as i32,
+            name: c.name.clone(),
+            parent: parent as i32,
+            holds_entry: selected.is_some_and(|entry| entry.collection_id == c.id),
+            linked: app.settings.is_linked_category(c.id),
+        })
+        .collect();
+    let linked_target = match kind {
+        1 => selected.is_some_and(|e| app.settings.is_linked_category(e.collection_id)),
+        3 => app.settings.is_linked_category(id),
+        4 => {
+            let target_cat = if id > 0 {
+                app.category_for(id)
+            } else {
+                app.collection
+            };
+            app.settings.is_linked_category(target_cat)
+        }
+        _ => false,
+    };
+    let (target, can_move_up, can_move_down) = match kind {
+        1 => match selected {
+            Some(entry) => {
+                let ids: Vec<i64> = app
+                    .entries
+                    .iter()
+                    .filter(|s| s.collection_id == entry.collection_id)
+                    .map(|s| s.id)
+                    .collect();
+                let (up, down) = movement(&ids, id);
+                (
+                    Some(MenuEntry {
+                        kind: entry.target.kind_index(),
+                    }),
+                    up,
+                    down,
+                )
+            }
+            None => (None, false, false),
+        },
+        2 | 3 => match app.collections.iter().find(|c| c.id == id) {
+            Some(col) => {
+                let ids: Vec<i64> = app
+                    .collections
+                    .iter()
+                    .filter(|c| c.parent_id == col.parent_id)
+                    .map(|c| c.id)
+                    .collect();
+                let (up, down) = movement(&ids, id);
+                (None, up, down)
+            }
+            None => (None, false, false),
+        },
+        _ => (None, false, false),
+    };
+    MenuContext {
+        target,
+        list_view: app.settings.list_view,
+        compact_list: app.settings.compact_list,
+        show_icon_labels: app.settings.show_icon_labels,
+        hide_category_rail: app.settings.hide_category_rail,
+        icon_size: i32::from(app.settings.icon_size),
+        batch_blocked: app.editor_state.open || app.importing || app.file_dialog_open(),
+        can_move_up,
+        can_move_down,
+        linked_target,
+        groups: app
+            .collections
+            .iter()
+            .filter(|c| c.parent_id.is_none())
+            .map(|c| MenuNode {
+                id: c.id as i32,
+                name: c.name.clone(),
+            })
+            .collect(),
+        destinations,
+    }
+}
+
+/// Opens the native Win32 Fluent popup menu (`kind`: 0=More, 1=Item, 2=Group, 3=Category, 4=Blank)
+/// via `app.defer_control` with complete M3 command parity (delete-collection migration dialog,
+/// relocate file picker, link-folder confirmation, waterfall-targeted add/discover, batch mode).
+pub(super) fn open_context_menu(app: &mut CpuiApp, kind: i32, id: i64) {
+    if kind == 1 && app.main_view.batch_mode {
+        return;
+    }
+    app.defer_control(move |app, ctrl| {
+        if !app.allowed(ShowSource::NativeMenu, ctrl) {
+            return;
+        }
+        let hwnd = app.main_hwnd(ctrl);
+        if hwnd == 0 {
+            return;
+        }
+        let ctx = build_menu_context(app, kind, id);
+        let items = menus::tree(kind, &ctx);
+        if items.is_empty() {
+            return;
+        }
+        let entry_name = app
+            .entries
+            .iter()
+            .find(|e| e.id == id)
+            .map(|e| e.name.clone())
+            .unwrap_or_default();
+
+        app.main_view.more_open = true;
+        let selected =
+            shell::show_fluent_menu(hwnd, &items, app.main_effective_scale, app.is_dark());
+        app.main_view.more_open = false;
+        let Some(command) = selected else {
+            return;
+        };
+
+        // Blank space context menu (kind = 4) targeting a specific category in waterfall mode
+        if kind == 4 {
+            let target_cat = if id > 0 { id } else { app.collection };
+            match command {
+                53 => {
+                    app.handle_ui_command(
+                        UiCommand::LinkedFolderAction {
+                            category_id: target_cat,
+                            action: 1,
+                        },
+                        ctrl,
+                    );
+                    return;
+                }
+                54 => {
+                    app.handle_ui_command(
+                        UiCommand::LinkedFolderAction {
+                            category_id: target_cat,
+                            action: 2,
+                        },
+                        ctrl,
+                    );
+                    return;
+                }
+                40 if id > 0 && app.settings.hide_category_rail => {
+                    let prev = app.collection;
+                    app.collection = app.category_for(id);
+                    app.open_editor(0, ctrl);
+                    app.collection = prev;
+                    return;
+                }
+                41 if id > 0 && app.settings.hide_category_rail => {
+                    app.dialog_in(DialogKind::AddFiles, target_cat, ctrl);
+                    return;
+                }
+                47 if id > 0 && app.settings.hide_category_rail => {
+                    let prev = app.collection;
+                    app.collection = app.category_for(id);
+                    app.handle_ui_command(UiCommand::OpenDiscover, ctrl);
+                    app.collection = prev;
+                    return;
+                }
+                _ => {}
+            }
+        }
+
+        match menus::region(kind, command) {
+            Some(Region::Manage) => match command {
+                30 => {
+                    if app.main_view.batch_mode {
+                        exit_batch_mode(app);
+                    } else {
+                        try_enter_batch_mode(app);
+                    }
+                }
+                40 => app.open_editor(0, ctrl),
+                41 => app.dialog_in(DialogKind::AddFiles, app.collection, ctrl),
+                42..=45 => app.handle_ui_command(UiCommand::SetViewMode(command as i32 - 42), ctrl),
+                46 => app.handle_ui_command(UiCommand::SortCurrentScope, ctrl),
+                47 => app.handle_ui_command(UiCommand::OpenDiscover, ctrl),
+                48 => app.handle_ui_command(UiCommand::SetViewMode(4), ctrl),
+                49 => app.handle_ui_command(UiCommand::SetViewMode(5), ctrl),
+                50 => open_inline_new(app, false, app.group),
+                51 | 52 => {
+                    app.handle_ui_command(UiCommand::SetViewMode(command as i32 - 45), ctrl);
+                    app.save_window(true, ctrl);
+                }
+                55 => app.handle_ui_command(UiCommand::SetViewMode(8), ctrl),
+                _ => {}
+            },
+            Some(Region::App) => match command {
+                1 => {
+                    app.open_settings(Some(3), ctrl);
+                    app.dialog_in(DialogKind::BackupDatabase, app.collection, ctrl);
+                }
+                2 => {
+                    app.open_settings(Some(3), ctrl);
+                    app.dialog_in(DialogKind::RestoreBackup, app.collection, ctrl);
+                }
+                3 => app.handle_ui_command(UiCommand::OpenBroken, ctrl),
+                4 => app.handle_ui_command(UiCommand::OpenDataDir, ctrl),
+                5 => app.restore_main_position(ctrl),
+                6 | 7 => app.handle_ui_command(UiCommand::OpenConversion(command == 6), ctrl),
+                8 => app.open_settings(None, ctrl),
+                9 => app.request_quit(ctrl),
+                _ => {}
+            },
+            Some(Region::Item) => {
+                let target_dest = |base: u32| {
+                    ctx.destinations
+                        .get((command - base) as usize)
+                        .map(|d| i64::from(d.id))
+                };
+                match command {
+                    1 => app.launch_entry(id, false, false, ctrl),
+                    2 => app.handle_ui_command(UiCommand::ItemAction { id, action: 0 }, ctrl),
+                    3 => app.handle_ui_command(UiCommand::ItemAction { id, action: 1 }, ctrl),
+                    4 => app.open_editor(id, ctrl),
+                    11 => begin_relocate_dialog(app, id),
+                    12..=15 => app.handle_ui_command(
+                        UiCommand::ItemAction {
+                            id,
+                            action: command as i32 - 9,
+                        },
+                        ctrl,
+                    ),
+                    6 | 7 => convert_single_entry_path(app, id, command == 6, ctrl),
+                    8 | 9 => app.handle_ui_command(
+                        UiCommand::MoveEntry {
+                            id,
+                            direction: if command == 8 { -1 } else { 1 },
+                        },
+                        ctrl,
+                    ),
+                    10 => {
+                        app.main_view.confirm_delete = Some((id, entry_name));
+                    }
+                    _ if command >= menus::COPY_BASE => {
+                        if let Some(dest) = target_dest(menus::COPY_BASE) {
+                            app.handle_ui_command(
+                                UiCommand::CopyEntryTo {
+                                    id,
+                                    destination: dest,
+                                },
+                                ctrl,
+                            );
+                        }
+                    }
+                    _ if command >= menus::MOVE_BASE => {
+                        if let Some(dest) = target_dest(menus::MOVE_BASE) {
+                            app.handle_ui_command(
+                                UiCommand::MoveEntryTo {
+                                    id,
+                                    destination: dest,
+                                },
+                                ctrl,
+                            );
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Some(Region::Collection) => match command {
+                1 => {
+                    if kind == 2 {
+                        open_inline_new(app, true, 0);
+                    } else {
+                        let group_id = app
+                            .collections
+                            .iter()
+                            .find(|c| c.id == id)
+                            .and_then(|c| c.parent_id)
+                            .unwrap_or(app.group);
+                        open_inline_new(app, false, group_id);
+                    }
+                }
+                2 => open_inline_new(app, false, id),
+                3 => open_inline_rename(app, id),
+                4 | 5 => app.handle_ui_command(
+                    UiCommand::CollectionAction {
+                        id,
+                        action: 5,
+                        target: if command == 4 { -1 } else { 1 },
+                    },
+                    ctrl,
+                ),
+                6 => open_delete_collection_modal(app, id),
+                7 => begin_link_folder_pick(app, id),
+                8 => app.handle_ui_command(
+                    UiCommand::LinkedFolderAction {
+                        category_id: id,
+                        action: 1,
+                    },
+                    ctrl,
+                ),
+                9 => app.handle_ui_command(
+                    UiCommand::LinkedFolderAction {
+                        category_id: id,
+                        action: 2,
+                    },
+                    ctrl,
+                ),
+                10 => {
+                    if app.editor_state.open {
+                        app.status(i18n::t("请先完成项目编辑", "Finish editing the item first"));
+                    } else {
+                        app.main_view.discard_undo_banner(&app.store);
+                        app.handle_ui_command(
+                            UiCommand::LinkedFolderAction {
+                                category_id: id,
+                                action: 3,
+                            },
+                            ctrl,
+                        );
+                    }
+                }
+                n if n >= menus::MOVE_BASE => {
+                    if let Some(group) = ctx.groups.get((n - menus::MOVE_BASE) as usize) {
+                        app.handle_ui_command(
+                            UiCommand::CollectionAction {
+                                id,
+                                action: 4,
+                                target: i64::from(group.id),
+                            },
+                            ctrl,
+                        );
+                    }
+                }
+                _ => {}
+            },
+            None => diagnostics::error("menu-unrouted", &format!("kind {kind} command {command}")),
+        }
+    });
+}
+
+fn convert_single_entry_path(
+    app: &mut CpuiApp,
+    id: i64,
+    relative: bool,
+    ctrl: &cpui::AppControl<'_>,
+) {
+    if app.editor_state.open {
+        app.status(i18n::t("请先完成当前编辑", "Finish editing first"));
+        return;
+    }
+    if let Some(original) = app.entries.iter().find(|e| e.id == id).cloned() {
+        match paths::convert_target(&original.target, &app.data_dir, relative) {
+            Ok(target) => {
+                let mut entry = original.clone();
+                entry.target = target;
+                if let Err(e) = app
+                    .store
+                    .update_targets_checked(&[entry], std::slice::from_ref(&original))
+                {
+                    app.status(e);
+                }
+                app.report_refresh(ctrl);
+            }
+            Err(e) => app.status(e),
+        }
+    }
+}
+
+fn begin_link_folder_pick(app: &mut CpuiApp, category_id: i64) {
+    if app.editor_state.open {
+        app.status(i18n::t("请先完成项目编辑", "Finish editing the item first"));
+        return;
+    }
+    app.run_file_dialog(platform::pick_folder, move |app, picked| {
+        let Some(path) = picked else {
+            return;
+        };
+        let raw = path.to_string_lossy().into_owned();
+        let stored = if app.settings.relative_paths {
+            paths::convert(&raw, &app.data_dir, true).unwrap_or(raw)
+        } else {
+            raw
+        };
+        let existing_count = app
+            .entries
+            .iter()
+            .filter(|e| e.collection_id == category_id)
+            .count();
+        let already_linked = app.settings.is_linked_category(category_id);
+        if existing_count > 0 && !already_linked {
+            let category_name = app
+                .collections
+                .iter()
+                .find(|c| c.id == category_id)
+                .map(|c| c.name.clone())
+                .unwrap_or_default();
+            app.main_view.confirm_link = Some(ConfirmLinkModal {
+                category_id,
+                category_name,
+                path: stored,
+                existing_count,
+            });
+        } else {
+            apply_linked_folder_binding(app, category_id, stored, true);
+        }
+    });
+}
+
+pub(super) fn apply_linked_folder_binding(
+    app: &mut CpuiApp,
+    category_id: i64,
+    path: String,
+    clear_existing: bool,
+) {
+    match app
+        .store
+        .set_linked_folder(category_id, Some(path), clear_existing)
+    {
+        Ok(mut settings) => {
+            paths::resolve_protected_apps(&mut settings, &app.data_dir);
+            app.settings = settings;
+            app.main_view.discard_undo_banner(&app.store);
+            app.browsing.selected.retain(|id| {
+                app.icon_index
+                    .get(id)
+                    .and_then(|slot| app.entries.get(slot.index))
+                    .is_none_or(|e| e.collection_id != category_id)
+            });
+            app.defer_control(move |app, ctrl| {
+                app.report_refresh(ctrl);
+                app.handle_ui_command(
+                    UiCommand::LinkedFolderAction {
+                        category_id,
+                        action: 1,
+                    },
+                    ctrl,
+                );
+            });
+        }
+        Err(e) => app.status(e),
+    }
+}
+
+#[allow(dead_code)]
+fn _keep_event_import(_: AppEvent) {}
