@@ -14,14 +14,11 @@ mod grid;
 mod input;
 mod overlays;
 
-#[cfg(test)]
 use crate::icons::display_bitmap;
 use crate::state::{AppEvent, CpuiApp, UiCommand};
 use crate::theme::FluentPalette;
 use crate::views::tools_view;
-#[cfg(test)]
-use cpui::Bitmap;
-use cpui::{CursorIcon, Key, Rect, Ui};
+use cpui::{Bitmap, CursorIcon, Key, Rect, Ui};
 use raptim_core::{
     docking::Edge,
     gestures::DragGuard,
@@ -31,21 +28,20 @@ use raptim_core::{
     session::{GridLayout, SearchScope},
     storage::Store,
 };
-#[cfg(test)]
-use std::sync::OnceLock;
 use std::{
     collections::HashSet,
+    sync::OnceLock,
     time::{Duration, Instant},
 };
 
-#[cfg(test)]
+#[allow(dead_code)]
 const APP_LOGO_PNG: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/app_logo.png"));
 
 pub(super) type IconBandSig = (u64, i64, i64, bool, usize, usize, u32, usize, u32);
 
 /// Returns the cached 64x64 app logo `Bitmap` decoded once from the PNG extracted out of
 /// `ui/icons/raptim.ico` at build time.
-#[cfg(test)]
+#[allow(dead_code)]
 pub(super) fn app_logo_bitmap() -> Option<Bitmap> {
     static LOGO: OnceLock<Option<Bitmap>> = OnceLock::new();
     LOGO.get_or_init(|| display_bitmap(APP_LOGO_PNG)).clone()
