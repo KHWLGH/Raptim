@@ -20,6 +20,7 @@
 - 对齐 `v0.2.2` 中键呼出与呼出位置行为：移除 `show_main_after_allowed` 中的 `!has_active_dock` 限制，使用/切换「呼出位置」为「屏幕居中」或「跟随光标」时会解除贴边、清除 `Raptim.EdgeClip` 并持久化 `edge: None`；补齐 `toggle_summon_visibility` 对搜索、多选与更多菜单交互态的保护，并为 `PostShowSync` 增加 `app.focus_window(WINDOW_MAIN)` 聚焦回退。
 - 修复真实桌面窗口中输入框仍不显示闪烁光标的问题：`frame_proc` 此前直接拦截 `WM_NCACTIVATE => LRESULT(1)` 未向下转发，导致 `winit` 的 `WindowState::is_active` 始终为 `false`、`Window::has_focus()` 恒为假从而抑制了全部输入框光标；现改为 `DefSubclassProc(hwnd, message, wparam, LPARAM(-1))` 透传激活状态并跳过非客户区重绘。
 - 为悬停提示补齐 1px Fluent 细边框（`t.border`）与轻柔投影（`shadow(10, 3, t.shadow)`），并将浅/深色主题的 `Theme::shadow` 调整为 `0.16` / `0.42` 透明度，使提示浮层与主界面层级清晰分离。
+- 修复贴边收起后重新展开/呼出主窗口时滚动位置被重置回顶部的问题：在完全折叠跳过主界面渲染树前快照项目区、分类栏与分组标签栏的滚动偏移，重新挂载首帧立即恢复并避免未布局状态覆盖偏移记录。
 
 ## 性能与维护
 

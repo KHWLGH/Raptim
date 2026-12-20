@@ -20,6 +20,7 @@
 - Aligned middle-click summon and summon-position behavior with `v0.2.2`: removed the `!has_active_dock` gate in `show_main_after_allowed` so summoning with or switching **Summon position** to **Center** / **Cursor** detaches edge docking, clears `Raptim.EdgeClip`, and persists `edge: None`; restored `search_open` / `batch_mode` / `more_open` guards in `toggle_summon_visibility`, and added an `app.focus_window(WINDOW_MAIN)` fallback in `PostShowSync`.
 - Fixed blinking text carets still missing on the live Windows desktop: `frame_proc` previously swallowed `WM_NCACTIVATE => LRESULT(1)` without forwarding it, leaving winit's `WindowState::is_active` permanently `false` and `Window::has_focus()` false across Search, Editor, and Settings inputs; it now calls `DefSubclassProc(hwnd, message, wparam, LPARAM(-1))` to keep activation tracking intact while skipping non-client repainting.
 - Added a 1px Fluent hairline border (`t.border`) and subtle elevation shadow (`shadow(10, 3, t.shadow)`) to tooltips, and tuned Light/Dark `Theme::shadow` alpha (`0.16` / `0.42`) so tooltip overlays separate cleanly from the main UI surface.
+- Fixed scroll positions resetting to the top/start when expanding or summoning a collapsed edge-docked window: snapshot the item area (grid/list/waterfall), category rail, and group tab bar scroll offsets before the collapsed fast path skips mounting them, restore them on Pass 1 remount, and avoid overwriting saved offsets before layout metrics are available.
 
 ## Performance & Maintenance
 

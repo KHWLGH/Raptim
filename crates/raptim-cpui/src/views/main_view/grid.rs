@@ -409,7 +409,10 @@ pub(super) fn render_entry_area(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fl
     );
 
     // Sync viewport icons (bounded <= 224)
-    let scroll_offset = app.main_view.last_grid_scroll_offset;
+    let scroll_offset = app
+        .main_view
+        .pending_grid_scroll
+        .unwrap_or(app.main_view.last_grid_scroll_offset);
     let viewport_h = app.main_view.last_grid_viewport_h.max(360.0);
     sync_viewport_icons(
         app,
@@ -472,6 +475,8 @@ pub(super) fn render_entry_area(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fl
 
             // Empty single-category prompt (standard mode or 1-category waterfall)
             if grid_ids.is_empty() && !show_headers {
+                app.main_view.pending_grid_scroll = None;
+                app.main_view.last_grid_scroll_offset = 0.0;
                 let target_cat = app.collection;
                 let (linked, linked_path) = linked_by_cat
                     .get(&target_cat)
@@ -1205,44 +1210,46 @@ pub(super) fn render_entry_area(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fl
 
     // Update scroll metrics & apply pending programmatic scroll requests
     if let Some(metrics) = ui.scroll_metrics(&scroll_resp) {
-        if app.main_view.search_open && (ui.input().scroll != 0.0 || ui.input().scroll_x != 0.0) {
-            ui.set_scroll_offset(
-                &scroll_resp,
-                app.main_view
-                    .last_grid_scroll_offset
-                    .clamp(0.0, metrics.max_offset()),
-            );
-        } else {
-            app.main_view.last_grid_scroll_offset = metrics.offset;
-        }
-        app.main_view.last_grid_viewport_h = metrics.viewport;
-
         if let Some(target_scroll) = app.main_view.pending_grid_scroll.take() {
             let clamped = target_scroll.clamp(0.0, metrics.max_offset());
             ui.set_scroll_offset(&scroll_resp, clamped);
             app.main_view.last_grid_scroll_offset = clamped;
-        } else if std::mem::take(&mut app.main_view.reveal_selected_entry)
-            && let Some(idx) = grid_ids
-                .iter()
-                .position(|&id| id == app.main_view.selected_id)
-            && let Some((y0, y1)) = layout.item_y_bounds(idx)
-        {
-            let inset = if show_headers {
-                HEADER_HEIGHT_PX as f32
-            } else {
-                0.0
-            };
-            let y0 = y0 as f32;
-            let y1 = y1 as f32;
-            if y0 < metrics.offset + inset {
-                ui.set_scroll_offset(&scroll_resp, (y0 - inset).max(0.0));
-            } else if y1 > metrics.offset + metrics.viewport {
+        } else {
+            if app.main_view.search_open && (ui.input().scroll != 0.0 || ui.input().scroll_x != 0.0)
+            {
                 ui.set_scroll_offset(
                     &scroll_resp,
-                    (y1 - metrics.viewport).clamp(0.0, metrics.max_offset()),
+                    app.main_view
+                        .last_grid_scroll_offset
+                        .clamp(0.0, metrics.max_offset()),
                 );
+            } else {
+                app.main_view.last_grid_scroll_offset = metrics.offset;
+            }
+            if std::mem::take(&mut app.main_view.reveal_selected_entry)
+                && let Some(idx) = grid_ids
+                    .iter()
+                    .position(|&id| id == app.main_view.selected_id)
+                && let Some((y0, y1)) = layout.item_y_bounds(idx)
+            {
+                let inset = if show_headers {
+                    HEADER_HEIGHT_PX as f32
+                } else {
+                    0.0
+                };
+                let y0 = y0 as f32;
+                let y1 = y1 as f32;
+                if y0 < metrics.offset + inset {
+                    ui.set_scroll_offset(&scroll_resp, (y0 - inset).max(0.0));
+                } else if y1 > metrics.offset + metrics.viewport {
+                    ui.set_scroll_offset(
+                        &scroll_resp,
+                        (y1 - metrics.viewport).clamp(0.0, metrics.max_offset()),
+                    );
+                }
             }
         }
+        app.main_view.last_grid_viewport_h = metrics.viewport;
 
         // Auto-scroll near top/bottom edges while dragging internally or externally
         let auto_scroll_active = (app.main_view.drag.active.is_some() || ext_hover)
@@ -1278,6 +1285,10 @@ pub(super) fn render_entry_area(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fl
         }
     } else {
         app.main_view.last_grid_viewport_h = area_resp.rect().h.max(360.0);
+        if let Some(target_scroll) = app.main_view.pending_grid_scroll.take() {
+            ui.set_scroll_offset(&scroll_resp, target_scroll);
+            app.main_view.last_grid_scroll_offset = target_scroll;
+        }
     }
 
     // Ctrl+Wheel / trackpad pinch over grid steps Small / Medium / Large icons cleanly

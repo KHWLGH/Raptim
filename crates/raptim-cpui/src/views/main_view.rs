@@ -337,6 +337,9 @@ pub struct MainViewState {
     pub(super) last_active_category: i64,
     pub(super) last_group_scroll_offset: f32,
     pub(super) last_cat_scroll_offset: f32,
+    pub(super) pending_group_scroll: Option<f32>,
+    pub(super) pending_cat_scroll: Option<f32>,
+    pub(super) was_fully_collapsed: bool,
     pub(super) last_grid_scope: Option<(i64, i64, bool)>,
     pub(super) last_grid_layout: GridLayout,
     pub(super) last_grid_ids: Vec<i64>,
@@ -416,6 +419,10 @@ impl MainViewState {
         self.drop_clash_cache = None;
         self.pending_grid_scroll = Some(0.0);
         self.last_grid_scroll_offset = 0.0;
+        self.pending_cat_scroll = Some(0.0);
+        self.last_cat_scroll_offset = 0.0;
+        self.pending_group_scroll = Some(0.0);
+        self.last_group_scroll_offset = 0.0;
         self.undo_toast = UndoToastState::default();
     }
 
@@ -505,12 +512,34 @@ pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
     // edge/corner indicator and skip the entire hidden chrome/grid tree.
     let fully_collapsed = app.main_view.dock_edge.is_some() && app.main_view.edge_progress >= 0.99;
     if fully_collapsed {
+        if !app.main_view.was_fully_collapsed {
+            app.main_view.was_fully_collapsed = true;
+            if app.main_view.pending_grid_scroll.is_none()
+                && app.main_view.last_grid_scroll_offset > 0.0
+            {
+                app.main_view.pending_grid_scroll = Some(app.main_view.last_grid_scroll_offset);
+            }
+            if app.main_view.pending_cat_scroll.is_none()
+                && app.main_view.last_cat_scroll_offset > 0.0
+            {
+                app.main_view.pending_cat_scroll = Some(app.main_view.last_cat_scroll_offset);
+            }
+            if app.main_view.pending_group_scroll.is_none()
+                && app.main_view.last_group_scroll_offset > 0.0
+            {
+                app.main_view.pending_group_scroll = Some(app.main_view.last_group_scroll_offset);
+            }
+        }
         app.main_view.drag.cancel();
         app.main_view.hover_switch_target = None;
         ui.stack().fill().bg(palette.canvas).children(|ui| {
             render_collapsed_edge_overlay(app, ui, &palette);
         });
         return;
+    }
+    app.main_view.was_fully_collapsed = false;
+    if app.settings.hide_category_rail {
+        app.main_view.pending_cat_scroll = None;
     }
 
     // Track IME composition across frames so Enter during composition (or on the exact frame a
@@ -2314,5 +2343,156 @@ mod tests {
         assert!(harness.0.main_view.search_input_focused);
         assert!(!harness.0.main_view.focus_search_next);
         assert!(!harness.0.main_view.search_select_all_next);
+    }
+
+    #[test]
+    fn dock_collapse_and_expand_preserves_grid_category_and_group_scroll_offsets() {
+        use cpui::{App, Context, Offscreen};
+
+        struct MainHarness(CpuiApp);
+        impl App for MainHarness {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                render(&mut self.0, ui);
+            }
+        }
+
+        let dir = tempdir().unwrap();
+        let mut app = CpuiApp::new_headless_for_preview(dir.path().to_path_buf(), false, true)
+            .expect("headless app");
+        app.store.ensure_categories().unwrap();
+        app.refresh().unwrap();
+        let group1 = app
+            .collections
+            .iter()
+            .find(|c| c.parent_id.is_none())
+            .unwrap()
+            .id;
+        let cat1 = app
+            .collections
+            .iter()
+            .find(|c| c.parent_id == Some(group1))
+            .unwrap()
+            .id;
+        for g in 2..=14 {
+            app.store
+                .save_collection(None, None, &format!("Group {g}"))
+                .unwrap();
+        }
+        let mut cat2 = 0;
+        for c in 2..=20 {
+            let cid = app
+                .store
+                .save_collection(None, Some(group1), &format!("Cat {c}"))
+                .unwrap();
+            if c == 2 {
+                cat2 = cid;
+            }
+        }
+        for i in 0..60 {
+            app.store
+                .save_entry(&Entry {
+                    id: 0,
+                    collection_id: cat1,
+                    name: format!("Item {i:02}"),
+                    aliases: String::new(),
+                    notes: String::new(),
+                    target: Target::Url {
+                        url: format!("https://example.com/item-{i}"),
+                    },
+                    position: i,
+                    icon: vec![],
+                })
+                .unwrap();
+        }
+        app.settings.wheel_switch_tabs = false;
+        app.group = group1;
+        app.collection = cat1;
+        app.main_view.dock_edge = Some(Edge::Right);
+        app.main_view.edge_progress = 0.0;
+        app.refresh().unwrap();
+
+        let (light, _) = crate::theme::themes();
+        let mut renderer = Offscreen::new(396.0, 420.0, 1.0).unwrap();
+        let mut ctx = Context::new(light);
+        let mut harness = MainHarness(app);
+
+        // Initial layout frame to settle container rects.
+        ctx.frame(&mut renderer, &mut harness);
+
+        let grid_rect = harness.0.main_view.grid_area_rect;
+        let cat_rect = harness.0.main_view.cat_rail_rect;
+        let group_rect = harness.0.main_view.group_bar_rect;
+
+        // Scroll grid, category rail, and group tab bar with direct wheel deltas.
+        ctx.input.scroll_notches = false;
+        ctx.input.pointer = Some((
+            grid_rect.x + grid_rect.w * 0.5,
+            grid_rect.y + grid_rect.h * 0.5,
+        ));
+        ctx.input.scroll = 160.0;
+        ctx.frame(&mut renderer, &mut harness);
+
+        ctx.input.pointer = Some((cat_rect.x + cat_rect.w * 0.5, cat_rect.y + cat_rect.h * 0.5));
+        ctx.input.scroll = 160.0;
+        ctx.frame(&mut renderer, &mut harness);
+
+        ctx.input.pointer = Some((group_rect.x + 24.0, group_rect.y + group_rect.h * 0.5));
+        ctx.input.scroll = 160.0;
+        ctx.frame(&mut renderer, &mut harness);
+
+        // Settle with no pointer input and record offsets.
+        ctx.input.pointer = None;
+        ctx.input.scroll = 0.0;
+        ctx.frame(&mut renderer, &mut harness);
+
+        let saved_grid = harness.0.main_view.last_grid_scroll_offset;
+        let saved_cat = harness.0.main_view.last_cat_scroll_offset;
+        let saved_group = harness.0.main_view.last_group_scroll_offset;
+        assert!(
+            saved_grid > 20.0,
+            "expected grid scroll > 20, got {saved_grid}"
+        );
+        assert!(
+            saved_cat > 20.0,
+            "expected cat scroll > 20, got {saved_cat}"
+        );
+        assert!(
+            saved_group > 20.0,
+            "expected group scroll > 20, got {saved_group}"
+        );
+
+        // Collapse fully so main_view returns early and CPUI evicts ScrollState entries.
+        harness.0.main_view.edge_progress = 1.0;
+        ctx.frame(&mut renderer, &mut harness);
+        ctx.frame(&mut renderer, &mut harness);
+
+        // Expand back and verify all three scroll positions are preserved.
+        harness.0.main_view.edge_progress = 0.0;
+        ctx.frame(&mut renderer, &mut harness);
+        ctx.frame(&mut renderer, &mut harness);
+
+        assert!(
+            (harness.0.main_view.last_grid_scroll_offset - saved_grid).abs() <= 1.0,
+            "grid scroll reset: before={saved_grid}, after={}",
+            harness.0.main_view.last_grid_scroll_offset
+        );
+        assert!(
+            (harness.0.main_view.last_cat_scroll_offset - saved_cat).abs() <= 1.0,
+            "cat scroll reset: before={saved_cat}, after={}",
+            harness.0.main_view.last_cat_scroll_offset
+        );
+        assert!(
+            (harness.0.main_view.last_group_scroll_offset - saved_group).abs() <= 1.0,
+            "group scroll reset: before={saved_group}, after={}",
+            harness.0.main_view.last_group_scroll_offset
+        );
+        assert!(harness.0.main_view.pending_grid_scroll.is_none());
+        assert!(harness.0.main_view.pending_cat_scroll.is_none());
+        assert!(harness.0.main_view.pending_group_scroll.is_none());
+
+        // Switching category still resets grid scroll to the top.
+        harness.0.collection = cat2;
+        ctx.frame(&mut renderer, &mut harness);
+        assert_eq!(harness.0.main_view.last_grid_scroll_offset, 0.0);
     }
 }

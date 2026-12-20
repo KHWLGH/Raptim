@@ -623,6 +623,12 @@ pub(super) fn render_group_tabs(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fl
             app.main_view.last_active_group = app.group;
         }
 
+        let scroll_group_end = std::mem::take(&mut app.main_view.scroll_group_to_end_next);
+        let scroll_active_group = std::mem::take(&mut app.main_view.scroll_active_group_into_view);
+        if scroll_group_end || scroll_active_group {
+            app.main_view.pending_group_scroll = None;
+        }
+
         // Handle mouse wheel over the group bar:
         // When `wheel_switch_tabs` is enabled, inhibit CPUI's wheel glide scroll on the tab
         // bar and step active groups cleanly instead.
@@ -635,7 +641,13 @@ pub(super) fn render_group_tabs(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fl
             && !app.main_view.search_open
             && !ui.input().command
             && (ui.input().scroll != 0.0 || ui.input().scroll_x != 0.0);
-        if wheel_switch_group {
+        if let Some(target) = app.main_view.pending_group_scroll.take() {
+            let clamped = ui
+                .scroll_metrics(&scroll_resp)
+                .map_or(target, |m| target.clamp(0.0, m.max_offset()));
+            ui.set_scroll_offset(&scroll_resp, clamped);
+            app.main_view.last_group_scroll_offset = clamped;
+        } else if wheel_switch_group {
             ui.set_scroll_offset(&scroll_resp, app.main_view.last_group_scroll_offset);
             let delta = if ui.input().scroll.abs() >= ui.input().scroll_x.abs() {
                 ui.input().scroll
@@ -667,16 +679,14 @@ pub(super) fn render_group_tabs(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fl
             && (ui.input().scroll != 0.0 || ui.input().scroll_x != 0.0)
         {
             ui.set_scroll_offset(&scroll_resp, app.main_view.last_group_scroll_offset);
-        } else {
-            app.main_view.last_group_scroll_offset = ui.scroll_offset(&scroll_resp);
+        } else if let Some(metrics) = ui.scroll_metrics(&scroll_resp) {
+            app.main_view.last_group_scroll_offset = metrics.offset;
         }
 
         // Scroll active or newly created group tab into view
-        if std::mem::take(&mut app.main_view.scroll_group_to_end_next) {
+        if scroll_group_end {
             ui.scroll_to_end(&scroll_resp);
-        } else if std::mem::take(&mut app.main_view.scroll_active_group_into_view)
-            && let Some(tab) = active_tab_resp
-        {
+        } else if scroll_active_group && let Some(tab) = active_tab_resp {
             ui.scroll_into_view(&tab);
         }
 
@@ -1043,6 +1053,11 @@ pub(super) fn render_category_rail(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: 
         app.main_view.external_category = hit_id;
     }
 
+    let scroll_active_cat = std::mem::take(&mut app.main_view.scroll_active_category_into_view);
+    if scroll_active_cat {
+        app.main_view.pending_cat_scroll = None;
+    }
+
     // Wheel-switch categories when hovering rail with `wheel_switch_tabs` enabled, inhibiting
     // simultaneous scroll-area glide inertia so tab switches stay crisp.
     let over_rail = pointer.is_some_and(|(px, py)| rail_resp.rect().contains(px, py));
@@ -1052,7 +1067,13 @@ pub(super) fn render_category_rail(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: 
         && !app.main_view.search_open
         && !ui.input().command
         && ui.input().scroll != 0.0;
-    if wheel_switch_cat {
+    if let Some(target) = app.main_view.pending_cat_scroll.take() {
+        let clamped = ui
+            .scroll_metrics(&scroll_resp)
+            .map_or(target, |m| target.clamp(0.0, m.max_offset()));
+        ui.set_scroll_offset(&scroll_resp, clamped);
+        app.main_view.last_cat_scroll_offset = clamped;
+    } else if wheel_switch_cat {
         ui.set_scroll_offset(&scroll_resp, app.main_view.last_cat_scroll_offset);
         let delta = ui.input().scroll;
         if ui.input().scroll_notches {
@@ -1077,13 +1098,11 @@ pub(super) fn render_category_rail(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: 
     } else if app.main_view.search_open && (ui.input().scroll != 0.0 || ui.input().scroll_x != 0.0)
     {
         ui.set_scroll_offset(&scroll_resp, app.main_view.last_cat_scroll_offset);
-    } else {
-        app.main_view.last_cat_scroll_offset = ui.scroll_offset(&scroll_resp);
+    } else if let Some(metrics) = ui.scroll_metrics(&scroll_resp) {
+        app.main_view.last_cat_scroll_offset = metrics.offset;
     }
 
-    if std::mem::take(&mut app.main_view.scroll_active_category_into_view)
-        && let Some(cat_resp) = active_cat_resp
-    {
+    if scroll_active_cat && let Some(cat_resp) = active_cat_resp {
         ui.scroll_into_view(&cat_resp);
     }
 
