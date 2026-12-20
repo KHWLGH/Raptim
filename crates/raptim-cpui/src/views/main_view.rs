@@ -1,30 +1,291 @@
-//! Functional M2 MainWindow view:
-//! - Dock overhang insets + collapsed edge strip
-//! - Draggable custom titlebar (`begin_launcher_drag` threshold drag, search/add/pin/more/close)
-//! - Inline search with `SearchIndex`, `highlight_parts`, `match_hint`, and IME composition guard
-//! - Group tabs strip + category rail (and collapsible waterfall mode when rail is hidden)
-//! - Clickable tile grid / list view with 1:1 physical `Bitmap` icons + tooltips
-//! - Native `fluent_menu` right-click integration (titlebar, groups, categories, items, blank space)
-//! - External OLE drop visual feedback + inline collection prompt + notice toast bar
+//! Full M3 MainWindow UI & interaction parity for Raptim CPUI:
+//! - Dock overhang insets + collapsed edge strip / corner indicator (`edge_progress`, `edge_strip_dip`)
+//! - Draggable custom Fluent titlebar (app icon, `begin_launcher_drag` threshold drag, Search/Add/Pin/More/Close)
+//! - Horizontal scrollable group tab bar (wheel-switch or horizontal scroll, hover-switch, `+`, `F2`, right-click, drag-reorder, drop/spring-load)
+//! - Left category rail + Waterfall mode (`hide_category_rail`) with sticky collapsible headers, linked-folder badge, hover-switch, drag-reorder, internal & OLE drop highlights
+//! - Adaptive Item Grid / Regular List / Compact List views with 1:1 physical `Bitmap` icons + `SystemAction` vector bitmaps + bounded viewport icon loading (`<= 224`) + `Ctrl+Wheel` icon sizing + 6-line note tooltips + empty category prompts
+//! - `DragGuard` (180 ms + 12 DIP) internal drag-reorder & `Ctrl` copy with insertion bars, floating drag preview, clash hints, and auto-scroll
+//! - In-window Search Overlay (`Ctrl+F` & `type_to_search`, scope switcher, Recent + Clear, `highlight_parts` + match source badge, IME composition guard)
+//! - Batch Multi-Select Mode (clickable count popover, expandable Group->Category Move/Copy tree modal skipping linked folders, atomic clash cancel, Delete + 8s Undo)
+//! - Inline modals, scrims, 8s Undo toast + 4.2s Status toast (pause-on-hover), broken-launch relocate dialog, full keyboard navigation & layered `Esc`, and `tools_view::render_overlays`
 
-use crate::icons::fallback_icon;
+mod chrome;
+mod grid;
+mod input;
+mod overlays;
+
+use crate::icons::display_bitmap;
 use crate::state::{AppEvent, CpuiApp, UiCommand};
 use crate::theme::FluentPalette;
 use crate::views::tools_view;
-use cpui::{Align, CursorIcon, IconName, Key, Shortcut, Sizing, Ui};
+use cpui::{Bitmap, CursorIcon, Key, Rect, Ui};
 use raptim_core::{
     docking::Edge,
+    gestures::DragGuard,
     i18n,
-    icons::target_physical_edge,
-    model::{Entry, Target},
-    paths, search,
-    session::SearchScope,
+    model::{Error, Target},
+    paths, platform,
+    session::{GridLayout, SearchScope},
+    storage::Store,
+};
+use std::{
+    collections::HashSet,
+    sync::OnceLock,
+    time::{Duration, Instant},
 };
 
+const APP_LOGO_ICO: &[u8] = include_bytes!("../../../../ui/icons/raptim.ico");
+
+pub(super) type IconBandSig = (u64, i64, i64, bool, usize, usize, u32, usize, u32);
+
+/// Returns the cached app logo `Bitmap` decoded once from `ui/icons/raptim.ico`.
+pub(super) fn app_logo_bitmap() -> Option<Bitmap> {
+    static LOGO: OnceLock<Option<Bitmap>> = OnceLock::new();
+    LOGO.get_or_init(|| display_bitmap(APP_LOGO_ICO)).clone()
+}
+
+/// Which navigation control most recently received focus (for `F2` rename and `Delete`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum NavFocus {
+    Group(i64),
+    Category(i64),
+    WaterfallHeader(i64),
+}
+
+/// Payload currently being dragged inside MainWindow (protected by `DragGuard`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum DragPayload {
+    Entry {
+        id: i64,
+        name: String,
+        source_category: i64,
+        kind: i32,
+    },
+    Collection {
+        id: i64,
+        name: String,
+        is_group: bool,
+    },
+}
+
+/// Resolved drop target for the active internal drag on the current frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum DropAction {
+    EntrySlot {
+        before_id: i64,
+        after: bool,
+        dest_cat: i64,
+    },
+    CategoryEnd {
+        dest_cat: i64,
+    },
+    ReorderCollection {
+        target_id: i64,
+        after: bool,
+    },
+    MoveCategoryToGroup {
+        group_id: i64,
+    },
+}
+
+/// State machine for `DragGuard`-protected internal drag-reorder and `Ctrl`-copy.
+#[derive(Default)]
+pub(super) struct InternalDragState {
+    pub guard: DragGuard,
+    pub candidate: Option<DragPayload>,
+    pub active: Option<DragPayload>,
+    pub press_time: Option<Instant>,
+    pub pointer: (f32, f32),
+    pub copy_mode: bool,
+    pub drop_action: Option<DropAction>,
+    pub drop_clash: bool,
+    pub drop_hint: String,
+    pub spring_target: Option<(i64, bool, Instant)>,
+    pub suppress_click_until_release: bool,
+}
+
+impl InternalDragState {
+    pub(super) fn begin_candidate(
+        &mut self,
+        payload: DragPayload,
+        _source_rect: Rect,
+        pointer: (f32, f32),
+        now: Instant,
+    ) {
+        self.guard.press((pointer.0 as f64, pointer.1 as f64), now);
+        self.candidate = Some(payload);
+        self.active = None;
+        self.press_time = Some(now);
+        self.pointer = pointer;
+        self.drop_action = None;
+        self.drop_clash = false;
+        self.drop_hint.clear();
+        self.spring_target = None;
+        self.suppress_click_until_release = false;
+    }
+
+    /// Cancels an active or pending drag (e.g. on `Esc` or window focus loss) while keeping
+    /// click suppression armed until pointer release so releasing never misfires a launch.
+    pub(super) fn cancel(&mut self) {
+        let was_holding = self.active.is_some() || self.candidate.is_some();
+        self.guard.reset();
+        self.candidate = None;
+        self.active = None;
+        self.press_time = None;
+        self.drop_action = None;
+        self.drop_clash = false;
+        self.drop_hint.clear();
+        self.spring_target = None;
+        if was_holding {
+            self.suppress_click_until_release = true;
+        }
+    }
+
+    /// Pure state transition driven on each frame before widgets render.
+    ///
+    /// Returns `Some((payload, action, copy))` when a valid active drag was just released.
+    pub(super) fn step(
+        &mut self,
+        pointer: Option<(f32, f32)>,
+        down: bool,
+        released: bool,
+        cancelled: bool,
+        copy_mode: bool,
+        now: Instant,
+    ) -> (Option<(DragPayload, DropAction, bool)>, Option<Duration>) {
+        self.copy_mode = copy_mode;
+        if let Some(pt) = pointer {
+            self.pointer = pt;
+        }
+
+        if cancelled {
+            self.cancel();
+            return (None, None);
+        }
+
+        if self.active.is_some() {
+            if !down {
+                let payload = self.active.take();
+                let action = self.drop_action.take();
+                let clash = self.drop_clash;
+                self.guard.reset();
+                self.press_time = None;
+                self.drop_clash = false;
+                self.drop_hint.clear();
+                self.spring_target = None;
+                self.suppress_click_until_release = true;
+                if let (Some(payload), Some(action)) = (payload, action)
+                    && !clash
+                {
+                    return (Some((payload, action, copy_mode)), None);
+                }
+                return (None, None);
+            }
+            // Fresh per-frame hit testing by rendered drop targets.
+            self.drop_action = None;
+            self.drop_clash = false;
+            self.drop_hint.clear();
+            return (None, None);
+        }
+
+        if self.candidate.is_some() {
+            if !down {
+                let cancel_click = self.guard.release();
+                self.candidate = None;
+                self.press_time = None;
+                self.drop_action = None;
+                self.drop_clash = false;
+                self.drop_hint.clear();
+                self.spring_target = None;
+                self.suppress_click_until_release = cancel_click;
+                return (None, None);
+            }
+            let (px, py) = self.pointer;
+            let suppressed = self.guard.suppress_move((px as f64, py as f64), now);
+            if !suppressed {
+                self.active = self.candidate.take();
+                self.press_time = None;
+                self.drop_action = None;
+                self.drop_clash = false;
+                self.drop_hint.clear();
+                return (None, None);
+            }
+            if let Some(pressed_at) = self.press_time {
+                let hold = Duration::from_millis(180);
+                let elapsed = now.saturating_duration_since(pressed_at);
+                if elapsed < hold {
+                    return (None, Some(hold - elapsed));
+                }
+            }
+            return (None, None);
+        }
+
+        if !down && !released {
+            self.suppress_click_until_release = false;
+        }
+        (None, None)
+    }
+}
+
+/// Modal state for deleting a group or subcategory (migrate target picker + discard option).
+#[derive(Clone, Debug)]
+pub(super) struct DeleteCollectionModal {
+    pub id: i64,
+    pub name: String,
+    pub is_group: bool,
+    pub has_content: bool,
+    pub destinations: Vec<(i64, String)>,
+    pub selected_dest: usize,
+    pub discard: bool,
+    pub error: String,
+}
+
+/// Confirmation modal when linking a non-empty subcategory to a local folder.
+#[derive(Clone, Debug)]
+pub(super) struct ConfirmLinkModal {
+    pub category_id: i64,
+    pub category_name: String,
+    pub path: String,
+    pub existing_count: usize,
+}
+
+/// Flattened row in the expandable Group -> Category destination picker for batch Move/Copy.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct DestinationNode {
+    pub id: i64,
+    /// `0` for top-level group header; parent group ID for selectable categories.
+    pub parent: i64,
+    pub name: String,
+    pub expanded: bool,
+}
+
+/// Auto-dismiss timer for the 4.2s status toast (auto-pauses on hover).
+#[derive(Default, Clone, Debug)]
+pub(super) struct ToastTimerState {
+    pub last_text: String,
+    pub started_at: Option<Instant>,
+    pub elapsed_before_pause: Duration,
+    pub hovered: bool,
+}
+
+/// Auto-dismiss timer and banner state for the 8s deletion Undo toast.
+#[derive(Default, Clone, Debug)]
+pub(super) struct UndoToastState {
+    pub count: usize,
+    pub data_epoch: u64,
+    pub error: String,
+    pub started_at: Option<Instant>,
+    pub elapsed_before_pause: Duration,
+    pub hovered: bool,
+}
+
 /// Main launcher UI view state (owned by `views/main_view.rs`).
+///
+/// All existing `pub` fields and `modal_open(&self)` are preserved for `state.rs` & `dock_loop.rs`.
 #[derive(Default)]
 #[allow(dead_code)]
 pub struct MainViewState {
+    // --- Existing public fields (contract with state.rs / dock_loop.rs) ---
     pub pinned: bool,
     pub search_open: bool,
     pub search_query: String,
@@ -52,6 +313,48 @@ pub struct MainViewState {
     pub confirm_action: Option<(i64, String)>,
     pub relocate_notice: Option<(i64, String, bool)>,
     pub titlebar_pressed: bool,
+
+    // --- M3 internal UI/interaction state (all Default) ---
+    pub(super) was_composing: bool,
+    pub(super) search_select_all_next: bool,
+    pub(super) search_caret_end_next: bool,
+    pub(super) search_saved_selection: i64,
+    pub(super) search_input_focused: bool,
+    pub(super) focus_inline_next: bool,
+    pub(super) nav_focus: Option<NavFocus>,
+    pub(super) non_grid_focused: bool,
+    pub(super) hover_switch_target: Option<(i64, bool, Instant)>,
+    pub(super) group_wheel_accum: f32,
+    pub(super) cat_wheel_accum: f32,
+    pub(super) grid_pinch_accum: f32,
+    pub(super) scroll_group_to_end_next: bool,
+    pub(super) scroll_active_group_into_view: bool,
+    pub(super) last_grid_layout: GridLayout,
+    pub(super) last_grid_ids: Vec<i64>,
+    pub(super) last_grid_columns: usize,
+    pub(super) last_grid_scroll_offset: f32,
+    pub(super) last_grid_viewport_h: f32,
+    pub(super) pending_grid_scroll: Option<f32>,
+    pub(super) reveal_selected_entry: bool,
+    pub(super) reveal_selected_search: bool,
+    pub(super) last_icon_band_sig: IconBandSig,
+    pub(super) drag: InternalDragState,
+    pub(super) delete_collection: Option<DeleteCollectionModal>,
+    pub(super) confirm_link: Option<ConfirmLinkModal>,
+    pub(super) batch_popover_open: bool,
+    pub(super) batch_target_open: bool,
+    pub(super) batch_action: i32,
+    pub(super) batch_destination: i64,
+    pub(super) batch_expanded: HashSet<i64>,
+    pub(super) batch_tree_cursor: usize,
+    pub(super) batch_confirm: bool,
+    pub(super) batch_error: String,
+    pub(super) status_toast: ToastTimerState,
+    pub(super) undo_toast: UndoToastState,
+    pub(super) group_bar_rect: Rect,
+    pub(super) cat_rail_rect: Rect,
+    pub(super) grid_area_rect: Rect,
+    drop_clash_cache: Option<(u64, i64, i64, bool, bool)>,
 }
 
 impl MainViewState {
@@ -59,10 +362,25 @@ impl MainViewState {
         self.confirm_delete.is_some()
             || self.confirm_action.is_some()
             || self.relocate_notice.is_some()
+            || self.delete_collection.is_some()
+            || self.confirm_link.is_some()
+            || self.batch_target_open
+            || self.batch_confirm
+    }
+
+    pub(super) fn discard_undo_banner(&mut self, store: &Store) {
+        if self.undo_toast.count > 0 {
+            let _ = store.discard_undo();
+        }
+        self.undo_toast.count = 0;
+        self.undo_toast.error.clear();
+        self.undo_toast.started_at = None;
+        self.undo_toast.elapsed_before_pause = Duration::ZERO;
+        self.undo_toast.hovered = false;
     }
 }
 
-fn emit(app: &CpuiApp, cmd: UiCommand) {
+pub(super) fn emit(app: &CpuiApp, cmd: UiCommand) {
     app.events.send(AppEvent::UiCommand(cmd));
 }
 
@@ -82,1195 +400,1426 @@ fn dock_insets(edge: Option<Edge>, overhang: f32) -> (f32, f32, f32, f32) {
     }
 }
 
+/// Top-level MainWindow render entry called by `CpuiApp::render`.
 pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
+    let now = Instant::now();
     let dark = ui.theme().is_dark();
     let palette = FluentPalette::for_mode(dark, ui.zoom());
-    let composing = !ui.input().preedit.is_empty();
-    app.main_view.composing = composing;
-
-    handle_keyboard_shortcuts(app, ui, composing);
 
     let (pad_l, pad_r, pad_t, pad_b) =
         dock_insets(app.main_view.dock_edge, app.main_view.dock_overhang_dip);
 
-    // Collapsed edge strip visual when resting at a docked edge.
-    let show_edge_strip = app.main_view.dock_edge.is_some()
-        && app.main_view.edge_progress >= 0.85
+    // Fast path when fully collapsed into the docked edge/corner strip: render only the crisp
+    // edge/corner indicator and skip the entire hidden chrome/grid tree.
+    let fully_collapsed = app.main_view.dock_edge.is_some() && app.main_view.edge_progress >= 0.99;
+    if fully_collapsed {
+        app.main_view.drag.cancel();
+        app.main_view.hover_switch_target = None;
+        ui.stack().fill().bg(palette.canvas).children(|ui| {
+            render_collapsed_edge_overlay(app, ui, &palette);
+        });
+        return;
+    }
+
+    // Track IME composition across frames so Enter during composition (or on the exact frame a
+    // candidate commits into `input.text`) never launches an item or triggers shortcuts.
+    let composing = !ui.input().preedit.is_empty();
+    let composing_blocked =
+        composing || (app.main_view.was_composing && !ui.input().text.is_empty());
+    app.main_view.composing = composing;
+
+    // Normalize scope when waterfall mode hides the category rail.
+    input::normalize_search_scope(app);
+
+    // Advance 4.2s Status & 8s Undo toast timers (with hover pause).
+    overlays::tick_toast_timers(app, ui, now);
+
+    // Advance internal DragGuard state machine and execute dropped actions before rendering.
+    tick_drag_before_render(app, ui, now);
+
+    // Keep external OLE drop category reset when OLE drag ends.
+    if !app.main_view.drop_hover && app.main_view.external_category != 0 {
+        app.main_view.external_category = 0;
+    }
+
+    // Handle MainWindow keyboard shortcuts and navigation (unless tools overlay owns Escape/keys).
+    if !app.tools_state.any_open() {
+        input::handle_keyboard(app, ui, composing_blocked);
+    }
+
+    // Reset per-frame non-grid focus tracker from persistent nav focus; titlebar/search widgets
+    // set it back to `true` during this frame if any of them currently holds keyboard focus.
+    app.main_view.non_grid_focused = app.main_view.nav_focus.is_some();
+
+    let tools_open_before = app.tools_state.any_open();
+    let edge_fade_visible = app.main_view.dock_edge.is_some()
+        && app.main_view.edge_progress > 0.65
         && app.main_view.edge_strip_dip > 0.0;
 
-    ui.column()
-        .fill()
-        .bg(if show_edge_strip {
-            palette.accent
-        } else {
-            palette.canvas
-        })
-        .pl(pad_l)
-        .pr(pad_r)
-        .pt(pad_t)
-        .pb(pad_b)
-        .children(|ui| {
-            if show_edge_strip {
-                return;
-            }
-            ui.stack().fill().children(|ui| {
-                ui.column()
-                    .fill()
-                    .bg(palette.canvas)
-                    .border(palette.hairline, palette.stroke)
-                    .children(|ui| {
-                        render_titlebar(app, ui, &palette);
-                        if app.main_view.search_open {
-                            render_search_bar(app, ui, &palette);
-                        }
-                        if app.main_view.inline_kind != 0 {
-                            render_inline_name_bar(app, ui, &palette);
-                        }
-                        render_group_tabs(app, ui, &palette);
-                        render_body(app, ui, &palette);
-                        if app.main_view.confirm_delete.is_some()
-                            || app.main_view.confirm_action.is_some()
-                        {
-                            render_confirmation_bar(app, ui, &palette);
-                        }
-                        if !app.main_view.status.is_empty() {
-                            render_status_bar(app, ui, &palette);
-                        }
-                    });
+    ui.stack().fill().bg(palette.canvas).children(|ui| {
+        // Inset frame so docked edges keep crisp hairline borders outside the off-screen overhang.
+        ui.column()
+            .fill()
+            .pl(pad_l)
+            .pr(pad_r)
+            .pt(pad_t)
+            .pb(pad_b)
+            .children(|ui| {
+                ui.stack().fill().children(|ui| {
+                    // Main launcher surface
+                    ui.column()
+                        .fill()
+                        .bg(palette.canvas)
+                        .border(palette.hairline, palette.stroke)
+                        .children(|ui| {
+                            chrome::render_titlebar(app, ui, &palette);
+                            chrome::render_group_tabs(app, ui, &palette);
+                            ui.row().fill().children(|ui| {
+                                if !app.settings.hide_category_rail {
+                                    chrome::render_category_rail(app, ui, &palette);
+                                    ui.column()
+                                        .w(palette.hairline)
+                                        .h_fill()
+                                        .bg(palette.subtle_stroke);
+                                }
+                                grid::render_entry_area(app, ui, &palette);
+                            });
+                        });
 
-                if app.main_view.drop_hover {
-                    render_drop_overlay(ui, &palette);
-                }
+                    // In-window Search Overlay (floating scrim + card over the body)
+                    if app.main_view.search_open {
+                        overlays::render_search_overlay(app, ui, &palette, composing_blocked);
+                    }
 
-                if app.tools_state.any_open() {
-                    tools_view::render_overlays(app, ui, &palette);
-                }
+                    // Batch Multi-Select bottom bar + clickable selection popover
+                    if app.main_view.batch_mode {
+                        overlays::render_batch_bar(app, ui, &palette);
+                    }
+
+                    // External OLE drop target border & status banner
+                    if app.main_view.drop_hover {
+                        overlays::render_external_drop_frame(app, ui, &palette);
+                    }
+
+                    // Inline name / batch target / delete / confirm / link / relocate modals
+                    overlays::render_modals(app, ui, &palette, composing_blocked);
+
+                    // 8s Undo toast & 4.2s Status toast
+                    overlays::render_undo_toast(app, ui, &palette);
+                    overlays::render_status_toast(app, ui, &palette);
+
+                    // Embedded tools overlays (Scan & Import, Broken Links, Path Conversion)
+                    if app.tools_state.any_open() {
+                        tools_view::render_overlays(app, ui, &palette);
+                    }
+
+                    // Floating drag preview rendered topmost and offset away from pointer
+                    overlays::render_drag_preview(app, ui, &palette);
+                });
             });
-        });
+
+        // Smooth fading collapsed strip/corner indicator while sliding into dock (`0.65..1.0`).
+        if edge_fade_visible {
+            render_collapsed_edge_overlay(app, ui, &palette);
+        }
+    });
+
+    // Fallback Escape close for tools overlays if `tools_view::render_overlays` did not consume it.
+    if tools_open_before
+        && app.tools_state.any_open()
+        && !composing_blocked
+        && ui.key_pressed(Key::Escape)
+    {
+        emit(app, UiCommand::CloseToolsOverlay);
+    }
+
+    // Update IME composition memory for next frame (also capturing widget-level IME if active).
+    app.main_view.was_composing = app.main_view.composing;
 }
 
-fn handle_keyboard_shortcuts(app: &mut CpuiApp, ui: &mut Ui<'_>, composing: bool) {
-    if composing {
+/// Renders the docked edge strip or corner indicator matching `ui/app.slint` lines 1667-1700.
+fn render_collapsed_edge_overlay(app: &CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
+    let Some(edge) = app.main_view.dock_edge else {
+        return;
+    };
+    let strip = app.main_view.edge_strip_dip;
+    if strip <= 0.0 || app.main_view.edge_progress <= 0.65 {
         return;
     }
-    if ui.key_pressed(Key::Escape) {
-        emit(app, UiCommand::CollapseOrHideOnEscape);
-        return;
+    let opacity = ((app.main_view.edge_progress - 0.65) / 0.35).clamp(0.0, 1.0);
+    let hairline = palette.hairline;
+
+    match edge {
+        Edge::TopLeft | Edge::TopRight | Edge::BottomLeft | Edge::BottomRight => {
+            let dock_left = matches!(edge, Edge::TopLeft | Edge::BottomLeft);
+            let dock_top = matches!(edge, Edge::TopLeft | Edge::TopRight);
+            let mut box_ = ui
+                .column()
+                .absolute()
+                .w(strip)
+                .h(strip)
+                .bg(palette.accent)
+                .opacity(opacity);
+            box_ = if dock_left {
+                box_.right(0)
+            } else {
+                box_.left(0)
+            };
+            box_ = if dock_top {
+                box_.bottom(0)
+            } else {
+                box_.top(0)
+            };
+            box_.children(|_| {});
+        }
+        Edge::Left | Edge::Right | Edge::Top => {
+            let strip_bg = palette.navigation.mix(palette.accent, 0.12);
+            let stroke_bg = palette.stroke.mix(palette.accent, 0.45);
+            let show_pill = strip >= 3.0 * hairline;
+            let pill_thickness = (strip - 2.5 * hairline).clamp(hairline, 2.5);
+
+            let mut container = ui.stack().absolute().bg(strip_bg).opacity(opacity);
+            container = match edge {
+                Edge::Left => container.right(0).top(0).bottom(0).w(strip),
+                Edge::Right => container.left(0).top(0).bottom(0).w(strip),
+                Edge::Top => container.left(0).right(0).bottom(0).h(strip),
+                _ => container,
+            };
+            container.children(|ui| {
+                // Subtle 1-physical-px outer stroke keeps even a 1px strip legible on any wallpaper.
+                match edge {
+                    Edge::Left => {
+                        ui.column()
+                            .absolute()
+                            .bg(stroke_bg)
+                            .right(0)
+                            .top(0)
+                            .bottom(0)
+                            .w(hairline)
+                            .children(|_| {});
+                    }
+                    Edge::Right => {
+                        ui.column()
+                            .absolute()
+                            .bg(stroke_bg)
+                            .left(0)
+                            .top(0)
+                            .bottom(0)
+                            .w(hairline)
+                            .children(|_| {});
+                    }
+                    Edge::Top => {
+                        ui.column()
+                            .absolute()
+                            .bg(stroke_bg)
+                            .left(0)
+                            .right(0)
+                            .bottom(0)
+                            .h(hairline)
+                            .children(|_| {});
+                    }
+                    _ => {}
+                }
+
+                // Centered accent grabber pill when strip width is >= 3 physical pixels.
+                if show_pill {
+                    let pill_color = palette.accent.alpha(0.55);
+                    ui.column().fill().center().children(|ui| match edge {
+                        Edge::Top => {
+                            ui.column()
+                                .w(36.0)
+                                .h(pill_thickness)
+                                .rounded(pill_thickness * 0.5)
+                                .bg(pill_color)
+                                .children(|_| {});
+                        }
+                        _ => {
+                            ui.column()
+                                .w(pill_thickness)
+                                .h(36.0)
+                                .rounded(pill_thickness * 0.5)
+                                .bg(pill_color)
+                                .children(|_| {});
+                        }
+                    });
+                }
+            });
+        }
     }
-    if ui.shortcut_pressed(Shortcut::command('f')) {
-        if !app.main_view.search_open {
-            app.main_view.search_open = true;
-            app.main_view.focus_search_next = true;
-            app.refresh_search_results();
+}
+
+/// Advances `InternalDragState` before rendering widgets and executes completed drops.
+fn tick_drag_before_render(app: &mut CpuiApp, ui: &mut Ui<'_>, now: Instant) {
+    let copy_mode = ui.input().command || (platform::key_modifiers() & 2 != 0);
+    let pointer = ui.input().pointer;
+    let down = ui.input().down;
+    let released = ui.input().released;
+    let cancelled = ui.input().cancel
+        || ui.input().secondary
+        || app.main_view.modal_open()
+        || app.main_view.search_open
+        || app.main_view.batch_mode
+        || app.main_view.inline_kind != 0
+        || app.tools_state.any_open();
+
+    let (dropped, repaint_after) = app
+        .main_view
+        .drag
+        .step(pointer, down, released, cancelled, copy_mode, now);
+
+    if let Some(delay) = repaint_after {
+        ui.request_repaint_after(delay);
+    }
+
+    if app.main_view.drag.active.is_some() {
+        let cursor = if app.main_view.drag.drop_clash {
+            CursorIcon::NotAllowed
+        } else if app.main_view.drag.copy_mode {
+            CursorIcon::Copy
         } else {
-            app.main_view.focus_search_next = true;
-        }
-        return;
-    }
-    if ui.shortcut_pressed(Shortcut::command('n')) && app.main_view.inline_kind == 0 {
-        emit(app, UiCommand::OpenEditor(0));
-        return;
-    }
-    if ui.shortcut_pressed(Shortcut::command(',')) && app.main_view.inline_kind == 0 {
-        emit(app, UiCommand::OpenSettings(None));
-        return;
-    }
-    if ui.shortcut_pressed(Shortcut::command('=')) || ui.shortcut_pressed(Shortcut::command('+')) {
-        emit(app, UiCommand::StepUiScale(1));
-        return;
-    }
-    if ui.shortcut_pressed(Shortcut::command('-')) {
-        emit(app, UiCommand::StepUiScale(-1));
-        return;
-    }
-    if ui.shortcut_pressed(Shortcut::command('0')) {
-        emit(app, UiCommand::StepUiScale(0));
-        return;
+            CursorIcon::Grabbing
+        };
+        ui.set_cursor(cursor);
     }
 
-    // Type-to-search when browsing without an active text input.
-    if app.settings.type_to_search
-        && !app.main_view.search_open
-        && app.main_view.inline_kind == 0
-        && !app.main_view.modal_open()
-        && !app.tools_state.any_open()
-        && !ui.input().command
-        && !ui.input().text.is_empty()
+    if let Some((payload, action, copy)) = dropped {
+        execute_internal_drop(app, payload, action, copy);
+    }
+}
+
+fn execute_internal_drop(app: &mut CpuiApp, payload: DragPayload, action: DropAction, copy: bool) {
+    match (payload, action) {
+        (
+            DragPayload::Entry {
+                id,
+                source_category,
+                ..
+            },
+            DropAction::EntrySlot {
+                before_id,
+                after,
+                dest_cat,
+            },
+        ) => {
+            if app.settings.is_linked_category(source_category)
+                || app.settings.is_linked_category(dest_cat)
+            {
+                app.status(i18n::t(
+                    "关联文件夹分类为只读镜像，不能拖入或拖出",
+                    "Linked folder categories are read-only mirrors",
+                ));
+                return;
+            }
+            if id == before_id && !copy {
+                return;
+            }
+            match app.store.place_entry(id, before_id, after, copy) {
+                Ok(placed_id) => {
+                    app.main_view.selected_id = placed_id;
+                    app.browsing.collapsed.remove(&dest_cat);
+                    app.main_view.drop_clash_cache = None;
+                    app.defer_control(|app, ctrl| {
+                        app.report_refresh(ctrl);
+                        app.save_window(false, ctrl);
+                    });
+                }
+                Err(e) => app.status(e),
+            }
+        }
+        (
+            DragPayload::Entry {
+                id,
+                source_category,
+                ..
+            },
+            DropAction::CategoryEnd { dest_cat },
+        ) => {
+            if app.settings.is_linked_category(source_category)
+                || app.settings.is_linked_category(dest_cat)
+            {
+                app.status(i18n::t(
+                    "关联文件夹分类为只读镜像，不能拖入或拖出",
+                    "Linked folder categories are read-only mirrors",
+                ));
+                return;
+            }
+            let result = if copy {
+                app.store.copy_to_collection(id, dest_cat).map(Some)
+            } else if source_category == dest_cat {
+                return;
+            } else {
+                app.store
+                    .move_to_category_end(id, dest_cat)
+                    .map(|()| Some(id))
+            };
+            match result {
+                Ok(new_id) => {
+                    if let Some(eid) = new_id {
+                        app.main_view.selected_id = eid;
+                    }
+                    app.browsing.collapsed.remove(&dest_cat);
+                    app.main_view.drop_clash_cache = None;
+                    app.defer_control(|app, ctrl| {
+                        app.report_refresh(ctrl);
+                        app.save_window(false, ctrl);
+                    });
+                }
+                Err(e) => app.status(e),
+            }
+        }
+        (
+            DragPayload::Collection { id, .. },
+            DropAction::ReorderCollection { target_id, after },
+        ) => {
+            if id == target_id {
+                return;
+            }
+            match app.store.reorder_collection_at(id, target_id, after) {
+                Ok(()) => {
+                    app.defer_control(|app, ctrl| {
+                        app.report_refresh(ctrl);
+                    });
+                }
+                Err(e) => app.status(e),
+            }
+        }
+        (
+            DragPayload::Collection {
+                id,
+                name,
+                is_group: false,
+            },
+            DropAction::MoveCategoryToGroup { group_id },
+        ) => match app.store.save_collection(Some(id), Some(group_id), &name) {
+            Ok(_) => {
+                app.group = group_id;
+                app.collection = id;
+                app.defer_control(|app, ctrl| {
+                    app.report_refresh(ctrl);
+                    app.save_window(false, ctrl);
+                });
+            }
+            Err(e) => app.status(e),
+        },
+        _ => {}
+    }
+}
+
+/// Evaluates whether dropping `entry_id` from `source_category` into `dest_cat` (as move or copy)
+/// is valid or clashes with a duplicate `dup_key` in the destination category.
+///
+/// Returns `(can_drop, is_clash, status_hint)`. Uses a single-slot `(data_epoch, entry, dest, copy)`
+/// cache so dragging over the same target never re-queries SQLite every frame.
+pub(super) fn preview_entry_drop(
+    app: &mut CpuiApp,
+    entry_id: i64,
+    source_category: i64,
+    dest_cat: i64,
+    copy: bool,
+) -> (bool, bool, String) {
+    if dest_cat == 0 {
+        return (false, false, String::new());
+    }
+    if app.settings.is_linked_category(source_category) || app.settings.is_linked_category(dest_cat)
     {
-        let typed = ui.input().text.trim();
-        if !typed.is_empty() && !typed.chars().any(char::is_control) {
-            app.main_view.search_open = true;
-            app.main_view.search_query = typed.to_string();
-            app.main_view.focus_search_next = true;
-            app.refresh_search_results();
-        }
+        return (
+            false,
+            true,
+            i18n::t(
+                "关联文件夹分类为只读镜像",
+                "Linked folder category is read-only",
+            )
+            .into(),
+        );
     }
+    let clashes = if let Some((epoch, cid, cdest, ccopy, cached)) = app.main_view.drop_clash_cache
+        && epoch == app.data_epoch
+        && cid == entry_id
+        && cdest == dest_cat
+        && ccopy == copy
+    {
+        cached
+    } else {
+        let computed = app
+            .store
+            .drop_clashes(entry_id, dest_cat, copy)
+            .unwrap_or(false);
+        app.main_view.drop_clash_cache = Some((app.data_epoch, entry_id, dest_cat, copy, computed));
+        computed
+    };
+    if clashes {
+        let hint = if copy {
+            i18n::t(
+                "目标分类已有相同项目，无法复制",
+                "Duplicate item exists in target",
+            )
+        } else {
+            i18n::t(
+                "目标分类已有相同项目，无法移入",
+                "Duplicate item exists in target",
+            )
+        };
+        return (false, true, hint.into());
+    }
+    let dest_name = app.collection_name(dest_cat);
+    let hint = if copy {
+        format!("{} · {dest_name}", i18n::t("复制到", "Copy to"))
+    } else if source_category != dest_cat {
+        format!("{} · {dest_name}", i18n::t("移动到", "Move to"))
+    } else {
+        String::new()
+    };
+    (true, false, hint)
+}
 
-    // Search list Up/Down/Enter navigation.
-    if app.main_view.search_open && !app.search_results.is_empty() {
-        let len = app.search_results.len();
-        let cur = app
+/// Returns all non-linked entry IDs currently visible in the active view (search results when
+/// search is open, waterfall categories when rail is hidden, else active subcategory).
+pub(super) fn selectable_ids_for_view(app: &CpuiApp) -> Vec<i64> {
+    if app.main_view.search_open {
+        return app
             .search_results
             .iter()
-            .position(|&id| id == app.main_view.selected_id);
-        if ui.key_pressed(Key::Down) {
-            let next = cur.map_or(0, |i| (i + 1).min(len - 1));
-            app.main_view.selected_id = app.search_results[next];
-        } else if ui.key_pressed(Key::Up) {
-            let next = cur.map_or(len - 1, |i| i.saturating_sub(1));
-            app.main_view.selected_id = app.search_results[next];
-        } else if ui.key_pressed(Key::Enter) && app.main_view.selected_id != 0 {
-            emit(
-                app,
-                UiCommand::LaunchEntry {
-                    id: app.main_view.selected_id,
-                    elevated: ui.input().shift,
-                    confirmed: false,
-                },
-            );
+            .copied()
+            .filter(|&id| !input::is_entry_linked(app, id))
+            .collect();
+    }
+    if app.settings.hide_category_rail {
+        let mut out = Vec::new();
+        for cat in app
+            .collections
+            .iter()
+            .filter(|c| c.parent_id == Some(app.group))
+        {
+            if app.settings.is_linked_category(cat.id) {
+                continue;
+            }
+            for e in app.entries.iter().filter(|e| e.collection_id == cat.id) {
+                out.push(e.id);
+            }
         }
+        out
+    } else if app.settings.is_linked_category(app.collection) {
+        Vec::new()
+    } else {
+        app.entries
+            .iter()
+            .filter(|e| e.collection_id == app.collection)
+            .map(|e| e.id)
+            .collect()
     }
 }
 
-fn render_titlebar(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
-    ui.column().w_fill().children(|ui| {
-        ui.row()
-            .w_fill()
-            .h(36)
-            .pl(12)
-            .pr(6)
-            .gap(2)
-            .items_center()
-            .bg(palette.canvas)
-            .children(|ui| {
-                // Draggable caption area: uses Raptim's threshold-based native `begin_launcher_drag`
-                // so a simple titlebar click never detaches a docked window or enters Aero Snap.
-                let (_, drag_resp) = ui
-                    .row()
-                    .w(Sizing::FILL)
-                    .h(28)
-                    .items_center()
-                    .children_with_response(|ui| {
-                        ui.text("Raptim")
-                            .font_semibold()
-                            .text_size(13)
-                            .text_color(palette.foreground)
-                            .truncate();
-                    });
-                if drag_resp.pressed() && !app.main_view.titlebar_pressed {
-                    app.main_view.titlebar_pressed = true;
-                    emit(app, UiCommand::StartTitleDrag);
-                } else if !drag_resp.pressed() {
-                    app.main_view.titlebar_pressed = false;
-                }
-                if drag_resp.secondary_clicked() {
-                    emit(app, UiCommand::OpenNativeMenu { kind: 0, id: 0 });
-                }
-
-                // Search button
-                let search_tip = i18n::t("搜索 (Ctrl+F)", "Search (Ctrl+F)");
-                let search_btn = ui
-                    .button(search_tip)
-                    .icon(IconName::Search)
-                    .icon_only()
-                    .ghost()
-                    .small()
-                    .tab_stop(false)
-                    .tooltip(search_tip);
-                if search_btn.clicked() {
-                    emit(app, UiCommand::ToggleSearch);
-                }
-
-                // Add item button
-                let add_tip = i18n::t("添加项目 (Ctrl+N)", "Add Item (Ctrl+N)");
-                let add_btn = ui
-                    .button(add_tip)
-                    .icon(IconName::Plus)
-                    .icon_only()
-                    .ghost()
-                    .small()
-                    .tab_stop(false)
-                    .tooltip(add_tip);
-                if add_btn.clicked() {
-                    emit(app, UiCommand::OpenEditor(0));
-                }
-
-                // Pin button
-                let pin_tip = if app.main_view.pinned {
-                    i18n::t("取消临时置顶", "Unpin Window")
-                } else {
-                    i18n::t("临时置顶（暂停自动隐藏）", "Pin Window (Pause Auto-Hide)")
-                };
-                let pin_icon = if app.main_view.pinned {
-                    IconName::Pin
-                } else {
-                    IconName::PinOff
-                };
-                let pin_btn = ui
-                    .button(pin_tip)
-                    .icon(pin_icon)
-                    .icon_only()
-                    .ghost()
-                    .small()
-                    .tab_stop(false)
-                    .tooltip(pin_tip);
-                if pin_btn.clicked() {
-                    emit(app, UiCommand::TogglePin);
-                }
-
-                // More menu button -> native Win32 Fluent context menu (kind = 0)
-                let more_tip = i18n::t("更多", "More");
-                let more_btn = ui
-                    .button(more_tip)
-                    .icon(IconName::More)
-                    .icon_only()
-                    .ghost()
-                    .small()
-                    .tab_stop(false)
-                    .tooltip(more_tip);
-                if more_btn.clicked() {
-                    emit(app, UiCommand::OpenNativeMenu { kind: 0, id: 0 });
-                }
-
-                // Close (hide to tray) button
-                let close_tip = i18n::t("隐藏到托盘", "Hide to Tray");
-                let close_btn = ui
-                    .button(close_tip)
-                    .icon(IconName::Close)
-                    .icon_only()
-                    .ghost()
-                    .small()
-                    .tab_stop(false)
-                    .tooltip(close_tip);
-                if close_btn.clicked() {
-                    emit(app, UiCommand::RequestHideMain);
-                }
-            });
-
-        ui.row().w_fill().h(palette.hairline).bg(palette.stroke);
-    });
-}
-
-fn render_search_bar(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
-    let mut query_changed = false;
-    let mut submitted = false;
-    let mut next_scope = None;
-
-    ui.row()
-        .w_fill()
-        .px(8)
-        .py(6)
-        .gap(6)
-        .items_center()
-        .bg(palette.navigation)
-        .children(|ui| {
-            let placeholder = i18n::t("搜索名称、拼音或别名…", "Search name, pinyin or alias…");
-            let input_resp = ui
-                .text_input(&mut app.main_view.search_query)
-                .placeholder(placeholder)
-                .small()
-                .clearable()
-                .w_fill()
-                .response();
-
-            if std::mem::take(&mut app.main_view.focus_search_next) {
-                ui.focus(&input_resp);
-            }
-            if input_resp.changed() {
-                query_changed = true;
-            }
-            if input_resp.submitted() && !app.main_view.composing {
-                submitted = true;
-            }
-
-            // Compact scope cycle chip: All -> Group -> Category
-            let scope_label = match app.main_view.search_scope {
-                SearchScope::All => i18n::t("全部", "All"),
-                SearchScope::Group => i18n::t("分组", "Group"),
-                SearchScope::Category => i18n::t("分类", "Category"),
-            };
-            if ui
-                .button(scope_label)
-                .outline()
-                .small()
-                .tooltip(i18n::t("切换搜索范围", "Switch Search Scope"))
-                .clicked()
-            {
-                next_scope = Some(match app.main_view.search_scope {
-                    SearchScope::All => SearchScope::Group,
-                    SearchScope::Group if !app.settings.hide_category_rail => SearchScope::Category,
-                    _ => SearchScope::All,
-                });
-            }
-
-            let close_tip = i18n::t("关闭搜索", "Close Search");
-            if ui
-                .button(close_tip)
-                .icon(IconName::Close)
-                .icon_only()
-                .ghost()
-                .small()
-                .tooltip(close_tip)
-                .clicked()
-            {
-                emit(app, UiCommand::CloseSearch);
-            }
-        });
-
-    ui.row()
-        .w_fill()
-        .h(palette.hairline)
-        .bg(palette.subtle_stroke);
-
-    if let Some(scope) = next_scope {
-        emit(app, UiCommand::SetSearchScope(scope));
-    } else if query_changed {
-        app.refresh_search_results();
-    }
-    if submitted {
-        let launch_id = if app.main_view.selected_id != 0 {
-            app.main_view.selected_id
-        } else {
-            app.search_results.first().copied().unwrap_or(0)
-        };
-        if launch_id != 0 {
-            emit(
-                app,
-                UiCommand::LaunchEntry {
-                    id: launch_id,
-                    elevated: false,
-                    confirmed: false,
-                },
-            );
-        }
-    }
-}
-
-fn render_inline_name_bar(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
-    let title = match app.main_view.inline_kind {
-        1 => i18n::t("重命名", "Rename"),
-        3 => i18n::t("新建分组", "New Group"),
-        _ => i18n::t("新建子分类", "New Category"),
+/// Opens the inline name prompt to create a new group (`is_group == true`) or subcategory.
+pub(super) fn open_inline_new(app: &mut CpuiApp, is_group: bool, parent_id: i64) {
+    app.main_view.inline_error.clear();
+    app.main_view.inline_text.clear();
+    app.main_view.inline_kind = if is_group { 3 } else { 4 };
+    app.main_view.inline_id = if is_group {
+        0
+    } else if parent_id != 0 {
+        parent_id
+    } else {
+        app.group
     };
-    ui.column()
-        .w_fill()
-        .px(10)
-        .py(6)
-        .gap(4)
-        .bg(palette.surface)
-        .children(|ui| {
-            ui.row().w_fill().gap(6).items_center().children(|ui| {
-                ui.text(title)
-                    .text_size(12)
-                    .font_semibold()
-                    .text_color(palette.muted);
-                let resp = ui
-                    .text_input(&mut app.main_view.inline_text)
-                    .small()
-                    .autofocus()
-                    .w_fill()
-                    .response();
-                if resp.submitted() && !app.main_view.composing {
-                    emit(app, UiCommand::CommitInlineName);
-                }
-                if ui.button(i18n::t("确定", "OK")).primary().small().clicked() {
-                    emit(app, UiCommand::CommitInlineName);
-                }
-                if ui
-                    .button(i18n::t("取消", "Cancel"))
-                    .ghost()
-                    .small()
-                    .clicked()
-                {
-                    emit(app, UiCommand::CancelInlineName);
-                }
-            });
-            if !app.main_view.inline_error.is_empty() {
-                ui.text(&app.main_view.inline_error)
-                    .text_size(12)
-                    .text_color(palette.danger);
-            }
-        });
-    ui.row()
-        .w_fill()
-        .h(palette.hairline)
-        .bg(palette.subtle_stroke);
+    app.main_view.focus_inline_next = true;
 }
 
-fn render_group_tabs(app: &CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
-    let groups: Vec<(i64, &str)> = app
-        .collections
-        .iter()
-        .filter(|c| c.parent_id.is_none())
-        .map(|c| (c.id, c.name.as_str()))
-        .collect();
-
-    ui.column().w_fill().children(|ui| {
-        ui.scroll()
-            .flex_row()
-            .w_fill()
-            .h(34)
-            .px(6)
-            .gap(4)
-            .items_center()
-            .bg(palette.navigation)
-            .children(|ui| {
-                for (id, name) in groups {
-                    let active = id == app.group;
-                    ui.key(("group", id), |ui| {
-                        let (_, resp) = ui
-                            .column()
-                            .px(10)
-                            .py(4)
-                            .rounded(palette.radius_sm)
-                            .bg(if active {
-                                palette.elevated
-                            } else {
-                                cpui::Color::hex(0x000000).alpha(0.0)
-                            })
-                            .hover(|s| if active { s } else { s.bg(palette.hover) })
-                            .active(|s| s.bg(palette.active))
-                            .children_with_response(|ui| {
-                                ui.text(name)
-                                    .text_size(12)
-                                    .text_color(if active {
-                                        palette.accent
-                                    } else {
-                                        palette.foreground
-                                    })
-                                    .font_weight(if active {
-                                        cpui::FontWeight::SEMIBOLD
-                                    } else {
-                                        cpui::FontWeight::NORMAL
-                                    })
-                                    .truncate();
-                            });
-                        if resp.hovered() {
-                            ui.set_cursor(CursorIcon::Pointer);
-                        }
-                        if resp.clicked() && !active {
-                            emit(app, UiCommand::SelectGroup(id));
-                        }
-                        if resp.secondary_clicked() {
-                            emit(app, UiCommand::OpenNativeMenu { kind: 2, id });
-                        }
-                    });
-                }
-            });
-        ui.row()
-            .w_fill()
-            .h(palette.hairline)
-            .bg(palette.subtle_stroke);
-    });
-}
-
-fn render_body(app: &CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
-    ui.row().fill().children(|ui| {
-        if !app.settings.hide_category_rail {
-            render_category_rail(app, ui, palette);
-            ui.column()
-                .w(palette.hairline)
-                .h_fill()
-                .bg(palette.subtle_stroke);
-        }
-
-        if app.main_view.search_open {
-            render_search_results(app, ui, palette);
-        } else {
-            render_entry_area(app, ui, palette);
-        }
-    });
-}
-
-fn render_category_rail(app: &CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
-    let categories: Vec<(i64, &str, bool)> = app
-        .collections
-        .iter()
-        .filter(|c| c.parent_id == Some(app.group))
-        .map(|c| (c.id, c.name.as_str(), app.settings.is_linked_category(c.id)))
-        .collect();
-
-    ui.scroll()
-        .w(88)
-        .h_fill()
-        .p(4)
-        .gap(2)
-        .bg(palette.navigation)
-        .children(|ui| {
-            for (id, name, linked) in categories {
-                let active = id == app.collection;
-                ui.key(("cat", id), |ui| {
-                    let (_, resp) = ui
-                        .row()
-                        .w_fill()
-                        .px(8)
-                        .py(6)
-                        .gap(4)
-                        .items_center()
-                        .rounded(palette.radius_sm)
-                        .bg(if active {
-                            palette.selection
-                        } else {
-                            cpui::Color::hex(0x000000).alpha(0.0)
-                        })
-                        .hover(|s| if active { s } else { s.bg(palette.hover) })
-                        .active(|s| s.bg(palette.active))
-                        .children_with_response(|ui| {
-                            if linked {
-                                ui.icon(IconName::Link).size(11).text_color(if active {
-                                    palette.accent
-                                } else {
-                                    palette.muted
-                                });
-                            }
-                            ui.text(name)
-                                .text_size(12)
-                                .w_fill()
-                                .text_color(if active {
-                                    palette.accent
-                                } else {
-                                    palette.foreground
-                                })
-                                .font_weight(if active {
-                                    cpui::FontWeight::SEMIBOLD
-                                } else {
-                                    cpui::FontWeight::NORMAL
-                                })
-                                .truncate();
-                        });
-                    if resp.hovered() {
-                        ui.set_cursor(CursorIcon::Pointer);
-                    }
-                    if resp.clicked() && !active {
-                        emit(app, UiCommand::SelectCategory(id));
-                    }
-                    if resp.secondary_clicked() {
-                        emit(app, UiCommand::OpenNativeMenu { kind: 3, id });
-                    }
-                });
-            }
-        });
-}
-
-fn render_search_results(app: &CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
-    let query = app.main_view.search_query.trim();
-    let scale = ui.scale_factor().max(0.5);
-    let edge = target_physical_edge(24, scale);
-
-    ui.scroll()
-        .fill()
-        .p(8)
-        .gap(4)
-        .bg(palette.canvas)
-        .children(|ui| {
-            if query.is_empty() && !app.search_results.is_empty() {
-                ui.row()
-                    .w_fill()
-                    .px(4)
-                    .pb(2)
-                    .justify_between()
-                    .items_center()
-                    .children(|ui| {
-                        ui.text(i18n::t("最近启动", "Recent"))
-                            .text_size(12)
-                            .font_semibold()
-                            .text_color(palette.muted);
-                        if ui
-                            .button(i18n::t("清空", "Clear"))
-                            .ghost()
-                            .small()
-                            .clicked()
-                        {
-                            emit(app, UiCommand::ClearRecent);
-                        }
-                    });
-            }
-
-            if app.search_results.is_empty() {
-                let empty_msg = if query.is_empty() {
-                    i18n::t(
-                        "输入名称、拼音首字母或别名进行搜索",
-                        "Type a name, pinyin or alias to search",
-                    )
-                } else {
-                    i18n::t("没有匹配的项目", "No matching items")
-                };
-                ui.column().fill().center().p(16).children(|ui| {
-                    ui.text(empty_msg)
-                        .text_size(12)
-                        .text_color(palette.muted)
-                        .text_align(Align::Center);
-                });
-                return;
-            }
-
-            for &id in &app.search_results {
-                let Some(entry) = app
-                    .icon_index
-                    .get(&id)
-                    .and_then(|slot| app.entries.get(slot.index))
-                else {
-                    continue;
-                };
-                let selected = app.main_view.selected_id == id;
-                let col_name = app.collection_name(entry.collection_id);
-                let hint = search::match_hint(entry, query);
-                let detail = match hint {
-                    Some(h) => format!("{h} · {col_name}"),
-                    None => col_name.to_string(),
-                };
-                ui.key(("sr", id), |ui| {
-                    let (_, resp) = ui
-                        .row()
-                        .w_fill()
-                        .px(8)
-                        .py(6)
-                        .gap(8)
-                        .items_center()
-                        .rounded(palette.radius_md)
-                        .bg(if selected {
-                            palette.selection
-                        } else {
-                            cpui::Color::hex(0x000000).alpha(0.0)
-                        })
-                        .hover(|s| if selected { s } else { s.bg(palette.hover) })
-                        .active(|s| s.bg(palette.active))
-                        .children_with_response(|ui| {
-                            render_entry_icon(app, ui, entry, 24.0, edge, palette);
-                            ui.column().w(Sizing::FILL).gap(1).children(|ui| {
-                                render_highlighted_name(ui, &entry.name, query, palette);
-                                ui.text(&detail)
-                                    .text_size(12)
-                                    .text_color(palette.muted)
-                                    .truncate();
-                            });
-                        });
-                    attach_entry_tooltip(app, ui, &resp, entry);
-                    if resp.hovered() {
-                        ui.set_cursor(CursorIcon::Pointer);
-                    }
-                    if resp.clicked() {
-                        emit(
-                            app,
-                            UiCommand::LaunchEntry {
-                                id,
-                                elevated: false,
-                                confirmed: false,
-                            },
-                        );
-                    }
-                    if resp.secondary_clicked() {
-                        emit(app, UiCommand::OpenNativeMenu { kind: 1, id });
-                    }
-                });
-            }
-        });
-}
-
-fn render_highlighted_name(ui: &mut Ui<'_>, name: &str, query: &str, palette: &FluentPalette) {
-    if let Some((before, hit, after)) = search::highlight_parts(name, query) {
-        ui.row().w_fill().gap(0).items_center().children(|ui| {
-            if !before.is_empty() {
-                ui.text(before)
-                    .text_size(13)
-                    .text_color(palette.foreground)
-                    .truncate();
-            }
-            ui.text(hit)
-                .text_size(13)
-                .font_semibold()
-                .text_color(palette.accent)
-                .truncate();
-            if !after.is_empty() {
-                ui.text(after)
-                    .text_size(13)
-                    .text_color(palette.foreground)
-                    .truncate();
-            }
-        });
-    } else {
-        ui.text(name)
-            .text_size(13)
-            .text_color(palette.foreground)
-            .truncate();
-    }
-}
-
-fn render_entry_area(app: &CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
-    let scale = ui.scale_factor().max(0.5);
-    let icon_logical = app.grid_icon_logical_px();
-    let edge = target_physical_edge(icon_logical, scale);
-
-    let (_, area_resp) = ui
-        .scroll()
-        .fill()
-        .p(8)
-        .gap(8)
-        .bg(palette.canvas)
-        .children_with_response(|ui| {
-            if app.settings.hide_category_rail {
-                let cats: Vec<(i64, &str)> = app
-                    .collections
-                    .iter()
-                    .filter(|c| c.parent_id == Some(app.group))
-                    .map(|c| (c.id, c.name.as_str()))
-                    .collect();
-                let show_headers = cats.len() > 1;
-                for (cat_id, cat_name) in cats {
-                    let entries: Vec<&Entry> = app
-                        .entries
-                        .iter()
-                        .filter(|e| e.collection_id == cat_id)
-                        .collect();
-                    let collapsed = show_headers && app.browsing.collapsed.contains(&cat_id);
-                    if show_headers {
-                        ui.key(("sec", cat_id), |ui| {
-                            let (_, hdr) = ui
-                                .row()
-                                .w_fill()
-                                .px(6)
-                                .py(4)
-                                .gap(6)
-                                .items_center()
-                                .rounded(palette.radius_sm)
-                                .hover(|s| s.bg(palette.hover))
-                                .children_with_response(|ui| {
-                                    ui.icon(if collapsed {
-                                        IconName::ChevronRight
-                                    } else {
-                                        IconName::ChevronDown
-                                    })
-                                    .size(12)
-                                    .text_color(palette.muted);
-                                    ui.text(cat_name)
-                                        .text_size(12)
-                                        .font_semibold()
-                                        .text_color(palette.muted);
-                                    ui.text(format!("({})", entries.len()))
-                                        .text_size(12)
-                                        .text_color(palette.muted);
-                                });
-                            if hdr.clicked() {
-                                emit(app, UiCommand::ToggleWaterfallFold(cat_id));
-                            }
-                            if hdr.secondary_clicked() {
-                                emit(
-                                    app,
-                                    UiCommand::OpenNativeMenu {
-                                        kind: 3,
-                                        id: cat_id,
-                                    },
-                                );
-                            }
-                        });
-                    }
-                    if !collapsed {
-                        render_entry_collection(
-                            app,
-                            ui,
-                            &entries,
-                            icon_logical as f32,
-                            edge,
-                            palette,
-                        );
-                    }
-                }
-            } else {
-                let entries: Vec<&Entry> = app
-                    .entries
-                    .iter()
-                    .filter(|e| e.collection_id == app.collection)
-                    .collect();
-                if entries.is_empty() {
-                    let empty = if app.settings.is_linked_category(app.collection) {
-                        i18n::t("关联文件夹暂无可显示项目", "Linked folder has no items")
-                    } else {
-                        i18n::t(
-                            "暂无项目 — 拖入文件、网址，或点击右上角 + 添加",
-                            "No items — drop files/URLs here or click + above",
-                        )
-                    };
-                    let (_, empty_resp) =
-                        ui.column()
-                            .fill()
-                            .center()
-                            .p(24)
-                            .children_with_response(|ui| {
-                                ui.text(empty)
-                                    .text_size(12)
-                                    .text_color(palette.muted)
-                                    .text_align(Align::Center);
-                            });
-                    if empty_resp.secondary_clicked() {
-                        emit(
-                            app,
-                            UiCommand::OpenNativeMenu {
-                                kind: 4,
-                                id: app.collection,
-                            },
-                        );
-                    }
-                } else {
-                    render_entry_collection(app, ui, &entries, icon_logical as f32, edge, palette);
-                }
-            }
-        });
-
-    if area_resp.secondary_clicked() {
-        emit(
-            app,
-            UiCommand::OpenNativeMenu {
-                kind: 4,
-                id: app.collection,
-            },
-        );
-    }
-}
-
-fn render_entry_collection(
-    app: &CpuiApp,
-    ui: &mut Ui<'_>,
-    entries: &[&Entry],
-    icon_px: f32,
-    edge: u32,
-    palette: &FluentPalette,
-) {
-    if app.settings.list_view {
-        ui.column().w_fill().gap(2).children(|ui| {
-            for entry in entries {
-                render_list_row(app, ui, entry, icon_px, edge, palette);
-            }
-        });
-    } else {
-        let tile_min_w = match app.settings.icon_size {
-            0 => 64.0,
-            1 => 76.0,
-            _ => 92.0,
-        };
-        ui.grid(tile_min_w).w_fill().gap(6).children(|ui| {
-            for entry in entries {
-                render_grid_tile(app, ui, entry, icon_px, edge, palette);
-            }
-        });
-    }
-}
-
-fn render_grid_tile(
-    app: &CpuiApp,
-    ui: &mut Ui<'_>,
-    entry: &Entry,
-    icon_px: f32,
-    edge: u32,
-    palette: &FluentPalette,
-) {
-    let selected = app.main_view.selected_id == entry.id;
-    let tile_h = if app.settings.show_icon_labels {
-        match app.settings.icon_size {
-            0 => 74.0,
-            1 => 86.0,
-            _ => 100.0,
-        }
-    } else {
-        match app.settings.icon_size {
-            0 => 44.0,
-            1 => 54.0,
-            _ => 66.0,
-        }
+/// Opens the inline name prompt to rename an existing group or subcategory.
+pub(super) fn open_inline_rename(app: &mut CpuiApp, id: i64) {
+    let Some(col) = app.collections.iter().find(|c| c.id == id).cloned() else {
+        return;
     };
-
-    ui.key(("tile", entry.id), |ui| {
-        let (_, resp) = ui
-            .column()
-            .w_fill()
-            .h(tile_h)
-            .p(6)
-            .gap(4)
-            .items_center()
-            .justify_center()
-            .rounded(palette.radius_md)
-            .bg(if selected {
-                palette.selection
-            } else {
-                cpui::Color::hex(0x000000).alpha(0.0)
-            })
-            .hover(|s| if selected { s } else { s.bg(palette.hover) })
-            .active(|s| s.bg(palette.active))
-            .children_with_response(|ui| {
-                render_entry_icon(app, ui, entry, icon_px, edge, palette);
-                if app.settings.show_icon_labels {
-                    ui.text(&entry.name)
-                        .text_size(12)
-                        .text_color(palette.foreground)
-                        .text_align(Align::Center)
-                        .line_clamp(2)
-                        .w_fill();
-                }
-            });
-        attach_entry_tooltip(app, ui, &resp, entry);
-        handle_entry_clicks(app, ui, &resp, entry.id);
-    });
+    app.main_view.inline_error.clear();
+    app.main_view.inline_kind = 1;
+    app.main_view.inline_id = id;
+    app.main_view.inline_text = col.name;
+    app.main_view.focus_inline_next = true;
 }
 
-fn render_list_row(
-    app: &CpuiApp,
-    ui: &mut Ui<'_>,
-    entry: &Entry,
-    icon_px: f32,
-    edge: u32,
-    palette: &FluentPalette,
-) {
-    let selected = app.main_view.selected_id == entry.id;
-    let compact = app.settings.compact_list;
-    ui.key(("row", entry.id), |ui| {
-        let (_, resp) = ui
-            .row()
-            .w_fill()
-            .h(if compact { 30.0 } else { 46.0 })
-            .px(8)
-            .gap(8)
-            .items_center()
-            .rounded(palette.radius_md)
-            .bg(if selected {
-                palette.selection
-            } else {
-                cpui::Color::hex(0x000000).alpha(0.0)
-            })
-            .hover(|s| if selected { s } else { s.bg(palette.hover) })
-            .active(|s| s.bg(palette.active))
-            .children_with_response(|ui| {
-                render_entry_icon(app, ui, entry, icon_px, edge, palette);
-                if compact {
-                    ui.text(&entry.name)
-                        .text_size(13)
-                        .text_color(palette.foreground)
-                        .w_fill()
-                        .truncate();
-                } else {
-                    ui.column().w(Sizing::FILL).gap(1).children(|ui| {
-                        ui.text(&entry.name)
-                            .text_size(13)
-                            .text_color(palette.foreground)
-                            .truncate();
-                        let detail = entry.list_detail();
-                        if !detail.is_empty() {
-                            ui.text(detail.as_ref())
-                                .text_size(12)
-                                .text_color(palette.muted)
-                                .truncate();
-                        }
-                    });
-                }
-            });
-        attach_entry_tooltip(app, ui, &resp, entry);
-        handle_entry_clicks(app, ui, &resp, entry.id);
-    });
-}
-
-fn render_entry_icon(
-    app: &CpuiApp,
-    ui: &mut Ui<'_>,
-    entry: &Entry,
-    icon_px: f32,
-    edge: u32,
-    palette: &FluentPalette,
-) {
-    if let Some(bitmap) = app.icon_store.get_bitmap(entry.id, edge) {
-        ui.image(&bitmap).size(icon_px, icon_px);
-    } else if let Target::SystemAction { action } = entry.target {
-        let bitmap = app.icon_store.get_system_action_bitmap(action, edge);
-        ui.image(&bitmap).size(icon_px, icon_px);
-    } else {
-        ui.row()
-            .size(icon_px, icon_px)
-            .center()
-            .rounded(palette.radius_sm)
-            .bg(palette.surface)
-            .children(|ui| {
-                ui.icon(fallback_icon(&entry.target))
-                    .size((icon_px * 0.62).max(14.0))
-                    .text_color(palette.accent);
-            });
-    }
-}
-
-fn attach_entry_tooltip(app: &CpuiApp, ui: &mut Ui<'_>, resp: &cpui::Response, entry: &Entry) {
-    if !resp.hovered() {
+/// Commits the inline new/rename group or subcategory modal directly against `app.store`.
+pub(super) fn commit_inline_name(app: &mut CpuiApp) {
+    let kind = app.main_view.inline_kind;
+    if kind == 0 {
         return;
     }
-    let path_str = paths::display_target(&entry.target, &app.data_dir);
-    if entry.notes.is_empty() {
-        ui.tooltip(resp, format!("{}\n{}", entry.name, path_str));
-    } else {
-        ui.tooltip(
-            resp,
-            format!("{}\n{}\n{}", entry.name, path_str, entry.notes),
-        );
-    }
-}
-
-fn handle_entry_clicks(app: &CpuiApp, ui: &mut Ui<'_>, resp: &cpui::Response, id: i64) {
-    if resp.hovered() {
-        ui.set_cursor(CursorIcon::Pointer);
-    }
-    let trigger = if app.settings.double_click {
-        resp.double_clicked()
-    } else {
-        resp.clicked()
+    let id = app.main_view.inline_id;
+    let name = app.main_view.inline_text.clone();
+    let result = match kind {
+        1 => app
+            .collections
+            .iter()
+            .find(|c| c.id == id)
+            .cloned()
+            .ok_or_else(|| {
+                Error::Invalid(i18n::t("分类已不存在", "Category no longer exists").into())
+            })
+            .and_then(|c| app.store.save_collection(Some(id), c.parent_id, &name)),
+        3 => app.store.save_collection(None, None, &name),
+        _ => app.store.save_collection(None, Some(id), &name),
     };
-    if trigger {
-        emit(
-            app,
-            UiCommand::LaunchEntry {
-                id,
-                elevated: false,
-                confirmed: false,
-            },
+    match result {
+        Ok(created) => {
+            if kind == 3 {
+                app.group = created;
+                app.collection = created;
+                app.main_view.scroll_group_to_end_next = true;
+            } else if kind == 4 {
+                app.group = id;
+                app.collection = created;
+            }
+            app.main_view.inline_kind = 0;
+            app.main_view.inline_error.clear();
+            app.main_view.inline_text.clear();
+            app.defer_control(|app, ctrl| {
+                app.report_refresh(ctrl);
+                app.save_window(false, ctrl);
+            });
+        }
+        Err(e) => {
+            app.main_view.inline_error = e.to_string();
+        }
+    }
+}
+
+/// Opens the delete group/category dialog with migration destinations and discard option.
+pub(super) fn open_delete_collection_modal(app: &mut CpuiApp, id: i64) {
+    let Some(col) = app.collections.iter().find(|c| c.id == id).cloned() else {
+        return;
+    };
+    let is_group = col.parent_id.is_none();
+    let has_content = app.entries.iter().any(|e| e.collection_id == col.id)
+        || app.collections.iter().any(|d| d.parent_id == Some(col.id));
+    let destinations: Vec<(i64, String)> = app
+        .collections
+        .iter()
+        .filter(|d| {
+            d.id != col.id
+                && d.parent_id != Some(col.id)
+                && if is_group {
+                    d.parent_id.is_none()
+                } else {
+                    d.parent_id.is_some() && !app.settings.is_linked_category(d.id)
+                }
+        })
+        .map(|d| (d.id, app.collection_name(d.id).to_string()))
+        .collect();
+    app.main_view.delete_collection = Some(DeleteCollectionModal {
+        id: col.id,
+        name: col.name,
+        is_group,
+        has_content,
+        destinations,
+        selected_dest: 0,
+        discard: false,
+        error: String::new(),
+    });
+}
+
+/// Opens the in-window search overlay seeded with `initial` text (used by `type_to_search`).
+pub(super) fn open_search_with_text(app: &mut CpuiApp, initial: String) {
+    if !app.main_view.search_open {
+        app.main_view.search_saved_selection = app.main_view.selected_id;
+    }
+    app.main_view.search_open = true;
+    app.main_view.search_query = initial;
+    app.main_view.focus_search_next = true;
+    app.main_view.search_select_all_next = false;
+    app.main_view.search_caret_end_next = true;
+    input::normalize_search_scope(app);
+    app.refresh_search_results();
+}
+
+/// Closes the search overlay and restores the pre-search grid selection when still valid.
+pub(super) fn close_search_and_restore(app: &mut CpuiApp) {
+    let restore = app.main_view.search_saved_selection;
+    app.main_view.search_open = false;
+    app.main_view.search_query.clear();
+    app.main_view.search_input_focused = false;
+    app.main_view.search_select_all_next = false;
+    app.main_view.search_caret_end_next = false;
+    app.search_results.clear();
+    if restore != 0 && app.icon_index.contains_key(&restore) {
+        app.main_view.selected_id = restore;
+    } else if !app.icon_index.contains_key(&app.main_view.selected_id) {
+        app.main_view.selected_id = 0;
+    }
+}
+
+/// Enters batch multi-select mode cleanly.
+pub(super) fn enter_batch_mode(app: &mut CpuiApp) {
+    app.main_view.drag.cancel();
+    app.main_view.batch_mode = true;
+    app.main_view.batch_popover_open = false;
+    app.main_view.batch_target_open = false;
+    app.main_view.batch_confirm = false;
+    app.main_view.batch_error.clear();
+}
+
+/// Exits batch multi-select mode and clears all batch modal/selection state.
+pub(super) fn exit_batch_mode(app: &mut CpuiApp) {
+    app.main_view.batch_mode = false;
+    app.main_view.batch_popover_open = false;
+    app.main_view.batch_target_open = false;
+    app.main_view.batch_confirm = false;
+    app.main_view.batch_error.clear();
+    app.browsing.clear_selection();
+}
+
+/// Deletes `ids` via `Store::remove_with_undo` and arms the 8-second Undo toast banner.
+/// Returns `true` when items were removed and the undo banner was armed.
+pub(super) fn remove_entries_with_undo(app: &mut CpuiApp, ids: &[i64]) -> bool {
+    let writable: Vec<i64> = ids
+        .iter()
+        .copied()
+        .filter(|&id| !input::is_entry_linked(app, id))
+        .collect();
+    if writable.is_empty() {
+        return false;
+    }
+    let count = writable.len();
+    match app.store.remove_with_undo(&writable) {
+        Ok(()) => {
+            let now = Instant::now();
+            app.main_view.undo_toast = UndoToastState {
+                count,
+                data_epoch: app.data_epoch.wrapping_add(1),
+                error: String::new(),
+                started_at: Some(now),
+                elapsed_before_pause: Duration::ZERO,
+                hovered: false,
+            };
+            app.main_view.drop_clash_cache = None;
+            app.defer_control(|app, ctrl| {
+                app.report_refresh(ctrl);
+                // Keep undo toast aligned with the freshly incremented `data_epoch`.
+                if app.main_view.undo_toast.count > 0 {
+                    app.main_view.undo_toast.data_epoch = app.data_epoch;
+                }
+            });
+            true
+        }
+        Err(e) => {
+            app.status(e);
+            false
+        }
+    }
+}
+
+/// Launches a native file/folder picker on a background thread via `app.run_file_dialog` to
+/// relocate a broken target and refresh its icon.
+pub(super) fn begin_relocate_dialog(app: &mut CpuiApp, id: i64) {
+    if app.editor_state.open && app.editor_state.editing_id == id {
+        app.status(i18n::t(
+            "请先关闭此项目的编辑窗口",
+            "Close the editor for this item first",
+        ));
+        return;
+    }
+    let Some(entry) = app.entries.iter().find(|e| e.id == id).cloned() else {
+        app.main_view.relocate_notice = None;
+        return;
+    };
+    let is_folder = matches!(entry.target, Target::Folder { .. });
+    let relative = app.settings.relative_paths;
+    let started = app.run_file_dialog(
+        move || {
+            if is_folder {
+                platform::pick_folder()
+            } else {
+                platform::pick_file(None)
+            }
+        },
+        move |app, picked| {
+            let Some(path) = picked else {
+                return;
+            };
+            if app.editor_state.open && app.editor_state.editing_id == id {
+                app.status(i18n::t(
+                    "请先关闭此项目的编辑窗口",
+                    "Close the editor for this item first",
+                ));
+                return;
+            }
+            let Some(original) = app.entries.iter().find(|e| e.id == id).cloned() else {
+                app.main_view.relocate_notice = None;
+                return;
+            };
+            let raw = path.to_string_lossy().into_owned();
+            let stored = paths::convert(&raw, &app.data_dir, relative).unwrap_or(raw);
+            let mut updated = original.clone();
+            match original.target.with_path(&stored).and_then(|target| {
+                updated.target = target;
+                app.store.relocate_entry_checked(&updated, &original)
+            }) {
+                Ok(()) => {
+                    app.main_view.relocate_notice = None;
+                    app.tools_state.broken_items.retain(|item| item.id != id);
+                    app.status(i18n::t("已更新目标路径", "Target path updated"));
+                    let target_for_icon = updated.target.clone();
+                    app.defer_control(move |app, ctrl| {
+                        app.report_refresh(ctrl);
+                        app.fill_icons(vec![(id, target_for_icon)]);
+                    });
+                }
+                Err(e) => app.status(e),
+            }
+        },
+    );
+    if !started {
+        app.status(i18n::t(
+            "请先关闭当前打开的文件对话框",
+            "Close the active file dialog first",
+        ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cpui::{KeyCode, Shortcut};
+    use raptim_core::{
+        model::{Collection, Entry, Target},
+        session::{GridLayout, GridNav},
+    };
+    use tempfile::tempdir;
+
+    #[test]
+    fn app_logo_ico_decodes_into_bitmap() {
+        let bmp = app_logo_bitmap().expect("embedded raptim.ico should decode");
+        let (w, h) = bmp.size();
+        assert!(w > 0 && h > 0);
+    }
+
+    #[test]
+    fn dock_insets_cover_all_edges_and_corners() {
+        assert_eq!(dock_insets(Some(Edge::Left), 8.0), (8.0, 0.0, 0.0, 0.0));
+        assert_eq!(dock_insets(Some(Edge::Right), 8.0), (0.0, 8.0, 0.0, 0.0));
+        assert_eq!(dock_insets(Some(Edge::Top), 8.0), (0.0, 0.0, 8.0, 0.0));
+        assert_eq!(dock_insets(Some(Edge::TopLeft), 8.0), (8.0, 0.0, 8.0, 0.0));
+        assert_eq!(dock_insets(Some(Edge::TopRight), 8.0), (0.0, 8.0, 8.0, 0.0));
+        assert_eq!(
+            dock_insets(Some(Edge::BottomLeft), 8.0),
+            (8.0, 0.0, 0.0, 8.0)
+        );
+        assert_eq!(
+            dock_insets(Some(Edge::BottomRight), 8.0),
+            (0.0, 8.0, 0.0, 8.0)
+        );
+        assert_eq!(dock_insets(None, 8.0), (0.0, 0.0, 0.0, 0.0));
+        assert_eq!(dock_insets(Some(Edge::Left), 0.0), (0.0, 0.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn escape_layer_priority_matches_spec() {
+        let mut s = MainViewState::default();
+        assert_eq!(
+            input::resolve_escape_layer(&s),
+            input::EscapeAction::DelegateCollapseOrHide
+        );
+
+        s.selected_id = 42;
+        assert_eq!(
+            input::resolve_escape_layer(&s),
+            input::EscapeAction::ClearedSelection
+        );
+
+        s.batch_mode = true;
+        assert_eq!(
+            input::resolve_escape_layer(&s),
+            input::EscapeAction::ExitedBatchMode
+        );
+
+        s.search_open = true;
+        assert_eq!(
+            input::resolve_escape_layer(&s),
+            input::EscapeAction::ClosedSearch
+        );
+
+        s.inline_kind = 1;
+        assert_eq!(
+            input::resolve_escape_layer(&s),
+            input::EscapeAction::CancelledInlineName
+        );
+
+        s.batch_popover_open = true;
+        assert_eq!(
+            input::resolve_escape_layer(&s),
+            input::EscapeAction::ClosedBatchPopover
+        );
+
+        s.confirm_delete = Some((7, "Item".into()));
+        assert!(s.modal_open());
+        assert_eq!(
+            input::resolve_escape_layer(&s),
+            input::EscapeAction::ClosedModal
+        );
+
+        s.drag.active = Some(DragPayload::Entry {
+            id: 7,
+            name: "Item".into(),
+            source_category: 2,
+            kind: 0,
+        });
+        assert_eq!(
+            input::resolve_escape_layer(&s),
+            input::EscapeAction::CancelledDrag
         );
     }
-    if resp.secondary_clicked() {
-        emit(app, UiCommand::OpenNativeMenu { kind: 1, id });
-    }
-    if resp.middle_clicked() && app.settings.middle_reveal {
-        emit(app, UiCommand::ItemAction { id, action: 0 });
-    }
-}
 
-fn render_confirmation_bar(app: &CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
-    ui.row()
-        .w_fill()
-        .h(palette.hairline)
-        .bg(palette.subtle_stroke);
-    if let Some((id, name)) = &app.main_view.confirm_delete {
-        let msg = if i18n::is_en() {
-            format!("Delete \"{name}\"?")
-        } else {
-            format!("确定删除“{name}”？")
-        };
-        ui.row()
-            .w_fill()
-            .px(10)
-            .py(6)
-            .gap(6)
-            .items_center()
-            .bg(palette.elevated)
-            .children(|ui| {
-                ui.text(&msg)
-                    .text_size(12)
-                    .w_fill()
-                    .text_color(palette.foreground)
-                    .truncate();
-                if ui
-                    .button(i18n::t("删除", "Delete"))
-                    .danger()
-                    .small()
-                    .clicked()
-                {
-                    emit(app, UiCommand::RemoveEntry(*id));
-                }
-                if ui
-                    .button(i18n::t("取消", "Cancel"))
-                    .ghost()
-                    .small()
-                    .clicked()
-                {
-                    emit(app, UiCommand::CancelDeleteEntry);
-                }
-            });
-    } else if let Some((_, label)) = &app.main_view.confirm_action {
-        let msg = if i18n::is_en() {
-            format!("Confirm action: {label}?")
-        } else {
-            format!("确认执行系统动作：{label}？")
-        };
-        ui.row()
-            .w_fill()
-            .px(10)
-            .py(6)
-            .gap(6)
-            .items_center()
-            .bg(palette.elevated)
-            .children(|ui| {
-                ui.text(&msg)
-                    .text_size(12)
-                    .w_fill()
-                    .text_color(palette.danger)
-                    .truncate();
-                if ui.button(i18n::t("执行", "Run")).danger().small().clicked() {
-                    emit(app, UiCommand::ConfirmDestructiveAction);
-                }
-                if ui
-                    .button(i18n::t("取消", "Cancel"))
-                    .ghost()
-                    .small()
-                    .clicked()
-                {
-                    emit(app, UiCommand::CancelDestructiveAction);
-                }
-            });
-    }
-}
+    #[test]
+    fn modal_open_covers_all_m3_modals() {
+        let mut s = MainViewState::default();
+        assert!(!s.modal_open());
 
-fn render_status_bar(app: &CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
-    ui.row()
-        .w_fill()
-        .h(palette.hairline)
-        .bg(palette.subtle_stroke);
-    ui.row()
-        .w_fill()
-        .px(10)
-        .py(5)
-        .gap(6)
-        .items_center()
-        .bg(palette.elevated)
-        .children(|ui| {
-            ui.icon(IconName::Info).size(13).text_color(palette.accent);
-            ui.text(&app.main_view.status)
-                .text_size(12)
-                .w_fill()
-                .text_color(palette.foreground)
-                .truncate();
-            let dismiss = i18n::t("关闭提示", "Dismiss");
-            if ui
-                .button(dismiss)
-                .icon(IconName::Close)
-                .icon_only()
-                .ghost()
-                .small()
-                .tooltip(dismiss)
-                .clicked()
-            {
-                emit(app, UiCommand::DismissStatus);
-            }
+        s.delete_collection = Some(DeleteCollectionModal {
+            id: 1,
+            name: "G".into(),
+            is_group: true,
+            has_content: false,
+            destinations: vec![],
+            selected_dest: 0,
+            discard: false,
+            error: String::new(),
         });
-}
+        assert!(s.modal_open());
+        s.delete_collection = None;
 
-fn render_drop_overlay(ui: &mut Ui<'_>, palette: &FluentPalette) {
-    ui.column()
-        .fill()
-        .p(12)
-        .center()
-        .bg(palette.scrim)
-        .children(|ui| {
-            ui.column()
-                .px(20)
-                .py(14)
-                .gap(6)
-                .items_center()
-                .bg(palette.elevated)
-                .border(1.5, palette.accent)
-                .border_dashed()
-                .rounded(palette.radius_lg)
-                .children(|ui| {
-                    ui.icon(IconName::PlusCircle)
-                        .size(24)
-                        .text_color(palette.accent);
-                    ui.text(i18n::t(
-                        "松开鼠标以添加到当前分类",
-                        "Drop here to add to the current category",
-                    ))
-                    .text_size(13)
-                    .font_semibold()
-                    .text_color(palette.foreground);
-                });
+        s.confirm_link = Some(ConfirmLinkModal {
+            category_id: 2,
+            category_name: "Cat".into(),
+            path: "C:\\Tools".into(),
+            existing_count: 3,
         });
+        assert!(s.modal_open());
+        s.confirm_link = None;
+
+        s.batch_target_open = true;
+        assert!(s.modal_open());
+        s.batch_target_open = false;
+
+        s.batch_confirm = true;
+        assert!(s.modal_open());
+        s.batch_confirm = false;
+        assert!(!s.modal_open());
+    }
+
+    #[test]
+    fn internal_drag_guard_fast_swipe_suppresses_click_and_deliberate_drag_executes_drop() {
+        let now = Instant::now();
+        let payload = DragPayload::Entry {
+            id: 10,
+            name: "App".into(),
+            source_category: 2,
+            kind: 0,
+        };
+        let mut drag = InternalDragState::default();
+
+        // 1. Fast swipe (< 180ms, >= 12 DIP) neither launches nor drags; suppresses click on release.
+        drag.begin_candidate(payload.clone(), Rect::default(), (10.0, 10.0), now);
+        let (drop1, repaint1) = drag.step(
+            Some((60.0, 10.0)),
+            true,
+            false,
+            false,
+            false,
+            now + Duration::from_millis(40),
+        );
+        assert!(drop1.is_none());
+        assert!(drag.active.is_none());
+        assert!(repaint1.is_some());
+
+        let (drop2, _) = drag.step(
+            Some((60.0, 10.0)),
+            false,
+            true,
+            false,
+            false,
+            now + Duration::from_millis(60),
+        );
+        assert!(drop2.is_none());
+        assert!(drag.suppress_click_until_release);
+
+        // Next idle frame clears click suppression.
+        drag.step(
+            Some((60.0, 10.0)),
+            false,
+            false,
+            false,
+            false,
+            now + Duration::from_millis(80),
+        );
+        assert!(!drag.suppress_click_until_release);
+
+        // 2. Deliberate hold (>= 180ms) + move (>= 12 DIP) arms active drag and delivers drop on release.
+        drag.begin_candidate(payload.clone(), Rect::default(), (10.0, 10.0), now);
+        let (drop3, _) = drag.step(
+            Some((30.0, 10.0)),
+            true,
+            false,
+            false,
+            true,
+            now + Duration::from_millis(200),
+        );
+        assert!(drop3.is_none());
+        assert_eq!(drag.active, Some(payload.clone()));
+        assert!(drag.copy_mode);
+
+        drag.drop_action = Some(DropAction::CategoryEnd { dest_cat: 5 });
+        let (drop4, _) = drag.step(
+            Some((30.0, 10.0)),
+            false,
+            true,
+            false,
+            true,
+            now + Duration::from_millis(240),
+        );
+        assert_eq!(
+            drop4,
+            Some((
+                payload.clone(),
+                DropAction::CategoryEnd { dest_cat: 5 },
+                true
+            ))
+        );
+        assert!(drag.suppress_click_until_release);
+
+        // 3. Escape cancellation mid-drag suppresses click until release.
+        drag.begin_candidate(payload, Rect::default(), (0.0, 0.0), now);
+        drag.step(
+            Some((25.0, 0.0)),
+            true,
+            false,
+            false,
+            false,
+            now + Duration::from_millis(210),
+        );
+        assert!(drag.active.is_some());
+        drag.cancel();
+        assert!(drag.active.is_none());
+        assert!(drag.suppress_click_until_release);
+        // Still held -> suppression remains active.
+        drag.step(
+            Some((25.0, 0.0)),
+            true,
+            false,
+            false,
+            false,
+            now + Duration::from_millis(230),
+        );
+        assert!(drag.suppress_click_until_release);
+        // Release frame -> suppression remains active for that release frame.
+        drag.step(
+            Some((25.0, 0.0)),
+            false,
+            true,
+            false,
+            false,
+            now + Duration::from_millis(250),
+        );
+        assert!(drag.suppress_click_until_release);
+        // Frame after release -> cleared.
+        drag.step(
+            Some((25.0, 0.0)),
+            false,
+            false,
+            false,
+            false,
+            now + Duration::from_millis(270),
+        );
+        assert!(!drag.suppress_click_until_release);
+    }
+
+    #[test]
+    fn pin_shortcut_respects_non_grid_focus_and_modifiers() {
+        let space = Shortcut::new(Key::Space);
+        assert!(input::shortcut_matches_pin(space, false, "Space", false));
+        assert!(
+            !input::shortcut_matches_pin(space, false, "Space", true),
+            "bare Space must not fire pin when a non-grid control is focused"
+        );
+
+        let ctrl_p = Shortcut::new('p').ctrl();
+        assert!(input::shortcut_matches_pin(ctrl_p, false, "Ctrl+P", false));
+        assert!(
+            input::shortcut_matches_pin(ctrl_p, false, "Ctrl+P", true),
+            "modified shortcut works even when a non-grid control is focused"
+        );
+        assert!(!input::shortcut_matches_pin(
+            Shortcut::new('p'),
+            false,
+            "Ctrl+P",
+            false
+        ));
+        assert!(!input::shortcut_matches_pin(
+            ctrl_p,
+            false,
+            "NotAValidShortcut",
+            false
+        ));
+
+        assert_eq!(
+            input::cpui_keycode_to_hotkey_name(KeyCode::Named(Key::F2)).as_deref(),
+            Some("F2")
+        );
+        assert_eq!(
+            input::cpui_keycode_to_hotkey_name(KeyCode::Char('a')).as_deref(),
+            Some("A")
+        );
+    }
+
+    #[test]
+    fn type_search_seed_accepts_printable_and_rejects_control_or_whitespace() {
+        assert_eq!(
+            input::extract_type_search_seed("ab", false, false, false),
+            Some("ab")
+        );
+        assert_eq!(
+            input::extract_type_search_seed("笔记", false, false, false),
+            Some("笔记")
+        );
+        assert!(input::extract_type_search_seed("   ", false, false, false).is_none());
+        assert!(input::extract_type_search_seed("\n", false, false, false).is_none());
+        assert!(input::extract_type_search_seed("a", true, false, false).is_none());
+        assert!(input::extract_type_search_seed("a", false, true, false).is_none());
+        assert!(input::extract_type_search_seed("a", false, false, true).is_none());
+    }
+
+    #[test]
+    fn grid_and_search_keyboard_navigation_and_icon_size_stepping() {
+        // Search selection steps with clamping
+        let results = vec![10, 20, 30];
+        assert_eq!(input::step_search_selection(&results, 0, true), Some(10));
+        assert_eq!(input::step_search_selection(&results, 10, true), Some(20));
+        assert_eq!(input::step_search_selection(&results, 30, true), Some(30));
+        assert_eq!(input::step_search_selection(&results, 20, false), Some(10));
+        assert_eq!(input::step_search_selection(&results, 0, false), Some(30));
+        assert_eq!(input::step_search_selection(&[], 0, true), None);
+
+        // Ragged waterfall layout: section 1 has 3 items (2 cols => row0=[1,2], row1=[3]),
+        // section 2 has 2 items (row2=[4,5]).
+        let layout = GridLayout::build(&[(10, "A", 3), (20, "B", 2)], 2, 92, 30, true, false);
+        let ids = vec![1, 2, 3, 4, 5];
+        assert_eq!(
+            input::step_grid_selection(&layout, &ids, 0, GridNav::Right),
+            Some(1)
+        );
+        assert_eq!(
+            input::step_grid_selection(&layout, &ids, 2, GridNav::Down),
+            Some(3)
+        );
+        assert_eq!(
+            input::step_grid_selection(&layout, &ids, 3, GridNav::Down),
+            Some(4)
+        );
+        assert_eq!(
+            input::step_grid_selection(&layout, &ids, 1, GridNav::End),
+            Some(5)
+        );
+        assert_eq!(
+            input::step_grid_selection(&layout, &ids, 5, GridNav::Home),
+            Some(1)
+        );
+
+        // Ctrl+Wheel icon size stepping clamps in 0..=2
+        assert_eq!(input::step_icon_size(0, false), 0);
+        assert_eq!(input::step_icon_size(0, true), 1);
+        assert_eq!(input::step_icon_size(1, true), 2);
+        assert_eq!(input::step_icon_size(2, true), 2);
+        assert_eq!(input::step_icon_size(2, false), 1);
+    }
+
+    #[test]
+    fn grid_metrics_and_tooltip_notes_clamp_match_spec() {
+        // List modes always return 1 column with exact row heights
+        assert_eq!(grid::grid_metrics(400.0, true, false, 1, true), (1, 48));
+        assert_eq!(grid::grid_metrics(400.0, true, true, 1, true), (1, 30));
+
+        // Grid mode always enforces >= 2 columns even in narrow viewport
+        let (cols_narrow, row_h_med) = grid::grid_metrics(60.0, false, false, 1, true);
+        assert_eq!(cols_narrow, 2);
+        assert_eq!(row_h_med, 92);
+
+        // Hiding labels reduces row height and increases column density
+        let (cols_labels, h_labels) = grid::grid_metrics(300.0, false, false, 1, true);
+        let (cols_compact, h_compact) = grid::grid_metrics(300.0, false, false, 1, false);
+        assert!(cols_compact >= cols_labels);
+        assert!(h_compact < h_labels);
+
+        // Tooltip notes clamp at 6 lines with trailing ellipsis
+        assert_eq!(grid::format_tooltip_notes("   ", 6), "");
+        assert_eq!(grid::format_tooltip_notes("a\nb\nc", 6), "a\nb\nc");
+        let eight_lines = "1\n2\n3\n4\n5\n6\n7\n8";
+        assert_eq!(
+            grid::format_tooltip_notes(eight_lines, 6),
+            "1\n2\n3\n4\n5\n6…"
+        );
+    }
+
+    #[test]
+    fn destination_tree_skips_linked_categories_and_navigates_with_keyboard() {
+        let collections = vec![
+            Collection {
+                id: 1,
+                parent_id: None,
+                name: "Work".into(),
+                position: 0,
+            },
+            Collection {
+                id: 11,
+                parent_id: Some(1),
+                name: "Linked".into(),
+                position: 0,
+            },
+            Collection {
+                id: 12,
+                parent_id: Some(1),
+                name: "Apps".into(),
+                position: 1,
+            },
+            Collection {
+                id: 2,
+                parent_id: None,
+                name: "OnlyLinked".into(),
+                position: 1,
+            },
+            Collection {
+                id: 21,
+                parent_id: Some(2),
+                name: "Synced".into(),
+                position: 0,
+            },
+        ];
+        let expanded = HashSet::from([1i64]);
+        let nodes = overlays::build_destination_nodes_from(&collections, &expanded, |id| {
+            id == 11 || id == 21
+        });
+        // Group 2 has only linked categories so it must be omitted; category 11 must be omitted.
+        assert_eq!(nodes.len(), 2);
+        assert_eq!(nodes[0].id, 1);
+        assert_eq!(nodes[0].parent, 0);
+        assert_eq!(nodes[1].id, 12);
+        assert_eq!(nodes[1].parent, 1);
+
+        // Keyboard navigation: Down (+1) moves from group 1 (idx 0) to category 12 (idx 1).
+        assert_eq!(
+            input::step_destination_tree(&nodes, 0, 1),
+            Some(input::TreeKeyStep::Cursor {
+                next: 1,
+                row_id: 12,
+                leaf: true,
+            })
+        );
+        // Left (-2) from child jumps back to parent group header.
+        assert_eq!(
+            input::step_destination_tree(&nodes, 1, -2),
+            Some(input::TreeKeyStep::Cursor {
+                next: 0,
+                row_id: 1,
+                leaf: false,
+            })
+        );
+        // Left (-2) on expanded group collapses it.
+        assert_eq!(
+            input::step_destination_tree(&nodes, 0, -2),
+            Some(input::TreeKeyStep::ToggleGroup(1))
+        );
+        // Enter (0) on leaf activates leaf destination.
+        assert_eq!(
+            input::step_destination_tree(&nodes, 1, 0),
+            Some(input::TreeKeyStep::ActivateLeaf(12))
+        );
+        // Right (+2) on collapsed group expands it.
+        let collapsed_nodes =
+            overlays::build_destination_nodes_from(&collections, &HashSet::new(), |id| {
+                id == 11 || id == 21
+            });
+        assert_eq!(
+            input::step_destination_tree(&collapsed_nodes, 0, 2),
+            Some(input::TreeKeyStep::ToggleGroup(1))
+        );
+    }
+
+    #[test]
+    fn batch_atomic_clash_and_undo_remove_work_against_sqlite_store() {
+        let dir = tempdir().expect("tempdir");
+        let mut store = Store::open(&dir.path().join("raptim.db")).expect("open store");
+        let cols = store.collections().expect("collections");
+        let group_id = cols.iter().find(|c| c.parent_id.is_none()).unwrap().id;
+        let cat_a = cols
+            .iter()
+            .find(|c| c.parent_id == Some(group_id))
+            .unwrap()
+            .id;
+        let cat_b = store
+            .save_collection(None, Some(group_id), "Dest")
+            .expect("create dest category");
+
+        let make_entry = |cat: i64, name: &str, url: &str| Entry {
+            id: 0,
+            collection_id: cat,
+            name: name.into(),
+            target: Target::Url { url: url.into() },
+            icon: Vec::new(),
+            aliases: String::new(),
+            notes: String::new(),
+            position: 0,
+        };
+
+        let id1 = store
+            .save_entry(&make_entry(cat_a, "Docs", "https://example.com/docs"))
+            .expect("save e1");
+        let id2 = store
+            .save_entry(&make_entry(cat_a, "Repo", "https://example.com/repo"))
+            .expect("save e2");
+        // Seed duplicate in dest category to verify atomic batch cancellation.
+        let _dup = store
+            .save_entry(&make_entry(cat_b, "DocsDup", "https://example.com/docs"))
+            .expect("save dup");
+
+        assert!(store.drop_clashes(id1, cat_b, false).unwrap());
+        assert!(!store.drop_clashes(id2, cat_b, false).unwrap());
+
+        // Atomic batch move of [id1, id2] to cat_b must fail without moving id2.
+        assert!(
+            store
+                .batch_entries(&[id1, id2], Some(cat_b), false)
+                .is_err()
+        );
+        let after_clash = store.entries().unwrap();
+        assert_eq!(
+            after_clash
+                .iter()
+                .find(|e| e.id == id2)
+                .unwrap()
+                .collection_id,
+            cat_a
+        );
+
+        // Remove with undo + restore brings items back intact.
+        store
+            .remove_with_undo(&[id1, id2])
+            .expect("remove with undo");
+        assert!(
+            store
+                .entries()
+                .unwrap()
+                .iter()
+                .all(|e| e.id != id1 && e.id != id2)
+        );
+        store.undo_removal().expect("undo removal");
+        let restored = store.entries().unwrap();
+        assert!(restored.iter().any(|e| e.id == id1));
+        assert!(restored.iter().any(|e| e.id == id2));
+    }
+
+    #[test]
+    fn toast_timer_pauses_on_hover_and_expires_after_limit() {
+        let t0 = Instant::now();
+        let mut started = Some(t0);
+        let mut elapsed = Duration::ZERO;
+        let limit = overlays::UNDO_DURATION;
+
+        // 3s elapsed unhovered -> 5s remaining
+        assert_eq!(
+            overlays::advance_pausable_timer(
+                &mut started,
+                &mut elapsed,
+                false,
+                limit,
+                t0 + Duration::from_secs(3),
+            ),
+            Ok(Some(Duration::from_secs(5)))
+        );
+
+        // Hover at 4s -> freezes 4s elapsed and pauses countdown
+        assert_eq!(
+            overlays::advance_pausable_timer(
+                &mut started,
+                &mut elapsed,
+                true,
+                limit,
+                t0 + Duration::from_secs(4),
+            ),
+            Ok(None)
+        );
+        assert_eq!(elapsed, Duration::from_secs(4));
+        assert!(started.is_none());
+
+        // Still hovered 20s later -> never expires while hovered
+        assert_eq!(
+            overlays::advance_pausable_timer(
+                &mut started,
+                &mut elapsed,
+                true,
+                limit,
+                t0 + Duration::from_secs(24),
+            ),
+            Ok(None)
+        );
+
+        // Unhover at 24s -> resumes with 4s remaining
+        assert_eq!(
+            overlays::advance_pausable_timer(
+                &mut started,
+                &mut elapsed,
+                false,
+                limit,
+                t0 + Duration::from_secs(24),
+            ),
+            Ok(Some(Duration::from_secs(4)))
+        );
+
+        // 4s after unhover (28s) -> expires cleanly
+        assert_eq!(
+            overlays::advance_pausable_timer(
+                &mut started,
+                &mut elapsed,
+                false,
+                limit,
+                t0 + Duration::from_secs(28),
+            ),
+            Err(())
+        );
+    }
+
+    #[test]
+    fn browsing_batch_select_preserves_off_view_selection_and_waterfall_fold_skips_collapsed() {
+        use raptim_core::session::Browsing;
+
+        let mut browsing = Browsing::default();
+        // Off-view item 99 selected in another category
+        browsing.selected.insert(99);
+        // Toggle all visible [1, 2, 3] on -> keeps 99 intact
+        browsing.toggle_visible(&[1, 2, 3]);
+        assert!(browsing.selected.contains(&99));
+        assert!(browsing.selected.contains(&1));
+        assert!(browsing.selected.contains(&2));
+        assert!(browsing.selected.contains(&3));
+        // Toggle visible again -> deselects [1, 2, 3] while still keeping off-view 99
+        browsing.toggle_visible(&[1, 2, 3]);
+        assert!(browsing.selected.contains(&99));
+        assert!(!browsing.selected.contains(&1));
+
+        // Waterfall layout with section 10 collapsed only exposes section 20 items
+        let collapsed = HashSet::from([10i64]);
+        let folded = GridLayout::build_folded(
+            &[(10, "Collapsed", 4), (20, "Open", 3)],
+            2,
+            92,
+            30,
+            true,
+            false,
+            &collapsed,
+        );
+        assert_eq!(folded.total_items, 3);
+        let visible_ids = vec![201, 202, 203];
+        assert_eq!(
+            input::step_grid_selection(&folded, &visible_ids, 201, GridNav::Down),
+            Some(203)
+        );
+        assert_eq!(
+            input::step_grid_selection(&folded, &visible_ids, 203, GridNav::Home),
+            Some(201)
+        );
+    }
 }
