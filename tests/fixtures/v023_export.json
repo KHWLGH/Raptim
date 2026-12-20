@@ -1,0 +1,313 @@
+{
+  "collections": [
+    {
+      "id": 1,
+      "name": "常用",
+      "parent_id": null,
+      "position": 0
+    },
+    {
+      "id": 2,
+      "name": "默认分类",
+      "parent_id": 1,
+      "position": 0
+    },
+    {
+      "id": 5,
+      "name": "系统控制",
+      "parent_id": 4,
+      "position": 0
+    },
+    {
+      "id": 3,
+      "name": "开发工具",
+      "parent_id": 1,
+      "position": 1
+    },
+    {
+      "id": 4,
+      "name": "系统与效率",
+      "parent_id": null,
+      "position": 2
+    },
+    {
+      "id": 6,
+      "name": "关联镜像",
+      "parent_id": 4,
+      "position": 3
+    }
+  ],
+  "entries": [
+    {
+      "aliases": "build;cmd;dev",
+      "collection_id": 2,
+      "icon": "iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAABccqhmAAAdtUlEQVR4Ae3AA6AkWZbG8f937o3IzKdyS2Oubdu2bdu2bdu2bWmMnpZKr54yMyLu+Xa3anqmhztr1a/aNlddddX/R1SAaz/hD3hBrrvuOl6Ye+65hxfmuuuu44W55557eGGuu+46Xph77rmHF+a6667jhbnnnnt4Ya677jpemHvuuYcX5rrrruOFueeee3hhrrvuOl6Ye+65hxfmuuuu44W55557eGGuu+46Xph77rmHF+a6667jhbnnnnt4Ya677jpemHvuuYcX5rrrruOFueeee3hhrrvuOl6Ye+65hxfmuuuu44W55557eGGuu+46Xph77rmHF+a6667jBfmbj3sYwVVXXfX/FcFVV131/xXBVVdd9f8VwVVXXfX/FcFVV131/xXBVVdd9f8VFeC6667jBbnnnnt4Ya677jpemHvuuYcX5rrrruOFueeee3hhrrvuOl6Ye+65hxfmuuuu44W55557eGGuu+46Xph77rmHF+a6667jhbnnnnt4Ya677jpemHvuuYcX5rrrruOFueeee3hhrrvuOl6Ye+65hxfmuuuu44W55557eGGuu+46Xph77rmHF+a6667jhbnnnnt4Ya677jpemHvuuYcX5rrrruOFueeee3hhrrvuOl6Ye+65hxfsYQRXXXXV/1cEV1111f9XBFddddX/VwRXXXXV/1cEV1111f9XBFddddX/VwRXXXXV/1dUgHvuuYcX5LrrruOFueeee3hhrrvuOl6Ye+65hxfmuuuu44W55557eGGuu+46Xph77rmHF+a6667jhbnnnnt4Ya677jpemHvuuYcX5rrrruOFueeee3hhrrvuOl6Ye+65hxfmuuuu44W55557eGGuu+46Xph77rmHF+a6667jhbnnnnt4Ya677jpemHvuuYcX5rrrruOFueeee3hhrrvuOl6Ye+65hxfmuuuu44W55557eGGuu+46XgiCq6666v8rgquuuur/K4Krrrrq/yuCq6666v8rgquuuur/K4Krrrrq/yuCq6666v8rKsB1113HC3LPPffwwlx33XW8MPfccw8vzHXXXccLc8899/DCXHfddbww99xzDy/Mddddxwtzzz338MJcd911vDD33HMPL8x1113HC3PPPffwwlx33XW8MPfccw8vzHXXXccLc8899/DCXHfddbww99xzDy/Mddddxwtzzz338MJcd911vDD33HMPL8x1113HC3PPPffwwlx33XW8MPfccw8vzHXXXccLc8899/DCXHfddbww99xzDy/Ywwiuuuqq/68Irrrqqv+vCK666qr/rwiuuuqq/68Irrrqqv+vCK666qr/rwiuuuqq/6+oAPfccw8vyHXXXccLc8899/DCXHfddbww99xzDy/Mddddxwtzzz338MJcd911vDD33HMPL8x1113HC3PPPffwwlx33XW8MPfccw8vzHXXXccLc8899/DCXHfddbww99xzDy/Mddddxwtzzz338MJcd911vDD33HMPL8x1113HC3PPPffwwlx33XW8MPfccw8vzHXXXccLc8899/DCXHfddbww99xzDy/Mddddxwtzzz338MJcd911vBAEV1111f9XBFddddX/VwRXXXXV/1cEV1111f9XBFddddX/VwRXXXXV/1cEV1111f9XVIDrrruOF+See+7hhbnuuut4Ye655x5emOuuu44X5p577uGFue6663hh7rnnHl6Y6667jhfmnnvu4YW57rrreGHuueceXpjrrruOF+aee+7hhbnuuut4Ye655x5emOuuu44X5p577uGFue6663hh7rnnHl6Y6667jhfmnnvu4YW57rrreGHuueceXpjrrruOF+aee+7hhbnuuut4Ye655x5emOuuu44X5p577uGFue6663hh7rnnHl6whxFcddVV/18RXHXVVf9fEVx11VX/XxFcddVV/18RXHXVVf9fEVx11VX/XxFcddVV/19RAe655x5ekOuuu44X5p577uGFue6663hh7rnnHl6Y6667jhfmnnvu4YW57rrreGHuueceXpjrrruOF+aee+7hhbnuuut4Ye655x5emOuuu44X5p577uGFue6663hh7rnnHl6Y6667jhfmnnvu4YW57rrreGHuueceXpjrrruOF+aee+7hhbnuuut4Ye655x5emOuuu44X5p577uGFue6663hh7rnnHl6Y6667jhfmnnvu4YW57rrreCEIrrrqqv+vCK666qr/rwiuuuqq/68Irrrqqv+vCK666qr/rwiuuuqq/68Irrrqqv+vqADXXXcdL8g999zDC3Pdddfxwtxzzz28MNdddx0vzD333MMLc9111/HC3HPPPbww1113HS/MPffcwwtz3XXX8cLcc889vDDXXXcdL8w999zDC3Pdddfxwtxzzz28MNdddx0vzD333MMLc9111/HC3HPPPbww1113HS/MPffcwwtz3XXX8cLcc889vDDXXXcdL8w999zDC3Pdddfxwtxzzz28MNdddx0vzD333MMLc9111/HC3HPPPbxgDyO46qqr/r8iuOqqq/6/Irjqqqv+vyK46qqr/r8iuOqqq/6/Irjqqqv+vyK46qqr/r+iAtxzzz28INdddx0vzD333MMLc9111/HC3HPPPbww1113HS/MPffcwwtz3XXX8cLcc889vDDXXXcdL8w999zDC3Pdddfxwtxzzz28MNdddx0vzD333MMLc9111/HC3HPPPbww1113HS/MPffcwwtz3XXX8cLcc889vDDXXXcdL8w999zDC3Pdddfxwtxzzz28MNdddx0vzD333MMLc9111/HC3HPPPbww1113HS/MPffcwwtz3XXX8UIQXHXVVf9fEVx11VX/XxFcddVV/18RXHXVVf9fEVx11VX/XxFcddVV/18RXHXVVf9fUQGuu+46XpB77rmHF+a6667jhbnnnnt4Ya677jpemHvuuYcX5rrrruOFueeee3hhrrvuOl6Ye+65hxfmuuuu44W55557eGGuu+46Xph77rmHF+a6667jhbnnnnt4Ya677jpemHvuuYcX5rrrruOFueeee3hhrrvuOl6Ye+65hxfmuuuu44W55557eGGuu+46Xph77rmHF+a6667jhbnnnnt4Ya677jpemHvuuYcX5rrrruOFueeee3jBHkZw1VVX/X9FcNVVV/1/RXDVVVf9f0Vw1VVX/X9FcNVVV/1/RXDVVVf9f0Vw1VVX/X9FBbjnnnt4Qa677jpemHvuuYcX5rrrruOFueeee3hhrrvuOl6Ye+65hxfmuuuu44W55557eGGuu+46Xph77rmHF+a6667jhbnnnnt4Ya677jpemHvuuYcX5rrrruOFueeee3hhrrvuOl6Ye+65hxfmuuuu44W55557eGGuu+46Xph77rmHF+a6667jhbnnnnt4Ya677jpemHvuuYcX5rrrruOFueeee3hhrrvuOl6Ye+65hxfmuuuu44UguOqqq/6/Irjqqqv+vyK46qqr/r8iuOqqq/6/Irjqqqv+vyK46qqr/r8iuOqqq/6/ogJcd911vCD33HMPL8x1113HC3PPPffwwlx33XW8MPfccw8vzHXXXccLc8899/DCXHfddbww99xzDy/Mddddxwtzzz338MJcd911vDD33HMPL8x1113HC3PPPffwwlx33XW8MPfccw8vzHXXXccLc8899/DCXHfddbww99xzDy/Mddddxwtzzz338MJcd911vDD33HMPL8x1113HC3PPPffwwlx33XW8MPfccw8vzHXXXccLc8899/CCPYzgqquu+v+K4Kqrrvr/iuCqq676/4rgqquu+v+K4Kqrrvr/iuCqq676/4rgqquu+v+KCnDPPffwglx33XW8MPfccw8vzHXXXccLc8899/DCXHfddbww99xzDy/Mddddxwtzzz338MJcd911vDD33HMPL8x1113HC3PPPffwwlx33XW8MPfccw8vzHXXXccLc8899/DCXHfddbww99xzDy/Mddddxwtzzz338MJcd911vDD33HMPL8x1113HC3PPPffwwlx33XW8MPfccw8vzHXXXccLc8899/DCXHfddbww99xzDy/MddddxwtBcNVVV/1/RXDVVVf9f0Vw1VVX/X9FcNVVV/1/RXDVVVf9f0Vw1VVX/X9FcNVVV/1/RQW47rrreEHuueceXpjrrruOF+aee+7hhbnuuut4Ye655x5emOuuu44X5p577uGFue6663hh7rnnHl6Y6667jhfmnnvu4YW57rrreGHuueceXpjrrruOF+aee+7hhbnuuut4Ye655x5emOuuu44X5p577uGFue6663hh7rnnHl6Y6667jhfmnnvu4YW57rrreGHuueceXpjrrruOF+aee+7hhbnuuut4Ye655x5emOuuu44X5p577uEFexjBVVdd9f8VwVVXXfX/FcFVV131/xXBVVdd9f8VwVVXXfX/FcFVV131/xXBVVdd9f8VFeCee+7hBbnuuut4Ye655x5emOuuu44X5p577uGFue6663hh7rnnHl6Y6667jhfmnnvu4YW57rrreGHuueceXpjrrruOF+aee+7hhbnuuut4Ye655x5emOuuu44X5p577uGFue6663hh7rnnHl6Y6667jhfmnnvu4YW57rrreGHuueceXpjrrruOF+aee+7hhbnuuut4Ye655x5emOuuu44X5p577uGFue6663hh7rnnHl6Y6667jheC4Kqrrvr/iuCqq676/4rgqquu+v+K4Kqrrvr/iuCqq676/4rgqquu+v+K4Kqrrvr/igpw3XXX8YLcc889vDDXXXcdL8w999zDC3Pdddfxwtxzzz28MNdddx0vzD333MMLc9111/HC3HPPPbww1113HS/MPffcwwtz3XXX8cLcc889vDDXXXcdL8w999zDC3Pdddfxwtxzzz28MNdddx0vzD333MMLc9111/HC3HPPPbww1113HS/MPffcwwtz3XXX8cLcc889vDDXXXcdL8w999zDC3Pdddfxwtxzzz28MNdddx0vzD333MML9jCCq6666v8rgquuuur/K4Krrrrq/yuCq6666v8rgquuuur/K4Krrrrq/yuCq6666v8rKsA999zDC3Ldddfxwtxzzz28MNdddx0vzD333MMLc9111/HC3HPPPbww1113HS/MPffcwwtz3XXX8cLcc889vDDXXXcdL8w999zDC3Pdddfxwtxzzz28MNdddx0vzD333MMLc9111/HC3HPPPbww1113HS/MPffcwwtz3XXX8cLcc889vDDXXXcdL8w999zDC3Pdddfxwtxzzz28MNdddx0vzD333MMLc9111/HC3HPPPbww1113HS8EwVVXXfX/FcFVV131/xXBVVdd9f8VwVVXXfX/FcFVV131/xXBVVdd9f8VwVVXXfX/FRXguuuu4wW55557eGGuu+46Xph77rmHF+a6667jhbnnnnt4Ya677jpemHvuuYcX5rrrruOFueeee3hhrrvuOl6Ye+65hxfmuuuu44W55557eGGuu+46Xph77rmHF+a6667jhbnnnnt4Ya677jpemHvuuYcX5rrrruOFueeee3hhrrvuOl6Ye+65hxfmuuuu44W55557eGGuu+46Xph77rmHF+a6667jhbnnnnt4Ya677jpemHvuuYcX7GEEV1111f9XBFddddX/VwRXXXXV/1cEV1111f9XBFddddX/VwRXXXXV/1cEV1111f9XVIB77rmHF+S6667jhbnnnnt4Ya677jpemHvuuYcX5rrrruOFueeee3hhrrvuOl6Ye+65hxfmuuuu44W55557eGGuu+46Xph77rmHF+a6667jhbnnnnt4Ya677jpemHvuuYcX5rrrruOFueeee3hhrrvuOl6Ye+65hxfmuuuu44W55557eGGuu+46Xph77rmHF+a6667jhbnnnnt4Ya677jpemHvuuYcX5rrrruOFueeee3hhrrvuOl4Igquuuur/K4Krrrrq/yuCq6666v8rgquuuur/K4Krrrrq/yuCq6666v8rgquuuur/KyrAddddxwtyzz338MJcd911vDD33HMPL8x1113HC3PPPffwwlx33XW8MPfccw8vzHXXXccLc8899/DCXHfddbww99xzDy/Mddddxwtzzz338MJcd911vDD33HMPL8x1113HC3PPPffwwlx33XW8MPfccw8vzHXXXccLc8899/DCXHfddbww99xzDy/Mddddxwtzzz338MJcd911vDD33HMPL8x1113HC3PPPffwwlx33XW8MPfccw8v2MMIrrrqqv+vCK666qr/rwiuuuqq/68Irrrqqv+vCK666qr/rwiuuuqq/68Irrrqqv+vqAD33HMPL8h1113HC3PPPffwwlx33XW8MPfccw8vzHXXXccLc8899/DCXHfddbww99xzDy/Mddddxwtzzz338MJcd911vDD33HMPL8x1113HC3PPPffwwlx33XW8MPfccw8vzHXXXccLc8899/DCXHfddbww99xzDy/Mddddxwtzzz338MJcd911vDD33HMPL8x1113HC3PPPffwwlx33XW8MPfccw8vzHXXXccLc8899/DCXHfddbwQBFddddX/VwRXXXXV/1cEV1111f9XBFddddX/VwRXXXXV/1cEV1111f9XBFddddX/V1SA6667jhfknnvu4YW57rrreGHuueceXpjrrruOF+aee+7hhbnuuut4Ye655x5emOuuu44X5p577uGFue6663hh7rnnHl6Y6667jhfmnnvu4YW57rrreGHuueceXpjrrruOF+aee+7hhbnuuut4Ye655x5emOuuu44X5p577uGFue6663hh7rnnHl6Y6667jhfmnnvu4YW57rrreGHuueceXpjrrruOF+aee+7hhbnuuut4Ye655x5esIcRXHXVVf9fEVx11VX/XxFcddVV/18RXHXVVf9fEVx11VX/XxFcddVV/18RXHXVVf9fUQHuueceXpDrrruOF+aee+7hhbnuuut4Ye655x5emOuuu44X5p577uGFue6663hh7rnnHl6Y6667jhfmnnvu4YW57rrreGHuueceXpjrrruOF+aee+7hhbnuuut4Ye655x5emOuuu44X5p577uGFue6663hh7rnnHl6Y6667jhfmnnvu4YW57rrreGHuueceXpjrrruOF+aee+7hhbnuuut4Ye655x5emOuuu44X5p577uGFue6663ghCK666qr/rwiuuuqq/68Irrrqqv+vCK666qr/rwiuuuqq/68Irrrqqv+vCK666qr/r6gA1113HS/IPffcwwtz3XXX8cLcc889vDDXXXcdL8w999zDC3Pdddfxwtxzzz28MNdddx0vzD333MMLc9111/HC3HPPPbww1113HS/MPffcwwtz3XXX8cLcc889vDDXXXcdL8w999zDC3Pdddfxwtxzzz28MNdddx0vzD333MMLc9111/HC3HPPPbww1113HS/MPffcwwtz3XXX8cLcc889vDDXXXcdL8w999zDC3Pdddfxwtxzzz28YA8juOqqq/6/Irjqqqv+vyK46qqr/r8iuOqqq/6/Irjqqqv+vyK46qqr/r8iuOqqq/6/ogLcc889vCDXXXcdL8w999zDC3Pdddfxwtxzzz28MNdddx0vzD333MMLc9111/HC3HPPPbww1113HS/MPffcwwtz3XXX8cLcc889vDDXXXcdL8w999zDC3Pdddfxwtxzzz28MNdddx0vzD333MMLc9111/HC3HPPPbww1113HS/MPffcwwtz3XXX8cLcc889vDDXXXcdL8w999zDC3Pdddfxwtxzzz28MNdddx0vzD333MMLc9111/FCEFx11VX/XxFcddVV/18RXHXVVf9fEVx11VX/XxFcddVV/18RXHXVVf9fEVx11VX/X1EBrrvuOl6Qe+65hxfmuuuu44W55557eGGuu+46Xph77rmHF+a6667jhbnnnnt4Ya677jpemHvuuYcX5rrrruOFueeee3hhrrvuOl6Ye+65hxfmuuuu44W55557eGGuu+46Xph77rmHF+a6667jhbnnnnt4Ya677jpemHvuuYcX5rrrruOFueeee3hhrrvuOl6Ye+65hxfmuuuu44W55557eGGuu+46Xph77rmHF+a6667jhbnnnnt4wR5GcNVVV/1/RXDVVVf9f0Vw1VVX/X9FcNVVV/1/RXDVVVf9f0Vw1VVX/X9FcNVVV/1/RQW45557eEGuu+46Xph77rmHF+a6667jhbnnnnt4Ya677jpemHvuuYcX5rrrruOFueeee3hhrrvuOl6Ye+65hxfmuuuu44W55557eGGuu+46Xph77rmHF+a6667jhbnnnnt4Ya677jpemHvuuYcX5rrrruOFueeee3hhrrvuOl6Ye+65hxfmuuuu44W55557eGGuu+46Xph77rmHF+a6667jhbnnnnt4Ya677jpemHvuuYcX5rrrruOFILjqqqv+vyK46qqr/r8iuOqqq/6/Irjqqqv+vyK46qqr/r8iuOqqq/6/Irjqqqv+v6ICXHfddbwg99xzDy/Mddddxwtzzz338MJcd911vDD33HMPL8x1113HC3PPPffwwlx33XW8MPfccw8vzHXXXccLc8899/DCXHfddbww99xzDy/Mddddxwtzzz338MJcd911vDD33HMPL8x1113HC3PPPffwwlx33XW8MPfccw8vzHXXXccLc8899/DCXHfddbww99xzDy/Mddddxwtzzz338MJcd911vDD33HMPL8x1113HC3PPPffwgj2M4Kqrrvr/iuCqq676/4rgqquu+v+K4Kqrrvr/iuCqq676/4rgqquu+v+K4Kqrrvr/igpwzz338IJcd911vDD33HMPL8x1113HC3PPPffwwlx33XW8MPfccw8vzHXXXccLc8899/DCXHfddbww99xzDy/Mddddxwtzzz338MJcd911vDD33HMPL8x1113HC3PPPffwwlx33XW8MPfccw8vzHXXXccLc8899/DCXHfddbww99xzDy/Mddddxwtzzz338MJcd911vDD33HMPL8x1113HC3PPPffwwlx33XW8MPfccw8vzHXXXccLQXDVVVf9f0Vw1VVX/X9FcNVVV/1/RXDVVVf9f0Vw1VVX/X9FcNVVV/1/RXDVVVf9f0UFuO6663hB7rnnHl6Y6667jhfmnnvu4YW57rrreGHuueceXpjrrruOF+aee+7hhbnuuut4Ye655x5emOuuu44X5p577uGFue6663hh7rnnHl6Y6667jhfmnnvu4YW57rrreGHuueceXpjrrruOF+aee+7hhbnuuut4Ye655x5emOuuu44X5p577uGFue6663hh7rnnHl6Y6667jhfmnnvu4YW57rrreGHuueceXpjrrruOF+aee+7hBXsYwVVXXfX/FcFVV131/xXBVVdd9f8VwVVXXfX/FcFVV131/xXBVVdd9f8VwVVXXfX/FRXgnnvu4QW57rrreGHuueceXpjrrruOF+aee+7hhbnuuut4Ye655x5emOuuu44X5p577uGFue6663hh7rnnHl6Y6667jhfmnnvu4YW57rrreGHuueceXpjrrruOF+aee+7hhbnuuut4Ye655x5emOuuu44X5p577uGFue6663hh7rnnHl6Y6667jhfmnnvu4YW57rrreGHuueceXpjrrruOF+aee+7hhbnuuut4Ye655x5emOuuu44XguCqq676/4rgqquu+v+K4Kqrrvr/iuCqq676/4rgqquu+v+K4Kqrrvr/iuCqq676/4oKcN111/GC3HPPPbww1113HS/MPffcwwtz3XXX8cLcc889vDDXXXcdL8w999zDC3Pdddfxwtxzzz28MNdddx0vzD333MMLc9111/HC3HPPPbww1113HS/MPffcwwtz3XXX8cLcc889vDDXXXcdL8w999zDC3Pdddfxwtxzzz28MNdddx0vzD333MMLc9111/HC3HPPPbww1113HS/MPffcwwtz3XXX8cLcc889vDDXXXcdL8w999zDC/Ywgquuuur/K4Krrrrq/yuCq6666v8rgquuuur/K4Krrrrq/yuCq6666v8rZNtcddVV/x/xj2M0DMT17vEcAAAAAElFTkSuQmCC",
+      "id": 1,
+      "name": "构建控制台",
+      "notes": "以管理员身份启动\n带自定义工作目录",
+      "position": 0,
+      "target": {
+        "arguments": "--profile release --color=always",
+        "elevated": true,
+        "kind": "program",
+        "path": "C:\\Apps\\Builder\\builder.exe",
+        "show": "maximized",
+        "working_dir": "C:\\Apps\\Builder"
+      }
+    },
+    {
+      "aliases": "",
+      "collection_id": 6,
+      "icon": "",
+      "id": 15,
+      "name": "Mirror Subdir",
+      "notes": "",
+      "position": 0,
+      "target": {
+        "kind": "folder",
+        "path": "C:\\Linked\\Mirror\\Subdir"
+      }
+    },
+    {
+      "aliases": "ptool",
+      "collection_id": 3,
+      "icon": "iVBORw0KGgoAAAANSUhEUgAAAIAAAACACAYAAADDPmHLAAAIGUlEQVR4Ae3AA6AkWZbG8f937o3IzKdyS2Oubdu2bdu2bdu2bWmMnpZKr54yMyLu+Xa3anqmhztr1a/aNlf9f0UF6D//43lBrrvuOl6Ye+65hxfmuuuu44W55557eGGuu+46Xph77rmHF+a6667jhbnnnnt4Ya677jpemHvuuYcX5rrrruOFueeee3hhrrvuOl6Ye+65hxfmuuuu4wW57f0/nuCq/88Irvr/jOCq/88Irvr/jOCq/88Irvr/jApw3XXX8YLcc889vDDXXXcdL8w999zDC3Pdddfxwtxzzz28MNdddx0vzD333MMLc9111/HC3HPPPbww1113HS/MPffcwwtz3XXX8cLcc889vDDXXXcdL8w999zDC0Fw1f9nBFf9f0Zw1f9nBFf9f0Zw1f9nBFf9f0Zw1f9nVIB77rmHF+S6667jhbnnnnt4Ya677jpemHvuuYcX5rrrruOFueeee3hhrrvuOl6Ye+65hxfmuuuu44W55557eGGuu+46Xph77rmHF+a6667jhbnnnnt4Ya677jpeCIKr/j8juOr/M4Kr/j8juOr/M4Kr/j8juOr/M4Kr/j+jAlx33XW8IPfccw8vzHXXXccLc8899/DCXHfddbww99xzDy/Mddddxwtzzz338MJcd911vDD33HMPL8x1113HC3PPPffwwlx33XW8MPfccw8vzHXXXccLc8899/BCEFz1/xnBVf+fEVz1/xnBVf+fEVz1/xnBVf+fEVz1/xkV4J577uEFue6663hh7rnnHl6Y6667jhfmnnvu4YW57rrreGHuueceXpjrrruOF+aee+7hhbnuuut4Ye655x5emOuuu44X5p577uGFue6663hh7rnnHl6Y6667jheC4Kr/zwiu+v+M4Kr/zwiu+v+M4Kr/zwiu+v+M4Kr/z6gA1113HS/IPffcwwtz3XXX8cLcc889vDDXXXcdL8w999zDC3Pdddfxwtxzzz28MNdddx0vzD333MMLc9111/HC3HPPPbww1113HS/MPffcwwtz3XXX8cLcc889vBAEV/1/RnDV/2cEV/1/RnDV/2cEV/1/RnDV/2cEV/1/RgW45557eEGuu+46Xph77rmHF+a6667jhbnnnnt4Ya677jpemHvuuYcX5rrrruOFueeee3hhrrvuOl6Ye+65hxfmuuuu44W55557eGGuu+46Xph77rmHF+a6667jhSC46v8zgqv+PyO46v8zgqv+PyO46v8zgqv+PyO46v8zKsB1113HC3LPPffwwlx33XW8MPfccw8vzHXXXccLc8899/DCXHfddbww99xzDy/Mddddxwtzzz338MJcd911vDD33HMPL8x1113HC3PPPffwwlx33XW8MPfccw8vBMFV/58RXPX/GcFV/58RXPX/GcFV/58RXPX/GcFV/59RAe655x5ekOuuu44X5p577uGFue6663hh7rnnHl6Y6667jhfmnnvu4YW57rrreGHuueceXpjrrruOF+aee+7hhbnuuut4Ye655x5emOuuu44X5p577uGFue6663ghCK76/4zgqv/PCK76/4zgqv/PCK76/4zgqv/PCK76/4wKcN111/GC3HPPPbww1113HS/MPffcwwtz3XXX8cLcc889vDDXXXcdL8w999zDC3Pdddfxwtxzzz28MNdddx0vzD333MMLc9111/HC3HPPPbww1113HS/MPffcwwtBcNX/ZwRX/X9GcNX/ZwRX/X9GcNX/ZwRX/X9GcNX/Z1SAe+65hxfkuuuu44W55557eGGuu+46Xph77rmHF+a6667jhbnnnnt4Ya677jpemHvuuYcX5rrrruOFueeee3hhrrvuOl6Ye+65hxfmuuuu44W55557eGGuu+46XgiCq/4/I7jq/zOCq/4/I7jq/zOCq/4/I7jq/zOCq/4/owJcd911vCD33HMPL8x1113HC3PPPffwwlx33XW8MPfccw8vzHXXXccLc8899/DCXHfddbww99xzDy/Mddddxwtzzz338MJcd911vDD33HMPL8x1113HC3PPPffwQhBc9f8ZwVX/nxFc9f8ZwVX/nxFc9f8ZwVX/nxFc9f8ZFeCee+7hBbnuuut4Ye655x5emOuuu44X5p577uGFue6663hh7rnnHl6Y6667jhfmnnvu4YW57rrreGHuueceXpjrrruOF+aee+7hhbnuuut4Ye655x5emOuuu44XguCq/88Irvr/jOCq/88Irvr/jOCq/88Irvr/jOCq/8+oANdddx0vyD333MMLc9111/HC3HPPPbww1113HS/MPffcwwtz3XXX8cLcc889vDDXXXcdL8w999zDC3Pdddfxwtxzzz28MNdddx0vzD333MMLc9111/HC3HPPPbwQBFf9f0Zw1f9nBFf9f0Zw1f9nBFf9f0Zw1f9nBFf9f0YFuOeee3hBrrvuOl6Ye+65hxfmuuuu44W55557eGGuu+46Xph77rmHF+a6667jhbnnnnt4Ya677jpemHvuuYcX5rrrruOFueeee3hhrrvuOl6Ye+65hxfmuuuu44UguOr/M4Kr/j8juOr/M4Kr/j8juOr/M4Kr/j8juOr/MyrAddddxwtyzz338MJcd911vDD33HMPL8x1113HC3PPPffwwlx33XW8MPfccw8vzHXXXccLc8899/DCXHfddbww99xzDy/Mddddxwtzzz338MJcd911vDD33HMPLwTBVf+fEVz1/xnBVf+fEVz1/xnBVf+fEVz1/xmyba76/4p/BHPPiSkD60qnAAAAAElFTkSuQmCC",
+      "id": 2,
+      "name": "Portable Tool",
+      "notes": "Relative program path",
+      "position": 1,
+      "target": {
+        "arguments": "--quiet",
+        "elevated": false,
+        "kind": "program",
+        "path": ".\\Tools\\helper.exe",
+        "show": "minimized",
+        "working_dir": ".\\Tools"
+      }
+    },
+    {
+      "aliases": "",
+      "collection_id": 6,
+      "icon": "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAiUlEQVR4Ae3AA6AkWZbG8f937o3IzKdyS2Oubdu2bdu2bdu2bWmMnpZKr54yMyLu+Xa3anqmhztr1a/aNv92VIAX+86v5gW57rrreEF+403fmeDfh+Dfh+Dfh+Dfh+Dfh+Dfhwpw3XXX8YLcc889vBAE/z4E/z4E/z4E/z4E/z4E/z7Itvm34x8BPbMOHuI7fdEAAAAASUVORK5CYII=",
+      "id": 16,
+      "name": "Mirror Note",
+      "notes": "",
+      "position": 1,
+      "target": {
+        "kind": "file",
+        "path": "C:\\Linked\\Mirror\\note.txt"
+      }
+    },
+    {
+      "aliases": "manual;doc",
+      "collection_id": 2,
+      "icon": "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAABAklEQVR4Ae3AA6AkWZbG8f937o3IzKdyS2Oubdu2bdu2bdu2bWmMnpZKr54yMyLu+Xa3anqmhztr1a/aNv99qAB/+umneEGuu+46Xph77rmHF+a6667jBbnlw/+B4L8XwX8vgv9eBP+9CP57Efz3ogJcd911vCD33HMPL8x1113HC3PPPffwgtwCBP+9CP57Efz3IvjvRfDfi+C/F8F/LyrAPffcwwty3XXX8cLcc889vDDXXXcdLwTBfy+C/14E/70I/nsR/Pci+O9F8N+LCnDdddfxgtxzzz28MNdddx0vzD333MMLcgsQ/Pci+O9F8N+L4L8XwX8vgv9eyLb578M/AgbpIH4AixngAAAAAElFTkSuQmCC",
+      "id": 3,
+      "name": "使用手册",
+      "notes": "PDF 文档",
+      "position": 2,
+      "target": {
+        "kind": "file",
+        "path": "C:\\Docs\\手册.pdf"
+      }
+    },
+    {
+      "aliases": "repo;src",
+      "collection_id": 3,
+      "icon": "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAiklEQVR4Ae3AA6AkWZbG8f937o3IzKdyS2Oubdu2bdu2bdu2bWmMnpZKr54yMyLu+Xa3anqmhztr1a/aNv92VIDPeZvf4wW57rrreEE+6JseQfDvQ/DvQ/DvQ/DvQ/DvQ/DvQwW47rrreEHuueceXrBHEPz7EPz7EPz7EPz7EPz7EPz7INvm345/BIzgDkM8FlvPAAAAAElFTkSuQmCC",
+      "id": 4,
+      "name": "Raptim 源码",
+      "notes": "",
+      "position": 3,
+      "target": {
+        "kind": "folder",
+        "path": "\\Projects\\Raptim"
+      }
+    },
+    {
+      "aliases": "web;help",
+      "collection_id": 2,
+      "icon": "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAiElEQVR4Ae3AA6AkWZbG8f937o3IzKdyS2Oubdu2bdu2bdu2bWmMnpZKr54yMyLu+Xa3anqmhztr1a/aNv92VIDrPvyneEGuu+46XpC//vRXIfj3Ifj3Ifj3Ifj3Ifj3Ifj3oQJcd911vCD33HMPLwTBvw/Bvw/Bvw/Bvw/Bvw/Bvw+ybf7t+Ec1Yw4e+2DPegAAAABJRU5ErkJggg==",
+      "id": 5,
+      "name": "Raptim Docs",
+      "notes": "Case-sensitive URL path",
+      "position": 4,
+      "target": {
+        "kind": "url",
+        "url": "https://example.com/Raptim/Docs?Ver=0.2.3#Compat"
+      }
+    },
+    {
+      "aliases": "lnk",
+      "collection_id": 3,
+      "icon": "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAA/0lEQVR4Ae3AA6AkWZbG8f937o3IzKdyS2Oubdu2bdu2bdu2bWmMnpZKr54yMyLu+Xa3anqmhztr1a/aNv99qACv+MHvzgty3XXX8cLcc889vDDXXXcdL8jPfvaXE/z3IvjvRfDfi+C/F8F/L4L/XlSA6667jhfknnvu4YW57rrreGHuueceXgiC/14E/70I/nsR/Pci+O9F8N+L4L8XFeCee+7hBbnuuut4Ye655x5emOuuu44XguC/F8F/L4L/XgT/vQj+exH89yL470UFuO6663hB7rnnHl6Y6667jhfmnnvu4YUg+O9F8N+L4L8XwX8vgv9eBP+9kG3z34d/BBPPIEJgffp+AAAAAElFTkSuQmCC",
+      "id": 6,
+      "name": "Editor Link",
+      "notes": "",
+      "position": 5,
+      "target": {
+        "kind": "shortcut",
+        "path": "C:\\Links\\editor.lnk",
+        "show": "minimized"
+      }
+    },
+    {
+      "aliases": "wt;terminal",
+      "collection_id": 2,
+      "icon": "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAiUlEQVR4Ae3AA6AkWZbG8f937o3IzKdyS2Oubdu2bdu2bdu2bWmMnpZKr54yMyLu+Xa3anqmhztr1a/aNv92VICXebMP5gW57rrreEF+6Ts+m+Dfh+Dfh+Dfh+Dfh+Dfh+Dfhwpw3XXX8YLcc889vBAE/z4E/z4E/z4E/z4E/z4E/z7Itvm34x8BJBsOHi1lK6UAAAAASUVORK5CYII=",
+      "id": 7,
+      "name": "Windows Terminal",
+      "notes": "MSIX App",
+      "position": 6,
+      "target": {
+        "aumid": "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App",
+        "kind": "app"
+      }
+    },
+    {
+      "aliases": "desktop",
+      "collection_id": 5,
+      "icon": "",
+      "id": 8,
+      "name": "显示桌面",
+      "notes": "",
+      "position": 7,
+      "target": {
+        "action": "show_desktop",
+        "kind": "system_action"
+      }
+    },
+    {
+      "aliases": "lock",
+      "collection_id": 5,
+      "icon": "",
+      "id": 9,
+      "name": "锁定屏幕",
+      "notes": "",
+      "position": 8,
+      "target": {
+        "action": "lock_screen",
+        "kind": "system_action"
+      }
+    },
+    {
+      "aliases": "tm;taskmgr",
+      "collection_id": 5,
+      "icon": "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAiklEQVR4Ae3AA6AkWZbG8f937o3IzKdyS2Oubdu2bdu2bdu2bWmMnpZKr54yMyLu+Xa3anqmhztr1a/aNv92VIC/ePPX4QW57rrreEFu/PYfIvj3Ifj3Ifj3Ifj3Ifj3Ifj3oQJcd911vCD33HMPL8iNQPDvQ/DvQ/DvQ/DvQ/DvQ/Dvg2ybfzv+EW5UDjntKvWcAAAAAElFTkSuQmCC",
+      "id": 10,
+      "name": "任务管理器",
+      "notes": "Custom icon override",
+      "position": 9,
+      "target": {
+        "action": "task_manager",
+        "kind": "system_action"
+      }
+    },
+    {
+      "aliases": "regedit",
+      "collection_id": 5,
+      "icon": "",
+      "id": 11,
+      "name": "注册表编辑器",
+      "notes": "",
+      "position": 10,
+      "target": {
+        "action": "registry_editor",
+        "kind": "system_action"
+      }
+    },
+    {
+      "aliases": "snip",
+      "collection_id": 5,
+      "icon": "",
+      "id": 12,
+      "name": "快捷截图",
+      "notes": "Simulated keystroke",
+      "position": 11,
+      "target": {
+        "keys": "Ctrl+Shift+S",
+        "kind": "keystroke"
+      }
+    },
+    {
+      "aliases": "clip",
+      "collection_id": 5,
+      "icon": "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAiUlEQVR4Ae3AA6AkWZbG8f937o3IzKdyS2Oubdu2bdu2bdu2bWmMnpZKr54yMyLu+Xa3anqmhztr1a/aNv92VIC3f7/P4AW57rrreEG+/gs+jODfh+Dfh+Dfh+Dfh+Dfh+Dfhwpw3XXX8YLcc889vBAE/z4E/z4E/z4E/z4E/z4E/z7Itvm34x8BNZsOHn+cu/0AAAAASUVORK5CYII=",
+      "id": 13,
+      "name": "剪贴板快捷键",
+      "notes": "",
+      "position": 12,
+      "target": {
+        "keys": "Win+V",
+        "kind": "keystroke"
+      }
+    },
+    {
+      "aliases": "dup-a",
+      "collection_id": 2,
+      "icon": "",
+      "id": 14,
+      "name": "历史重复项 A",
+      "notes": "First historical duplicate",
+      "position": 13,
+      "target": {
+        "kind": "file",
+        "path": "C:\\Docs\\legacy-dup.txt"
+      }
+    }
+  ],
+  "format_version": 2,
+  "settings": {
+    "autostart": false,
+    "compact_list": true,
+    "double_click": true,
+    "double_click_add": true,
+    "edge_collapse_delay_ms": 420,
+    "edge_hide": false,
+    "edge_hover_reveal": true,
+    "edge_reveal_delay_ms": 280,
+    "edge_strip_visible": true,
+    "edge_strip_width_px": 4,
+    "fullscreen_protection": true,
+    "hide_after_launch": true,
+    "hide_category_rail": true,
+    "hide_on_focus_loss": true,
+    "hot_corner_delay_ms": 160,
+    "hot_corner_enabled": true,
+    "hot_corners": 9,
+    "hotkey": "Ctrl+Shift+F9",
+    "hotkey_enabled": true,
+    "hover_delay_ms": 500,
+    "hover_switch": true,
+    "icon_size": 2,
+    "language": 1,
+    "launch_on_cursor_screen": true,
+    "linked_folders": [
+      {
+        "collection_id": 6,
+        "path": "C:\\Linked\\Mirror"
+      }
+    ],
+    "list_view": true,
+    "middle_click_long_press": false,
+    "middle_click_scope": 1,
+    "middle_click_summon": true,
+    "middle_reveal": true,
+    "pin_shortcut": "Alt+P",
+    "pin_shortcut_enabled": true,
+    "protected_apps": [
+      "C:\\Games\\ExampleGame\\game.exe",
+      "C:\\Apps\\OBS\\obs64.exe"
+    ],
+    "protection_log": true,
+    "recent_items": true,
+    "relative_paths": true,
+    "show_icon_labels": false,
+    "summon_at_cursor": true,
+    "summon_position": null,
+    "theme_mode": 2,
+    "type_to_search": true,
+    "ui_scale_percent": 135,
+    "wheel_switch_tabs": true
+  }
+}
