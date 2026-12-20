@@ -3,8 +3,8 @@
 
 use crate::shell::{self, WINDOW_MAIN, window_editor, window_settings};
 use crate::state::{
-    AppEvent, CpuiApp, DialogKind, EDITOR_MIN_LOGICAL, MAIN_DEFAULT_LOGICAL, MAIN_MIN_LOGICAL,
-    SETTINGS_MIN_LOGICAL, UiCommand,
+    AppEvent, CpuiApp, DialogKind, EDITOR_MIN_LOGICAL, EventSink, MAIN_DEFAULT_LOGICAL,
+    MAIN_MIN_LOGICAL, SETTINGS_MIN_LOGICAL, UiCommand,
 };
 use cpui::AppControl;
 use raptim_core::{
@@ -15,7 +15,7 @@ use raptim_core::{
     importing::{self, ExternalDrop, ScannedFolder},
     launch::Failure,
     menus::{self, MenuContext, MenuDestination, MenuEntry, MenuNode, Region},
-    model::{Entry, Error, Result, Settings, Target, step_ui_scale_percent},
+    model::{Collection, Entry, Error, Result, Settings, Target, step_ui_scale_percent},
     paths,
     platform::{self, HookConfig, NativeSignal, NativeWindow, drop_target::DropEvent},
     policy::{AutoHideGuard, Protection, ShowSource, decide},
@@ -26,7 +26,7 @@ use raptim_core::{
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
-    sync::atomic::Ordering,
+    sync::{Arc, atomic::Ordering},
     time::{Duration, Instant},
 };
 
@@ -70,6 +70,25 @@ fn movement(ids: &[i64], id: i64) -> (bool, bool) {
     }
 }
 
+/// Resolves the best writable target category for importing discovered software,
+/// falling back to the first non-linked subcategory when `preferred` is read-only.
+pub(crate) fn resolve_discover_target_category(
+    preferred: i64,
+    collections: &[Collection],
+    settings: &Settings,
+) -> Option<i64> {
+    if collections
+        .iter()
+        .any(|c| c.id == preferred && c.parent_id.is_some() && !settings.is_linked_category(c.id))
+    {
+        return Some(preferred);
+    }
+    collections
+        .iter()
+        .find(|c| c.parent_id.is_some() && !settings.is_linked_category(c.id))
+        .map(|c| c.id)
+}
+
 impl CpuiApp {
     pub fn main_hwnd(&self, app: &AppControl<'_>) -> NativeWindow {
         shell::hwnd_from_control(app, WINDOW_MAIN)
@@ -95,27 +114,146 @@ impl CpuiApp {
         app.is_window_visible(window_editor())
     }
 
-    /// Runs on every CPUI `App::update` wakeup: bootstraps `Window::MAIN` once, drains queued
-    /// events FIFO without dropping concurrent arrivals, and ensures child windows are decorated.
-    pub fn on_update(&mut self, app: &mut AppControl<'_>) {
-        if !self.bootstrapped {
-            self.bootstrapped = true;
-            self.events.attach_waker(app.waker());
+    /// Queues an event strictly for the next `App::update` turn (after `Runner::apply` completes
+    /// any pending window creation, `ShowWindow`, or focus changes from this turn).
+    pub fn post_apply(&mut self, event: AppEvent) {
+        self.next_turn_events.push(event);
+    }
+
+    fn sync_wake_deadline(&self, app: &mut AppControl<'_>) {
+        let deadline = self
+            .scheduler
+            .as_ref()
+            .and_then(|sched| sched.next_deadline());
+        app.wake_at(deadline);
+    }
+
+    /// Ensures `WINDOW_MAIN` is open and has a live Win32 HWND.
+    ///
+    /// Returns `true` when `WINDOW_MAIN`'s HWND already exists. When `WINDOW_MAIN` was kept lazily
+    /// unopened on `--silent`, queues `app.open_window(WINDOW_MAIN, ...)` once and returns `false`
+    /// so the caller can queue its continuation in `self.pending_main_ready` for the next turn.
+    pub fn ensure_main_window_open(&mut self, app: &mut AppControl<'_>) -> bool {
+        if self.main_hwnd(app) != 0 {
+            self.main_opened = true;
+            return true;
+        }
+        if !self.main_opened {
             let initial_size = self
                 .main_base_logical
                 .filter(|&(w, h)| w >= MAIN_MIN_LOGICAL.0 && h >= MAIN_MIN_LOGICAL.1)
                 .unwrap_or(MAIN_DEFAULT_LOGICAL);
             app.open_window(WINDOW_MAIN, shell::main_window_options(initial_size));
             self.main_opened = true;
-            // Wake on the very next pass once `Runner::apply` has created the hidden HWND.
-            self.events.send(AppEvent::StartupShow);
-            return;
+        }
+        false
+    }
+
+    fn init_native_services(&mut self, app: &mut AppControl<'_>) -> bool {
+        let Some(notify) = self.native_notify.take() else {
+            return true;
+        };
+        let init = (|| -> std::result::Result<(), String> {
+            let hotkey = platform::Hotkey::new(
+                Arc::clone(&notify),
+                self.settings.hotkey_enabled && self.policy.hotkey_enabled(),
+                &self.settings.hotkey,
+            )?;
+            let mut mouse_hook = platform::MouseHook::new(Arc::clone(&notify));
+            mouse_hook.configure(HookConfig {
+                enabled: self.settings.middle_click_summon && self.policy.hotkey_enabled(),
+                long_press: self.settings.middle_click_long_press,
+                desktop_taskbar_only: self.settings.middle_click_scope
+                    == Settings::MIDDLE_CLICK_SCOPE_DESKTOP_TASKBAR,
+            });
+            if let Some(instance) = &mut self._instance {
+                instance.listen(Arc::clone(&notify));
+            }
+            let foreground = platform::ForegroundWatch::new(Arc::clone(&notify))?;
+            let frame_clock = platform::FrameClock::new(Arc::clone(&notify))?;
+            let tray = platform::Tray::new(notify)?;
+            self.hotkey = Some(hotkey);
+            self.mouse_hook = Some(mouse_hook);
+            self._foreground = Some(foreground);
+            self.frame_clock = Some(frame_clock);
+            self.tray = Some(tray);
+            self.sync_tray_states();
+            Ok(())
+        })();
+        if let Err(err) = init {
+            *self.startup_error.lock().unwrap() = Some(err);
+            self.quitting = true;
+            app.quit();
+            return false;
+        }
+        true
+    }
+
+    /// Runs on every CPUI `App::update` wakeup: lazily opens `Window::MAIN` when needed, drains
+    /// post-`apply` continuations, due zero-thread timer slots, and queued FIFO events, decorates
+    /// child windows, and updates `app.wake_at(...)` to the earliest armed timer deadline.
+    pub fn on_update(&mut self, app: &mut AppControl<'_>) {
+        if !self.bootstrapped {
+            self.bootstrapped = true;
+            self.events.attach_waker(app.waker());
+            let startup_dock = self.settings.effective_edge_hide()
+                && self.saved_window.edge.and_then(Edge::from_id).is_some();
+            if !self.silent_startup || startup_dock {
+                self.ensure_main_window_open(app);
+                // Wake on the very next pass once `Runner::apply` has created the hidden HWND.
+                self.post_apply(AppEvent::StartupShow);
+                self.events.wake_now();
+                self.sync_wake_deadline(app);
+                return;
+            }
+            // `--silent` with no docked edge to restore: keep `WINDOW_MAIN` lazily unopened
+            // (`cpui::run_in_background` runs cleanly with 0 windows while `Raptim.TrayHost`
+            // handles tray/hotkey/middle-click/single-instance events).
+            self.silent_startup = false;
+            self.start_initial_icon_backfill();
+            self.sync_all_linked_categories();
+            self.sync_poll_timer(app);
+        }
+
+        // Drain events strictly deferred until after the previous turn's `Runner::apply`.
+        let turn_events = std::mem::take(&mut self.next_turn_events);
+        for event in turn_events {
+            self.handle_event(event, app);
+        }
+
+        // Drain actions that were waiting for `WINDOW_MAIN`'s HWND to be created.
+        if self.main_hwnd(app) != 0 {
+            if !self.pending_main_ready.is_empty() {
+                let ready = std::mem::take(&mut self.pending_main_ready);
+                for task in ready {
+                    task(self, app);
+                }
+            }
+        } else if self.main_opened && !app.windows().contains(&WINDOW_MAIN) {
+            // Guard against spin if `open_window(WINDOW_MAIN)` ever failed.
+            self.main_opened = false;
+            self.pending_main_ready.clear();
         }
 
         self.ensure_child_windows_decorated(app);
 
         loop {
             let mut progressed = false;
+            if let Some(sched) = &mut self.scheduler {
+                let due = sched.take_due(Instant::now());
+                if due.eval {
+                    progressed = true;
+                    self.handle_event(AppEvent::EvaluateProtection, app);
+                }
+                if due.interaction {
+                    progressed = true;
+                    self.handle_event(AppEvent::InteractionTick, app);
+                }
+                if due.poll {
+                    progressed = true;
+                    self.handle_event(AppEvent::PollTick, app);
+                }
+            }
             while let Ok(event) = self.events_rx.try_recv() {
                 progressed = true;
                 self.handle_event(event, app);
@@ -124,6 +262,13 @@ impl CpuiApp {
                 progressed = true;
                 let batch = std::mem::take(&mut self.deferred_control);
                 for task in batch {
+                    task(self, app);
+                }
+            }
+            if self.main_hwnd(app) != 0 && !self.pending_main_ready.is_empty() {
+                progressed = true;
+                let ready = std::mem::take(&mut self.pending_main_ready);
+                for task in ready {
                     task(self, app);
                 }
             }
@@ -144,6 +289,13 @@ impl CpuiApp {
 
         // Re-check child decoration if a command in this batch opened settings/editor.
         self.ensure_child_windows_decorated(app);
+
+        if !self.next_turn_events.is_empty()
+            || (!self.pending_main_ready.is_empty() && self.main_opened)
+        {
+            self.events.wake_now();
+        }
+        self.sync_wake_deadline(app);
     }
 
     fn ensure_child_windows_decorated(&mut self, app: &mut AppControl<'_>) {
@@ -155,6 +307,10 @@ impl CpuiApp {
                 self.settings_hwnd_initialized = true;
                 shell::decorate(hwnd);
                 shell::install_shell_subclass(hwnd, false, self.events.clone());
+                if main_hwnd != 0 {
+                    shell::set_owner(hwnd, main_hwnd);
+                    shell::center_child(hwnd, main_hwnd);
+                }
                 let os_scale = shell::os_scale_factor(hwnd);
                 let work = platform::geometry(hwnd).map(|(_, w)| w);
                 let eff = shell::effective_scale_for(
@@ -163,6 +319,7 @@ impl CpuiApp {
                     work,
                     ScaleMode::Damped,
                 );
+                self.settings_target_zoom = (eff / os_scale.max(0.5)).clamp(0.5, 3.0);
                 let (min_w, min_h) = windowing::scaled_min_physical_size(
                     SETTINGS_MIN_LOGICAL.0,
                     SETTINGS_MIN_LOGICAL.1,
@@ -170,15 +327,15 @@ impl CpuiApp {
                     work,
                 );
                 shell::set_min_physical_size(hwnd, min_w, min_h);
-                if main_hwnd != 0 {
-                    shell::set_owner(hwnd, main_hwnd);
-                    shell::center_child(hwnd, main_hwnd);
-                }
                 shell::topmost(hwnd, self.child_topmost(app));
                 shell::apply_native_dark_mode(hwnd, self.settings.theme_mode);
                 if self.settings_state.open {
-                    app.show_window(settings_win);
-                    app.focus_window(settings_win);
+                    if self.file_dialog_open() {
+                        app.show_window_unfocused(settings_win);
+                    } else {
+                        app.show_window(settings_win);
+                        app.focus_window(settings_win);
+                    }
                 }
             }
         } else {
@@ -193,6 +350,10 @@ impl CpuiApp {
                 self.editor_hwnd_initialized = true;
                 shell::decorate(hwnd);
                 shell::install_shell_subclass(hwnd, false, self.events.clone());
+                if main_hwnd != 0 {
+                    shell::set_owner(hwnd, main_hwnd);
+                    shell::center_child(hwnd, main_hwnd);
+                }
                 let os_scale = shell::os_scale_factor(hwnd);
                 let work = platform::geometry(hwnd).map(|(_, w)| w);
                 let eff = shell::effective_scale_for(
@@ -208,20 +369,72 @@ impl CpuiApp {
                     work,
                 );
                 shell::set_min_physical_size(hwnd, min_w, min_h);
-                if main_hwnd != 0 {
-                    shell::set_owner(hwnd, main_hwnd);
-                    shell::center_child(hwnd, main_hwnd);
-                }
                 shell::topmost(hwnd, self.child_topmost(app));
                 shell::apply_native_dark_mode(hwnd, self.settings.theme_mode);
+                self.install_editor_drop(app);
                 if self.editor_state.open {
-                    app.show_window(editor_win);
-                    app.focus_window(editor_win);
+                    if self.file_dialog_open() {
+                        app.show_window_unfocused(editor_win);
+                    } else {
+                        app.show_window(editor_win);
+                        app.focus_window(editor_win);
+                    }
                 }
             }
         } else {
+            self.editor_drop = None;
             self.editor_hwnd_initialized = false;
             self.editor_state.open = false;
+        }
+    }
+
+    fn sync_all_min_physical_sizes(&self, app: &AppControl<'_>) {
+        let main_hwnd = self.main_hwnd(app);
+        if main_hwnd != 0 && self.dock_overhang.is_none() {
+            let work = platform::geometry(main_hwnd).map(|(_, w)| w);
+            let (min_w, min_h) = windowing::scaled_min_physical_size(
+                MAIN_MIN_LOGICAL.0,
+                MAIN_MIN_LOGICAL.1,
+                self.main_effective_scale.max(0.5),
+                work,
+            );
+            shell::set_min_physical_size(main_hwnd, min_w, min_h);
+        }
+        let settings_hwnd = self.settings_hwnd(app);
+        if settings_hwnd != 0 {
+            let os_scale = shell::os_scale_factor(settings_hwnd);
+            let work = platform::geometry(settings_hwnd).map(|(_, w)| w);
+            let eff = shell::effective_scale_for(
+                os_scale,
+                self.settings.ui_scale_percent,
+                work,
+                ScaleMode::Damped,
+            );
+            let (min_w, min_h) = windowing::scaled_min_physical_size(
+                SETTINGS_MIN_LOGICAL.0,
+                SETTINGS_MIN_LOGICAL.1,
+                eff,
+                work,
+            );
+            shell::set_min_physical_size(settings_hwnd, min_w, min_h);
+        }
+        let editor_hwnd = self.editor_hwnd(app);
+        if editor_hwnd != 0 {
+            let os_scale = shell::os_scale_factor(editor_hwnd);
+            let work = platform::geometry(editor_hwnd).map(|(_, w)| w);
+            let eff = shell::effective_scale_for(
+                os_scale,
+                self.settings.ui_scale_percent,
+                work,
+                ScaleMode::Full,
+            );
+            let (min_w, min_h) = windowing::scaled_min_physical_size(
+                EDITOR_MIN_LOGICAL.0,
+                EDITOR_MIN_LOGICAL.1,
+                eff,
+                work,
+            );
+            shell::set_min_physical_size(editor_hwnd, min_w, min_h);
         }
     }
 
@@ -230,8 +443,57 @@ impl CpuiApp {
             AppEvent::StartupShow => {
                 self.ensure_main_hwnd_subclass(app);
                 self.show_main(ShowSource::Startup, app);
+                if self.native_notify.is_some() {
+                    // Visible launch: defer `Tray::new()` (and native hooks) until the next turn
+                    // AFTER `Runner::apply` has mapped and painted `WINDOW_MAIN`.
+                    self.post_apply(AppEvent::FinishStartup);
+                } else {
+                    self.start_initial_icon_backfill();
+                    self.sync_all_linked_categories();
+                    self.sync_poll_timer(app);
+                }
+            }
+            AppEvent::FinishStartup => {
+                if self.quitting {
+                    return;
+                }
+                if !self.init_native_services(app) {
+                    return;
+                }
                 self.start_initial_icon_backfill();
                 self.sync_all_linked_categories();
+                self.schedule_interaction(app);
+                self.sync_poll_timer(app);
+            }
+            AppEvent::PostShowSync { focus_main } => {
+                if !self.is_main_visible(app) {
+                    return;
+                }
+                let hwnd = self.main_hwnd(app);
+                if hwnd == 0 {
+                    return;
+                }
+                if focus_main && !self.phase.is_collapsed() && !self.file_dialog_open() {
+                    if !self.settings_state.open
+                        && !self.editor_state.open
+                        && !platform::app_has_focus()
+                    {
+                        let _ = shell::focus(hwnd);
+                    }
+                    if self.phase.dock_anchor().is_some() && self.settings.effective_edge_hide() {
+                        let focused = platform::app_has_focus();
+                        if focused {
+                            self.dock_had_focus = true;
+                        }
+                        self.edge_hold.arm(Instant::now(), focused);
+                    }
+                }
+                self.install_external_drop(app);
+                self.sync_child_layering(app);
+                if self.visible_icons.is_empty() {
+                    self.update_visible_icons(app);
+                }
+                self.schedule_interaction(app);
                 self.sync_poll_timer(app);
             }
             AppEvent::HideToTray => {
@@ -272,7 +534,10 @@ impl CpuiApp {
                             self.schedule_interaction(app);
                         }
                     }
-                    NativeSignal::ForegroundChanged => self.evaluate_suggested(app),
+                    NativeSignal::ForegroundChanged => {
+                        self.evaluate_suggested(app);
+                        self.schedule_interaction(app);
+                    }
                     NativeSignal::DisplayChanged => {
                         platform::invalidate_monitors();
                         self.sync_dock_geometry(app);
@@ -280,7 +545,7 @@ impl CpuiApp {
                     }
                     NativeSignal::TrayTogglePin => {
                         self.main_view.pinned = !self.main_view.pinned;
-                        self.apply_pin(app);
+                        self.apply_pin(ShowSource::Tray, app);
                     }
                     NativeSignal::TrayToggleProtectionBypass => {
                         self.toggle_protection_bypass(app);
@@ -292,6 +557,14 @@ impl CpuiApp {
                     }
                     NativeSignal::SessionEnding => {
                         self.save_window(true, app);
+                        self.editor_drop = None;
+                        self.external_drop = None;
+                        self.phase.hide_to_tray();
+                        self.quitting = true;
+                        if let Some(tray) = &self.tray {
+                            tray.ack_session_ending();
+                        }
+                        app.quit();
                     }
                 }
             }
@@ -324,6 +597,7 @@ impl CpuiApp {
             }
             AppEvent::EvaluateProtection => {
                 self.evaluate_suggested(app);
+                self.schedule_interaction(app);
             }
             AppEvent::WindowInteraction => {
                 self.initialize_native_state(app);
@@ -340,6 +614,7 @@ impl CpuiApp {
             AppEvent::ScaleChanged => {
                 self.sync_zoom_targets(app);
                 self.sync_dock_overhang(app);
+                self.sync_all_min_physical_sizes(app);
                 self.sync_edge_ui(app);
                 self.update_visible_icons(app);
             }
@@ -365,6 +640,9 @@ impl CpuiApp {
             }
             AppEvent::ExternalDrop(drop_data) => {
                 self.handle_external_drop(drop_data, app);
+            }
+            AppEvent::EditorDrop(paths) => {
+                self.handle_editor_drop(paths);
             }
             AppEvent::BatchIconsReady { epoch, icons } => {
                 if epoch != self.data_epoch {
@@ -452,6 +730,9 @@ impl CpuiApp {
                 if let Err(e) = self.handle_file_selected(kind, value, app) {
                     self.status(e);
                 }
+                self.evaluate(app);
+                self.schedule_interaction(app);
+                self.sync_poll_timer(app);
             }
             AppEvent::FilesPicked(paths) => {
                 self.file_dialog_kind = None;
@@ -463,6 +744,9 @@ impl CpuiApp {
                 {
                     self.status(e);
                 }
+                self.evaluate(app);
+                self.schedule_interaction(app);
+                self.sync_poll_timer(app);
             }
             AppEvent::RestorePrepared { generation, result } => {
                 if generation == self.restore_generation {
@@ -556,7 +840,18 @@ impl CpuiApp {
                 if self.tools_state.discover_open
                     && generation == self.tools_state.discover_generation
                 {
-                    self.tools_state.discover_collection = collection_id;
+                    let preferred = if self.tools_state.discover_collection != 0 {
+                        self.tools_state.discover_collection
+                    } else {
+                        collection_id
+                    };
+                    if let Some(resolved) = resolve_discover_target_category(
+                        preferred,
+                        &self.collections,
+                        &self.settings,
+                    ) {
+                        self.tools_state.discover_collection = resolved;
+                    }
                     self.tools_state.discovered_checked = vec![false; apps.len()];
                     self.tools_state.discovered = apps;
                     self.tools_state.discover_loading = false;
@@ -627,7 +922,7 @@ impl CpuiApp {
             }
             UiCommand::TogglePin => {
                 self.main_view.pinned = !self.main_view.pinned;
-                self.apply_pin(app);
+                self.apply_pin(ShowSource::Hotkey, app);
             }
             UiCommand::StartTitleDrag => {
                 self.begin_title_drag(app);
@@ -642,7 +937,16 @@ impl CpuiApp {
                 self.open_editor(id, app);
             }
             UiCommand::CloseEditor => {
-                self.close_editor(app);
+                if self.file_dialog_open() {
+                    self.status(i18n::t(
+                        "请先关闭文件选择窗口",
+                        "Please close the file dialog first",
+                    ));
+                } else if self.editor_state.dirty {
+                    self.editor_state.discard_confirm = true;
+                } else {
+                    self.close_editor(app);
+                }
             }
             UiCommand::SaveEditor => {
                 self.save_editor_basic(app);
@@ -684,27 +988,47 @@ impl CpuiApp {
                 self.dialog_in(DialogKind::AddFiles, cat, app);
             }
             UiCommand::OpenDiscover => {
+                let requested = if self.tools_state.discover_collection != 0 {
+                    self.tools_state.discover_collection
+                } else {
+                    self.collection
+                };
+                crate::views::tools_view::close_all_and_cleanup(self);
+                let Some(target) =
+                    resolve_discover_target_category(requested, &self.collections, &self.settings)
+                else {
+                    self.status(i18n::t(
+                        "所有子分类均已关联文件夹，请先新建普通子分类",
+                        "All subcategories are linked to folders; create a regular category first",
+                    ));
+                    return;
+                };
                 self.tools_state.discover_open = true;
                 self.tools_state.discover_loading = true;
+                self.tools_state.discover_collection = target;
+                self.tools_state.discover_focus_filter = true;
                 self.tools_state.discover_generation =
                     self.tools_state.discover_generation.wrapping_add(1);
+                self.tools_state.discover_init_gen = self.tools_state.discover_generation;
+                self.tools_state.discover_filtered_gen = 0;
                 let generation = self.tools_state.discover_generation;
-                let collection_id = self.collection;
                 let sink = self.events.clone();
                 std::thread::spawn(move || {
                     let apps = platform::discover_installed_entries();
                     sink.send(AppEvent::DiscoveredAppsReady {
                         generation,
-                        collection_id,
+                        collection_id: target,
                         apps,
                     });
                 });
             }
             UiCommand::OpenBroken => {
+                crate::views::tools_view::close_all_and_cleanup(self);
                 self.tools_state.broken_open = true;
                 self.tools_state.broken_loading = false;
             }
             UiCommand::OpenConversion(relative) => {
+                crate::views::tools_view::close_all_and_cleanup(self);
                 self.tools_state.conversion_open = true;
                 self.tools_state.conversion_relative = relative;
                 let scope = self.current_scope();
@@ -824,15 +1148,11 @@ impl CpuiApp {
                 self.main_view.inline_error.clear();
             }
             UiCommand::CloseToolsOverlay => {
-                self.tools_state.discover_open = false;
-                self.tools_state.broken_open = false;
-                self.tools_state.conversion_open = false;
+                crate::views::tools_view::close_all_and_cleanup(self);
             }
             UiCommand::CollapseOrHideOnEscape => {
                 if self.tools_state.any_open() {
-                    self.tools_state.discover_open = false;
-                    self.tools_state.broken_open = false;
-                    self.tools_state.conversion_open = false;
+                    crate::views::tools_view::close_all_and_cleanup(self);
                 } else if self.main_view.confirm_delete.is_some() {
                     self.main_view.confirm_delete = None;
                 } else if self.main_view.confirm_action.is_some() {
@@ -977,10 +1297,15 @@ impl CpuiApp {
         self.main_view.edge_strip_dip = self.edge_strip_px() as f32 / scale;
         let hwnd = self.main_hwnd(app);
         if hwnd != 0 {
+            let dock_target = self
+                .phase
+                .dock_anchor()
+                .map(|a| (a.monitor.as_str(), a.visible));
             shell::set_dock_state_flags(
                 hwnd,
                 self.phase.is_collapsed() || self.edge_progress > 0.01,
                 self.edge_motion.is_some(),
+                dock_target,
             );
         }
     }
@@ -1430,6 +1755,17 @@ impl CpuiApp {
         waiting_hover: bool,
         app: &mut AppControl<'_>,
     ) {
+        if !self.ensure_main_window_open(app) {
+            self.pending_main_ready.push(Box::new(move |this, ctrl| {
+                if this
+                    .policy
+                    .allows(ShowSource::Restore, this.policy.ticket())
+                {
+                    this.restore_dock_collapsed(anchor_hint, waiting_hover, ctrl);
+                }
+            }));
+            return;
+        }
         let hwnd = self.main_hwnd(app);
         if hwnd == 0 {
             return;
@@ -1504,7 +1840,8 @@ impl CpuiApp {
         shell::move_clipped(hwnd, anchor.hidden_position(strip, pad), anchor.work);
         self.apply_main_topmost(true, app);
         self.sync_edge_appearance(app);
-        // Show strictly unfocused via CPUI's Win32 SW_SHOWNOACTIVATE patch!
+        // Show strictly unfocused via CPUI's Win32 SW_SHOWNOACTIVATE patch, then verify timers
+        // and icon visibility once `Runner::apply` has actually mapped the HWND.
         app.show_window_unfocused(WINDOW_MAIN);
         self.apply_theme(app);
         self.install_external_drop(app);
@@ -1514,6 +1851,7 @@ impl CpuiApp {
         shell::request_redraw_hwnd(hwnd);
         self.schedule_interaction(app);
         self.sync_poll_timer(app);
+        self.post_apply(AppEvent::PostShowSync { focus_main: false });
     }
 
     pub fn reconcile_dock_monitor_scale(&mut self, app: &AppControl<'_>) {
@@ -1585,8 +1923,10 @@ impl CpuiApp {
         self.save_window(true, app);
     }
 
-    pub fn apply_pin(&mut self, app: &AppControl<'_>) {
-        self.user_summon_edge(app);
+    pub fn apply_pin(&mut self, source: ShowSource, app: &mut AppControl<'_>) {
+        if self.allowed(source, app) {
+            self.user_summon_edge(app);
+        }
         self.apply_main_topmost(self.wants_topmost(), app);
         self.sync_tray_states();
         self.schedule_interaction(app);
@@ -1673,11 +2013,59 @@ impl CpuiApp {
         platform::begin_launcher_drag(hwnd, threshold_px);
     }
 
+    fn finish_launcher_drag_release(
+        &mut self,
+        hwnd: NativeWindow,
+        geometry: Option<(Rect, Rect)>,
+        cursor: (i32, i32),
+        now: Instant,
+        app: &AppControl<'_>,
+    ) {
+        if self.settings.effective_edge_hide()
+            && let Some((raw, live_work)) = geometry
+        {
+            let r = if let Some((edge, pad)) = self.dock_overhang {
+                docking::visible_rect_from_hwnd(edge, raw, pad)
+            } else {
+                raw
+            };
+            let (work, os_scale, monitor) = platform::monitor_info_for_rect(r).unwrap_or((
+                live_work,
+                shell::os_scale_factor(hwnd),
+                String::new(),
+            ));
+            let threshold = (14.0 * os_scale).round() as i32;
+            if let Some((edge, aligned)) = docking::dock_at_drag_end(r, work, cursor, threshold) {
+                let anchor = DockAnchor::new(edge, aligned, work, os_scale, monitor);
+                self.phase.dock_at(anchor, false, false);
+                self.edge_progress = 0.0;
+                self.edge_motion = None;
+                self.sync_dock_overhang_force(true, app);
+                self.edge_hold.arm(now, platform::app_has_focus());
+            } else {
+                self.phase.float_window();
+                self.edge_hold.clear();
+                self.dock_had_focus = false;
+                self.sync_dock_overhang_force(true, app);
+                shell::decorate(hwnd);
+            }
+        } else {
+            self.phase.float_window();
+            self.edge_hold.clear();
+            self.dock_had_focus = false;
+            self.sync_dock_overhang_force(true, app);
+            shell::decorate(hwnd);
+        }
+        self.edge_since = now;
+        self.save_window(true, app);
+    }
+
     pub fn tick_window(&mut self, advance_motion: bool, app: &mut AppControl<'_>) {
         let now = Instant::now();
         let hwnd = self.main_hwnd(app);
         if !self.is_main_visible(app) || self.policy.protection() != Protection::Normal {
             if self.drag.is_engaged() {
+                let _ = platform::take_drag_moved(hwnd);
                 platform::cancel_launcher_drag(hwnd);
                 self.drag = DragState::Idle;
             }
@@ -1726,9 +2114,14 @@ impl CpuiApp {
                 saved_anchor,
             } => {
                 if !platform::mouse_down() {
+                    let moved = platform::take_drag_moved(hwnd);
                     platform::cancel_launcher_drag(hwnd);
                     self.drag = DragState::Idle;
-                    self.edge_since = now;
+                    if moved {
+                        self.finish_launcher_drag_release(hwnd, geometry, cursor, now, app);
+                    } else {
+                        self.edge_since = now;
+                    }
                 } else if platform::is_launcher_drag_active(hwnd)
                     || docking::exceeded_drag_threshold(start_cursor, cursor, threshold_px)
                 {
@@ -1747,40 +2140,10 @@ impl CpuiApp {
             }
             DragState::Active { .. } => {
                 if !platform::mouse_down() {
+                    let _ = platform::take_drag_moved(hwnd);
                     platform::cancel_launcher_drag(hwnd);
                     self.drag = DragState::Idle;
-                    if self.settings.effective_edge_hide()
-                        && let Some((raw, live_work)) = geometry
-                    {
-                        let r = if let Some((edge, pad)) = self.dock_overhang {
-                            docking::visible_rect_from_hwnd(edge, raw, pad)
-                        } else {
-                            raw
-                        };
-                        let (work, os_scale, monitor) = platform::monitor_info_for_rect(r)
-                            .unwrap_or((live_work, shell::os_scale_factor(hwnd), String::new()));
-                        let threshold = (14.0 * os_scale).round() as i32;
-                        if let Some((edge, aligned)) =
-                            docking::dock_at_drag_end(r, work, cursor, threshold)
-                        {
-                            let anchor = DockAnchor::new(edge, aligned, work, os_scale, monitor);
-                            self.phase.dock_at(anchor, false, false);
-                            self.edge_progress = 0.0;
-                            self.edge_motion = None;
-                            self.sync_dock_overhang_force(true, app);
-                            self.edge_hold.arm(now, platform::app_has_focus());
-                        } else {
-                            self.phase.float_window();
-                            self.sync_dock_overhang_force(true, app);
-                            shell::decorate(hwnd);
-                        }
-                    } else {
-                        self.phase.float_window();
-                        self.sync_dock_overhang_force(true, app);
-                        shell::decorate(hwnd);
-                    }
-                    self.edge_since = now;
-                    self.save_window(true, app);
+                    self.finish_launcher_drag_release(hwnd, geometry, cursor, now, app);
                 }
                 return;
             }
@@ -2140,14 +2503,14 @@ impl CpuiApp {
             && !self.auto_hide_guard(app).blocks_focus_loss_hide()
     }
 
-    pub fn schedule_interaction(&self, app: &AppControl<'_>) {
+    pub fn schedule_interaction(&mut self, app: &AppControl<'_>) {
         let visible = self.is_main_visible(app);
         let animating = visible && self.edge_motion.is_some();
         if let Some(fc) = &self.frame_clock {
             fc.set_active(animating);
         }
         if animating {
-            if let Some(sched) = &self.scheduler {
+            if let Some(sched) = &mut self.scheduler {
                 sched.set_interaction(None);
             }
             return;
@@ -2159,13 +2522,14 @@ impl CpuiApp {
             self.settings.edge_hover_reveal,
         );
         let hwnd = self.main_hwnd(app);
+        let focus_hide = !docked && self.focus_hide_active(app);
         let interval = session::interaction_interval(
             visible,
-            !docked && self.focus_hide_active(app),
+            focus_hide,
             edge_watch || self.drag.is_engaged() || self.was_sizing || platform::is_sizing(hwnd),
             self.collapsed_far,
         );
-        if let Some(sched) = &self.scheduler {
+        if let Some(sched) = &mut self.scheduler {
             sched.set_interaction(interval.map(Duration::from_millis));
         }
     }
@@ -2185,9 +2549,10 @@ impl CpuiApp {
             || self.window_candidate.is_some()
     }
 
-    pub fn sync_poll_timer(&self, app: &AppControl<'_>) {
-        if let Some(sched) = &self.scheduler {
-            if self.needs_poll_timer(app) {
+    pub fn sync_poll_timer(&mut self, app: &AppControl<'_>) {
+        let needs = self.needs_poll_timer(app);
+        if let Some(sched) = &mut self.scheduler {
+            if needs {
                 sched.set_poll(Some(POLL_INTERVAL));
             } else {
                 sched.set_poll(None);
@@ -2196,7 +2561,7 @@ impl CpuiApp {
     }
 
     pub fn evaluate(&mut self, app: &mut AppControl<'_>) {
-        if let Some(sched) = &self.scheduler {
+        if let Some(sched) = &mut self.scheduler {
             sched.cancel_eval_debounce();
         }
         let mut signals = platform::collect_signals(&self.settings, &mut self.protection_cache);
@@ -2211,7 +2576,7 @@ impl CpuiApp {
         if let Some(remaining) =
             eval_throttle_remaining(self.last_evaluated.elapsed(), EVAL_COOLDOWN)
         {
-            if let Some(sched) = &self.scheduler {
+            if let Some(sched) = &mut self.scheduler {
                 sched.arm_eval_debounce(remaining);
             }
             return;
@@ -2264,6 +2629,7 @@ impl CpuiApp {
         self.sync_summon_inputs();
         if changed && self.policy.protection() != Protection::Normal {
             self.restore_dock_after_launch = None;
+            self.pending_main_ready.clear();
             if previous == Protection::Normal {
                 self.save_window(true, app);
                 self.phase.enter_protection(
@@ -2285,6 +2651,7 @@ impl CpuiApp {
                 self.main_view.status = deferred;
             }
         }
+        self.schedule_interaction(app);
         self.sync_poll_timer(app);
     }
 
@@ -2363,7 +2730,8 @@ impl CpuiApp {
         self.sync_summon_inputs();
         let was_visible = self.is_main_visible(app);
         self.edge_hold.clear();
-        if let Some(sched) = &self.scheduler {
+        self.pending_main_ready.clear();
+        if let Some(sched) = &mut self.scheduler {
             sched.set_interaction(None);
         }
         if let Some(fc) = &self.frame_clock {
@@ -2373,12 +2741,14 @@ impl CpuiApp {
             self.update_visible_icons(app);
         }
         let main_hwnd = self.main_hwnd(app);
-        app.hide_window(WINDOW_MAIN);
+        if app.windows().contains(&WINDOW_MAIN) {
+            app.hide_window(WINDOW_MAIN);
+        }
         if main_hwnd != 0 {
             shell::set_collapsed_appearance(main_hwnd, CollapsedAppearance::Normal);
             shell::set_opacity(main_hwnd, 1.0, false);
             shell::topmost(main_hwnd, false);
-            shell::set_dock_state_flags(main_hwnd, false, false);
+            shell::set_dock_state_flags(main_hwnd, false, false, None);
         }
         let settings_hwnd = self.settings_hwnd(app);
         if app.windows().contains(&window_settings()) {
@@ -2499,9 +2869,72 @@ impl CpuiApp {
             }
             self.position_restored = true;
             self.apply_main_topmost(self.edge_motion.is_some() || self.wants_topmost(), app);
-            self.apply_theme(app);
+            shell::apply_native_dark_mode(hwnd, self.settings.theme_mode);
         }
-        self.install_external_drop(app);
+        if platform::is_native_visible(hwnd) {
+            self.install_external_drop(app);
+        }
+    }
+
+    pub fn install_editor_drop(&mut self, app: &AppControl<'_>) {
+        if self.editor_drop.is_some() {
+            return;
+        }
+        let hwnd = self.editor_hwnd(app);
+        if hwnd == 0 {
+            return;
+        }
+        let sink = self.events.clone();
+        if let Ok(registration) = shell::register_drop_target(hwnd, move |event| {
+            if let DropEvent::Data(ExternalDrop::Files(paths), _, _) = event
+                && !paths.is_empty()
+            {
+                sink.send(AppEvent::EditorDrop(paths));
+            }
+        }) {
+            self.editor_drop = Some(registration);
+        }
+    }
+
+    /// Handles file paths dropped onto `WINDOW_EDITOR` via Raptim's Win32 OLE drop target.
+    ///
+    /// Integrator note: after merging `ui-views-fix`, replace the image-only body below with a
+    /// direct call to `crate::views::editor_view::apply_dropped_icon_paths(self, &paths)` so both
+    /// image files and PE icon containers share the exact editor icon-drop pipeline.
+    pub fn handle_editor_drop(&mut self, paths: Vec<PathBuf>) {
+        if !self.editor_state.open || self.file_dialog_open() || paths.is_empty() {
+            return;
+        }
+        let supported = paths.into_iter().find(|p| {
+            p.extension().and_then(|e| e.to_str()).is_some_and(|ext| {
+                matches!(
+                    ext.to_ascii_lowercase().as_str(),
+                    "png" | "ico" | "jpg" | "jpeg" | "bmp" | "webp" | "gif"
+                )
+            })
+        });
+        if let Some(path) = supported {
+            let generation = self.editor_state.generation;
+            let sink = self.events.clone();
+            std::thread::spawn(move || {
+                let result = icons::from_file(&path).map_err(|e| e.to_string());
+                sink.send(AppEvent::Callback(Box::new(move |app| {
+                    if !app.editor_state.open || app.editor_state.generation != generation {
+                        return;
+                    }
+                    match result {
+                        Ok(bytes) => {
+                            app.editor_state.icon_bitmap = crate::icons::display_bitmap(&bytes);
+                            app.editor_state.icon_bytes = bytes;
+                            app.editor_state.error.clear();
+                        }
+                        Err(err) => {
+                            app.editor_state.error = err;
+                        }
+                    }
+                })));
+            });
+        }
     }
 
     pub fn install_external_drop(&mut self, app: &AppControl<'_>) {
@@ -2638,6 +3071,12 @@ impl CpuiApp {
         if !self.allowed(ShowSource::Restore, app) {
             return;
         }
+        if !self.ensure_main_window_open(app) {
+            self.pending_main_ready.push(Box::new(|this, ctrl| {
+                this.restore_main_position(ctrl);
+            }));
+            return;
+        }
         self.show_main_after_allowed(ShowSource::Restore, false, app);
         let hwnd = self.main_hwnd(app);
         if hwnd == 0 {
@@ -2700,6 +3139,14 @@ impl CpuiApp {
             {
                 self.restore_dock_collapsed(None, false, app);
             }
+            return;
+        }
+        if !self.ensure_main_window_open(app) {
+            self.pending_main_ready.push(Box::new(move |this, ctrl| {
+                if this.allowed(source, ctrl) {
+                    this.show_main_after_allowed(source, false, ctrl);
+                }
+            }));
             return;
         }
         let hwnd = self.main_hwnd(app);
@@ -2780,33 +3227,48 @@ impl CpuiApp {
             self.edge_since = Instant::now();
             self.sync_edge_appearance(app);
             shell::decorate(hwnd);
-            shell::request_redraw_hwnd(hwnd);
+            if already_visible {
+                shell::request_redraw_hwnd(hwnd);
+            }
         } else if visible_edge && !self.auto_hide_guard(app).auxiliary_open() {
             self.animate_edge(false, app);
             self.edge_since = Instant::now();
         } else {
             self.user_summon_edge(app);
             self.sync_dock_geometry(app);
-            shell::request_redraw_hwnd(hwnd);
+            if already_visible {
+                shell::request_redraw_hwnd(hwnd);
+            }
         }
 
         self.apply_main_topmost(self.edge_motion.is_some() || self.wants_topmost(), app);
-        if !shell::focus(hwnd) {
-            app.focus_window(WINDOW_MAIN);
+        if already_visible {
+            if !shell::focus(hwnd) {
+                app.focus_window(WINDOW_MAIN);
+            }
+            if self.phase.dock_anchor().is_some()
+                && self.settings.effective_edge_hide()
+                && !self.phase.is_collapsed()
+            {
+                let focused = platform::app_has_focus();
+                if focused {
+                    self.dock_had_focus = true;
+                }
+                self.edge_hold.arm(Instant::now(), focused);
+            }
+            if self.visible_icons.is_empty() {
+                self.update_visible_icons(app);
+            }
+            self.apply_theme(app);
+        } else {
+            // Defer Win32 focus, `app_has_focus`, `edge_hold`, OLE drop registration, and async
+            // icon decoding until `PostShowSync` (immediately after `Runner::apply` maps and
+            // paints Frame 1), keeping visible startup off the `OleInitialize` critical path.
+            shell::apply_native_dark_mode(hwnd, self.settings.theme_mode);
+            self.post_apply(AppEvent::PostShowSync { focus_main: true });
         }
         self.focus_hide.reset();
         self.schedule_interaction(app);
-
-        if self.phase.dock_anchor().is_some()
-            && self.settings.effective_edge_hide()
-            && !self.phase.is_collapsed()
-        {
-            let focused = platform::app_has_focus();
-            if focused {
-                self.dock_had_focus = true;
-            }
-            self.edge_hold.arm(Instant::now(), focused);
-        }
 
         if self.settings_state.open && app.windows().contains(&window_settings()) {
             app.show_window(window_settings());
@@ -2815,10 +3277,6 @@ impl CpuiApp {
             app.show_window(window_editor());
         }
         self.sync_child_layering(app);
-        if self.visible_icons.is_empty() {
-            self.update_visible_icons(app);
-        }
-        self.apply_theme(app);
         self.sync_poll_timer(app);
     }
 
@@ -3131,6 +3589,22 @@ impl CpuiApp {
         if !self.allowed(ShowSource::Settings, app) {
             return;
         }
+        if !self.ensure_main_window_open(app) {
+            self.pending_main_ready.push(Box::new(move |this, ctrl| {
+                this.open_settings(page, ctrl);
+            }));
+            return;
+        }
+        if self.settings_state.open && page.is_some() {
+            if self.settings_state.recording_hotkey || self.settings_state.recording_pin_shortcut {
+                self.settings_state.recording_hotkey = false;
+                self.settings_state.recording_pin_shortcut = false;
+                self.sync_summon_inputs();
+            }
+            if self.settings_state.legal_open {
+                self.settings_state.close_legal();
+            }
+        }
         if let Some(p) = page {
             self.settings_state.page = p.clamp(0, 3);
         }
@@ -3146,8 +3620,12 @@ impl CpuiApp {
                 shell::topmost(hwnd, self.child_topmost(app));
                 shell::apply_native_dark_mode(hwnd, self.settings.theme_mode);
             }
-            app.show_window(win);
-            app.focus_window(win);
+            if self.file_dialog_open() {
+                app.show_window_unfocused(win);
+            } else {
+                app.show_window(win);
+                app.focus_window(win);
+            }
         } else {
             let main_hwnd = self.main_hwnd(app);
             let os_scale = if main_hwnd != 0 {
@@ -3184,20 +3662,10 @@ impl CpuiApp {
     }
 
     pub fn close_settings(&mut self, app: &mut AppControl<'_>) {
-        if self.custom_file_dialog_open
-            || matches!(
-                self.file_dialog_kind,
-                Some(
-                    DialogKind::ProtectedApp
-                        | DialogKind::BackupDatabase
-                        | DialogKind::RestoreBackup
-                )
-            )
-        {
-            self.status(i18n::t(
-                "请先关闭文件选择窗口",
-                "Please close the file dialog first",
-            ));
+        if self.file_dialog_open() {
+            let msg = i18n::t("请先关闭文件选择窗口", "Please close the file dialog first");
+            self.settings_state.status = msg.into();
+            self.status(msg);
             return;
         }
         let hwnd = self.settings_hwnd(app);
@@ -3217,16 +3685,31 @@ impl CpuiApp {
         self.settings_state.open = false;
         self.settings_state.recording_hotkey = false;
         self.settings_state.recording_pin_shortcut = false;
+        self.sync_summon_inputs();
+        self.settings_state.close_legal();
         self.settings_state.restore_confirm = false;
-        self.settings_state.legal_open = false;
         self.settings_state.status.clear();
+        self.settings_state.hotkey_error.clear();
+        self.settings_state.pin_shortcut_error.clear();
+        self.settings_state.protected_error.clear();
+        self.settings_state.saved_until = None;
+        self.settings_state.ui_scale_draft = None;
+        self.settings_state.strip_width_draft = None;
+        self.settings_state.update_check_generation =
+            self.settings_state.update_check_generation.wrapping_add(1);
+        self.settings_state.checking_update = false;
+        self.settings_state.update_version.clear();
+        self.settings_state.update_release_url = None;
+        self.settings_state.update_notice_expires = None;
         self.settings_hwnd_initialized = false;
+        self.restore_generation = self.restore_generation.wrapping_add(1);
         self.pending_import = None;
         self.focus_hide.reset();
         self.edge_since = Instant::now();
         app.close_window(window_settings());
         if self.is_main_visible(app) && !self.phase.is_collapsed() && !self.editor_state.open {
             app.focus_window(WINDOW_MAIN);
+            self.post_apply(AppEvent::PostShowSync { focus_main: true });
         }
         self.evaluate(app);
         self.schedule_interaction(app);
@@ -3234,7 +3717,32 @@ impl CpuiApp {
     }
 
     pub fn open_editor(&mut self, entry_id: i64, app: &mut AppControl<'_>) {
+        if self.file_dialog_open() {
+            self.status(i18n::t(
+                "请先关闭文件选择窗口",
+                "Please close the file dialog first",
+            ));
+            return;
+        }
         if !self.allowed(ShowSource::Editor, app) {
+            return;
+        }
+        if !self.ensure_main_window_open(app) {
+            self.pending_main_ready.push(Box::new(move |this, ctrl| {
+                this.open_editor(entry_id, ctrl);
+            }));
+            return;
+        }
+        if self.editor_state.open && self.editor_state.dirty {
+            let win = window_editor();
+            if app.windows().contains(&win) {
+                app.show_window(win);
+                app.focus_window(win);
+            }
+            self.status(i18n::t(
+                "请先保存或放弃当前正在编辑的项目",
+                "Save or discard the current unsaved item edit first",
+            ));
             return;
         }
         if !self.settings.hide_category_rail
@@ -3320,33 +3828,28 @@ impl CpuiApp {
     }
 
     pub fn close_editor(&mut self, app: &mut AppControl<'_>) {
-        if self.custom_file_dialog_open
-            || matches!(
-                self.file_dialog_kind,
-                Some(
-                    DialogKind::EditorTarget
-                        | DialogKind::EditorIcon
-                        | DialogKind::EditorPeIcon
-                        | DialogKind::EditorWorkingDir
-                )
-            )
-        {
+        if self.file_dialog_open() {
             self.status(i18n::t(
                 "请先关闭文件选择窗口",
                 "Please close the file dialog first",
             ));
             return;
         }
+        self.editor_drop = None;
         self.editor_state.open = false;
         self.editor_state.dirty = false;
         self.editor_state.discard_confirm = false;
         self.editor_state.error.clear();
+        self.editor_state.icon_bytes.clear();
+        self.editor_state.icon_bitmap = None;
+        self.editor_state.generation = self.editor_state.generation.wrapping_add(1);
         self.editor_hwnd_initialized = false;
         self.focus_hide.reset();
         self.edge_since = Instant::now();
         app.close_window(window_editor());
         if self.is_main_visible(app) && !self.phase.is_collapsed() && !self.settings_state.open {
             app.focus_window(WINDOW_MAIN);
+            self.post_apply(AppEvent::PostShowSync { focus_main: true });
         }
         self.evaluate(app);
         self.schedule_interaction(app);
@@ -3413,6 +3916,9 @@ impl CpuiApp {
             return;
         }
         self.save_window(true, app);
+        // Revoke OLE drop targets BEFORE `app.quit()` tears down HWNDs (`DestroyWindow`).
+        self.editor_drop = None;
+        self.external_drop = None;
         self.phase.hide_to_tray();
         self.quitting = true;
         app.quit();
@@ -3876,6 +4382,11 @@ impl CpuiApp {
                     self.dialog_in(DialogKind::AddFiles, target_cat, app);
                     return;
                 }
+                47 if id > 0 && self.settings.hide_category_rail => {
+                    self.tools_state.discover_collection = self.category_for(id);
+                    self.handle_ui_command(UiCommand::OpenDiscover, app);
+                    return;
+                }
                 _ => {}
             }
         }
@@ -4319,8 +4830,29 @@ impl CpuiApp {
         self.dialog_collection = destination;
         let sink = self.events.clone();
         std::thread::spawn(move || {
+            struct PanicReset(Option<EventSink>);
+            impl Drop for PanicReset {
+                fn drop(&mut self) {
+                    if let Some(sink) = self.0.take() {
+                        sink.send(AppEvent::Callback(Box::new(|app| {
+                            app.file_dialog_kind = None;
+                            app.focus_hide.reset();
+                            app.edge_since = Instant::now();
+                            app.defer_control(|app, ctrl| {
+                                app.restore_topmost_after_dialog(ctrl);
+                                app.evaluate(ctrl);
+                                app.schedule_interaction(ctrl);
+                                app.sync_poll_timer(ctrl);
+                            });
+                        })));
+                    }
+                }
+            }
+            let mut guard = PanicReset(Some(sink.clone()));
             if kind == DialogKind::AddFiles {
-                sink.send(AppEvent::FilesPicked(platform::pick_files()));
+                let files = platform::pick_files();
+                guard.0 = None;
+                sink.send(AppEvent::FilesPicked(files));
                 return;
             }
             let path = match kind {
@@ -4343,6 +4875,7 @@ impl CpuiApp {
             let value = path
                 .map(|p| p.to_string_lossy().to_string())
                 .unwrap_or_default();
+            guard.0 = None;
             sink.send(AppEvent::FileSelected { kind, value });
         });
     }
@@ -4706,5 +5239,58 @@ mod tests {
         assert!(!linked_sync_matches(4, 3, Some(9), 9));
         assert!(!linked_sync_matches(3, 3, Some(10), 9));
         assert!(!linked_sync_matches(3, 3, None, 9));
+    }
+
+    #[test]
+    fn resolve_discover_target_category_skips_linked_folders_and_groups() {
+        use raptim_core::model::LinkedFolder;
+
+        let cols = vec![
+            Collection {
+                id: 1,
+                parent_id: None,
+                name: "Work".into(),
+                position: 0,
+            },
+            Collection {
+                id: 10,
+                parent_id: Some(1),
+                name: "Linked".into(),
+                position: 0,
+            },
+            Collection {
+                id: 11,
+                parent_id: Some(1),
+                name: "Regular".into(),
+                position: 1,
+            },
+        ];
+        let mut settings = Settings::default();
+        settings.linked_folders.push(LinkedFolder {
+            collection_id: 10,
+            path: r"C:\Demo".into(),
+        });
+
+        // Preferred writable category is preserved.
+        assert_eq!(
+            resolve_discover_target_category(11, &cols, &settings),
+            Some(11)
+        );
+        // Preferred linked category or group ID falls back to the first writable subcategory.
+        assert_eq!(
+            resolve_discover_target_category(10, &cols, &settings),
+            Some(11)
+        );
+        assert_eq!(
+            resolve_discover_target_category(1, &cols, &settings),
+            Some(11)
+        );
+
+        // When every subcategory is linked, returns None.
+        settings.linked_folders.push(LinkedFolder {
+            collection_id: 11,
+            path: r"C:\Demo2".into(),
+        });
+        assert_eq!(resolve_discover_target_category(11, &cols, &settings), None);
     }
 }

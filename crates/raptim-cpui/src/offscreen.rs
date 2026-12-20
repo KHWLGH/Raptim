@@ -21,7 +21,7 @@ use raptim_core::{
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
-    sync::{Arc, atomic::AtomicU64, mpsc},
+    sync::{Arc, Mutex, atomic::AtomicU64, mpsc},
     time::Instant,
 };
 
@@ -189,6 +189,8 @@ impl CpuiApp {
             policy: DisplayPolicy::default(),
             protection_cache: ProtectionCache::default(),
             native_epoch: Arc::new(AtomicU64::new(0)),
+            native_notify: None,
+            startup_error: Arc::new(Mutex::new(None)),
             hotkey: None,
             mouse_hook: None,
             _foreground: None,
@@ -196,6 +198,7 @@ impl CpuiApp {
             tray: None,
             _instance: None,
             external_drop: None,
+            editor_drop: None,
             last_evaluated: Instant::now(),
             notices: Default::default(),
             silent_startup: true,
@@ -228,6 +231,7 @@ impl CpuiApp {
             edge_since: Instant::now(),
             file_dialog_kind: None,
             custom_file_dialog_open: false,
+            pending_file_dialog: false,
             dialog_collection: 0,
             pending_files: Vec::new(),
             last_drop: Instant::now(),
@@ -239,6 +243,8 @@ impl CpuiApp {
             linked_sync_gen: HashMap::new(),
             linked_sync_seq: 0,
             deferred_control: Vec::new(),
+            next_turn_events: Vec::new(),
+            pending_main_ready: Vec::new(),
             main_view: Default::default(),
             editor_state: Default::default(),
             settings_state: Default::default(),

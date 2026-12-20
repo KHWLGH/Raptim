@@ -17,7 +17,7 @@ use raptim_core::{
     launch::Failure,
     model::{Collection, Entry, Settings},
     platform::{self, DiscoveredApp, NativeSignal, ProtectionCache, UpdateStatus},
-    policy::DisplayPolicy,
+    policy::{DisplayPolicy, ShowSource},
     search::SearchIndex,
     session::{
         Browsing, DragState, GridNav, MainWindowPhase, NoticeQueue, SearchScope, WindowState,
@@ -28,11 +28,10 @@ use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
     sync::{
-        Arc, Condvar, Mutex,
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc,
     },
-    thread::JoinHandle,
     time::{Duration, Instant},
 };
 
@@ -141,6 +140,10 @@ pub enum UiCommand {
 #[allow(dead_code)]
 pub enum AppEvent {
     StartupShow,
+    FinishStartup,
+    PostShowSync {
+        focus_main: bool,
+    },
     HideToTray,
     UiCommand(UiCommand),
     Native(NativeSignal, u64),
@@ -155,6 +158,7 @@ pub enum AppEvent {
     ExternalDropHover(i32, i32),
     ExternalDropLeave,
     ExternalDrop(ExternalDrop),
+    EditorDrop(Vec<PathBuf>),
     BatchIconsReady {
         epoch: u64,
         icons: Vec<(i64, String, Vec<u8>)>,
@@ -270,16 +274,86 @@ struct RepeatingSlot {
     next_due: Instant,
 }
 
+/// Timers that reached or passed their deadline during a single [`Scheduler::take_due`] poll.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DueTimers {
+    pub eval: bool,
+    pub interaction: bool,
+    pub poll: bool,
+}
+
+/// Zero-thread deadline wheel driven natively by CPUI's `AppControl::wake_at` event-loop timer.
+///
+/// Tracks the 500ms background poll, 8/16/32ms interaction tick, and 120ms protection evaluation
+/// debounce without spawning any helper thread. When all slots are disarmed, `next_deadline()`
+/// returns `None` so the event loop parks indefinitely with zero CPU wakeups.
 #[derive(Default)]
-struct SchedulerState {
+pub struct Scheduler {
     poll: Option<RepeatingSlot>,
     interaction: Option<RepeatingSlot>,
     eval_debounce: Option<Instant>,
-    stopped: bool,
 }
 
-impl SchedulerState {
-    fn next_deadline(&self) -> Option<Instant> {
+impl Scheduler {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn set_poll(&mut self, interval: Option<Duration>) {
+        self.set_poll_at(interval, Instant::now());
+    }
+
+    pub fn set_poll_at(&mut self, interval: Option<Duration>, now: Instant) {
+        let unchanged = match (self.poll, interval) {
+            (Some(cur), Some(want)) => cur.interval == want,
+            (None, None) => true,
+            _ => false,
+        };
+        if unchanged {
+            return;
+        }
+        self.poll = interval.map(|d| RepeatingSlot {
+            interval: d,
+            next_due: now + d,
+        });
+    }
+
+    pub fn set_interaction(&mut self, interval: Option<Duration>) {
+        self.set_interaction_at(interval, Instant::now());
+    }
+
+    pub fn set_interaction_at(&mut self, interval: Option<Duration>, now: Instant) {
+        let unchanged = match (self.interaction, interval) {
+            (Some(cur), Some(want)) => cur.interval == want,
+            (None, None) => true,
+            _ => false,
+        };
+        if unchanged {
+            return;
+        }
+        self.interaction = interval.map(|d| RepeatingSlot {
+            interval: d,
+            next_due: now + d,
+        });
+    }
+
+    pub fn arm_eval_debounce(&mut self, delay: Duration) {
+        self.arm_eval_debounce_at(delay, Instant::now());
+    }
+
+    pub fn arm_eval_debounce_at(&mut self, delay: Duration, now: Instant) {
+        if self.eval_debounce.is_some() {
+            return;
+        }
+        self.eval_debounce = Some(now + delay);
+    }
+
+    pub fn cancel_eval_debounce(&mut self) {
+        self.eval_debounce = None;
+    }
+
+    /// Returns the earliest armed deadline across all slots, or `None` when completely idle.
+    pub fn next_deadline(&self) -> Option<Instant> {
         [
             self.poll.map(|s| s.next_due),
             self.interaction.map(|s| s.next_due),
@@ -289,161 +363,36 @@ impl SchedulerState {
         .flatten()
         .min()
     }
-}
 
-/// Lightweight single-thread timer wheel (128 KiB stack) replacing `slint::Timer` for the 500ms
-/// background poll, 8/16/32ms interaction tick, and 120ms protection evaluation debounce.
-///
-/// When all timers are disarmed (e.g. all windows hidden and `Protection::Normal`), the thread
-/// parks indefinitely on its `Condvar` with zero CPU wakeups and zero polling.
-pub struct Scheduler {
-    shared: Arc<(Mutex<SchedulerState>, Condvar)>,
-    worker: Option<JoinHandle<()>>,
-}
-
-impl Scheduler {
-    pub fn new(sink: EventSink) -> Result<Self, String> {
-        let shared = Arc::new((Mutex::new(SchedulerState::default()), Condvar::new()));
-        let thread_shared = Arc::clone(&shared);
-        let worker = std::thread::Builder::new()
-            .name("raptim-scheduler".into())
-            .stack_size(128 * 1024)
-            .spawn(move || scheduler_loop(thread_shared, sink))
-            .map_err(|e| e.to_string())?;
-        Ok(Self {
-            shared,
-            worker: Some(worker),
-        })
-    }
-
-    pub fn set_poll(&self, interval: Option<Duration>) {
-        let (lock, cv) = &*self.shared;
-        let mut state = lock.lock().unwrap();
-        let unchanged = match (state.poll, interval) {
-            (Some(cur), Some(want)) => cur.interval == want,
-            (None, None) => true,
-            _ => false,
-        };
-        if unchanged {
-            return;
+    /// Fires every slot due at or before `now`, rescheduling repeating slots relative to `now`
+    /// and disarming the one-shot evaluation debounce.
+    pub fn take_due(&mut self, now: Instant) -> DueTimers {
+        let mut due = DueTimers::default();
+        if let Some(slot) = &mut self.poll
+            && now >= slot.next_due
+        {
+            due.poll = true;
+            slot.next_due = now + slot.interval;
         }
-        state.poll = interval.map(|d| RepeatingSlot {
-            interval: d,
-            next_due: Instant::now() + d,
-        });
-        cv.notify_one();
-    }
-
-    pub fn set_interaction(&self, interval: Option<Duration>) {
-        let (lock, cv) = &*self.shared;
-        let mut state = lock.lock().unwrap();
-        let unchanged = match (state.interaction, interval) {
-            (Some(cur), Some(want)) => cur.interval == want,
-            (None, None) => true,
-            _ => false,
-        };
-        if unchanged {
-            return;
+        if let Some(slot) = &mut self.interaction
+            && now >= slot.next_due
+        {
+            due.interaction = true;
+            slot.next_due = now + slot.interval;
         }
-        state.interaction = interval.map(|d| RepeatingSlot {
-            interval: d,
-            next_due: Instant::now() + d,
-        });
-        cv.notify_one();
-    }
-
-    pub fn arm_eval_debounce(&self, delay: Duration) {
-        let (lock, cv) = &*self.shared;
-        let mut state = lock.lock().unwrap();
-        if state.eval_debounce.is_some() {
-            return;
+        if let Some(at) = self.eval_debounce
+            && now >= at
+        {
+            due.eval = true;
+            self.eval_debounce = None;
         }
-        state.eval_debounce = Some(Instant::now() + delay);
-        cv.notify_one();
+        due
     }
 
-    pub fn cancel_eval_debounce(&self) {
-        let (lock, cv) = &*self.shared;
-        let mut state = lock.lock().unwrap();
-        if state.eval_debounce.take().is_some() {
-            cv.notify_one();
-        }
-    }
-
-    /// Returns `true` when every timer slot is disarmed and the scheduler thread is parked idle.
+    /// Returns `true` when every timer slot is disarmed.
     #[cfg(test)]
     pub fn is_parked(&self) -> bool {
-        let (lock, _) = &*self.shared;
-        let state = lock.lock().unwrap();
-        state.poll.is_none() && state.interaction.is_none() && state.eval_debounce.is_none()
-    }
-}
-
-impl Drop for Scheduler {
-    fn drop(&mut self) {
-        let (lock, cv) = &*self.shared;
-        {
-            let mut state = lock.lock().unwrap();
-            state.stopped = true;
-            cv.notify_one();
-        }
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
-        }
-    }
-}
-
-fn scheduler_loop(shared: Arc<(Mutex<SchedulerState>, Condvar)>, sink: EventSink) {
-    let (lock, cv) = &*shared;
-    let mut state = lock.lock().unwrap();
-    loop {
-        if state.stopped {
-            break;
-        }
-        let Some(deadline) = state.next_deadline() else {
-            state = cv.wait(state).unwrap();
-            continue;
-        };
-        let now = Instant::now();
-        if now < deadline {
-            let (guard, _) = cv.wait_timeout(state, deadline - now).unwrap();
-            state = guard;
-            continue;
-        }
-        let mut fire_poll = false;
-        let mut fire_interaction = false;
-        let mut fire_eval = false;
-
-        if let Some(slot) = &mut state.poll
-            && now >= slot.next_due
-        {
-            fire_poll = true;
-            slot.next_due = now + slot.interval;
-        }
-        if let Some(slot) = &mut state.interaction
-            && now >= slot.next_due
-        {
-            fire_interaction = true;
-            slot.next_due = now + slot.interval;
-        }
-        if let Some(due) = state.eval_debounce
-            && now >= due
-        {
-            fire_eval = true;
-            state.eval_debounce = None;
-        }
-        drop(state);
-
-        if fire_eval {
-            sink.send(AppEvent::EvaluateProtection);
-        }
-        if fire_interaction {
-            sink.send(AppEvent::InteractionTick);
-        }
-        if fire_poll {
-            sink.send(AppEvent::PollTick);
-        }
-        state = lock.lock().unwrap();
+        self.next_deadline().is_none()
     }
 }
 
@@ -489,6 +438,8 @@ pub struct CpuiApp {
     pub policy: DisplayPolicy,
     pub protection_cache: ProtectionCache,
     pub native_epoch: Arc<AtomicU64>,
+    pub native_notify: Option<platform::Notify>,
+    pub startup_error: Arc<Mutex<Option<String>>>,
     pub hotkey: Option<platform::Hotkey>,
     pub mouse_hook: Option<platform::MouseHook>,
     pub _foreground: Option<platform::ForegroundWatch>,
@@ -496,6 +447,7 @@ pub struct CpuiApp {
     pub tray: Option<platform::Tray>,
     pub _instance: Option<platform::Instance>,
     pub external_drop: Option<platform::drop_target::Registration>,
+    pub editor_drop: Option<platform::drop_target::Registration>,
     pub last_evaluated: Instant,
     pub notices: NoticeQueue,
 
@@ -532,6 +484,7 @@ pub struct CpuiApp {
     // Dialog / import / linked-folder async state
     pub file_dialog_kind: Option<DialogKind>,
     pub custom_file_dialog_open: bool,
+    pub pending_file_dialog: bool,
     pub dialog_collection: i64,
     pub pending_files: Vec<(PathBuf, i64)>,
     pub last_drop: Instant,
@@ -545,6 +498,10 @@ pub struct CpuiApp {
 
     // Deferred UI-thread callbacks requiring `&mut AppControl<'_>` (drained in `App::update`).
     pub deferred_control: Vec<DeferredControl>,
+    /// Events queued strictly for the NEXT `App::update` turn (after `Runner::apply` completes).
+    pub next_turn_events: Vec<AppEvent>,
+    /// Actions queued while lazily opening `WINDOW_MAIN`, drained once its HWND exists.
+    pub pending_main_ready: Vec<DeferredControl>,
 
     // Modular per-window view states (Wave 3 parallel ownership)
     pub main_view: MainViewState,
@@ -570,7 +527,9 @@ impl CpuiApp {
     /// child topmost state and keeping auto-hide guarded, then delivers the result on the UI
     /// thread via `AppEvent::Callback` and restores topmost/protection state.
     ///
-    /// Returns `false` without spawning when another native file dialog is already open.
+    /// Gates through `DisplayPolicy::allows(ShowSource::Settings, ...)` BEFORE setting
+    /// `custom_file_dialog_open = true` so fullscreen/strict protection can never be bypassed.
+    /// Returns `false` without spawning when another native file dialog is already open or queued.
     #[allow(dead_code)]
     pub fn run_file_dialog<T, F, C>(&mut self, pick: F, on_done: C) -> bool
     where
@@ -578,11 +537,16 @@ impl CpuiApp {
         F: FnOnce() -> T + Send + 'static,
         C: FnOnce(&mut CpuiApp, T) + Send + 'static,
     {
-        if self.file_dialog_open() {
+        if self.file_dialog_open() || self.pending_file_dialog {
             return false;
         }
-        self.custom_file_dialog_open = true;
+        self.pending_file_dialog = true;
         self.defer_control(move |app, ctrl| {
+            app.pending_file_dialog = false;
+            if app.file_dialog_open() || !app.allowed(ShowSource::Settings, ctrl) {
+                return;
+            }
+            app.custom_file_dialog_open = true;
             app.user_summon_edge(ctrl);
             app.apply_main_topmost(false, ctrl);
             let sink = app.events.clone();
@@ -738,32 +702,92 @@ mod tests {
     }
 
     #[test]
-    fn scheduler_fires_oneshot_and_parks_cleanly_when_disarmed() {
-        let (tx, rx) = mpsc::channel();
-        let sink = EventSink::new(tx);
-        let scheduler = Scheduler::new(sink).expect("start scheduler");
+    fn scheduler_computes_earliest_deadlines_and_fires_slots_deterministically() {
+        let t0 = Instant::now();
+        let mut scheduler = Scheduler::new();
         assert!(scheduler.is_parked());
+        assert_eq!(scheduler.next_deadline(), None);
 
-        scheduler.arm_eval_debounce(Duration::from_millis(15));
+        // One-shot evaluation debounce arms once and does not extend if re-armed while pending.
+        scheduler.arm_eval_debounce_at(Duration::from_millis(120), t0);
         assert!(!scheduler.is_parked());
+        assert_eq!(
+            scheduler.next_deadline(),
+            Some(t0 + Duration::from_millis(120))
+        );
+        scheduler.arm_eval_debounce_at(Duration::from_millis(500), t0 + Duration::from_millis(50));
+        assert_eq!(
+            scheduler.next_deadline(),
+            Some(t0 + Duration::from_millis(120))
+        );
 
-        let ev = rx
-            .recv_timeout(Duration::from_secs(2))
-            .expect("eval debounce fired");
-        assert!(matches!(ev, AppEvent::EvaluateProtection));
+        // Arming poll + faster interaction picks the earliest deadline across all slots.
+        scheduler.set_poll_at(Some(Duration::from_millis(500)), t0);
+        scheduler.set_interaction_at(Some(Duration::from_millis(16)), t0);
+        assert_eq!(
+            scheduler.next_deadline(),
+            Some(t0 + Duration::from_millis(16))
+        );
 
-        // After one-shot fires, scheduler returns to fully parked idle state.
-        std::thread::sleep(Duration::from_millis(20));
+        // Re-setting the same interval preserves the existing deadline without pushing it back.
+        scheduler.set_interaction_at(
+            Some(Duration::from_millis(16)),
+            t0 + Duration::from_millis(10),
+        );
+        assert_eq!(
+            scheduler.next_deadline(),
+            Some(t0 + Duration::from_millis(16))
+        );
+
+        // Nothing fires before the earliest deadline.
+        assert_eq!(
+            scheduler.take_due(t0 + Duration::from_millis(15)),
+            DueTimers::default()
+        );
+
+        // At +16ms only interaction fires and reschedules to +32ms.
+        let due16 = scheduler.take_due(t0 + Duration::from_millis(16));
+        assert_eq!(
+            due16,
+            DueTimers {
+                eval: false,
+                interaction: true,
+                poll: false,
+            }
+        );
+        assert_eq!(
+            scheduler.next_deadline(),
+            Some(t0 + Duration::from_millis(32))
+        );
+
+        // At +120ms both interaction and one-shot eval fire; eval disarms automatically.
+        let due120 = scheduler.take_due(t0 + Duration::from_millis(120));
+        assert_eq!(
+            due120,
+            DueTimers {
+                eval: true,
+                interaction: true,
+                poll: false,
+            }
+        );
+
+        // Disarming repeating slots leaves the scheduler completely parked (0 wakeups).
+        scheduler.set_interaction_at(None, t0 + Duration::from_millis(120));
+        assert_eq!(
+            scheduler.next_deadline(),
+            Some(t0 + Duration::from_millis(500))
+        );
+        let due500 = scheduler.take_due(t0 + Duration::from_millis(500));
+        assert_eq!(
+            due500,
+            DueTimers {
+                eval: false,
+                interaction: false,
+                poll: true,
+            }
+        );
+        scheduler.set_poll_at(None, t0 + Duration::from_millis(500));
         assert!(scheduler.is_parked());
-        assert!(rx.try_recv().is_err());
-
-        // Arming and disarming repeating poll stops further ticks cleanly.
-        scheduler.set_poll(Some(Duration::from_millis(20)));
-        assert!(matches!(
-            rx.recv_timeout(Duration::from_secs(2)),
-            Ok(AppEvent::PollTick)
-        ));
-        scheduler.set_poll(None);
-        assert!(scheduler.is_parked());
+        assert_eq!(scheduler.next_deadline(), None);
     }
 }

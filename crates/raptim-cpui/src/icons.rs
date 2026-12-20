@@ -83,7 +83,7 @@ impl IconStore {
         for &(id, edge) in &changed {
             let edge = edge.clamp(16, STORE_MAX);
             let fingerprint = keys.get(&id).map_or(0, |k| k.fingerprint);
-            let (image, _) = self.core.get_for(id, edge);
+            let image = self.core.get_image_for(id, edge);
             if let Some(bitmap) = decoded_to_bitmap(&image) {
                 self.bitmaps.insert((id, edge), (fingerprint, bitmap));
             } else {
