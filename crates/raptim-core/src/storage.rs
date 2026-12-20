@@ -47,12 +47,25 @@ const SCHEMA_DDL: &str = "CREATE TABLE collections (id INTEGER PRIMARY KEY, pare
                 CREATE TABLE local_state (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL);
                 PRAGMA user_version=2;";
 
+#[inline]
+fn ensure_entries_sorted(entries: &mut [Entry]) {
+    if !entries.is_sorted_by_key(|e| (e.position, e.id)) {
+        entries.sort_unstable_by_key(|e| (e.position, e.id));
+    }
+}
+
 fn json_from_row<T: DeserializeOwned>(
     row: &rusqlite::Row<'_>,
     index: usize,
 ) -> rusqlite::Result<T> {
-    let value = row.get_ref(index)?;
-    serde_json::from_str(value.as_str()?).map_err(|error| {
+    let bytes = match row.get_ref(index)? {
+        rusqlite::types::ValueRef::Text(bytes) => bytes,
+        other => {
+            other.as_str()?;
+            unreachable!()
+        }
+    };
+    serde_json::from_slice(bytes).map_err(|error| {
         rusqlite::Error::FromSqlConversionFailure(
             index,
             rusqlite::types::Type::Text,
@@ -566,9 +579,8 @@ impl Store {
         Self::collect_entries(&self.conn)
     }
     fn collect_entries(conn: &Connection) -> Result<Vec<Entry>> {
-        let mut statement = conn.prepare_cached(
-            "SELECT id,collection_id,payload,position,icon FROM entries ORDER BY position,id",
-        )?;
+        let mut statement =
+            conn.prepare_cached("SELECT id,collection_id,payload,position,icon FROM entries")?;
         let rows = statement.query_map([], |r| {
             let mut entry: Entry = json_from_row(r, 2)?;
             entry.id = r.get(0)?;
@@ -577,12 +589,14 @@ impl Store {
             entry.icon = r.get::<_, Option<Vec<u8>>>(4)?.unwrap_or_default();
             Ok(entry)
         })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let mut entries: Vec<Entry> = rows.collect::<rusqlite::Result<_>>()?;
+        ensure_entries_sorted(&mut entries);
+        Ok(entries)
     }
     fn entries_without_icons(&self) -> Result<Vec<Entry>> {
-        let mut statement = self.conn.prepare_cached(
-            "SELECT id,collection_id,payload,position FROM entries ORDER BY position,id",
-        )?;
+        let mut statement = self
+            .conn
+            .prepare_cached("SELECT id,collection_id,payload,position FROM entries")?;
         let rows = statement.query_map([], |r| {
             let mut entry: Entry = json_from_row(r, 2)?;
             entry.id = r.get(0)?;
@@ -591,8 +605,9 @@ impl Store {
             entry.icon.clear();
             Ok(entry)
         })?;
-        rows.collect::<std::result::Result<_, _>>()
-            .map_err(Into::into)
+        let mut entries: Vec<Entry> = rows.collect::<rusqlite::Result<_>>()?;
+        ensure_entries_sorted(&mut entries);
+        Ok(entries)
     }
     fn entries_meta_validated(&self) -> Result<ValidatedEntries> {
         let tx = self.conn.unchecked_transaction()?;
@@ -637,11 +652,12 @@ impl Store {
     fn entry_metadata(conn: &Connection, capacity: usize) -> Result<(Vec<Entry>, HashSet<i64>)> {
         let mut statement = conn.prepare_cached(
             "SELECT id,collection_id,payload,position,coalesce(length(icon),0),typeof(icon) \
-             FROM entries ORDER BY position,id",
+             FROM entries",
         )?;
         let mut rows = statement.query([])?;
-        let mut entries = Vec::with_capacity(capacity);
-        let mut has_icon = HashSet::with_capacity(capacity);
+        let cap = capacity.max(128);
+        let mut entries = Vec::with_capacity(cap);
+        let mut has_icon = HashSet::with_capacity(cap);
         while let Some(row) = rows.next()? {
             use rusqlite::types::{Type, ValueRef};
             let icon_type = match row.get_ref(5)? {
@@ -669,6 +685,7 @@ impl Store {
             }
             entries.push(entry);
         }
+        ensure_entries_sorted(&mut entries);
         Ok((entries, has_icon))
     }
     pub fn icon_bytes(&self, id: i64) -> Result<Vec<u8>> {
@@ -695,7 +712,9 @@ impl Store {
         Self::data_version_in(&self.conn)
     }
     fn data_version_in(conn: &Connection) -> Result<i64> {
-        Ok(conn.pragma_query_value(None, "data_version", |row| row.get(0))?)
+        Ok(conn
+            .prepare_cached("PRAGMA data_version")?
+            .query_row([], |row| row.get(0))?)
     }
     fn read_icon(conn: &Connection, id: i64) -> Result<Vec<u8>> {
         Ok(conn
@@ -711,8 +730,7 @@ impl Store {
         let fast_result = {
             let tx = self.conn.unchecked_transaction()?;
             let mut statement = tx.prepare_cached(
-                "SELECT id,collection_id,payload,position,coalesce(length(icon),0) \
-                 FROM entries ORDER BY position,id",
+                "SELECT id,collection_id,payload,position,coalesce(length(icon),0) FROM entries",
             )?;
             let mut rows = statement.query([])?;
             let first = rows.next()?;
@@ -739,6 +757,7 @@ impl Store {
                 drop(rows);
                 drop(statement);
                 tx.commit()?;
+                ensure_entries_sorted(&mut entries);
                 Some((entries, has_icon))
             } else {
                 drop(rows);

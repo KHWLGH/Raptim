@@ -237,24 +237,22 @@ impl Instance {
         }
         let event = self.event.0.0 as usize;
         let stop = self.stop.0.0 as usize;
-        self.waiter = Some(
-            thread::Builder::new()
-                .name("edge-instance-listener".into())
-                .stack_size(128 * 1024)
-                .spawn(move || unsafe {
-                    let handles = [HANDLE(stop as _), HANDLE(event as _)];
-                    loop {
-                        match classify_wait(WaitForMultipleObjects(&handles, false, INFINITE)) {
-                            Wait::Stop => break,
-                            Wait::Summon => notify(NativeSignal::SecondaryInstanceSummon),
-                            // Back off rather than spin: if a call is failing it will keep failing, and a
-                            // hot loop here costs more than the summon it is waiting for.
-                            Wait::Retry => thread::sleep(std::time::Duration::from_millis(50)),
-                        }
+        self.waiter = thread::Builder::new()
+            .name("edge-instance-listener".into())
+            .stack_size(128 * 1024)
+            .spawn(move || unsafe {
+                let handles = [HANDLE(stop as _), HANDLE(event as _)];
+                loop {
+                    match classify_wait(WaitForMultipleObjects(&handles, false, INFINITE)) {
+                        Wait::Stop => break,
+                        Wait::Summon => notify(NativeSignal::SecondaryInstanceSummon),
+                        // Back off rather than spin: if a call is failing it will keep failing, and a
+                        // hot loop here costs more than the summon it is waiting for.
+                        Wait::Retry => thread::sleep(std::time::Duration::from_millis(50)),
                     }
-                })
-                .expect("failed to start instance event listener"),
-        );
+                }
+            })
+            .ok();
     }
 }
 impl Drop for Instance {
@@ -334,7 +332,7 @@ fn sanitized_url_for_shell(raw: &str) -> Result<String, LaunchError> {
             crate::i18n::t("网址格式无效", "Invalid URL.").into(),
         ));
     }
-    let parsed = url::Url::parse(raw)
+    let parsed = crate::url_norm::Url::parse(raw)
         .map_err(|_| LaunchError::Invalid(crate::i18n::t("网址格式无效", "Invalid URL.").into()))?;
     if !matches!(parsed.scheme(), "http" | "https") || !parsed.has_host() {
         return Err(LaunchError::Invalid(
@@ -1199,6 +1197,7 @@ pub fn begin_launcher_drag(window: NativeWindow, threshold_px: i32) {
     };
     unsafe {
         clear_launcher_drag(hwnd);
+        let _ = RemovePropW(hwnd, w!("Raptim.DragMoved"));
         let mut cursor = POINT::default();
         let mut rect = RECT::default();
         if GetCursorPos(&mut cursor).is_err() || GetWindowRect(hwnd, &mut rect).is_err() {
@@ -1231,6 +1230,21 @@ pub fn is_launcher_drag_active(window: NativeWindow) -> bool {
     unsafe {
         let pointer = GetPropW(hwnd, w!("Raptim.Drag")).0 as *const LauncherDrag;
         !pointer.is_null() && (*pointer).active
+    }
+}
+/// Returns `true` (and resets the flag) if `frame_proc` moved the HWND during the current
+/// or just-finished launcher drag, allowing the UI loop to run the active-drag release path
+/// even when LMB was released before `DragState::Pending -> Active` ticked.
+pub fn take_drag_moved(window: NativeWindow) -> bool {
+    let Some(hwnd) = hwnd_from_native(window) else {
+        return false;
+    };
+    unsafe {
+        let moved = prop_value(hwnd, w!("Raptim.DragMoved")) != 0;
+        if moved {
+            let _ = RemovePropW(hwnd, w!("Raptim.DragMoved"));
+        }
+        moved
     }
 }
 pub fn reanchor_launcher_drag(window: NativeWindow) {
@@ -1381,6 +1395,7 @@ unsafe extern "system" fn frame_proc(
                                     0,
                                     SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
                                 );
+                                set_prop_value(hwnd, w!("Raptim.DragMoved"), 1);
                             }
                         }
                         return LRESULT(0);
@@ -1509,6 +1524,7 @@ unsafe extern "system" fn frame_proc(
                     w!("Raptim.Alpha"),
                     w!("Raptim.Sizing"),
                     w!("Raptim.ResizeMask"),
+                    w!("Raptim.DragMoved"),
                 ] {
                     let _ = RemovePropW(hwnd, name);
                 }
@@ -2761,5 +2777,33 @@ mod tests {
         assert_eq!(child_insert_after(true, true), HWND_TOPMOST);
         assert_eq!(child_insert_after(false, true), HWND_NOTOPMOST);
         assert_eq!(child_insert_after(false, false), HWND_TOP);
+    }
+
+    #[test]
+    fn take_drag_moved_tracks_and_clears_hwnd_property() {
+        assert!(!take_drag_moved(0));
+        unsafe {
+            let hwnd = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                PCWSTR::null(),
+                WINDOW_STYLE(0),
+                0,
+                0,
+                0,
+                0,
+                Some(HWND_MESSAGE),
+                None,
+                None,
+                None,
+            )
+            .expect("create message-only test window");
+            let native: NativeWindow = hwnd.0 as isize;
+            assert!(!take_drag_moved(native));
+            set_prop_value(hwnd, w!("Raptim.DragMoved"), 1);
+            assert!(take_drag_moved(native));
+            assert!(!take_drag_moved(native));
+            let _ = DestroyWindow(hwnd);
+        }
     }
 }

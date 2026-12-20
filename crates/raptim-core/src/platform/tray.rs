@@ -5,11 +5,12 @@ use std::{
     cell::Cell,
     ptr,
     sync::{
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
     thread,
+    time::Duration,
 };
 use windows::{
     Win32::{
@@ -29,11 +30,46 @@ const CMD_PAUSE_HIDE: u32 = 3;
 const CMD_PAUSE_PROTECTION: u32 = 4;
 const CMD_SETTINGS: u32 = 5;
 const CMD_QUIT: u32 = 6;
+/// Bounded window for the UI thread to flush `save_window(true)` & quit on `WM_ENDSESSION`.
+const SESSION_END_WAIT: Duration = Duration::from_millis(2500);
 
 struct TrayState {
     paused: AtomicBool,
     bypass: AtomicBool,
     tooltip: Mutex<String>,
+    session_end_ack: (Mutex<bool>, Condvar),
+}
+
+impl TrayState {
+    fn new() -> Self {
+        Self {
+            paused: AtomicBool::new(false),
+            bypass: AtomicBool::new(false),
+            tooltip: Mutex::new("Raptim".into()),
+            session_end_ack: (Mutex::new(false), Condvar::new()),
+        }
+    }
+
+    fn reset_session_ending(&self) {
+        let mut acked = self.session_end_ack.0.lock().unwrap();
+        *acked = false;
+    }
+
+    fn ack_session_ending(&self) {
+        let mut acked = self.session_end_ack.0.lock().unwrap();
+        *acked = true;
+        self.session_end_ack.1.notify_all();
+    }
+
+    fn wait_session_ending_ack(&self, timeout: Duration) -> bool {
+        let guard = self.session_end_ack.0.lock().unwrap();
+        let (guard, _) = self
+            .session_end_ack
+            .1
+            .wait_timeout_while(guard, timeout, |acked| !*acked)
+            .unwrap();
+        *guard
+    }
 }
 
 pub struct Tray {
@@ -44,11 +80,7 @@ pub struct Tray {
 
 impl Tray {
     pub fn new(notify: Notify) -> Result<Self, String> {
-        let state = Arc::new(TrayState {
-            paused: AtomicBool::new(false),
-            bypass: AtomicBool::new(false),
-            tooltip: Mutex::new("Raptim".into()),
-        });
+        let state = Arc::new(TrayState::new());
         let (ready, receiver) = mpsc::sync_channel(1);
         let worker_state = Arc::clone(&state);
         let worker = thread::Builder::new()
@@ -104,10 +136,18 @@ impl Tray {
             let _ = PostMessageW(Some(self.hwnd), WM_TRAY_TIP, WPARAM(0), LPARAM(0));
         }
     }
+
+    /// Signals the tray thread that session-end cleanup (`save_window(true)` + shutdown)
+    /// completed, releasing `WM_ENDSESSION` immediately instead of waiting for the timeout.
+    pub fn ack_session_ending(&self) {
+        self.state.ack_session_ending();
+    }
 }
 
 impl Drop for Tray {
     fn drop(&mut self) {
+        // Unblock any in-flight `WM_ENDSESSION` wait before posting `WM_CLOSE` and joining.
+        self.state.ack_session_ending();
         unsafe {
             // A menu has a nested message loop. Cancel it so the worker can finish closing.
             let _ = SendNotifyMessageW(self.hwnd, WM_CANCELMODE, WPARAM(0), LPARAM(0));
@@ -313,7 +353,9 @@ unsafe extern "system" fn tray_proc(
                 host.notify_icon(hwnd, NIM_MODIFY);
             }
             WM_ENDSESSION if wparam.0 != 0 => {
+                host.state.reset_session_ending();
                 (host.notify)(NativeSignal::SessionEnding);
+                let _ = host.state.wait_session_ending_ack(SESSION_END_WAIT);
             }
             WM_CLOSE => {
                 if host.menu_open.get() {
@@ -407,5 +449,31 @@ fn popup_menu(hwnd: HWND, state: &TrayState) -> Option<NativeSignal> {
         CMD_SETTINGS => Some(NativeSignal::TraySettings),
         CMD_QUIT => Some(NativeSignal::TrayQuit),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    fn session_ending_ack_wakes_immediately_and_times_out_when_unacked() {
+        let state = Arc::new(TrayState::new());
+        state.reset_session_ending();
+        let start = Instant::now();
+        assert!(!state.wait_session_ending_ack(Duration::from_millis(30)));
+        assert!(start.elapsed() >= Duration::from_millis(20));
+
+        state.reset_session_ending();
+        let notifier = Arc::clone(&state);
+        let handle = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(25));
+            notifier.ack_session_ending();
+        });
+        let start = Instant::now();
+        assert!(state.wait_session_ending_ack(Duration::from_secs(2)));
+        assert!(start.elapsed() < Duration::from_millis(500));
+        handle.join().unwrap();
     }
 }

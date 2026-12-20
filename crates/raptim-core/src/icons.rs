@@ -28,6 +28,15 @@ mod wic {
         ) -> Result<RgbaBuffer, &'static str> {
             Err("WIC is only available on Windows")
         }
+
+        pub(super) fn decode_bytes_into(
+            &self,
+            _bytes: &[u8],
+            _limits: DecodeLimits,
+            _buf: &mut Vec<u8>,
+        ) -> Result<(u32, u32, bool), &'static str> {
+            Err("WIC is only available on Windows")
+        }
     }
 
     pub(super) fn decode_bytes(
@@ -46,7 +55,7 @@ use std::{
     io::{Read, Seek, SeekFrom},
     path::Path,
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
-    sync::{Arc, Condvar, Mutex},
+    sync::{Arc, Condvar, Mutex, OnceLock},
 };
 
 /// Owned straight-alpha 8-bit RGBA pixel buffer (`width * height * 4` bytes).
@@ -1144,14 +1153,39 @@ struct Decoded {
     edge: u32,
     generation: u64,
     image: Option<DecodedRgba>,
-    ghost: Option<DecodedRgba>,
 }
 struct Cached {
     key: u64,
     image: DecodedRgba,
-    ghost: DecodedRgba,
+    ghost: OnceLock<DecodedRgba>,
     size: usize,
     touched: u64,
+}
+
+impl Cached {
+    fn ghost(&self) -> DecodedRgba {
+        if self.image.is_empty() || (self.image.width <= 48 && self.image.height <= 48) {
+            return self.image.clone();
+        }
+        self.ghost
+            .get_or_init(|| {
+                let (w, h) = target_dimensions(self.image.width, self.image.height, 36);
+                let filter = resample_filter_for(self.image.width, self.image.height, w, h);
+                let mut scratch = resample::ResampleScratch::default();
+                resample::resample_premultiplied_raw(
+                    &self.image.rgba,
+                    self.image.width,
+                    self.image.height,
+                    false,
+                    w,
+                    h,
+                    filter,
+                    &mut scratch,
+                )
+                .into_decoded()
+            })
+            .clone()
+    }
 }
 
 fn target_dimensions(source_width: u32, source_height: u32, target_edge: u32) -> (u32, u32) {
@@ -1160,6 +1194,20 @@ fn target_dimensions(source_width: u32, source_height: u32, target_edge: u32) ->
     let target_width = ((source_width as f64 * scale).round() as u32).clamp(1, target_edge);
     let target_height = ((source_height as f64 * scale).round() as u32).clamp(1, target_edge);
     (target_width, target_height)
+}
+
+#[inline]
+fn resample_filter_for(
+    source_width: u32,
+    source_height: u32,
+    target_width: u32,
+    target_height: u32,
+) -> resample::ResampleFilter {
+    if source_width.max(source_height) > target_width.max(target_height).saturating_mul(2) {
+        resample::ResampleFilter::Lanczos3
+    } else {
+        resample::ResampleFilter::CatmullRom
+    }
 }
 
 fn resample_premultiplied(
@@ -1171,12 +1219,7 @@ fn resample_premultiplied(
     if source_width == 0 || source_height == 0 || target_width == 0 || target_height == 0 {
         return DecodedRgba::empty();
     }
-    let filter =
-        if source_width.max(source_height) > target_width.max(target_height).saturating_mul(2) {
-            resample::ResampleFilter::Lanczos3
-        } else {
-            resample::ResampleFilter::CatmullRom
-        };
+    let filter = resample_filter_for(source_width, source_height, target_width, target_height);
     resample::resample_premultiplied_rgba(image, target_width, target_height, filter).into_decoded()
 }
 
@@ -1326,11 +1369,22 @@ impl Cache {
         let edge = edge.clamp(16, STORE_MAX);
         self.entries
             .get(&(id, edge))
-            .map(|e| (e.image.clone(), e.ghost.clone()))
+            .map(|e| (e.image.clone(), e.ghost()))
             .unwrap_or_default()
     }
     pub fn get(&self, id: i64) -> (DecodedRgba, DecodedRgba) {
         self.get_for(id, self.target_edge)
+    }
+    /// Returns only the display bitmap without materializing the lazy drag ghost.
+    pub fn get_image_for(&self, id: i64, edge: u32) -> DecodedRgba {
+        let edge = edge.clamp(16, STORE_MAX);
+        self.entries
+            .get(&(id, edge))
+            .map(|e| e.image.clone())
+            .unwrap_or_default()
+    }
+    pub fn get_image(&self, id: i64) -> DecodedRgba {
+        self.get_image_for(id, self.target_edge)
     }
     fn remove_pair(&mut self, id: i64, edge: u32) {
         if let Some(e) = self.entries.remove(&(id, edge)) {
@@ -1374,17 +1428,15 @@ impl Cache {
             {
                 continue;
             }
-            let size = result.image.as_ref().map_or(0, DecodedRgba::byte_len)
-                + result.ghost.as_ref().map_or(0, DecodedRgba::byte_len);
             let image = result.image.unwrap_or_default();
-            let ghost = result.ghost.unwrap_or_else(|| image.clone());
+            let size = image.byte_len();
             self.remove_pair(result.id, edge);
             self.entries.insert(
                 (result.id, edge),
                 Cached {
                     key: result.key,
                     image,
-                    ghost,
+                    ghost: OnceLock::new(),
                     size,
                     touched: self.clock,
                 },
@@ -1428,6 +1480,8 @@ fn icon_worker(
     notify: Arc<Mutex<Box<dyn Fn() + Send>>>,
 ) {
     let session = wic::WicSession::new().ok();
+    let mut decode_buf = Vec::new();
+    let mut scratch = resample::ResampleScratch::default();
     loop {
         let job = {
             let (lock, condition) = &*queue;
@@ -1445,40 +1499,58 @@ fn icon_worker(
         if active_generation.load(Ordering::Acquire) != job.generation {
             continue;
         }
-        let decoded_image = if job.data.is_empty() {
+        let decoded_raw = if job.data.is_empty() {
             None
         } else {
-            session
-                .as_ref()
-                .and_then(|s| s.decode_bytes(&job.data, STORED_LIMITS).ok())
+            session.as_ref().and_then(|s| {
+                s.decode_bytes_into(&job.data, STORED_LIMITS, &mut decode_buf)
+                    .ok()
+            })
         };
-        let decoded = if let Some(image) = decoded_image {
+        let decoded = if let Some((source_width, source_height, bgra)) = decoded_raw {
             if active_generation.load(Ordering::Acquire) != job.generation {
                 continue;
             }
             let target_edge = job.edge.clamp(1, STORE_MAX);
-            let (source_width, source_height) = image.dimensions();
-            let ghost = if source_width > 0 && source_height > 0 {
-                let (tw, th) = target_dimensions(source_width, source_height, target_edge);
-                (tw > 48 || th > 48).then(|| {
-                    if (source_width, source_height) == (36, 36) {
-                        DecodedRgba::from_rgba_vec(36, 36, image.as_raw().to_vec())
-                    } else {
-                        let (w, h) = target_dimensions(source_width, source_height, 36);
-                        resample_premultiplied(&image, w, h)
-                    }
-                })
+            let display = if source_width == 0 || source_height == 0 {
+                DecodedRgba::empty()
             } else {
-                None
+                let (target_width, target_height) =
+                    target_dimensions(source_width, source_height, target_edge);
+                if (source_width, source_height) == (target_width, target_height) {
+                    let mut rgba = decode_buf.clone();
+                    if bgra {
+                        for px in rgba.as_chunks_mut::<4>().0 {
+                            px.swap(0, 2);
+                        }
+                    }
+                    DecodedRgba::from_rgba_vec(source_width, source_height, rgba)
+                } else {
+                    let filter = resample_filter_for(
+                        source_width,
+                        source_height,
+                        target_width,
+                        target_height,
+                    );
+                    resample::resample_premultiplied_raw(
+                        &decode_buf,
+                        source_width,
+                        source_height,
+                        bgra,
+                        target_width,
+                        target_height,
+                        filter,
+                        &mut scratch,
+                    )
+                    .into_decoded()
+                }
             };
-            let display = downscale_for_display(image, target_edge);
             Decoded {
                 id: job.id,
                 key: job.key,
                 edge: job.edge,
                 generation: job.generation,
                 image: Some(display),
-                ghost,
             }
         } else {
             Decoded {
@@ -1487,7 +1559,6 @@ fn icon_worker(
                 edge: job.edge,
                 generation: job.generation,
                 image: None,
-                ghost: None,
             }
         };
         if output.send(decoded).is_err() {
@@ -1546,7 +1617,7 @@ mod cache_tests {
                 Cached {
                     key: 0,
                     image: Default::default(),
-                    ghost: Default::default(),
+                    ghost: OnceLock::new(),
                     size: 12 * 1024 * 1024,
                     touched: id as u64,
                 },
@@ -1733,7 +1804,12 @@ mod cache_tests {
         assert_eq!(drained, visible);
         let (img43, ghost43) = cache.get_for(7, 43);
         let (img29, ghost29) = cache.get_for(7, 29);
+        // Accessing `get_image_for` does not eagerly materialize the lazy ghost for `edge > 48`.
+        let img72_only = cache.get_image_for(7, 72);
+        assert_eq!(img72_only.dimensions(), (72, 36));
+        assert!(cache.entries[&(7, 72)].ghost.get().is_none());
         let (img72, ghost72) = cache.get_for(7, 72);
+        assert!(cache.entries[&(7, 72)].ghost.get().is_some());
         assert_eq!(img43.dimensions(), (43, 22));
         assert_eq!(ghost43.dimensions(), (43, 22));
         assert_eq!(img29.dimensions(), (29, 15));
@@ -1760,7 +1836,7 @@ mod cache_tests {
                 Cached {
                     key: 0,
                     image: Default::default(),
-                    ghost: Default::default(),
+                    ghost: OnceLock::new(),
                     size: 10 * 1024 * 1024,
                     touched,
                 },
@@ -1822,7 +1898,6 @@ mod cache_tests {
                 edge: 48,
                 generation: current_gen,
                 image: Some(good),
-                ghost: None,
             })
             .unwrap();
         cache
@@ -1833,7 +1908,6 @@ mod cache_tests {
                 edge: 48,
                 generation: old_gen,
                 image: None,
-                ghost: None,
             })
             .unwrap();
         let changed = cache.drain(
@@ -1860,7 +1934,7 @@ mod cache_tests {
             Cached {
                 key: 9,
                 image: Default::default(),
-                ghost: Default::default(),
+                ghost: OnceLock::new(),
                 size: 24,
                 touched: 1,
             },
@@ -2381,6 +2455,47 @@ mod cache_tests {
             assert!(icon.width() >= 32 && icon.height() >= 32);
             let previews = list_pe_icon_previews(shell32, 32, 16).unwrap();
             assert!(!previews.is_empty());
+        }
+    }
+
+    #[test]
+    fn bgra_resample_matches_rgba_resample_bit_for_bit() {
+        let mut rgba = RgbaBuffer::new(96, 64);
+        let mut bgra = Vec::with_capacity(96 * 64 * 4);
+        for y in 0..64u32 {
+            for x in 0..96u32 {
+                let r = ((x * 5 + y * 3) & 0xFF) as u8;
+                let g = ((x * 2 + y * 7) & 0xFF) as u8;
+                let b = ((x * 11 + y) & 0xFF) as u8;
+                let a = if (x + y) % 5 == 0 {
+                    0
+                } else if (x + y) % 3 == 0 {
+                    143
+                } else {
+                    255
+                };
+                rgba.put_pixel(x, y, [r, g, b, a]);
+                bgra.extend_from_slice(&[b, g, r, a]);
+            }
+        }
+        let mut scratch = resample::ResampleScratch::default();
+        for (dst_w, dst_h, filter) in [
+            (48, 32, resample::ResampleFilter::CatmullRom),
+            (37, 25, resample::ResampleFilter::Lanczos3),
+            (43, 29, resample::ResampleFilter::Lanczos3),
+        ] {
+            let from_rgba = resample::resample_premultiplied_rgba(&rgba, dst_w, dst_h, filter);
+            let from_bgra = resample::resample_premultiplied_raw(
+                &bgra,
+                96,
+                64,
+                true,
+                dst_w,
+                dst_h,
+                filter,
+                &mut scratch,
+            );
+            assert_eq!(from_bgra, from_rgba, "{dst_w}x{dst_h} {filter:?}");
         }
     }
 }

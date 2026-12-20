@@ -2,8 +2,8 @@
 //! Never auto-updates, never downloads binaries, and strictly validates that the returned
 //! download link belongs to this repository's GitHub Releases namespace.
 
+use crate::url_norm::Url;
 use serde::Deserialize;
-use url::Url;
 
 pub const GITHUB_RELEASE_API: &str = "https://api.github.com/repos/KHWLGH/Raptim/releases/latest";
 pub const GITHUB_RELEASES_FALLBACK: &str = "https://github.com/KHWLGH/Raptim/releases";
