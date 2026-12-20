@@ -195,7 +195,7 @@ Binary size and dependency counts are measured on the current CPUI workspace (`x
 <table width="100%">
   <tr>
     <td width="25%" align="center">
-      <h3>4.69 MiB</h3>
+      <h3>4.70 MiB</h3>
       <sub>Single EXE · ~1.75 MiB 7z</sub>
     </td>
     <td width="25%" align="center">
@@ -215,7 +215,7 @@ Binary size and dependency counts are measured on the current CPUI workspace (`x
 
 | Metric | Measured Baseline | Key Mechanism |
 | --- | ---: | --- |
-| Release binary size (CPUI · GNU/Zig) | **4.69 MiB** (4,920,320 B) | `opt-level = "z"` + `lto = true` + `strip = true` + vendored CPUI 0.4.0 / `cpui-render 0.4.0` (`&mut dyn` de-monomorphization) + Windows WIC + compile-time vector paths (zero `resvg`) + embedded 56 KiB Pinyin table + zero-dep URL normalizer + SQLite trimming (-64.9% vs. GNU Slint 13.37 MiB; -63.3% vs. `0.2.3` MSVC Slint 12.77 MiB) |
+| Release binary size (CPUI · GNU/Zig) | **4.70 MiB** (4,923,392 B) | `opt-level = "z"` + `lto = true` + `strip = true` + vendored CPUI 0.4.0 / `cpui-render 0.4.0` (`&mut dyn` de-monomorphization) + Windows WIC + compile-time vector paths (zero `resvg`) + embedded 56 KiB Pinyin table + zero-dep URL normalizer + SQLite trimming (-64.9% vs. GNU Slint 13.37 MiB; -63.2% vs. `0.2.3` MSVC Slint 12.77 MiB) |
 | 7z (`-mx=9`) archive size | **1.75 MiB** (1,838,339 B) | `.text` 3.66 MiB / `.rdata` 862.5 KiB / `.rsrc` 66.0 KiB (-62.8% vs. ~4.71 MiB pre-migration) |
 | `Cargo.lock` package count | **300** (was 562) | **-46.6%** (-262 packages; 90 Windows x64 third-party deps); zero `slint`, `parley`, `resvg`, `image`, `png`, `flate2`, `url`, `idna`, `pinyin`, `cpui-icons`, `icu_segmenter*`, `miniz_oxide`, or `adler2` |
 | Startup `input_idle_ms` (300-item fixture) | **39.6 ms** (`--silent` **35.0 ms**) | **-20.8%** / **-15.7%** vs. Slint baseline (50.0 / 41.5 ms); direct `%SystemRoot%\Fonts` + `msyh.ttc` indexing (zero font-dir scan) + deferred tray/hooks |
@@ -257,7 +257,7 @@ flowchart LR
 
 | Layer | Choice | Rationale |
 | --- | --- | --- |
-| Language & workspace | Rust 1.92+ (Edition 2024) multi-crate workspace | Split into thin root `raptim`, zero-UI `raptim-core`, compile-time vector icons `raptim-icons-vec`, and `raptim-cpui` frontend; release builds use `opt-level = "z"`, `lto = true`, and `strip = true` for a 4.69 MiB single `.exe`. |
+| Language & workspace | Rust 1.92+ (Edition 2024) multi-crate workspace | Split into thin root `raptim`, zero-UI `raptim-core`, compile-time vector icons `raptim-icons-vec`, and `raptim-cpui` frontend; release builds use `opt-level = "z"`, `lto = true`, and `strip = true` for a 4.70 MiB single `.exe`. |
 | UI & renderer | Vendored CPUI 0.4.0 & `cpui-render 0.4.0` (`Apache-2.0`, CPU software renderer, `winit` 0.30, `softbuffer`, `AccessKit`, custom Fluent theme) | Pure-Rust immediate-mode CPU rendering with zero WebView/Electron overhead and no resident GPU VRAM/shader cache; `vendor/cpui` and `vendor/cpui-render` carry Windows integration patches, zero-scan font loading, idle DIB release, and `&mut dyn` de-monomorphization. |
 | Icons & imaging | Windows native WIC + pure-Rust resampler + `raptim-icons-vec` | Decodes PNG/JPEG/ICO and encodes 128 px PNGs via Windows WIC without the `image` crate; all 42 Lucide `SystemAction` SVGs compile down to static vector paths (~22.1 KiB `.rodata`, zero `resvg`). |
 | Local storage | `rusqlite` (embedded SQLite, WAL mode) | Single-file database holds all configuration, collections, and icons without external services; `.cargo/config.toml` trims unused FTS/RTree/JSON1 SQLite modules to keep binary size down. |
@@ -306,7 +306,7 @@ The compiled executable is placed at `target/release/raptim.exe`. Supported laun
 | [Architecture](docs/en/ARCHITECTURE.md) | Module layout, threading & events, SQLite schema, `dup_key` deduplication, policy state machine, and Win32/DWM boundaries |
 | [Development & Build](docs/en/DEVELOPMENT.md) | Environment setup, Cargo/SQLite build config, headless verification gate, preview generator, tests, and changelog workflow |
 | [Performance & Boundaries](docs/en/PERFORMANCE.md) | Storage and startup benchmarks, icon cache budget, edge frame-write findings, and rejected optimizations |
-| [Changelog](CHANGELOG.md) | Release index (`zh-CN` & `en-US`; latest [0.2.3](changelog/0.2.3/en-US.md)) |
+| [Changelog](CHANGELOG.md) | Release index (`zh-CN` & `en-US`; latest [0.3.0](changelog/0.3.0/en-US.md)) |
 | [License (Apache-2.0)](LICENSE) · [Third-Party Notices](THIRD_PARTY_NOTICES.md) | Full Apache License 2.0 text, direct dependency license review, and asset attribution |
 
 <details>

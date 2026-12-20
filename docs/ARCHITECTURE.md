@@ -224,12 +224,12 @@ sequenceDiagram
 
 ## 单元测试与兼容测试分布
 
-全工作区共在 **51 个源文件** 中维护了 **57 个 `#[cfg(test)]` 单元测试块**，外加根目录兼容性集成测试 **`tests/compat_v023.rs`**，在无头门禁 `scripts/verify.ps1` 中共计 **295 项自动化测试**（另随仓 `vendor/cpui` 含 **154** 项测试〔含 6 项 `zero_alloc`〕，`vendor/cpui-render` 含 **184** 项测试，全部聚焦于不依赖真机桌面图形窗口的纯逻辑、离屏渲染与磁盘契约）：
+全工作区共在 **51 个源文件** 中维护了 **57 个 `#[cfg(test)]` 单元测试块**，外加根目录兼容性集成测试 **`tests/compat_v023.rs`**，在无头门禁 `scripts/verify.ps1` 中共计 **301 项自动化测试**（另随仓 `vendor/cpui` 含 **157** 项测试〔151 项单测 + 6 项 `zero_alloc`〕，`vendor/cpui-render` 含 **184** 项单测〔+ 169 项文档测试〕，全部聚焦于不依赖真机桌面图形窗口的纯逻辑、离屏渲染与磁盘契约）：
 
 | 范围 | 测试数 | 模块路径 | 核心验证点 |
 | --- | ---: | --- | --- |
-| `crates/raptim-core` | **194** | 33 个源文件（`model` / `paths` / `storage` / `search` / `pinyin_table` / `url_norm` / `icons` / `icons/{wic,system}` / `importing` / `launch` / `i18n` / `menus` / `policy` / `docking` / `windowing` / `gestures` / `hotkey` / `session` / `diagnostics` / `platform/*`） | 网址规范化、静态拼音查表一致性、窗口模式 `dup_key`、SQLite CRUD/覆盖索引/在线备份/旧 JSON 恢复/权威 `linked_folders`、拼音与多词排序、WIC 编解码与 SSE2 预乘 Alpha 重采样、16 MiB LRU 图标缓存、双语菜单树与 `Region` 路由、`DisplayPolicy` 与三域 `AutoHideGuard`、`DockAnchor` 四角防误吸与阻尼缩放、拖拽/IME/热键、日志脱敏截断、`IDataObject`/`MiddleClickMachine`/`launch_monitor`/`SPI_SETWORKAREA` 等全部 Win32 纯逻辑 |
-| `crates/raptim-cpui` | **74** | 14 个源文件（`lib` / `shell` / `dock_loop` / `state` / `theme` / `icons` / `views/{main,editor,settings/logic,tools/logic}` 等） | CLI 参数契约、`RAPTIM_SCALE_FACTOR`/`SLINT_SCALE_FACTOR` 解析、CPUI Windows 补丁选项与 `0.80` 设置阻尼、子窗首次点击建窗多轮状态测试、Fluent 令牌、零复制 `IconStore` 缓存、主窗相位守卫与 120 ms 节流/关联同步代际、设置/编辑/工具视图纯逻辑与 `offscreen::render_rgb` 离屏渲染冒烟 |
+| `crates/raptim-core` | **195** | 33 个源文件（`model` / `paths` / `storage` / `search` / `pinyin_table` / `url_norm` / `icons` / `icons/{wic,system}` / `importing` / `launch` / `i18n` / `menus` / `policy` / `docking` / `windowing` / `gestures` / `hotkey` / `session` / `diagnostics` / `platform/*`） | 网址规范化、静态拼音查表一致性、窗口模式 `dup_key`、SQLite CRUD/覆盖索引/在线备份/旧 JSON 恢复/权威 `linked_folders`、拼音与多词排序、WIC 编解码与 SSE2 预乘 Alpha 重采样、16 MiB LRU 图标缓存、双语菜单树与 `Region` 路由、`DisplayPolicy` 与三域 `AutoHideGuard`、`DockAnchor` 四角防误吸与阻尼缩放、拖拽/IME/热键、日志脱敏截断、`IDataObject`/`MiddleClickMachine`/`launch_monitor`/`SPI_SETWORKAREA` 等全部 Win32 纯逻辑 |
+| `crates/raptim-cpui` | **79** | 14 个源文件（`lib` / `shell` / `dock_loop` / `state` / `theme` / `icons` / `views/{main,editor,settings/logic,tools/logic}` 等） | CLI 参数契约、`RAPTIM_SCALE_FACTOR`/`SLINT_SCALE_FACTOR` 解析、CPUI Windows 补丁选项与 `0.80` 设置阻尼、子窗首次点击建窗多轮状态测试、Fluent 令牌、零复制 `IconStore` 缓存、主窗相位守卫与 120 ms 节流/关联同步代际、设置/编辑/工具视图纯逻辑与 `offscreen::render_rgb` 离屏渲染冒烟 |
 | `examples/ui_preview` | **11** | 3 个源文件（`main` / `compose` / `scenes`） | 离屏预览 CLI 解析、画框合成、预乘 Lanczos3 总览缩图以及端到端 CPUI 离屏渲染 + WIC PNG 编码验证 |
 | `tests/compat_v023.rs` | **7** | `tests/compat_v023.rs` + `tests/fixtures/` | 锁定 v0.2.3 磁盘库打开/非唯一 `dup_key` 索引、v0.2.3 快照与旧 JSON v2 恢复、严格 `#[serde(deny_unknown_fields)]` 反向反序列化校验与路径/单实例/自启动不变量 |
 | `crates/raptim-icons-vec` | **9** | `crates/raptim-icons-vec/src/lib.rs` | 全部 42 项系统功能矢量几何唯一性与色值校验、Rust/CPUI 官方标志光栅化、`cpui-render` 输出检查与静态表体积上限校验（< 32 KiB） |
