@@ -1,7 +1,10 @@
 [workspace]
-members = ["crates/raptim-core"]
+members = ["crates/raptim-core", "crates/raptim-cpui"]
 default-members = [".", "crates/raptim-core"]
 resolver = "3"
+
+[patch.crates-io]
+cpui = { path = "vendor/cpui" }
 
 [package]
 name = "raptim"

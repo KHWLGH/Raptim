@@ -1,0 +1,770 @@
+//! Core application state, `EventSink`, zero-idle `Scheduler`, `UiCommand`, and modular
+//! per-window view state structs designed for parallel Wave 3 feature work.
+
+use crate::icons::IconStore;
+use cpui::{Bitmap, Waker};
+use raptim_core::{
+    commands::ConversionPreview,
+    docking::{DockAnchor, Edge, EdgeHold, FocusHide, Motion},
+    icons::IconKey,
+    importing::{ExternalDrop, ScannedFolder},
+    launch::Failure,
+    model::{Collection, Entry, Settings},
+    platform::{self, DiscoveredApp, NativeSignal, ProtectionCache, UpdateStatus},
+    policy::DisplayPolicy,
+    search::SearchIndex,
+    session::{
+        Browsing, DragState, GridNav, MainWindowPhase, NoticeQueue, SearchScope, WindowState,
+    },
+    storage::{InitialState, PreparedRestore, Store},
+};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    sync::{
+        Arc, Condvar, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        mpsc,
+    },
+    thread::JoinHandle,
+    time::{Duration, Instant},
+};
+
+pub const MAIN_MIN_LOGICAL: (f32, f32) = (320.0, 360.0);
+pub const MAIN_DEFAULT_LOGICAL: (f32, f32) = (396.0, 540.0);
+pub const SETTINGS_MIN_LOGICAL: (f32, f32) = (420.0, 380.0);
+pub const SETTINGS_DEFAULT_LOGICAL: (f32, f32) = (472.0, 492.0);
+pub const EDITOR_MIN_LOGICAL: (f32, f32) = (420.0, 440.0);
+pub const EDITOR_DEFAULT_LOGICAL: (f32, f32) = (480.0, 560.0);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub enum DialogKind {
+    EditorTarget,
+    ProtectedApp,
+    BackupDatabase,
+    RestoreBackup,
+    AddFiles,
+    EditorIcon,
+    EditorPeIcon,
+    RelocateTarget,
+    EditorWorkingDir,
+    LinkFolder,
+}
+
+/// Typed commands emitted by views during `App::ui` and executed in `App::update` with full
+/// `&mut AppControl<'_>` access (safe for window visibility changes and modal Win32 menus).
+#[derive(Clone)]
+#[allow(dead_code)]
+pub enum UiCommand {
+    SelectGroup(i64),
+    SelectCategory(i64),
+    LaunchEntry {
+        id: i64,
+        elevated: bool,
+        confirmed: bool,
+    },
+    ToggleSearch,
+    CloseSearch,
+    SetSearchScope(SearchScope),
+    ClearRecent,
+    TogglePin,
+    StartTitleDrag,
+    RequestHideMain,
+    OpenNativeMenu {
+        kind: i32,
+        id: i64,
+    },
+    OpenEditor(i64),
+    CloseEditor,
+    SaveEditor,
+    OpenSettings(Option<i32>),
+    CloseSettings,
+    SaveSettings(Box<Settings>),
+    StepUiScale(i32),
+    SetViewMode(i32),
+    ToggleWaterfallFold(i64),
+    StartAddFiles(i64),
+    OpenDiscover,
+    OpenBroken,
+    OpenConversion(bool),
+    RemoveEntry(i64),
+    ConfirmDeleteEntry(i64, String),
+    CancelDeleteEntry,
+    ConfirmDestructiveAction,
+    CancelDestructiveAction,
+    MoveEntry {
+        id: i64,
+        direction: i32,
+    },
+    MoveEntryTo {
+        id: i64,
+        destination: i64,
+    },
+    CopyEntryTo {
+        id: i64,
+        destination: i64,
+    },
+    SortCurrentScope,
+    RestoreMainPosition,
+    OpenDataDir,
+    RequestQuit,
+    DismissStatus,
+    NavigateGrid(GridNav),
+    StepGroup(i32),
+    StepCategory(i32),
+    ItemAction {
+        id: i64,
+        action: i32,
+    },
+    CollectionAction {
+        id: i64,
+        action: i32,
+        target: i64,
+    },
+    LinkedFolderAction {
+        category_id: i64,
+        action: i32,
+    },
+    CommitInlineName,
+    CancelInlineName,
+    CloseToolsOverlay,
+    CollapseOrHideOnEscape,
+}
+
+#[allow(dead_code)]
+pub enum AppEvent {
+    StartupShow,
+    HideToTray,
+    UiCommand(UiCommand),
+    Native(NativeSignal, u64),
+    PollTick,
+    InteractionTick,
+    EvaluateProtection,
+    WindowInteraction,
+    WindowMoved,
+    ScaleChanged,
+    DockMonitorSync,
+    IconsDecoded,
+    ExternalDropHover(i32, i32),
+    ExternalDropLeave,
+    ExternalDrop(ExternalDrop),
+    BatchIconsReady {
+        epoch: u64,
+        icons: Vec<(i64, String, Vec<u8>)>,
+    },
+    RefreshIconReady {
+        epoch: u64,
+        id: i64,
+        key: String,
+        old_rev: u64,
+        new_icon: Vec<u8>,
+    },
+    FilesReady(Result<Vec<Entry>, String>),
+    FileSelected {
+        kind: DialogKind,
+        value: String,
+    },
+    FilesPicked(Vec<PathBuf>),
+    RestorePrepared {
+        generation: u64,
+        result: Result<Box<PreparedRestore>, String>,
+    },
+    BackupFinished(Result<(), String>),
+    LaunchFinished(i64, Option<Failure>),
+    LinkedFolderScanned {
+        epoch: u64,
+        generation: u64,
+        collection_id: i64,
+        path: String,
+        manual: bool,
+        result: Result<ScannedFolder, String>,
+    },
+    DiscoveredAppsReady {
+        generation: u64,
+        collection_id: i64,
+        apps: Vec<DiscoveredApp>,
+    },
+    UpdateCheckReady {
+        generation: u64,
+        status: UpdateStatus,
+    },
+}
+
+/// Coalesced thread-safe event sender paired with CPUI's `Waker`.
+///
+/// Events pushed before `attach_waker` remain queued in the FIFO `mpsc` channel and trigger a wake
+/// as soon as `App::update` attaches the live event-loop waker.
+#[derive(Clone)]
+pub struct EventSink {
+    tx: mpsc::Sender<AppEvent>,
+    waker: Arc<Mutex<Option<Waker>>>,
+    wake_pending: Arc<AtomicBool>,
+}
+
+impl EventSink {
+    pub fn new(tx: mpsc::Sender<AppEvent>) -> Self {
+        Self {
+            tx,
+            waker: Arc::new(Mutex::new(None)),
+            wake_pending: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    pub fn attach_waker(&self, waker: Waker) {
+        let mut slot = self.waker.lock().unwrap();
+        *slot = Some(waker.clone());
+        drop(slot);
+        if self.wake_pending.load(Ordering::SeqCst) {
+            waker.wake();
+        }
+    }
+
+    pub fn send(&self, event: AppEvent) {
+        if self.tx.send(event).is_ok() {
+            std::sync::atomic::fence(Ordering::SeqCst);
+            if should_schedule_wake(&self.wake_pending) {
+                let waker = self.waker.lock().unwrap().clone();
+                if let Some(waker) = waker {
+                    waker.wake();
+                }
+            }
+        }
+    }
+
+    pub fn mark_flushed(&self) {
+        self.wake_pending.store(false, Ordering::SeqCst);
+        std::sync::atomic::fence(Ordering::SeqCst);
+    }
+
+    pub fn mark_scheduled(&self) {
+        self.wake_pending.store(true, Ordering::SeqCst);
+    }
+}
+
+pub(crate) fn should_schedule_wake(pending: &AtomicBool) -> bool {
+    !pending.swap(true, Ordering::SeqCst)
+}
+
+#[derive(Clone, Copy, Debug)]
+struct RepeatingSlot {
+    interval: Duration,
+    next_due: Instant,
+}
+
+#[derive(Default)]
+struct SchedulerState {
+    poll: Option<RepeatingSlot>,
+    interaction: Option<RepeatingSlot>,
+    eval_debounce: Option<Instant>,
+    stopped: bool,
+}
+
+impl SchedulerState {
+    fn next_deadline(&self) -> Option<Instant> {
+        [
+            self.poll.map(|s| s.next_due),
+            self.interaction.map(|s| s.next_due),
+            self.eval_debounce,
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+    }
+}
+
+/// Lightweight single-thread timer wheel (128 KiB stack) replacing `slint::Timer` for the 500ms
+/// background poll, 8/16/32ms interaction tick, and 120ms protection evaluation debounce.
+///
+/// When all timers are disarmed (e.g. all windows hidden and `Protection::Normal`), the thread
+/// parks indefinitely on its `Condvar` with zero CPU wakeups and zero polling.
+pub struct Scheduler {
+    shared: Arc<(Mutex<SchedulerState>, Condvar)>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl Scheduler {
+    pub fn new(sink: EventSink) -> Result<Self, String> {
+        let shared = Arc::new((Mutex::new(SchedulerState::default()), Condvar::new()));
+        let thread_shared = Arc::clone(&shared);
+        let worker = std::thread::Builder::new()
+            .name("raptim-scheduler".into())
+            .stack_size(128 * 1024)
+            .spawn(move || scheduler_loop(thread_shared, sink))
+            .map_err(|e| e.to_string())?;
+        Ok(Self {
+            shared,
+            worker: Some(worker),
+        })
+    }
+
+    pub fn set_poll(&self, interval: Option<Duration>) {
+        let (lock, cv) = &*self.shared;
+        let mut state = lock.lock().unwrap();
+        let unchanged = match (state.poll, interval) {
+            (Some(cur), Some(want)) => cur.interval == want,
+            (None, None) => true,
+            _ => false,
+        };
+        if unchanged {
+            return;
+        }
+        state.poll = interval.map(|d| RepeatingSlot {
+            interval: d,
+            next_due: Instant::now() + d,
+        });
+        cv.notify_one();
+    }
+
+    pub fn set_interaction(&self, interval: Option<Duration>) {
+        let (lock, cv) = &*self.shared;
+        let mut state = lock.lock().unwrap();
+        let unchanged = match (state.interaction, interval) {
+            (Some(cur), Some(want)) => cur.interval == want,
+            (None, None) => true,
+            _ => false,
+        };
+        if unchanged {
+            return;
+        }
+        state.interaction = interval.map(|d| RepeatingSlot {
+            interval: d,
+            next_due: Instant::now() + d,
+        });
+        cv.notify_one();
+    }
+
+    pub fn arm_eval_debounce(&self, delay: Duration) {
+        let (lock, cv) = &*self.shared;
+        let mut state = lock.lock().unwrap();
+        if state.eval_debounce.is_some() {
+            return;
+        }
+        state.eval_debounce = Some(Instant::now() + delay);
+        cv.notify_one();
+    }
+
+    pub fn cancel_eval_debounce(&self) {
+        let (lock, cv) = &*self.shared;
+        let mut state = lock.lock().unwrap();
+        if state.eval_debounce.take().is_some() {
+            cv.notify_one();
+        }
+    }
+
+    /// Returns `true` when every timer slot is disarmed and the scheduler thread is parked idle.
+    #[cfg(test)]
+    pub fn is_parked(&self) -> bool {
+        let (lock, _) = &*self.shared;
+        let state = lock.lock().unwrap();
+        state.poll.is_none() && state.interaction.is_none() && state.eval_debounce.is_none()
+    }
+}
+
+impl Drop for Scheduler {
+    fn drop(&mut self) {
+        let (lock, cv) = &*self.shared;
+        {
+            let mut state = lock.lock().unwrap();
+            state.stopped = true;
+            cv.notify_one();
+        }
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+fn scheduler_loop(shared: Arc<(Mutex<SchedulerState>, Condvar)>, sink: EventSink) {
+    let (lock, cv) = &*shared;
+    let mut state = lock.lock().unwrap();
+    loop {
+        if state.stopped {
+            break;
+        }
+        let Some(deadline) = state.next_deadline() else {
+            state = cv.wait(state).unwrap();
+            continue;
+        };
+        let now = Instant::now();
+        if now < deadline {
+            let (guard, _) = cv.wait_timeout(state, deadline - now).unwrap();
+            state = guard;
+            continue;
+        }
+        let mut fire_poll = false;
+        let mut fire_interaction = false;
+        let mut fire_eval = false;
+
+        if let Some(slot) = &mut state.poll
+            && now >= slot.next_due
+        {
+            fire_poll = true;
+            slot.next_due = now + slot.interval;
+        }
+        if let Some(slot) = &mut state.interaction
+            && now >= slot.next_due
+        {
+            fire_interaction = true;
+            slot.next_due = now + slot.interval;
+        }
+        if let Some(due) = state.eval_debounce
+            && now >= due
+        {
+            fire_eval = true;
+            state.eval_debounce = None;
+        }
+        drop(state);
+
+        if fire_eval {
+            sink.send(AppEvent::EvaluateProtection);
+        }
+        if fire_interaction {
+            sink.send(AppEvent::InteractionTick);
+        }
+        if fire_poll {
+            sink.send(AppEvent::PollTick);
+        }
+        state = lock.lock().unwrap();
+    }
+}
+
+/// Main launcher UI view state (owned by `views/main_view.rs`).
+#[derive(Default)]
+#[allow(dead_code)]
+pub struct MainViewState {
+    pub pinned: bool,
+    pub search_open: bool,
+    pub search_query: String,
+    pub search_scope: SearchScope,
+    pub focus_search_next: bool,
+    pub composing: bool,
+    pub selected_id: i64,
+    pub keyboard_focus: bool,
+    pub batch_mode: bool,
+    pub busy: bool,
+    pub more_open: bool,
+    pub drop_hover: bool,
+    pub external_pos: (f32, f32),
+    pub external_category: i64,
+    pub status: String,
+    pub dock_edge: Option<Edge>,
+    pub dock_overhang_dip: f32,
+    pub edge_progress: f32,
+    pub edge_strip_dip: f32,
+    pub inline_kind: i32,
+    pub inline_id: i64,
+    pub inline_text: String,
+    pub inline_error: String,
+    pub confirm_delete: Option<(i64, String)>,
+    pub confirm_action: Option<(i64, String)>,
+    pub relocate_notice: Option<(i64, String, bool)>,
+    pub titlebar_pressed: bool,
+}
+
+impl MainViewState {
+    pub fn modal_open(&self) -> bool {
+        self.confirm_delete.is_some()
+            || self.confirm_action.is_some()
+            || self.relocate_notice.is_some()
+    }
+}
+
+/// Editor child window state (owned by `views/editor_view.rs` for Wave 3 expansion).
+#[derive(Default)]
+#[allow(dead_code)]
+pub struct EditorState {
+    pub open: bool,
+    pub editing_id: i64,
+    pub generation: u64,
+    pub dirty: bool,
+    pub name: String,
+    pub target: String,
+    pub aliases: String,
+    pub notes: String,
+    pub kind: i32,
+    pub collection_id: i64,
+    pub error: String,
+    pub discard_confirm: bool,
+    pub icon_bytes: Vec<u8>,
+    pub icon_bitmap: Option<Bitmap>,
+}
+
+/// Settings child window state (owned by `views/settings_view.rs` for Wave 3 expansion).
+#[derive(Default)]
+#[allow(dead_code)]
+pub struct SettingsState {
+    pub open: bool,
+    pub page: i32,
+    pub status: String,
+    pub recording_hotkey: bool,
+    pub recording_pin_shortcut: bool,
+    pub restore_confirm: bool,
+    pub legal_open: bool,
+    pub checking_update: bool,
+    pub update_version: String,
+    pub update_release_url: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+#[allow(dead_code)]
+pub struct BrokenItem {
+    pub id: i64,
+    pub name: String,
+    pub target: String,
+    pub reason: String,
+}
+
+/// Tools overlay state (owned by `views/tools_view.rs` for Wave 3 expansion).
+#[derive(Default)]
+#[allow(dead_code)]
+pub struct ToolsState {
+    pub discover_open: bool,
+    pub discover_loading: bool,
+    pub discover_filter: String,
+    pub discovered: Vec<DiscoveredApp>,
+    pub discovered_checked: Vec<bool>,
+    pub discover_generation: u64,
+    pub discover_collection: i64,
+    pub broken_open: bool,
+    pub broken_loading: bool,
+    pub broken_items: Vec<BrokenItem>,
+    pub broken_generation: u64,
+    pub conversion_open: bool,
+    pub conversion_relative: bool,
+    pub conversion_preview: Option<ConversionPreview>,
+}
+
+impl ToolsState {
+    pub fn any_open(&self) -> bool {
+        self.discover_open || self.broken_open || self.conversion_open
+    }
+}
+
+/// Root CPUI application object implementing `cpui::App`.
+#[allow(dead_code)]
+pub struct CpuiApp {
+    pub bootstrapped: bool,
+    pub main_opened: bool,
+    pub quitting: bool,
+    pub events: EventSink,
+    pub events_rx: mpsc::Receiver<AppEvent>,
+    pub scheduler: Scheduler,
+    pub store: Store,
+    pub data_dir: PathBuf,
+    pub initial: Option<InitialState>,
+    pub data_epoch: u64,
+
+    // Domain library
+    pub collections: Vec<Collection>,
+    pub entries: Vec<Entry>,
+    pub settings: Settings,
+    pub group: i64,
+    pub collection: i64,
+    pub recent: Vec<i64>,
+    pub browsing: Browsing,
+    pub search_index: SearchIndex,
+    pub search_dirty: bool,
+    pub search_results: Vec<i64>,
+
+    // Icon cache
+    pub icon_store: IconStore,
+    pub icon_index: HashMap<i64, IconKey>,
+    pub has_icon: HashSet<i64>,
+    pub icon_revs: HashMap<i64, u64>,
+    pub icon_rev_counter: u64,
+    pub visible_icons: HashSet<(i64, u32)>,
+    pub collection_names: HashMap<i64, String>,
+
+    // Native shell & background workers
+    pub policy: DisplayPolicy,
+    pub protection_cache: ProtectionCache,
+    pub native_epoch: Arc<AtomicU64>,
+    pub hotkey: platform::Hotkey,
+    pub mouse_hook: platform::MouseHook,
+    pub _foreground: platform::ForegroundWatch,
+    pub frame_clock: platform::FrameClock,
+    pub tray: platform::Tray,
+    pub _instance: platform::Instance,
+    pub external_drop: Option<platform::drop_target::Registration>,
+    pub last_evaluated: Instant,
+    pub notices: NoticeQueue,
+
+    // Window / docking / scaling lifecycle
+    pub silent_startup: bool,
+    pub position_restored: bool,
+    pub main_hwnd_initialized: bool,
+    pub settings_hwnd_initialized: bool,
+    pub editor_hwnd_initialized: bool,
+    pub saved_window: WindowState,
+    pub window_candidate: Option<(WindowState, Instant)>,
+    pub main_base_logical: Option<(f32, f32)>,
+    pub settings_base_logical: (f32, f32),
+    pub editor_base_logical: (f32, f32),
+    pub main_effective_scale: f32,
+    pub main_target_zoom: f32,
+    pub settings_target_zoom: f32,
+    pub theme_sync_dirty: bool,
+    pub locale_sync_dirty: bool,
+    pub phase: MainWindowPhase,
+    pub drag: DragState,
+    pub was_sizing: bool,
+    pub resize_grace_until: Option<Instant>,
+    pub dock_overhang: Option<(Edge, i32)>,
+    pub restore_dock_after_launch: Option<DockAnchor>,
+    pub collapsed_far: bool,
+    pub dock_had_focus: bool,
+    pub edge_progress: f32,
+    pub edge_motion: Option<Motion>,
+    pub focus_hide: FocusHide,
+    pub edge_hold: EdgeHold,
+    pub edge_since: Instant,
+
+    // Dialog / import / linked-folder async state
+    pub file_dialog_kind: Option<DialogKind>,
+    pub dialog_collection: i64,
+    pub pending_files: Vec<(PathBuf, i64)>,
+    pub last_drop: Instant,
+    pub importing: bool,
+    pub pending_import: Option<PreparedRestore>,
+    pub restore_generation: u64,
+    pub linked_sync_inflight: HashSet<i64>,
+    pub linked_sync_last: HashMap<i64, Instant>,
+    pub linked_sync_gen: HashMap<i64, u64>,
+    pub linked_sync_seq: u64,
+
+    // Modular per-window view states (Wave 3 parallel ownership)
+    pub main_view: MainViewState,
+    pub editor_state: EditorState,
+    pub settings_state: SettingsState,
+    pub tools_state: ToolsState,
+}
+
+impl CpuiApp {
+    pub fn file_dialog_open(&self) -> bool {
+        self.file_dialog_kind.is_some()
+    }
+
+    pub fn is_dark(&self) -> bool {
+        platform::resolve_dark_mode(self.settings.theme_mode)
+    }
+
+    pub fn collection_name(&self, id: i64) -> &str {
+        self.collection_names
+            .get(&id)
+            .map(String::as_str)
+            .unwrap_or("")
+    }
+
+    pub fn category_for(&self, id: i64) -> i64 {
+        self.collections
+            .iter()
+            .find(|c| c.id == id)
+            .filter(|c| c.parent_id.is_some())
+            .map(|c| c.id)
+            .or_else(|| {
+                self.collections
+                    .iter()
+                    .find(|c| c.parent_id == Some(id))
+                    .map(|c| c.id)
+            })
+            .unwrap_or(self.collection)
+    }
+
+    pub fn current_scope(&self) -> HashSet<i64> {
+        if self.settings.hide_category_rail {
+            self.collections
+                .iter()
+                .filter(|c| c.parent_id == Some(self.group))
+                .map(|c| c.id)
+                .collect()
+        } else {
+            std::iter::once(self.collection).collect()
+        }
+    }
+
+    pub fn grid_icon_logical_px(&self) -> u32 {
+        if self.settings.list_view {
+            if self.settings.compact_list { 18 } else { 24 }
+        } else {
+            match self.settings.icon_size {
+                0 => 26,
+                1 => 34,
+                _ => 44,
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn event_sink_coalesces_wakes_and_preserves_fifo_order() {
+        let (tx, rx) = mpsc::channel();
+        let sink = EventSink::new(tx);
+        let wakes = Arc::new(AtomicU64::new(0));
+        let wakes_ref = Arc::clone(&wakes);
+        sink.attach_waker(Waker::new(move || {
+            wakes_ref.fetch_add(1, Ordering::SeqCst);
+        }));
+
+        sink.send(AppEvent::PollTick);
+        sink.send(AppEvent::InteractionTick);
+        assert_eq!(wakes.load(Ordering::SeqCst), 1);
+
+        assert!(matches!(rx.try_recv(), Ok(AppEvent::PollTick)));
+        assert!(matches!(rx.try_recv(), Ok(AppEvent::InteractionTick)));
+        sink.mark_flushed();
+
+        sink.send(AppEvent::EvaluateProtection);
+        assert_eq!(wakes.load(Ordering::SeqCst), 2);
+        assert!(matches!(rx.try_recv(), Ok(AppEvent::EvaluateProtection)));
+    }
+
+    #[test]
+    fn event_sink_wakes_when_waker_attaches_after_early_send() {
+        let (tx, rx) = mpsc::channel();
+        let sink = EventSink::new(tx);
+        sink.send(AppEvent::StartupShow);
+
+        let woken = Arc::new(AtomicBool::new(false));
+        let woken_ref = Arc::clone(&woken);
+        sink.attach_waker(Waker::new(move || {
+            woken_ref.store(true, Ordering::SeqCst);
+        }));
+        assert!(woken.load(Ordering::SeqCst));
+        assert!(matches!(rx.try_recv(), Ok(AppEvent::StartupShow)));
+    }
+
+    #[test]
+    fn scheduler_fires_oneshot_and_parks_cleanly_when_disarmed() {
+        let (tx, rx) = mpsc::channel();
+        let sink = EventSink::new(tx);
+        let scheduler = Scheduler::new(sink).expect("start scheduler");
+        assert!(scheduler.is_parked());
+
+        scheduler.arm_eval_debounce(Duration::from_millis(15));
+        assert!(!scheduler.is_parked());
+
+        let ev = rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("eval debounce fired");
+        assert!(matches!(ev, AppEvent::EvaluateProtection));
+
+        // After one-shot fires, scheduler returns to fully parked idle state.
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(scheduler.is_parked());
+        assert!(rx.try_recv().is_err());
+
+        // Arming and disarming repeating poll stops further ticks cleanly.
+        scheduler.set_poll(Some(Duration::from_millis(20)));
+        assert!(matches!(
+            rx.recv_timeout(Duration::from_secs(2)),
+            Ok(AppEvent::PollTick)
+        ));
+        scheduler.set_poll(None);
+        assert!(scheduler.is_parked());
+    }
+}
