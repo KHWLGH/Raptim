@@ -16,6 +16,7 @@ use crate::icons::IconStore;
 use crate::shell::{WINDOW_MAIN, window_editor, window_settings};
 use crate::state::{
     AppEvent, CpuiApp, EDITOR_DEFAULT_LOGICAL, EventSink, SETTINGS_DEFAULT_LOGICAL, Scheduler,
+    UiCommand,
 };
 use cpui::{App, AppControl, Ui, Window};
 use raptim_core::{
@@ -35,7 +36,7 @@ use std::{
     ffi::OsString,
     path::PathBuf,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicU64, Ordering},
         mpsc,
     },
@@ -121,35 +122,31 @@ impl App for CpuiApp {
             return false;
         }
         if window == window_settings() {
-            if matches!(
-                self.file_dialog_kind,
-                Some(
-                    state::DialogKind::ProtectedApp
-                        | state::DialogKind::BackupDatabase
-                        | state::DialogKind::RestoreBackup
-                )
-            ) {
+            if self.file_dialog_open() {
+                let msg = i18n::t("请先关闭文件选择窗口", "Please close the file dialog first");
+                self.settings_state.status = msg.into();
+                self.status(msg);
+                return false;
+            }
+            self.events
+                .send(AppEvent::UiCommand(UiCommand::CloseSettings));
+            return false;
+        }
+        if window == window_editor() {
+            if self.file_dialog_open() {
                 self.status(i18n::t(
                     "请先关闭文件选择窗口",
                     "Please close the file dialog first",
                 ));
                 return false;
             }
-            self.settings_state.open = false;
-            self.settings_state.recording_hotkey = false;
-            self.settings_state.recording_pin_shortcut = false;
-            self.settings_state.restore_confirm = false;
-            self.settings_state.legal_open = false;
-            self.settings_hwnd_initialized = false;
-            self.pending_import = None;
-            return true;
-        }
-        if window == window_editor() {
-            self.editor_state.open = false;
-            self.editor_state.dirty = false;
-            self.editor_state.discard_confirm = false;
-            self.editor_hwnd_initialized = false;
-            return true;
+            if self.editor_state.dirty {
+                self.editor_state.discard_confirm = true;
+                return false;
+            }
+            self.events
+                .send(AppEvent::UiCommand(UiCommand::CloseEditor));
+            return false;
         }
         true
     }
@@ -214,13 +211,14 @@ pub fn run_at_with_mode(
     let saved_window = store.window_state()?;
 
     let mut policy = DisplayPolicy::default();
-    let signals = platform::collect_signals(&settings, &mut ProtectionCache::default());
+    let mut protection_cache = ProtectionCache::default();
+    let signals = platform::collect_signals(&settings, &mut protection_cache);
     policy.update(decide(signals), Instant::now(), signals.hold_release());
     let native_epoch = Arc::new(AtomicU64::new(policy.ticket()));
 
     let (events_tx, events_rx) = mpsc::channel();
     let events = EventSink::new(events_tx);
-    let scheduler = Scheduler::new(events.clone()).map_err(Error::Invalid)?;
+    let scheduler = Scheduler::new();
 
     let epoch = Arc::clone(&native_epoch);
     let notify_sink = events.clone();
@@ -229,26 +227,44 @@ pub fn run_at_with_mode(
         notify_sink.send(AppEvent::Native(signal, ticket));
     });
 
-    let hotkey = platform::Hotkey::new(
-        Arc::clone(&notify),
-        settings.hotkey_enabled && policy.hotkey_enabled(),
-        &settings.hotkey,
-    )
-    .map_err(Error::Invalid)?;
+    // On `--silent`, create the tray host (and native hooks) BEFORE entering the event loop so
+    // `Raptim.TrayHost` is live immediately even while `WINDOW_MAIN` stays lazily unopened.
+    // On visible startup, defer `Tray::new()` (whose `Shell_NotifyIconW(NIM_ADD)` IPC takes
+    // ~12–15 ms) and hooks until right after `WINDOW_MAIN` is mapped and painted.
+    let (hotkey, mouse_hook, foreground, frame_clock, tray, native_notify) = if silent_startup {
+        let hotkey = platform::Hotkey::new(
+            Arc::clone(&notify),
+            settings.hotkey_enabled && policy.hotkey_enabled(),
+            &settings.hotkey,
+        )
+        .map_err(Error::Invalid)?;
 
-    let mut mouse_hook = platform::MouseHook::new(Arc::clone(&notify));
-    mouse_hook.configure(HookConfig {
-        enabled: settings.middle_click_summon && policy.hotkey_enabled(),
-        long_press: settings.middle_click_long_press,
-        desktop_taskbar_only: settings.middle_click_scope
-            == Settings::MIDDLE_CLICK_SCOPE_DESKTOP_TASKBAR,
-    });
+        let mut mouse_hook = platform::MouseHook::new(Arc::clone(&notify));
+        mouse_hook.configure(HookConfig {
+            enabled: settings.middle_click_summon && policy.hotkey_enabled(),
+            long_press: settings.middle_click_long_press,
+            desktop_taskbar_only: settings.middle_click_scope
+                == Settings::MIDDLE_CLICK_SCOPE_DESKTOP_TASKBAR,
+        });
 
-    instance.listen(Arc::clone(&notify));
-    let foreground = platform::ForegroundWatch::new(Arc::clone(&notify)).map_err(Error::Invalid)?;
-    let frame_clock = platform::FrameClock::new(Arc::clone(&notify)).map_err(Error::Invalid)?;
-    let tray = platform::Tray::new(notify).map_err(Error::Invalid)?;
+        instance.listen(Arc::clone(&notify));
+        let foreground =
+            platform::ForegroundWatch::new(Arc::clone(&notify)).map_err(Error::Invalid)?;
+        let frame_clock = platform::FrameClock::new(Arc::clone(&notify)).map_err(Error::Invalid)?;
+        let tray = platform::Tray::new(notify).map_err(Error::Invalid)?;
+        (
+            Some(hotkey),
+            Some(mouse_hook),
+            Some(foreground),
+            Some(frame_clock),
+            Some(tray),
+            None,
+        )
+    } else {
+        (None, None, None, None, None, Some(notify))
+    };
 
+    let startup_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     let icon_sink = events.clone();
     let initial_dock = saved_window.edge.and_then(Edge::from_id);
     let initial_zoom =
@@ -296,15 +312,18 @@ pub fn run_at_with_mode(
         visible_icons: HashSet::new(),
         collection_names: HashMap::new(),
         policy,
-        protection_cache: ProtectionCache::default(),
+        protection_cache,
         native_epoch,
-        hotkey: Some(hotkey),
-        mouse_hook: Some(mouse_hook),
-        _foreground: Some(foreground),
-        frame_clock: Some(frame_clock),
-        tray: Some(tray),
+        native_notify,
+        startup_error: Arc::clone(&startup_error),
+        hotkey,
+        mouse_hook,
+        _foreground: foreground,
+        frame_clock,
+        tray,
         _instance: Some(instance),
         external_drop: None,
+        editor_drop: None,
         last_evaluated: Instant::now(),
         notices: Default::default(),
         silent_startup,
@@ -339,6 +358,7 @@ pub fn run_at_with_mode(
         edge_since: Instant::now(),
         file_dialog_kind: None,
         custom_file_dialog_open: false,
+        pending_file_dialog: false,
         dialog_collection: 0,
         pending_files: Vec::new(),
         last_drop: Instant::now(),
@@ -350,6 +370,8 @@ pub fn run_at_with_mode(
         linked_sync_gen: HashMap::new(),
         linked_sync_seq: 0,
         deferred_control: Vec::new(),
+        next_turn_events: Vec::new(),
+        pending_main_ready: Vec::new(),
         main_view: Default::default(),
         editor_state: Default::default(),
         settings_state: Default::default(),
@@ -358,6 +380,9 @@ pub fn run_at_with_mode(
     cpui_app.refresh()?;
 
     cpui::run_in_background(bg_options, cpui_app)?;
+    if let Some(err) = startup_error.lock().unwrap().take() {
+        return Err(Error::Invalid(err).into());
+    }
     Ok(())
 }
 
@@ -455,5 +480,53 @@ mod tests {
         .expect("offscreen render");
         assert_eq!((w, h), (200, 120));
         assert_eq!(rgb.len(), 200 * 120 * 3);
+    }
+
+    #[test]
+    fn close_requested_guards_file_dialogs_dirty_editor_and_routes_child_closes() {
+        let mut app = CpuiApp::new_headless_for_preview(PathBuf::from(r"C:\Temp"), false, true)
+            .expect("headless app");
+
+        // MainWindow routes OS close to HideToTray without closing the window.
+        assert!(!app.close_requested(WINDOW_MAIN));
+        assert!(matches!(app.events_rx.try_recv(), Ok(AppEvent::HideToTray)));
+
+        // SettingsWindow rejects close while a custom file dialog (`run_file_dialog`) is open.
+        app.settings_state.open = true;
+        app.custom_file_dialog_open = true;
+        assert!(!app.close_requested(window_settings()));
+        assert!(app.events_rx.try_recv().is_err());
+        assert!(!app.main_view.status.is_empty());
+
+        // SettingsWindow routes clean close through `UiCommand::CloseSettings`.
+        app.custom_file_dialog_open = false;
+        assert!(!app.close_requested(window_settings()));
+        assert!(matches!(
+            app.events_rx.try_recv(),
+            Ok(AppEvent::UiCommand(UiCommand::CloseSettings))
+        ));
+
+        // EditorWindow rejects close while a file dialog is open.
+        app.editor_state.open = true;
+        app.custom_file_dialog_open = true;
+        assert!(!app.close_requested(window_editor()));
+        assert!(app.events_rx.try_recv().is_err());
+
+        // EditorWindow with unsaved edits raises `discard_confirm` instead of closing.
+        app.custom_file_dialog_open = false;
+        app.editor_state.dirty = true;
+        app.editor_state.discard_confirm = false;
+        assert!(!app.close_requested(window_editor()));
+        assert!(app.editor_state.discard_confirm);
+        assert!(app.events_rx.try_recv().is_err());
+
+        // Clean EditorWindow routes through `UiCommand::CloseEditor`.
+        app.editor_state.dirty = false;
+        app.editor_state.discard_confirm = false;
+        assert!(!app.close_requested(window_editor()));
+        assert!(matches!(
+            app.events_rx.try_recv(),
+            Ok(AppEvent::UiCommand(UiCommand::CloseEditor))
+        ));
     }
 }

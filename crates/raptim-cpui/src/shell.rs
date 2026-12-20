@@ -103,7 +103,8 @@ pub fn window_zoom_for(
 }
 
 /// Shared CPUI `Options` passed to `cpui::run_in_background` (theme, appearance, fonts, locale,
-/// shared zoom).
+/// shared zoom). Disables CPUI's background appearance-watcher thread because Raptim tracks
+/// `WM_SETTINGCHANGE` via its tray host and winit's `WindowEvent::ThemeChanged`.
 pub fn background_options(theme_mode: u8, ui_scale_percent: u16, en: bool) -> Options {
     let (light, dark) = theme::themes();
     let zoom = window_zoom_for(1.0, ui_scale_percent, None, ScaleMode::Full);
@@ -114,6 +115,7 @@ pub fn background_options(theme_mode: u8, ui_scale_percent: u16, en: bool) -> Op
         .fonts(theme::font_set(en))
         .locale(if en { Locale::en() } else { Locale::zh_cn() })
         .zoom(zoom)
+        .native_appearance_watch(false)
         .app_id("Raptim.Launcher")
 }
 
@@ -148,6 +150,8 @@ pub fn settings_window_options(title: &str, size: (f32, f32), damped_zoom: f32) 
 }
 
 /// `Options` for `EditorWindow`: borderless tool window inheriting shared zoom (`window_zoom: None`).
+/// Native drop target stays disabled because Raptim registers its own Win32 OLE drop target on
+/// `WINDOW_EDITOR` (`CpuiApp::editor_drop`) and revokes it cleanly before teardown.
 pub fn editor_window_options(title: &str, size: (f32, f32)) -> Options {
     Options::new(title)
         .size(size.0.max(420.0), size.1.max(440.0))
@@ -158,6 +162,19 @@ pub fn editor_window_options(title: &str, size: (f32, f32)) -> Options {
         .focused(true)
         .native_drop_target(false)
         .native_frame_hooks(false)
+}
+
+/// Returns whether `WM_DPICHANGED` with `msg_dpi` should be swallowed while the main launcher is
+/// collapsed or sliding at a docked edge.
+///
+/// Swallows spurious neighbor-monitor overhang hijacks where `msg_dpi` disagrees with the anchored
+/// monitor's live DPI, while forwarding genuine DPI changes on the anchored monitor so winit
+/// updates its cached `scale_factor()`.
+pub(crate) fn should_swallow_docked_dpi_change(msg_dpi: u32, docked_live_dpi: Option<u32>) -> bool {
+    match docked_live_dpi {
+        Some(live) if live > 0 && msg_dpi > 0 => msg_dpi != live,
+        _ => true,
+    }
 }
 
 pub fn os_scale_factor(hwnd: NativeWindow) -> f32 {
@@ -334,8 +351,10 @@ mod win32_subclass {
             UI::{
                 Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
                 WindowsAndMessaging::{
-                    GetPropW, MINMAXINFO, RemovePropW, SetPropW, WM_DPICHANGED, WM_EXITSIZEMOVE,
-                    WM_GETMINMAXINFO, WM_MOVE, WM_NCDESTROY, WM_SIZE,
+                    GetPropW, MINMAXINFO, RemovePropW, SWP_NOMOVE, SWP_NOSIZE, SetPropW,
+                    WA_INACTIVE, WINDOWPOS, WM_ACTIVATE, WM_DESTROY, WM_DPICHANGED,
+                    WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_MOVE, WM_NCDESTROY, WM_SIZE,
+                    WM_WINDOWPOSCHANGING,
                 },
             },
         },
@@ -344,9 +363,29 @@ mod win32_subclass {
 
     const SUBCLASS_ID: usize = 0xD1A6;
 
+    #[link(name = "ole32")]
+    unsafe extern "system" {
+        fn RevokeDragDrop(hwnd: *mut core::ffi::c_void) -> i32;
+    }
+
     struct ShellSubclass {
         is_main: bool,
         events: EventSink,
+        dock_monitor: String,
+        dock_visible: Option<Rect>,
+        suppress_dpi_reposition: bool,
+    }
+
+    struct SuppressDpiMoveGuard(*mut ShellSubclass);
+
+    impl Drop for SuppressDpiMoveGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe {
+                    (*self.0).suppress_dpi_reposition = false;
+                }
+            }
+        }
     }
 
     fn to_hwnd(window: NativeWindow) -> Option<HWND> {
@@ -364,8 +403,8 @@ mod win32_subclass {
     }
 
     /// Installs the lightweight CPUI shell subclass (`0xD1A6`) once per HWND for dynamic
-    /// physical minimum size (`WM_GETMINMAXINFO`), move/resize notices, and collapsed-dock
-    /// `WM_DPICHANGED` protection.
+    /// physical minimum size (`WM_GETMINMAXINFO`), move/resize/deactivation notices, OLE teardown
+    /// safety net, and collapsed-dock `WM_DPICHANGED` protection.
     pub fn install_shell_subclass(window: NativeWindow, is_main: bool, events: EventSink) {
         let Some(hwnd) = to_hwnd(window) else {
             return;
@@ -375,9 +414,15 @@ mod win32_subclass {
             if !GetPropW(hwnd, marker).is_invalid() {
                 return;
             }
-            let data = Box::into_raw(Box::new(ShellSubclass { is_main, events }));
+            let data = Box::into_raw(Box::new(ShellSubclass {
+                is_main,
+                events,
+                dock_monitor: String::new(),
+                dock_visible: None,
+                suppress_dpi_reposition: false,
+            }));
             if SetWindowSubclass(hwnd, Some(shell_proc), SUBCLASS_ID, data as usize).as_bool() {
-                let _ = SetPropW(hwnd, marker, Some(HANDLE(1usize as _)));
+                let _ = SetPropW(hwnd, marker, Some(HANDLE(data as _)));
             } else {
                 drop(Box::from_raw(data));
             }
@@ -395,15 +440,38 @@ mod win32_subclass {
         }
     }
 
-    /// Marks whether the main launcher is currently collapsed or sliding at a docked edge,
-    /// guarding `WM_DPICHANGED` against adjacent-monitor DPI hijacking.
-    pub fn set_dock_state_flags(window: NativeWindow, collapsed: bool, moving: bool) {
+    /// Marks whether the main launcher is currently collapsed or sliding at a docked edge and
+    /// records the anchored monitor identity so `WM_DPICHANGED` can distinguish spurious
+    /// neighbor-monitor overhang hijacks from genuine anchored-monitor DPI changes.
+    pub fn set_dock_state_flags(
+        window: NativeWindow,
+        collapsed: bool,
+        moving: bool,
+        dock_target: Option<(&str, Rect)>,
+    ) {
         let Some(hwnd) = to_hwnd(window) else {
             return;
         };
         unsafe {
             set_prop_usize(hwnd, w!("Raptim.DockCollapsed"), usize::from(collapsed));
             set_prop_usize(hwnd, w!("Raptim.EdgeMoving"), usize::from(moving));
+            let prop = GetPropW(hwnd, w!("Raptim.CpuiShell"));
+            if !prop.is_invalid() && !prop.0.is_null() {
+                let state = &mut *(prop.0 as *mut ShellSubclass);
+                match dock_target {
+                    Some((monitor, visible)) => {
+                        if state.dock_monitor != monitor {
+                            state.dock_monitor.clear();
+                            state.dock_monitor.push_str(monitor);
+                        }
+                        state.dock_visible = Some(visible);
+                    }
+                    None => {
+                        state.dock_monitor.clear();
+                        state.dock_visible = None;
+                    }
+                }
+            }
         }
     }
 
@@ -414,6 +482,16 @@ mod win32_subclass {
                 let _ = InvalidateRect(Some(hwnd), None, false);
             }
         }
+    }
+
+    unsafe fn docked_monitor_live_dpi(state: &ShellSubclass) -> Option<u32> {
+        let info = if !state.dock_monitor.is_empty() {
+            platform::monitor_info_for_name(&state.dock_monitor)
+                .or_else(|| state.dock_visible.and_then(platform::monitor_info_for_rect))
+        } else {
+            state.dock_visible.and_then(platform::monitor_info_for_rect)
+        };
+        info.map(|(_, os_scale, _)| (os_scale * 96.0).round() as u32)
     }
 
     unsafe extern "system" fn shell_proc(
@@ -442,13 +520,32 @@ mod win32_subclass {
                     }
                     return result;
                 }
+                WM_WINDOWPOSCHANGING if lparam.0 != 0 => {
+                    if !state.is_null() && (*state).suppress_dpi_reposition {
+                        let wp = &mut *(lparam.0 as *mut WINDOWPOS);
+                        wp.flags |= SWP_NOMOVE | SWP_NOSIZE;
+                    }
+                }
                 WM_DPICHANGED => {
                     if !state.is_null() && (*state).is_main {
                         let collapsed = prop_usize(hwnd, w!("Raptim.DockCollapsed")) != 0;
                         let moving = prop_usize(hwnd, w!("Raptim.EdgeMoving")) != 0;
                         if collapsed || moving {
+                            let msg_dpi = (wparam.0 & 0xFFFF) as u32;
+                            let live_dpi = docked_monitor_live_dpi(&*state);
+                            if should_swallow_docked_dpi_change(msg_dpi, live_dpi) {
+                                (*state).events.send(AppEvent::DockMonitorSync);
+                                return LRESULT(0);
+                            }
+                            // Genuine DPI change on the anchored monitor: forward to winit so its
+                            // cached `scale_factor()` updates, while suppressing winit's suggested
+                            // reposition via `WM_WINDOWPOSCHANGING`.
+                            (*state).suppress_dpi_reposition = true;
+                            let _guard = SuppressDpiMoveGuard(state);
+                            let result = DefSubclassProc(hwnd, message, wparam, lparam);
+                            drop(_guard);
                             (*state).events.send(AppEvent::DockMonitorSync);
-                            return LRESULT(0);
+                            return result;
                         }
                         let result = DefSubclassProc(hwnd, message, wparam, lparam);
                         (*state).events.send(AppEvent::ScaleChanged);
@@ -459,6 +556,14 @@ mod win32_subclass {
                         (*state).events.send(AppEvent::ScaleChanged);
                     }
                     return result;
+                }
+                WM_ACTIVATE => {
+                    if !state.is_null()
+                        && (*state).is_main
+                        && (wparam.0 & 0xFFFF) == WA_INACTIVE as usize
+                    {
+                        (*state).events.send(AppEvent::WindowInteraction);
+                    }
                 }
                 WM_MOVE => {
                     if !state.is_null() && (*state).is_main {
@@ -472,6 +577,11 @@ mod win32_subclass {
                     if !state.is_null() && (*state).is_main {
                         (*state).events.send(AppEvent::WindowInteraction);
                     }
+                }
+                WM_DESTROY => {
+                    // Safety net: revoke any lingering OLE drop registration on MainWindow or
+                    // EditorWindow before HWND teardown (`RevokeDragDrop` is idempotent).
+                    let _ = RevokeDragDrop(hwnd.0);
                 }
                 WM_NCDESTROY => {
                     let _ = RemovePropW(hwnd, w!("Raptim.CpuiShell"));
@@ -516,6 +626,9 @@ mod tests {
 
     #[test]
     fn main_and_settings_window_options_honor_windows_patches_and_damped_zoom() {
+        let bg = background_options(0, 100, true);
+        assert!(!bg.native_appearance_watch);
+
         let main = main_window_options((396.0, 540.0));
         assert!(!main.decorations);
         assert!(main.skip_taskbar);
@@ -534,5 +647,23 @@ mod tests {
         assert!(!settings.decorations);
         assert!(settings.skip_taskbar);
         assert_eq!(settings.window_zoom, Some(damped));
+
+        let editor = editor_window_options("Editor", (480.0, 560.0));
+        assert!(!editor.native_drop_target);
+        assert!(!editor.native_frame_hooks);
+        assert!(!editor.decorations);
+        assert!(editor.skip_taskbar);
+        assert_eq!(editor.window_zoom, None);
+    }
+
+    #[test]
+    fn docked_dpi_filter_swallows_neighbor_hijack_and_forwards_genuine_change() {
+        // Spurious neighbor monitor DPI (96) while anchored monitor is still at 144 -> swallow.
+        assert!(should_swallow_docked_dpi_change(96, Some(144)));
+        // Genuine DPI change on anchored monitor (both now 144) -> forward to winit.
+        assert!(!should_swallow_docked_dpi_change(144, Some(144)));
+        // Unknown anchored monitor live DPI -> swallow conservatively.
+        assert!(should_swallow_docked_dpi_change(144, None));
+        assert!(should_swallow_docked_dpi_change(0, Some(96)));
     }
 }

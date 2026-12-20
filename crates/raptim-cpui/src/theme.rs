@@ -1,6 +1,7 @@
 //! Raptim Fluent light/dark CPUI theme and semantic palette tokens matching `ui/chrome.slint`.
 
 use cpui::{Appearance, Color, FontSet, FontSpec, Theme};
+use std::path::{Path, PathBuf};
 
 /// Fluent design tokens derived from Raptim's `ui/chrome.slint` palette.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -207,19 +208,58 @@ pub fn appearance_for_theme_mode(theme_mode: u8) -> Appearance {
     }
 }
 
-/// Windows Fluent font stack (`Segoe UI` / `Microsoft YaHei UI`) with full CJK + Latin coverage.
-pub fn font_set(en: bool) -> FontSet {
+fn windows_fonts_dir() -> PathBuf {
+    std::env::var_os("SystemRoot")
+        .or_else(|| std::env::var_os("windir"))
+        .map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from)
+        .join("Fonts")
+}
+
+fn font_set_in(fonts_dir: &Path, en: bool) -> FontSet {
+    let segoe_path = fonts_dir.join("segoeui.ttf");
+    let segoe = if segoe_path.is_file() {
+        FontSpec::Path(segoe_path)
+    } else {
+        FontSpec::Name("Segoe UI".into())
+    };
+
+    let yahei_path = fonts_dir.join("msyh.ttc");
+    let yahei = if yahei_path.is_file() {
+        FontSpec::path_with_index(yahei_path, 1)
+    } else {
+        FontSpec::Name("Microsoft YaHei UI".into())
+    };
+
     let mut fonts = FontSet::default();
     if en {
-        fonts.ui.push(FontSpec::Name("Segoe UI".into()));
-        fonts.ui.push(FontSpec::Name("Microsoft YaHei UI".into()));
+        fonts.ui.push(segoe);
+        fonts.ui.push(yahei);
     } else {
-        fonts.ui.push(FontSpec::Name("Microsoft YaHei UI".into()));
-        fonts.ui.push(FontSpec::Name("Segoe UI".into()));
+        fonts.ui.push(yahei);
+        fonts.ui.push(segoe);
     }
-    fonts.mono.push(FontSpec::Name("Cascadia Mono".into()));
-    fonts.mono.push(FontSpec::Name("Consolas".into()));
+
+    let cascadia_path = fonts_dir.join("CascadiaMono.ttf");
+    if cascadia_path.is_file() {
+        fonts.mono.push(FontSpec::Path(cascadia_path));
+    }
+    let consola_path = fonts_dir.join("consola.ttf");
+    if consola_path.is_file() {
+        fonts.mono.push(FontSpec::Path(consola_path));
+    } else if fonts.mono.is_empty() {
+        fonts.mono.push(FontSpec::Name("Cascadia Mono".into()));
+        fonts.mono.push(FontSpec::Name("Consolas".into()));
+    }
     fonts
+}
+
+/// Windows Fluent font stack (`Segoe UI` / `Microsoft YaHei UI`) with full CJK + Latin coverage.
+///
+/// Resolves direct font files under `%SystemRoot%\Fonts` (using TTC face index `1` for
+/// `Microsoft YaHei UI` in `msyh.ttc`) to avoid CPUI's full system font directory scan at
+/// startup, falling back to `FontSpec::Name` only when a font file does not exist on disk.
+pub fn font_set(en: bool) -> FontSet {
+    font_set_in(&windows_fonts_dir(), en)
 }
 
 #[cfg(test)]
@@ -285,5 +325,56 @@ mod tests {
         let en = font_set(true);
         assert_eq!(en.ui.len(), 2);
         assert_ne!(zh.ui[0], en.ui[0]);
+    }
+
+    #[test]
+    fn font_set_uses_direct_paths_when_present_and_falls_back_when_absent() {
+        let dir = tempfile::tempdir().unwrap();
+        let empty_zh = font_set_in(dir.path(), false);
+        assert_eq!(
+            empty_zh.ui,
+            vec![
+                FontSpec::Name("Microsoft YaHei UI".into()),
+                FontSpec::Name("Segoe UI".into()),
+            ]
+        );
+        assert_eq!(
+            empty_zh.mono,
+            vec![
+                FontSpec::Name("Cascadia Mono".into()),
+                FontSpec::Name("Consolas".into()),
+            ]
+        );
+
+        let msyh = dir.path().join("msyh.ttc");
+        let segoe = dir.path().join("segoeui.ttf");
+        let consola = dir.path().join("consola.ttf");
+        std::fs::write(&msyh, b"").unwrap();
+        std::fs::write(&segoe, b"").unwrap();
+        std::fs::write(&consola, b"").unwrap();
+
+        // When CascadiaMono.ttf is absent (e.g. Windows 10), mono uses consola.ttf directly
+        // without injecting a `FontSpec::Name` that would trigger a full directory scan.
+        let win10_en = font_set_in(dir.path(), true);
+        assert_eq!(
+            win10_en.ui,
+            vec![
+                FontSpec::Path(segoe.clone()),
+                FontSpec::path_with_index(msyh.clone(), 1),
+            ]
+        );
+        assert_eq!(win10_en.mono, vec![FontSpec::Path(consola.clone())]);
+
+        let cascadia = dir.path().join("CascadiaMono.ttf");
+        std::fs::write(&cascadia, b"").unwrap();
+        let win11_zh = font_set_in(dir.path(), false);
+        assert_eq!(
+            win11_zh.ui,
+            vec![FontSpec::path_with_index(msyh, 1), FontSpec::Path(segoe),]
+        );
+        assert_eq!(
+            win11_zh.mono,
+            vec![FontSpec::Path(cascadia), FontSpec::Path(consola)]
+        );
     }
 }
