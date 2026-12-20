@@ -1,0 +1,27 @@
+[package]
+name = "raptim-cpui"
+version = "0.2.3"
+edition = "2024"
+rust-version = "1.92"
+publish = false
+description = "CPUI desktop frontend for Raptim"
+license = "GPL-3.0-only"
+repository = "https://github.com/KHWLGH/Raptim"
+build = "build.rs"
+
+[dependencies]
+raptim-core = { path = "../raptim-core" }
+cpui = "0.4.0"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_Controls",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+windows-core = "0.62"
+
+[dev-dependencies]
+tempfile = "3"
