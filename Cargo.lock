@@ -3445,12 +3445,30 @@ dependencies = [
  "i-slint-core",
  "image",
  "pinyin",
+ "raptim-core",
  "raw-window-handle",
  "rusqlite",
  "serde",
  "serde_json",
  "slint",
  "slint-build",
+ "tempfile",
+ "thiserror 2.0.20",
+ "url",
+ "windows",
+ "windows-core",
+]
+
+[[package]]
+name = "raptim-core"
+version = "0.2.3"
+dependencies = [
+ "base64",
+ "image",
+ "pinyin",
+ "rusqlite",
+ "serde",
+ "serde_json",
  "tempfile",
  "thiserror 2.0.20",
  "url",

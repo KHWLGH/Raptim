@@ -1,0 +1,26 @@
+[package]
+name = "raptim-core"
+version = "0.2.3"
+edition = "2024"
+rust-version = "1.92"
+publish = false
+description = "UI-agnostic core library and Windows platform layer for Raptim"
+license = "GPL-3.0-only"
+repository = "https://github.com/KHWLGH/Raptim"
+
+[dependencies]
+rusqlite = { version = "0.37", features = ["bundled", "backup"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+url = "2"
+base64 = { version = "0.23", default-features = false, features = ["std"] }
+pinyin = { version = "0.10", default-features = false, features = ["plain"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "ico"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_Security", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Ole", "Win32_System_Memory", "Win32_System_DataExchange", "Win32_System_LibraryLoader", "Win32_System_SystemServices", "Win32_System_Registry", "Win32_System_Threading", "Win32_System_Performance", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_Networking_WinHttp"] }
+windows-core = "0.62"
+
+[dev-dependencies]
+tempfile = "3"

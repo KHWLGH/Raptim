@@ -819,6 +819,14 @@ pub fn launch_with_cursor_screen(
     }
 }
 
+/// Opaque Win32 `HWND` value (`0` represents a missing or unready handle).
+pub type NativeWindow = isize;
+
+#[inline]
+pub(super) fn hwnd_from_native(window: NativeWindow) -> Option<HWND> {
+    (window != 0).then_some(HWND(window as *mut core::ffi::c_void))
+}
+
 fn child_insert_after(parent_topmost: bool, child_topmost: bool) -> HWND {
     match (parent_topmost, child_topmost) {
         (true, _) => HWND_TOPMOST,
@@ -829,8 +837,9 @@ fn child_insert_after(parent_topmost: bool, child_topmost: bool) -> HWND {
     }
 }
 
-pub fn set_owner(child: &slint::Window, parent: &slint::Window) {
-    let (Some(owner), Some(child_hwnd)) = (native_handle(parent), native_handle(child)) else {
+pub fn set_owner(child: NativeWindow, parent: NativeWindow) {
+    let (Some(owner), Some(child_hwnd)) = (hwnd_from_native(parent), hwnd_from_native(child))
+    else {
         return;
     };
     unsafe {
@@ -850,35 +859,20 @@ pub fn set_owner(child: &slint::Window, parent: &slint::Window) {
     }
 }
 
-pub fn focus(window: &slint::Window) {
-    if let Some(hwnd) = native_handle(window) {
-        unsafe {
-            if IsIconic(hwnd).as_bool() {
-                let _ = ShowWindow(hwnd, SW_RESTORE);
-            }
-            // Prefer direct foreground activation when Windows already permits it (e.g.
-            // WM_HOTKEY / tray click), avoiding winit's synthetic Alt SendInput fallback.
-            if GetForegroundWindow() == hwnd || SetForegroundWindow(hwnd).as_bool() {
-                return;
-            }
+/// Attempts direct Win32 foreground activation; returns `false` when the caller should fall
+/// back to a toolkit-specific focus path.
+pub fn focus(window: NativeWindow) -> bool {
+    let Some(hwnd) = hwnd_from_native(window) else {
+        return false;
+    };
+    unsafe {
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
         }
+        // Prefer direct foreground activation when Windows already permits it (e.g.
+        // WM_HOTKEY / tray click), avoiding synthetic Alt SendInput fallbacks.
+        GetForegroundWindow() == hwnd || SetForegroundWindow(hwnd).as_bool()
     }
-    use slint::winit_030::WinitWindowAccessor;
-    window.with_winit_window(|w| {
-        w.focus_window();
-    });
-}
-
-/// Schedule a native WM_PAINT immediately, bypassing Slint's TimerBasedFrameThrottle
-/// (which otherwise sleeps one display refresh period before requesting a redraw).
-pub fn request_redraw_now(window: &slint::Window) -> bool {
-    use slint::winit_030::WinitWindowAccessor;
-    window
-        .with_winit_window(|w| {
-            w.request_redraw();
-            true
-        })
-        .unwrap_or(false)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -940,64 +934,46 @@ fn remove_os_dirty(hwnd: HWND) {
     });
 }
 
-pub fn surface_size(window: &slint::Window) -> slint::PhysicalSize {
-    use slint::winit_030::WinitWindowAccessor;
-    let current = window.size();
-    window
-        .with_winit_window(|w| {
-            let inner = w.inner_size();
-            slint::PhysicalSize::new(
-                current.width.max(inner.width),
-                current.height.max(inner.height),
-            )
-        })
-        .unwrap_or(current)
+pub fn is_native_visible(window: NativeWindow) -> bool {
+    hwnd_from_native(window).is_some_and(|hwnd| unsafe { IsWindowVisible(hwnd).as_bool() })
 }
 
-pub fn is_native_visible(window: &slint::Window) -> bool {
-    native_handle(window).is_some_and(|hwnd| unsafe { IsWindowVisible(hwnd).as_bool() })
-}
-
-pub fn show_window(window: &slint::Window) -> Result<(), slint::PlatformError> {
-    window.show()?;
-    // Slint can already consider the window shown when Windows has hidden its HWND.
-    if let Some(hwnd) = native_handle(window) {
+pub fn ensure_shown_no_activate(window: NativeWindow) {
+    if let Some(hwnd) = hwnd_from_native(window) {
         unsafe {
             if !IsWindowVisible(hwnd).as_bool() {
                 let _ = ShowWindow(hwnd, SW_SHOWNA);
             }
         }
     }
-    Ok(())
 }
 
-pub fn surface_paintable(window: &slint::Window) -> bool {
-    let Some(hwnd) = native_handle(window) else {
+pub fn surface_paintable(window: NativeWindow, size: (u32, u32)) -> bool {
+    let Some(hwnd) = hwnd_from_native(window) else {
         return false;
     };
-    let size = surface_size(window);
     let visible =
         unsafe { IsWindowVisible(hwnd).as_bool() && prop_value(hwnd, w!("Raptim.Cloaked")) == 0 };
-    visible && size.width > 0 && size.height > 0
+    visible && size.0 > 0 && size.1 > 0
 }
 
-pub fn mark_os_dirty_full(window: &slint::Window) {
-    if let Some(hwnd) = native_handle(window) {
+pub fn mark_os_dirty_full(window: NativeWindow) {
+    if let Some(hwnd) = hwnd_from_native(window) {
         record_os_dirty_full(hwnd);
     }
 }
 
-pub fn clear_os_dirty(window: &slint::Window) {
-    if let Some(hwnd) = native_handle(window) {
+pub fn clear_os_dirty(window: NativeWindow) {
+    if let Some(hwnd) = hwnd_from_native(window) {
         remove_os_dirty(hwnd);
     }
 }
 
-pub fn take_os_dirty(window: &slint::Window) -> Option<OsDirty> {
-    if !surface_paintable(window) {
+pub fn take_os_dirty(window: NativeWindow, size: (u32, u32)) -> Option<OsDirty> {
+    if !surface_paintable(window, size) {
         return None;
     }
-    let hwnd = native_handle(window)?;
+    let hwnd = hwnd_from_native(window)?;
     let pending = OS_DIRTY.with(|map| map.borrow_mut().remove(&(hwnd.0 as isize)))?;
     Some(match pending {
         PendingPaint::Full => OsDirty::Full,
@@ -1010,114 +986,65 @@ pub fn take_os_dirty(window: &slint::Window) -> Option<OsDirty> {
     })
 }
 
-/// Position in physical pixels on the parent's monitor, including negative origins.
-pub fn center_child(child: &slint::Window, parent: &slint::Window) {
-    use crate::windowing::{Rect, centered_position};
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    use slint::winit_030::WinitWindowAccessor;
-    let geometry = parent
-        .with_winit_window(|w| {
-            let RawWindowHandle::Win32(h) = w.window_handle().ok()?.as_raw() else {
-                return None;
-            };
-            unsafe {
-                let hwnd = HWND(h.hwnd.get() as _);
-                let mut rect = RECT::default();
-                GetWindowRect(hwnd, &mut rect).ok()?;
-                let mut info = MONITORINFO {
-                    cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-                    ..Default::default()
-                };
-                if !GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut info)
-                    .as_bool()
-                {
-                    return None;
-                }
-                let convert = |r: RECT| Rect {
-                    x: r.left,
-                    y: r.top,
-                    width: r.right - r.left,
-                    height: r.bottom - r.top,
-                };
-                Some((convert(rect), convert(info.rcWork)))
-            }
-        })
-        .flatten();
-    if let Some((parent_rect, work)) = geometry {
-        let size = outer_size_of(child)
-            .map(|(width, height)| slint::PhysicalSize::new(width, height))
-            .unwrap_or_else(|| {
-                child
-                    .size()
-                    .to_logical(child.scale_factor())
-                    .to_physical(os_scale_factor(parent))
-            });
-        let (x, y) = centered_position(parent_rect, (size.width as i32, size.height as i32), work);
-        child.set_position(slint::PhysicalPosition::new(x, y));
-    }
-}
-pub fn os_scale_factor(window: &slint::Window) -> f32 {
-    use slint::winit_030::WinitWindowAccessor;
-    window
-        .with_winit_window(|w| w.scale_factor() as f32)
-        .filter(|s| s.is_finite() && *s > 0.)
-        .unwrap_or_else(|| {
-            let s = window.scale_factor();
-            if s.is_finite() && s > 0. { s } else { 1. }
-        })
+/// Computes the physical screen position that centers a child of `child_size` on `parent`'s
+/// monitor, including negative monitor origins.
+pub fn centered_child_position(parent: NativeWindow, child_size: (i32, i32)) -> Option<(i32, i32)> {
+    let (parent_rect, work) = geometry(parent)?;
+    Some(crate::windowing::centered_position(
+        parent_rect,
+        child_size,
+        work,
+    ))
 }
 
-pub fn set_min_physical_size(window: &slint::Window, width: u32, height: u32) {
-    use slint::winit_030::{WinitWindowAccessor, winit};
-    let _ = window.with_winit_window(|w| {
-        w.set_min_inner_size(Some(winit::dpi::PhysicalSize::new(
-            width.max(1),
-            height.max(1),
-        )));
-    });
+pub fn os_scale_factor(window: NativeWindow) -> Option<f32> {
+    let hwnd = hwnd_from_native(window)?;
+    let dpi = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd) };
+    (dpi > 0).then(|| dpi as f32 / 96.0)
 }
 
-pub fn set_bounds(window: &slint::Window, rect: crate::windowing::Rect) {
+pub fn set_bounds(window: NativeWindow, rect: crate::windowing::Rect) -> bool {
+    let Some(hwnd) = hwnd_from_native(window) else {
+        return false;
+    };
     let width = rect.width.max(1);
     let height = rect.height.max(1);
-    if let Some(hwnd) = native_handle(window) {
-        unsafe {
-            let _ = SetWindowPos(
-                hwnd,
-                None,
-                rect.x,
-                rect.y,
-                width,
-                height,
-                SWP_NOZORDER | SWP_NOACTIVATE,
-            );
-        }
-        return;
+    unsafe {
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            rect.x,
+            rect.y,
+            width,
+            height,
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        );
     }
-    window.set_size(slint::PhysicalSize::new(width as u32, height as u32));
-    window.set_position(slint::PhysicalPosition::new(rect.x, rect.y));
+    true
 }
-pub fn set_size_no_activate(window: &slint::Window, width: i32, height: i32) {
+
+pub fn set_size_no_activate(window: NativeWindow, width: i32, height: i32) -> bool {
+    let Some(hwnd) = hwnd_from_native(window) else {
+        return false;
+    };
     let width = width.max(1);
     let height = height.max(1);
-    if let Some(hwnd) = native_handle(window) {
-        unsafe {
-            let _ = SetWindowPos(
-                hwnd,
-                None,
-                0,
-                0,
-                width,
-                height,
-                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
-            );
-        }
-        return;
+    unsafe {
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            0,
+            0,
+            width,
+            height,
+            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
     }
-    window.set_size(slint::PhysicalSize::new(width as u32, height as u32));
+    true
 }
-pub fn restore_position(window: &slint::Window) {
-    let Some(hwnd) = native_handle(window) else {
+
+pub fn restore_position(window: NativeWindow) {
+    let Some(hwnd) = hwnd_from_native(window) else {
         return;
     };
     let Some((width, height)) = rect_size(hwnd) else {
@@ -1164,8 +1091,8 @@ pub fn any_mouse_button_down() -> bool {
             .any(|vk| (GetAsyncKeyState(i32::from(vk.0)) as u16 & 0x8000) != 0)
     }
 }
-pub fn has_mouse_capture(window: &slint::Window) -> bool {
-    native_handle(window).is_some_and(|hwnd| unsafe { GetCapture() == hwnd })
+pub fn has_mouse_capture(window: NativeWindow) -> bool {
+    hwnd_from_native(window).is_some_and(|hwnd| unsafe { GetCapture() == hwnd })
 }
 pub fn key_modifiers() -> u32 {
     unsafe {
@@ -1184,21 +1111,8 @@ pub fn key_modifiers() -> u32 {
         flags
     }
 }
-fn native_handle(window: &slint::Window) -> Option<HWND> {
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    use slint::winit_030::WinitWindowAccessor;
-    window
-        .with_winit_window(|w| {
-            if let RawWindowHandle::Win32(h) = w.window_handle().ok()?.as_raw() {
-                Some(HWND(h.hwnd.get() as _))
-            } else {
-                None
-            }
-        })
-        .flatten()
-}
-pub fn native_ready(window: &slint::Window) -> bool {
-    native_handle(window).is_some_and(|hwnd| unsafe { IsWindow(Some(hwnd)).as_bool() })
+pub fn native_ready(window: NativeWindow) -> bool {
+    hwnd_from_native(window).is_some_and(|hwnd| unsafe { IsWindow(Some(hwnd)).as_bool() })
 }
 /// Frame bookkeeping, kept in window properties. A property dies with its HWND, so a recreated
 /// window invalidates every "already applied" answer by itself and no global cache can go stale.
@@ -1222,9 +1136,7 @@ unsafe fn clear_region(hwnd: HWND) {
     }
 }
 
-/// Outer size in physical pixels, or None once the native handle is gone. `winit::Window::
-/// outer_size` panics in that case, and a dead handle is reachable here: Windows destroys an
-/// owned window together with its owner, while Slint keeps the component alive.
+/// Outer size in physical pixels, or None once the native handle is gone.
 fn rect_size(hwnd: HWND) -> Option<(u32, u32)> {
     unsafe {
         let mut rect = RECT::default();
@@ -1236,23 +1148,27 @@ fn rect_size(hwnd: HWND) -> Option<(u32, u32)> {
         })
     }
 }
-pub fn outer_size_of(window: &slint::Window) -> Option<(u32, u32)> {
-    native_handle(window).and_then(rect_size)
+pub fn outer_size_of(window: NativeWindow) -> Option<(u32, u32)> {
+    hwnd_from_native(window).and_then(rect_size)
+}
+
+/// Runs `show` while `WS_EX_NOACTIVATE` is temporarily applied to `window`, then restores
+/// the original extended style.
+pub fn with_no_activate<T>(window: NativeWindow, show: impl FnOnce() -> T) -> Option<T> {
+    let hwnd = hwnd_from_native(window)?;
+    unsafe {
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_NOACTIVATE.0 as isize);
+        let result = show();
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex);
+        Some(result)
+    }
 }
 
 /// Restore an existing hidden edge window without activating it or revealing
 /// its expanded rectangle. Geometry and clipping must be prepared beforehand.
-pub fn show_without_activation(window: &slint::Window) -> Result<(), slint::PlatformError> {
-    let Some(hwnd) = native_handle(window) else {
-        return Ok(());
-    };
-    unsafe {
-        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_NOACTIVATE.0 as isize);
-        let result = show_window(window);
-        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex);
-        result
-    }
+pub fn show_without_activation(window: NativeWindow) {
+    let _ = with_no_activate(window, || ensure_shown_no_activate(window));
 }
 // Suppress the legacy non-client renderer while retaining the sizing style
 // DWM requires for a composited outline. Never add WS_CAPTION to a Slint window.
@@ -1274,11 +1190,11 @@ unsafe fn clear_launcher_drag(hwnd: HWND) {
 /// Capture pointer movement without entering Windows' SC_MOVE / Aero Snap loop.
 /// Waits until movement exceeds `threshold_px` before moving the HWND so clicking the
 /// title bar never detaches or nudges a docked window.
-pub fn begin_launcher_drag(window: &slint::Window, threshold_px: i32) {
+pub fn begin_launcher_drag(window: NativeWindow, threshold_px: i32) {
     // show() before the event loop can precede creation of the HWND. Never
     // assume the startup decoration call installed the launcher message path.
     ensure_launcher(window);
-    let Some(hwnd) = native_handle(window) else {
+    let Some(hwnd) = hwnd_from_native(window) else {
         return;
     };
     unsafe {
@@ -1301,15 +1217,15 @@ pub fn begin_launcher_drag(window: &slint::Window, threshold_px: i32) {
             drop(Box::from_raw(pointer));
             return;
         }
-        // Winit usually owns capture already after the left-button press.
+        // The toolkit usually owns capture already after the left-button press.
         // Reacquiring it can send WM_CAPTURECHANGED with this same HWND.
         if GetCapture() != hwnd {
             SetCapture(hwnd);
         }
     }
 }
-pub fn is_launcher_drag_active(window: &slint::Window) -> bool {
-    let Some(hwnd) = native_handle(window) else {
+pub fn is_launcher_drag_active(window: NativeWindow) -> bool {
+    let Some(hwnd) = hwnd_from_native(window) else {
         return false;
     };
     unsafe {
@@ -1317,8 +1233,8 @@ pub fn is_launcher_drag_active(window: &slint::Window) -> bool {
         !pointer.is_null() && (*pointer).active
     }
 }
-pub fn reanchor_launcher_drag(window: &slint::Window) {
-    let Some(hwnd) = native_handle(window) else {
+pub fn reanchor_launcher_drag(window: NativeWindow) {
+    let Some(hwnd) = hwnd_from_native(window) else {
         return;
     };
     unsafe {
@@ -1337,8 +1253,8 @@ pub fn reanchor_launcher_drag(window: &slint::Window) {
         }
     }
 }
-pub fn cancel_launcher_drag(window: &slint::Window) {
-    let Some(hwnd) = native_handle(window) else {
+pub fn cancel_launcher_drag(window: NativeWindow) {
+    let Some(hwnd) = hwnd_from_native(window) else {
         return;
     };
     unsafe {
@@ -1400,24 +1316,21 @@ fn resize_hit_for_hwnd(
     ))
 }
 
-pub fn set_resize_edges(window: &slint::Window, allowed_mask: u8) {
-    if let Some(hwnd) = native_handle(window) {
+pub fn set_resize_edges(window: NativeWindow, allowed_mask: u8) {
+    if let Some(hwnd) = hwnd_from_native(window) {
         unsafe {
             set_prop_value(hwnd, w!("Raptim.ResizeMask"), usize::from(allowed_mask) + 1);
         }
     }
 }
 
-pub fn is_sizing(window: &slint::Window) -> bool {
-    native_handle(window).is_some_and(|hwnd| unsafe { prop_value(hwnd, w!("Raptim.Sizing")) != 0 })
+pub fn is_sizing(window: NativeWindow) -> bool {
+    hwnd_from_native(window)
+        .is_some_and(|hwnd| unsafe { prop_value(hwnd, w!("Raptim.Sizing")) != 0 })
 }
 
-pub fn cursor_on_resize_border(
-    window: &slint::Window,
-    cursor: (i32, i32),
-    allowed_mask: u8,
-) -> bool {
-    native_handle(window).is_some_and(|hwnd| {
+pub fn cursor_on_resize_border(window: NativeWindow, cursor: (i32, i32), allowed_mask: u8) -> bool {
+    hwnd_from_native(window).is_some_and(|hwnd| {
         matches!(
             resize_hit_for_hwnd(hwnd, cursor, allowed_mask),
             Some(hit) if hit != crate::docking::ResizeHit::Client
@@ -1610,15 +1523,42 @@ unsafe extern "system" fn frame_proc(
 /// assume it is the first call: each write below rebuilds DWM's frame, and a rebuild while the
 /// window is sliding is the corner-and-shadow pop this used to show. Every one of them is now
 /// guarded by the state already applied to this HWND.
-pub fn decorate(window: &slint::Window) {
-    decorate_inner(window, false);
+pub fn decorate(window: NativeWindow, fallback_size: (u32, u32), os_scale: f32) {
+    decorate_inner(window, fallback_size, os_scale, false);
 }
 
-fn decorate_inner(window: &slint::Window, preserve_edge_clip: bool) {
-    let Some(hwnd) = native_handle(window) else {
+fn effective_hwnd_scale(hwnd: HWND, hint: f32) -> f32 {
+    if hint.is_finite() && hint > 0.0 {
+        hint
+    } else {
+        hwnd_os_scale(hwnd)
+    }
+}
+
+/// Records first-time window-button configuration on an HWND; returns `true` only once per HWND.
+pub fn claim_buttons_init(window: NativeWindow) -> bool {
+    let Some(hwnd) = hwnd_from_native(window) else {
+        return false;
+    };
+    unsafe {
+        if prop_value(hwnd, w!("Raptim.Buttons")) == 0 {
+            set_prop_value(hwnd, w!("Raptim.Buttons"), 1);
+            true
+        } else {
+            false
+        }
+    }
+}
+
+fn decorate_inner(
+    window: NativeWindow,
+    fallback_size: (u32, u32),
+    os_scale: f32,
+    preserve_edge_clip: bool,
+) {
+    let Some(hwnd) = hwnd_from_native(window) else {
         return;
     };
-    use slint::winit_030::{WinitWindowAccessor, winit::window::WindowButtons};
     unsafe {
         // Read before the remove: a work-area clip leaves DONOTROUND and a region behind, and
         // 2 is the only marker that says so. Non-undock refresh paths (`launcher_window`,
@@ -1636,21 +1576,8 @@ fn decorate_inner(window: &slint::Window, preserve_edge_clip: bool) {
         if ex != tool {
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, tool);
         }
-        if prop_value(hwnd, w!("Raptim.Buttons")) == 0 {
-            set_prop_value(hwnd, w!("Raptim.Buttons"), 1);
-            let already_close_only = window
-                .with_winit_window(|w| w.enabled_buttons() == WindowButtons::CLOSE)
-                .unwrap_or(false);
-            if !already_close_only {
-                window.with_winit_window(|w| {
-                    // 窗口隐藏到托盘/贴边即为关闭语义；最小化会让跳过任务栏的窗口无法找回。
-                    // winit writes GWL_STYLE and re-frames the window to apply this.
-                    w.set_enabled_buttons(WindowButtons::CLOSE);
-                });
-            }
-        }
         // Only seed Raptim.Dark on first decoration so explicit Light/Dark overrides via
-        // `apply_window_theme` are never reverted by `winit::Window::theme()`.
+        // `apply_native_dark_mode` are never reverted.
         if prop_value(hwnd, w!("Raptim.Dark")) == 0 {
             let dark = system_dark_mode();
             set_prop_value(hwnd, w!("Raptim.Dark"), dark as usize + 1);
@@ -1688,18 +1615,15 @@ fn decorate_inner(window: &slint::Window, preserve_edge_clip: bool) {
                 4,
             );
             let _ = DwmExtendFrameIntoClientArea(hwnd, &MARGINS::default());
-            refresh_border(window);
+            refresh_border(hwnd);
             if rounded {
                 // Let the compositor anti-alias corners. An HRGN here disables DWM
                 // rounding and creates visibly jagged edges, especially at high DPI.
                 clear_region(hwnd);
                 set_prop_value(hwnd, w!("Raptim.Frame"), 1);
             } else {
-                let (width, height) = rect_size(hwnd).unwrap_or_else(|| {
-                    let size = surface_size(window);
-                    (size.width, size.height)
-                });
-                let diameter = (16. * os_scale_factor(window)).round() as i32;
+                let (width, height) = rect_size(hwnd).unwrap_or(fallback_size);
+                let diameter = (16. * effective_hwnd_scale(hwnd, os_scale)).round() as i32;
                 let region = CreateRoundRectRgn(
                     0,
                     0,
@@ -1719,28 +1643,47 @@ fn decorate_inner(window: &slint::Window, preserve_edge_clip: bool) {
         }
     }
 }
-/// Skip the taskbar for a Slint window. Checked against the live style bits rather than remembered:
-/// winit rebuilds both style words from its own idea of the window every time it applies a style,
-/// so a "this was already done" note could go stale and leave the launcher in the taskbar.
-pub fn skip_taskbar(window: &slint::Window) {
-    use slint::winit_030::WinitWindowAccessor;
-    use slint::winit_030::winit::platform::windows::WindowExtWindows;
-    let Some(hwnd) = native_handle(window) else {
-        return;
-    };
-    let hidden = unsafe {
+
+pub fn is_skipping_taskbar(window: NativeWindow) -> bool {
+    hwnd_from_native(window).is_some_and(|hwnd| unsafe {
         let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
         ex & WS_EX_TOOLWINDOW.0 as isize != 0 && ex & WS_EX_APPWINDOW.0 as isize == 0
-    };
-    if hidden {
-        return;
-    }
-    window.with_winit_window(|w| w.set_skip_taskbar(true));
+    })
 }
+
+pub fn skip_taskbar(window: NativeWindow) {
+    let Some(hwnd) = hwnd_from_native(window) else {
+        return;
+    };
+    unsafe {
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let tool = (ex & !(WS_EX_APPWINDOW.0 as isize)) | WS_EX_TOOLWINDOW.0 as isize;
+        if ex != tool {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, tool);
+        }
+    }
+}
+
+pub fn ensure_custom_frame(window: NativeWindow) {
+    if let Some(hwnd) = hwnd_from_native(window) {
+        unsafe {
+            enable_custom_frame(hwnd);
+        }
+    }
+}
+
+pub fn mark_launcher_window(window: NativeWindow) {
+    if let Some(hwnd) = hwnd_from_native(window) {
+        unsafe {
+            let _ = SetPropW(hwnd, w!("Raptim.Launcher"), Some(HANDLE(1usize as _)));
+        }
+    }
+}
+
 /// Re-apply the decoration after a resize, a scale-factor change or a theme change
 /// while preserving any active docked work-area clip.
-pub fn refresh_geometry(window: &slint::Window) {
-    decorate_inner(window, true);
+pub fn refresh_geometry(window: NativeWindow, fallback_size: (u32, u32), os_scale: f32) {
+    decorate_inner(window, fallback_size, os_scale, true);
 }
 unsafe fn enable_custom_frame(hwnd: HWND) {
     unsafe {
@@ -1770,13 +1713,11 @@ unsafe fn enable_custom_frame(hwnd: HWND) {
         }
     }
 }
-fn refresh_border(window: &slint::Window) {
-    if let Some(hwnd) = native_handle(window) {
-        unsafe {
-            // DWMWA_COLOR_NONE: no accent tint or active/inactive color changes.
-            let color = COLORREF(0xfffffffe);
-            let _ = DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &color as *const _ as _, 4);
-        }
+fn refresh_border(hwnd: HWND) {
+    unsafe {
+        // DWMWA_COLOR_NONE: no accent tint or active/inactive color changes.
+        let color = COLORREF(0xfffffffe);
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &color as *const _ as _, 4);
     }
 }
 pub fn monitor_work_and_scale_at(
@@ -1818,64 +1759,61 @@ pub fn monitor_work_and_scale_at(
 pub fn work_area_at(point: (i32, i32)) -> Option<crate::windowing::Rect> {
     monitor_work_and_scale_at(point).map(|(work, _)| work)
 }
-pub fn move_to_cursor_screen(
-    window: &slint::Window,
+#[derive(Clone, Copy, Debug)]
+pub struct CursorScreenPlacement {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub min_width: u32,
+    pub min_height: u32,
+    pub effective_scale: f32,
+}
+
+pub fn plan_cursor_screen_placement(
+    fallback_os_scale: f32,
+    forced_scale: Option<f32>,
     logical_size: (f32, f32),
     min_logical: (f32, f32),
     at_cursor: bool,
-) -> bool {
+) -> Option<CursorScreenPlacement> {
     let point = cursor();
-    let Some((work, monitor_scale)) = monitor_work_and_scale_at(point) else {
-        return false;
-    };
-    let os_scale = monitor_scale.unwrap_or_else(|| os_scale_factor(window));
-    let effective_scale = if std::env::var_os("SLINT_SCALE_FACTOR").is_some() {
-        window.scale_factor().max(0.5)
-    } else {
+    let (work, monitor_scale) = monitor_work_and_scale_at(point)?;
+    let os_scale = monitor_scale.unwrap_or(fallback_os_scale);
+    let effective_scale = forced_scale.unwrap_or_else(|| {
         crate::windowing::effective_scale_factor_for_work(
             os_scale,
             crate::windowing::ui_scale_percent(),
             Some(work),
         )
-    };
-    let (width_u, height_u) = crate::windowing::scaled_physical_size(
+    });
+    let (width, height) = crate::windowing::scaled_physical_size(
         logical_size.0.max(min_logical.0),
         logical_size.1.max(min_logical.1),
         effective_scale,
         work,
     );
-    let (min_w, min_h) = crate::windowing::scaled_min_physical_size(
+    let (min_width, min_height) = crate::windowing::scaled_min_physical_size(
         min_logical.0,
         min_logical.1,
         effective_scale,
         Some(work),
     );
-    let size = (width_u as i32, height_u as i32);
+    let size = (width as i32, height as i32);
     let (x, y) = if at_cursor {
         crate::windowing::cursor_position(point, size, work)
     } else {
         crate::windowing::centered_position(work, size, work)
     };
-    crate::windowing::close_popups(window);
-    // Move to the cursor's monitor first so Windows associates per-monitor DPI before resizing.
-    window.set_position(slint::PhysicalPosition::new(x, y));
-    let scale_changed = std::env::var_os("SLINT_SCALE_FACTOR").is_none()
-        && (window.scale_factor() - effective_scale).abs() > 0.001;
-    let size_changed = outer_size_of(window) != Some((width_u, height_u));
-    if scale_changed {
-        window.dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged {
-            scale_factor: effective_scale,
-        });
-    }
-    set_min_physical_size(window, min_w, min_h);
-    if size_changed || scale_changed {
-        window.set_size(slint::PhysicalSize::new(width_u, height_u));
-        crate::windowing::sync_logical_size(window, width_u, height_u, effective_scale);
-    }
-    if window.position() != slint::PhysicalPosition::new(x, y) {
-        window.set_position(slint::PhysicalPosition::new(x, y));
-    }
-    true
+    Some(CursorScreenPlacement {
+        x,
+        y,
+        width,
+        height,
+        min_width,
+        min_height,
+        effective_scale,
+    })
 }
 thread_local! {
     static MONITOR_CACHE: RefCell<Option<Vec<crate::windowing::Rect>>> = const { RefCell::new(None) };
@@ -1901,14 +1839,17 @@ unsafe extern "system" fn collect_monitor_rect(
     }
     true.into()
 }
-pub fn move_clipped(window: &slint::Window, position: (i32, i32), work: crate::windowing::Rect) {
-    let Some(hwnd) = native_handle(window) else {
+pub fn move_clipped(
+    window: NativeWindow,
+    position: (i32, i32),
+    work: crate::windowing::Rect,
+    fallback_size: (u32, u32),
+    os_scale: f32,
+) {
+    let Some(hwnd) = hwnd_from_native(window) else {
         return;
     };
-    let (width, height) = outer_size_of(window).unwrap_or_else(|| {
-        let size = window.size();
-        (size.width, size.height)
-    });
+    let (width, height) = rect_size(hwnd).unwrap_or(fallback_size);
     let destination = crate::windowing::Rect {
         x: position.0,
         y: position.1,
@@ -1966,12 +1907,12 @@ pub fn move_clipped(window: &slint::Window, position: (i32, i32), work: crate::w
         }
     }
     if clip {
-        clip_to_work_area(window, work);
+        clip_to_work_area(hwnd, work, os_scale);
     }
 }
 /// Complete a docked slide without rebuilding its frame/corners on the last tick.
-pub fn finish_edge_motion(window: &slint::Window) {
-    if let Some(hwnd) = native_handle(window) {
+pub fn finish_edge_motion(window: NativeWindow) {
+    if let Some(hwnd) = hwnd_from_native(window) {
         unsafe {
             if prop_value(hwnd, w!("Raptim.EdgeClip")) == 1 {
                 let _ = RemovePropW(hwnd, w!("Raptim.EdgeClip"));
@@ -1981,13 +1922,14 @@ pub fn finish_edge_motion(window: &slint::Window) {
 }
 /// Suppresses DWM shadows at rest on a collapsed docked window (either cloaking a
 /// 0-pixel hide or disabling NC rendering when only a thin strip remains visible).
+/// Returns `true` when the window was uncloaked and the caller should trigger a full redraw.
 pub fn set_collapsed_appearance(
-    window: &slint::Window,
+    window: NativeWindow,
     appearance: crate::docking::CollapsedAppearance,
-) {
+) -> bool {
     use crate::docking::CollapsedAppearance;
-    let Some(hwnd) = native_handle(window) else {
-        return;
+    let Some(hwnd) = hwnd_from_native(window) else {
+        return false;
     };
     unsafe {
         let want_cloaked = appearance == CollapsedAppearance::Cloaked;
@@ -2052,15 +1994,13 @@ pub fn set_collapsed_appearance(
             let _ = DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, &cloak as *const _ as _, 4);
             set_prop_value(hwnd, w!("Raptim.Cloaked"), 0);
             record_os_dirty_full(hwnd);
-            crate::windowing::invalidate(window);
+            return true;
         }
     }
+    false
 }
 /// Native clip prevents a sliding window leaking onto an adjacent display.
-fn clip_to_work_area(window: &slint::Window, work: crate::windowing::Rect) {
-    let Some(hwnd) = native_handle(window) else {
-        return;
-    };
+fn clip_to_work_area(hwnd: HWND, work: crate::windowing::Rect, os_scale: f32) {
     unsafe {
         let first = prop_value(hwnd, w!("Raptim.EdgeClip")) != 2;
         set_prop_value(hwnd, w!("Raptim.EdgeClip"), 2);
@@ -2092,7 +2032,7 @@ fn clip_to_work_area(window: &slint::Window, work: crate::windowing::Rect) {
             // A slide translates a fixed shape. Scaling its radius by the visible
             // fraction makes corners inflate and snap when DWM takes over again.
             // Use OS scale so the fallback/clip radius matches Windows' 8-DIP DWM rounding.
-            let diameter = (16. * os_scale_factor(window)).round() as i32;
+            let diameter = (16. * effective_hwnd_scale(hwnd, os_scale)).round() as i32;
             let rounded = CreateRoundRectRgn(
                 0,
                 0,
@@ -2113,9 +2053,11 @@ fn clip_to_work_area(window: &slint::Window, work: crate::windowing::Rect) {
         }
     }
 }
-pub fn set_opacity(window: &slint::Window, opacity: f32) {
-    let Some(hwnd) = native_handle(window) else {
-        return;
+/// Updates window layered alpha; returns `true` when `WS_EX_LAYERED` was just cleared on a
+/// visible window and the caller should invalidate/repaint.
+pub fn set_opacity(window: NativeWindow, opacity: f32, visible: bool) -> bool {
+    let Some(hwnd) = hwnd_from_native(window) else {
+        return false;
     };
     unsafe {
         let alpha = (opacity.clamp(0., 1.) * 255.).round() as u8;
@@ -2125,7 +2067,7 @@ pub fn set_opacity(window: &slint::Window, opacity: f32) {
         if GetPropW(hwnd, w!("Raptim.Alpha")).0 as usize == usize::from(alpha) + 1
             && has_layered == want_layered
         {
-            return;
+            return false;
         }
         let _ = SetPropW(
             hwnd,
@@ -2136,14 +2078,14 @@ pub fn set_opacity(window: &slint::Window, opacity: f32) {
             if has_layered {
                 SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style & !(WS_EX_LAYERED.0 as isize));
                 record_os_dirty_full(hwnd);
-                if window.is_visible() {
+                if visible {
                     let _ = RedrawWindow(
                         Some(hwnd),
                         None,
                         None,
                         RDW_ERASE | RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN,
                     );
-                    crate::windowing::invalidate(window);
+                    return true;
                 }
             }
         } else {
@@ -2153,6 +2095,7 @@ pub fn set_opacity(window: &slint::Window, opacity: f32) {
             let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), alpha, LWA_ALPHA);
         }
     }
+    false
 }
 static ANIMATIONS_CACHE: AtomicU8 = AtomicU8::new(0);
 
@@ -2212,23 +2155,22 @@ pub fn reveal_file(path: &Path) -> Result<(), String> {
         result
     }
 }
-pub fn is_topmost(window: &slint::Window) -> bool {
-    native_handle(window).is_some_and(|hwnd| unsafe {
+pub fn is_topmost(window: NativeWindow) -> bool {
+    hwnd_from_native(window).is_some_and(|hwnd| unsafe {
         GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST.0 as isize != 0
     })
 }
 
-pub fn topmost(window: &slint::Window, enabled: bool) {
-    let Some(hwnd) = native_handle(window) else {
+pub fn topmost(window: NativeWindow, enabled: bool) {
+    let Some(hwnd) = hwnd_from_native(window) else {
         return;
     };
     unsafe {
         let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
         if (ex & WS_EX_TOPMOST.0 as isize != 0) == enabled {
-            // Already in that band - the common answer on a summon path. winit's `set_window_level`
-            // reaches the same place by rewriting both style words from its own state, which drops
-            // `WS_EX_TOOLWINDOW` and gives DWM a reason to redraw the frame under a window that is
-            // mid-slide, so the band is set directly here.
+            // Already in that band - the common answer on a summon path. Rewriting style words
+            // from toolkit state drops `WS_EX_TOOLWINDOW` and gives DWM a reason to redraw the
+            // frame under a window that is mid-slide, so the band is set directly here.
             return;
         }
         let _ = SetWindowPos(
@@ -2247,45 +2189,68 @@ pub fn topmost(window: &slint::Window, enabled: bool) {
         enable_custom_frame(hwnd);
     }
 }
-pub fn launcher_window(window: &slint::Window) {
-    if let Some(hwnd) = native_handle(window) {
+
+pub fn is_launcher_window(window: NativeWindow) -> bool {
+    hwnd_from_native(window)
+        .is_some_and(|hwnd| unsafe { !GetPropW(hwnd, w!("Raptim.Launcher")).is_invalid() })
+}
+
+pub fn launcher_window(window: NativeWindow, fallback_size: (u32, u32), os_scale: f32) {
+    if let Some(hwnd) = hwnd_from_native(window) {
         unsafe {
             let _ = SetPropW(hwnd, w!("Raptim.Launcher"), Some(HANDLE(1usize as _)));
         }
     }
     skip_taskbar(window);
-    decorate_inner(window, true);
+    decorate_inner(window, fallback_size, os_scale, true);
 }
+
 /// Idempotent: safe on the first native event, and after a recreated HWND.
-fn ensure_launcher(window: &slint::Window) {
-    if native_handle(window)
+fn ensure_launcher(window: NativeWindow) {
+    if hwnd_from_native(window)
         .is_some_and(|hwnd| unsafe { GetPropW(hwnd, w!("Raptim.Launcher")).is_invalid() })
     {
-        launcher_window(window);
+        launcher_window(window, (0, 0), 0.0);
     }
 }
-/// `ensure_launcher` for a per-event path. Resolving the HWND through winit costs more than the
-/// property read that guards it, so the handle is cached — but not the answer. A stale handle
-/// fails `IsWindow`, falls back to a fresh lookup, and a recreated window is re-subclassed.
+
+/// `ensure_launcher` for a per-event path. Caches the HWND so a fast property check suffices;
+/// a recreated HWND fails the property check and is re-subclassed automatically.
 #[derive(Default)]
 pub struct LauncherProbe(Option<HWND>);
 impl LauncherProbe {
-    pub fn ensure(&mut self, window: &slint::Window) {
-        if self
-            .0
+    /// Fast-path check against the cached HWND without resolving handles on every event.
+    pub fn is_ready(&self) -> bool {
+        self.0
             .is_some_and(|hwnd| unsafe { !GetPropW(hwnd, w!("Raptim.Launcher")).is_invalid() })
-        {
-            return;
+    }
+
+    /// Caches `window` for subsequent `is_ready()` checks.
+    pub fn track(&mut self, window: NativeWindow) {
+        self.0 = hwnd_from_native(window);
+    }
+
+    /// Returns `true` when this call initialized a new or recreated launcher HWND.
+    pub fn ensure(
+        &mut self,
+        window: NativeWindow,
+        fallback_size: (u32, u32),
+        os_scale: f32,
+    ) -> bool {
+        if self.is_ready() {
+            return false;
         }
-        let Some(hwnd) = native_handle(window) else {
-            return;
+        let Some(hwnd) = hwnd_from_native(window) else {
+            return false;
         };
         self.0 = Some(hwnd);
         unsafe {
             if GetPropW(hwnd, w!("Raptim.Launcher")).is_invalid() {
-                launcher_window(window);
+                launcher_window(window, fallback_size, os_scale);
+                return true;
             }
         }
+        false
     }
 }
 /// Reads Windows' app light/dark preference directly from the registry so collapsed
@@ -2321,7 +2286,7 @@ fn system_dark_mode() -> bool {
     dark
 }
 
-fn resolve_dark_mode(theme_mode: u8) -> bool {
+pub fn resolve_dark_mode(theme_mode: u8) -> bool {
     match theme_mode {
         1 => false,
         2 => true,
@@ -2397,45 +2362,29 @@ pub fn system_locale() -> crate::i18n::Locale {
         .map_or(crate::i18n::Locale::EnUs, crate::i18n::parse_locale_tag)
 }
 
-pub fn apply_window_theme(window: &slint::Window, theme_mode: u8, force_redraw: bool) -> bool {
-    let dark = resolve_dark_mode(theme_mode);
-    use slint::winit_030::{WinitWindowAccessor, winit::window::Theme};
-    let scheme = if dark {
-        i_slint_core::items::ColorScheme::Dark
-    } else {
-        i_slint_core::items::ColorScheme::Light
+/// Updates `DWMWA_USE_IMMERSIVE_DARK_MODE` on `window` when the dark flag changed.
+/// Returns `true` if the native HWND attribute was updated.
+pub fn apply_native_dark_mode(window: NativeWindow, dark: bool) -> bool {
+    let Some(hwnd) = hwnd_from_native(window) else {
+        return false;
     };
-    let inner = i_slint_core::window::WindowInner::from_pub(window);
-    let scheme_changed = inner.context().color_scheme(None) != scheme;
-    inner.context().set_color_scheme(scheme);
-    let mut hwnd_changed = false;
-    if let Some(hwnd) = native_handle(window) {
-        unsafe {
-            if prop_value(hwnd, w!("Raptim.Dark")) != dark as usize + 1 {
-                set_prop_value(hwnd, w!("Raptim.Dark"), dark as usize + 1);
-                hwnd_changed = true;
-                let immersive = windows::core::BOOL::from(dark);
-                let _ = DwmSetWindowAttribute(
-                    hwnd,
-                    DWMWA_USE_IMMERSIVE_DARK_MODE,
-                    &immersive as *const _ as _,
-                    4,
-                );
-            }
+    unsafe {
+        if prop_value(hwnd, w!("Raptim.Dark")) != dark as usize + 1 {
+            set_prop_value(hwnd, w!("Raptim.Dark"), dark as usize + 1);
+            let immersive = windows::core::BOOL::from(dark);
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                &immersive as *const _ as _,
+                4,
+            );
+            return true;
         }
     }
-    if scheme_changed || hwnd_changed || force_redraw {
-        let _ = window.with_winit_window(|w| {
-            w.set_theme(Some(if dark { Theme::Dark } else { Theme::Light }));
-        });
-        crate::windowing::invalidate(window);
-    }
-    scheme_changed || hwnd_changed
+    false
 }
 
-pub fn geometry(
-    window: &slint::Window,
-) -> Option<(crate::windowing::Rect, crate::windowing::Rect)> {
+pub fn geometry(window: NativeWindow) -> Option<(crate::windowing::Rect, crate::windowing::Rect)> {
     geometry_for_dock(window, None)
 }
 
@@ -2450,10 +2399,10 @@ fn monitor_for_rect(rect: crate::windowing::Rect) -> HMONITOR {
 }
 
 pub fn geometry_for_dock(
-    window: &slint::Window,
+    window: NativeWindow,
     expanded: Option<crate::windowing::Rect>,
 ) -> Option<(crate::windowing::Rect, crate::windowing::Rect)> {
-    let hwnd = native_handle(window)?;
+    let hwnd = hwnd_from_native(window)?;
     unsafe {
         let mut r = RECT::default();
         GetWindowRect(hwnd, &mut r).ok()?;
@@ -2484,8 +2433,8 @@ pub fn app_has_focus() -> bool {
         pid == GetCurrentProcessId()
     }
 }
-pub fn window_active(window: &slint::Window) -> bool {
-    native_handle(window).is_some_and(|hwnd| unsafe { GetForegroundWindow() == hwnd })
+pub fn window_active(window: NativeWindow) -> bool {
+    hwnd_from_native(window).is_some_and(|hwnd| unsafe { GetForegroundWindow() == hwnd })
 }
 
 #[path = "autostart.rs"]
@@ -2535,11 +2484,13 @@ pub use shell_actions::{
 pub use tray::Tray;
 
 pub fn show_menu(
-    window: &slint::Window,
+    window: NativeWindow,
     items: &[crate::menus::MenuItem],
-    background: slint::Color,
+    scale: f32,
+    os_scale: f32,
+    dark: bool,
 ) -> Option<u32> {
-    fluent_menu::show(window, items, background)
+    fluent_menu::show(window, items, scale, os_scale, dark)
 }
 
 fn monitor_info_from_handle(monitor: HMONITOR) -> Option<(crate::windowing::Rect, f32, String)> {
@@ -2581,33 +2532,37 @@ pub fn monitor_info_for_rect(
     monitor_info_from_handle(monitor_for_rect(rect))
 }
 
-pub fn monitor_info_for_name(
-    window: &slint::Window,
-    name: &str,
-) -> Option<(crate::windowing::Rect, f32, String)> {
-    use slint::winit_030::WinitWindowAccessor;
+unsafe extern "system" fn find_monitor_by_name(
+    monitor: HMONITOR,
+    _: HDC,
+    _: *mut RECT,
+    data: LPARAM,
+) -> windows::core::BOOL {
+    let ctx =
+        unsafe { &mut *(data.0 as *mut (&str, Option<(crate::windowing::Rect, f32, String)>)) };
+    if let Some(info) = monitor_info_from_handle(monitor)
+        && info.2 == ctx.0
+    {
+        ctx.1 = Some(info);
+        return false.into();
+    }
+    true.into()
+}
+
+pub fn monitor_info_for_name(name: &str) -> Option<(crate::windowing::Rect, f32, String)> {
     if name.is_empty() {
         return None;
     }
-    let matched = window
-        .with_winit_window(|w| {
-            w.available_monitors()
-                .find(|m| m.name().as_deref() == Some(name))
-                .map(|m| (m.position(), m.scale_factor() as f32))
-        })
-        .flatten()?;
-    let point = (matched.0.x, matched.0.y);
-    let monitor = unsafe {
-        MonitorFromPoint(
-            POINT {
-                x: point.0,
-                y: point.1,
-            },
-            MONITOR_DEFAULTTONEAREST,
-        )
-    };
-    monitor_info_from_handle(monitor)
-        .or_else(|| work_area_at(point).map(|work| (work, matched.1.max(0.5), name.to_string())))
+    let mut ctx: (&str, Option<(crate::windowing::Rect, f32, String)>) = (name, None);
+    unsafe {
+        let _ = EnumDisplayMonitors(
+            None,
+            None,
+            Some(find_monitor_by_name),
+            LPARAM((&raw mut ctx) as isize),
+        );
+    }
+    ctx.1
 }
 
 pub fn monitor_name(rect: crate::windowing::Rect) -> String {
@@ -2615,38 +2570,45 @@ pub fn monitor_name(rect: crate::windowing::Rect) -> String {
         .map(|(_, _, name)| name)
         .unwrap_or_default()
 }
-pub fn restore_saved(
-    window: &slint::Window,
+
+#[derive(Clone, Debug)]
+pub struct RestorePlan {
+    pub target_rect: crate::windowing::Rect,
+    pub work: crate::windowing::Rect,
+    pub os_scale: f32,
+    pub effective_scale: f32,
+    pub min_width: u32,
+    pub min_height: u32,
+    pub monitor: String,
+}
+
+pub fn plan_restore_saved(
     state: &crate::session::WindowState,
-) -> Option<(crate::windowing::Rect, crate::windowing::Rect, f32, String)> {
+    forced_scale: Option<f32>,
+) -> Option<RestorePlan> {
     if !state.valid_geometry() {
         return None;
     }
-    let resolved = monitor_info_for_name(window, &state.monitor).or_else(|| {
-        let probe = crate::windowing::Rect {
-            x: state.x,
-            y: state.y,
-            width: 1,
-            height: 1,
-        };
-        monitor_info_for_rect(probe)
-    })?;
-    let (work, os_scale, resolved_monitor) = resolved;
+    let (work, os_scale, resolved_monitor) =
+        monitor_info_for_name(&state.monitor).or_else(|| {
+            let probe = crate::windowing::Rect {
+                x: state.x,
+                y: state.y,
+                width: 1,
+                height: 1,
+            };
+            monitor_info_for_rect(probe)
+        })?;
     let target_scale = crate::windowing::effective_scale_factor_for_work(
         os_scale,
         crate::windowing::ui_scale_percent(),
         Some(work),
     );
-    let effective_scale = if std::env::var_os("SLINT_SCALE_FACTOR").is_some() {
-        window.scale_factor().max(0.5)
-    } else {
-        target_scale
-    };
+    let effective_scale = forced_scale.unwrap_or(target_scale);
     let (width_u, height_u) =
         crate::windowing::scaled_physical_size(state.width, state.height, effective_scale, work);
-    let (min_w, min_h) =
+    let (min_width, min_height) =
         crate::windowing::scaled_min_physical_size(320.0, 360.0, effective_scale, Some(work));
-    set_min_physical_size(window, min_w, min_h);
     let width = width_u as i32;
     let height = height_u as i32;
     let mut x = state.x.clamp(work.x, work.x + (work.width - width).max(0));
@@ -2666,28 +2628,20 @@ pub fn restore_saved(
         );
         (x, y) = (aligned.x, aligned.y);
     }
-    let target_rect = crate::windowing::Rect {
-        x,
-        y,
-        width,
-        height,
-    };
-    // Move to the destination monitor first so winit adjusts DPI and minimum-size constraints
-    // before resizing across monitors with different scale factors.
-    window.set_position(slint::PhysicalPosition::new(x, y));
-    if std::env::var_os("SLINT_SCALE_FACTOR").is_none() {
-        window.dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged {
-            scale_factor: effective_scale,
-        });
-    }
-    window.set_size(slint::PhysicalSize::new(width_u, height_u));
-    if outer_size_of(window) != Some((width_u, height_u)) {
-        set_bounds(window, target_rect);
-    } else {
-        window.set_position(slint::PhysicalPosition::new(x, y));
-    }
-    crate::windowing::sync_logical_size(window, width_u, height_u, effective_scale);
-    Some((target_rect, work, os_scale, resolved_monitor))
+    Some(RestorePlan {
+        target_rect: crate::windowing::Rect {
+            x,
+            y,
+            width,
+            height,
+        },
+        work,
+        os_scale,
+        effective_scale,
+        min_width,
+        min_height,
+        monitor: resolved_monitor,
+    })
 }
 
 #[cfg(test)]

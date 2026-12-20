@@ -1,21 +1,30 @@
-pub mod commands;
-pub mod diagnostics;
-pub mod docking;
-pub mod gestures;
-pub mod hotkey;
-pub mod i18n;
-pub mod icons;
-pub mod importing;
-pub mod launch;
-pub mod menus;
-pub mod model;
-pub mod paths;
-pub mod platform;
-pub mod policy;
-pub mod search;
-pub mod storage;
-pub mod windowing;
+pub use raptim_core::{
+    commands, diagnostics, docking, gestures, hotkey, i18n, importing, launch, menus, model, paths,
+    policy, session, storage,
+};
 
-pub mod session;
+pub mod search {
+    pub use raptim_core::search::{SearchIndex, highlight_parts, match_hint};
+
+    pub fn highlight(text: &str, query: &str) -> crate::SearchHighlight {
+        if let Some((before, hit, after)) = raptim_core::search::highlight_parts(text, query) {
+            crate::SearchHighlight {
+                before: before.into(),
+                hit: hit.into(),
+                after: after.into(),
+            }
+        } else {
+            Default::default()
+        }
+    }
+}
+
+#[path = "icons_slint.rs"]
+pub mod icons;
+
+#[path = "platform_slint.rs"]
+pub mod platform;
+
+pub mod windowing;
 
 slint::include_modules!();

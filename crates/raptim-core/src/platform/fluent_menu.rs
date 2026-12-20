@@ -542,16 +542,17 @@ unsafe fn build(items: &[MenuItem], paint: &Paint) -> windows::core::Result<HMEN
         result
     }
 }
-pub fn show(window: &slint::Window, items: &[MenuItem], background: slint::Color) -> Option<u32> {
+pub fn show(
+    window: NativeWindow,
+    items: &[MenuItem],
+    scale: f32,
+    os_scale: f32,
+    dark: bool,
+) -> Option<u32> {
     if ACTIVE_PAINT.with(|p| !p.get().is_null()) {
         return None;
     }
-    let hwnd = native_handle(window)?;
-    let dark =
-        u32::from(background.red()) + u32::from(background.green()) + u32::from(background.blue())
-            < 384;
-    let os_scale = os_scale_factor(window);
-    let scale = crate::windowing::menu_scale_factor(window);
+    let hwnd = hwnd_from_native(window)?;
     unsafe {
         let paint = new_paint(scale, os_scale, dark);
         let menu = build(items, &paint).ok()?;
