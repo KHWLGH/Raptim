@@ -4,7 +4,7 @@
 
 ## 直接依赖与核心传递依赖清单
 
-以下版本与许可证信息基于当前锁定配置 `Cargo.lock`（全锁共 **328** 个包，经离线 `cargo metadata --locked --offline --filter-platform x86_64-pc-windows-gnu` 与 `x86_64-pc-windows-msvc` 核对，Windows x64 目标实际解析 **123** 个包；`slint`、`i-slint-*`、`parley`、`resvg`、`usvg`、`roxmltree`、`image`、`png`、`zune-jpeg`、`fdeflate`、`flate2` 均已移除）：
+以下版本与许可证信息基于当前锁定配置 `Cargo.lock`（全锁共 **328** 个包，经离线 `cargo metadata --locked --offline --filter-platform x86_64-pc-windows-gnu` 与 `x86_64-pc-windows-msvc` 核对，Windows x64 目标实际解析 **123** 个包，含 4 个工作区 crate 与 **119** 个第三方依赖；`slint`、`i-slint-*`、`parley`、`resvg`、`usvg`、`roxmltree`、`image`、`png`、`zune-jpeg`、`fdeflate`、`flate2` 均已移除）：
 
 ### 直接与随仓 vendored 依赖
 
@@ -33,7 +33,7 @@
 | `icu_segmenter` 等 ICU4X 组件 | `2.3.0` | `Unicode-3.0` | 文本断行与分词支持（`cpui` 传递依赖） |
 | `raw-window-handle` | `0.6.2` | `MIT OR Apache-2.0 OR Zlib` | 跨层读取 Win32 原生 `HWND` 句柄（经 `cpui` 重导出） |
 
-经离线 `cargo metadata --locked --offline --filter-platform x86_64-pc-windows-gnu` 与 `x86_64-pc-windows-msvc` 逐包核对，Windows x64 构建图中的全部 123 个第三方依赖均采用与 `GPL-3.0-only` 兼容的宽松开源许可（`MIT`、`Apache-2.0`、`Unicode-3.0`、`Zlib`、`0BSD`、`Unlicense` 及其多选组合；Apache-2.0 与 GPLv3 单向兼容）。公开分发二进制产物时，应随附 [LICENSE](LICENSE)、本文件（含下方 CPUI / Winc `NOTICE` 声明）并按 GPLv3 第 6 条提供对应版本源码（含锁定 `Cargo.lock` 与 `vendor/cpui/`）。
+经离线 `cargo metadata --locked --offline --filter-platform x86_64-pc-windows-gnu` 与 `x86_64-pc-windows-msvc` 逐包核对，Windows x64 构建图中的全部 119 个第三方依赖均采用与 `GPL-3.0-only` 兼容的宽松开源许可（`MIT`、`Apache-2.0`、`Unicode-3.0`、`Zlib`、`0BSD`、`Unlicense` 及其多选组合；Apache-2.0 与 GPLv3 单向兼容）。公开分发二进制产物时，应随附 [LICENSE](LICENSE)、本文件（含下方 CPUI / Winc `NOTICE` 声明）并按 GPLv3 第 6 条提供对应版本源码（含锁定 `Cargo.lock` 与 `vendor/cpui/`）。
 
 ## CPUI 与 Winc 上游 NOTICE 声明（Apache-2.0）
 

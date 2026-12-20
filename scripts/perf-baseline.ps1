@@ -215,7 +215,7 @@ try {
     $exe = Join-Path $targetPath 'release/raptim.exe'
     Add-Metric 'binary.raptim_exe_bytes' (Get-Item -LiteralPath $exe).Length 'B'
     $iconsData = Get-ChildItem -LiteralPath (Join-Path $targetPath 'release/build') -Filter 'system_icons_data.rs' -Recurse -File -ErrorAction SilentlyContinue |
-        Where-Object { $_.FullName -match '\\raptim-icons-vec-[0-9a-f]+\\out\\' } |
+        Where-Object { $_.FullName -match '\\raptim-icons-vec[-\\][0-9a-f]+\\out\\' } |
         Sort-Object LastWriteTime -Descending | Select-Object -First 1
     if ($iconsData) {
         Add-Metric 'binary.icons_vec_data_rs_bytes' $iconsData.Length 'B'
