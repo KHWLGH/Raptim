@@ -2,21 +2,22 @@
 //! and full M3 native Fluent context-menu routing.
 
 use super::{
-    ConfirmLinkModal, DragPayload, DropAction, NavFocus, app_logo_bitmap, begin_relocate_dialog,
-    emit, exit_batch_mode, input::try_enter_batch_mode, open_delete_collection_modal,
-    open_inline_new, open_inline_rename, preview_entry_drop,
+    ConfirmLinkModal, DragPayload, DropAction, NavFocus, begin_relocate_dialog,
+    close_search_and_restore, emit, exit_batch_mode, input::try_enter_batch_mode,
+    open_delete_collection_modal, open_inline_new, open_inline_rename, preview_entry_drop,
+    selectable_ids_for_view,
 };
 use crate::shell;
 use crate::state::{AppEvent, CpuiApp, DialogKind, UiCommand};
 use crate::theme::FluentPalette;
-use crate::ui_helpers::transparent;
-use cpui::{Bitmap, CursorIcon, FontWeight, IconName, Sizing, Ui};
+use crate::ui_helpers::{self, transparent};
+use cpui::{CursorIcon, FontWeight, IconName, Sizing, Ui};
 use raptim_core::{
     diagnostics, i18n,
     menus::{self, MenuContext, MenuDestination, MenuEntry, MenuNode, Region},
     paths, platform,
     policy::ShowSource,
-    session::nav_collection_drop_mode,
+    session::{SearchScope, nav_collection_drop_mode},
 };
 use std::time::{Duration, Instant};
 
@@ -29,42 +30,153 @@ fn movement(ids: &[i64], id: i64) -> (bool, bool) {
     }
 }
 
-/// Renders the custom Fluent titlebar (app icon, draggable blank caption, right icon controls).
+/// Renders the seamless custom Fluent titlebar (34px, `palette.canvas`, no app logo/title text,
+/// no bottom divider). Swaps left controls to inline `[Scope Select] [Search Input] [Clear/Close]`
+/// when `search_open` is active.
 #[inline(never)]
-pub(super) fn render_titlebar(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
-    let logo: Option<Bitmap> = app_logo_bitmap();
+pub(super) fn render_titlebar(
+    app: &mut CpuiApp,
+    ui: &mut Ui<'_>,
+    palette: &FluentPalette,
+    composing_blocked: bool,
+) {
+    let search_open = app.main_view.search_open;
+    let waterfall = app.settings.hide_category_rail;
+    let batch_mode = app.main_view.batch_mode;
 
-    ui.column().w_fill().children(|ui| {
-        ui.row()
-            .w_fill()
-            .h(36)
-            .pl(10)
-            .pr(6)
-            .gap(2)
-            .items_center()
-            .bg(palette.canvas)
-            .children(|ui| {
-                // App icon + draggable caption area (`begin_launcher_drag` w/ DRAG_THRESHOLD_DIP).
+    let mut next_scope: Option<SearchScope> = None;
+    let mut query_changed = false;
+    let mut submitted = false;
+    let mut clear_or_close_search = false;
+    let mut open_search_clicked = false;
+    let mut open_add_clicked = false;
+    let mut toggle_pin_clicked = false;
+    let mut open_more_clicked = false;
+    let mut close_window_clicked = false;
+
+    ui.row()
+        .w_fill()
+        .h(34)
+        .pl(8)
+        .pr(6)
+        .pt(4)
+        .pb(2)
+        .gap(2)
+        .items_center()
+        .bg(palette.canvas)
+        .children(|ui| {
+            if search_open {
+                app.main_view.titlebar_pressed = false;
+                ui.row()
+                    .w(Sizing::FILL)
+                    .h(28)
+                    .gap(4)
+                    .items_center()
+                    .children(|ui| {
+                        let scope_options: Vec<(SearchScope, &str)> = if waterfall {
+                            vec![
+                                (SearchScope::All, i18n::t("全部", "All")),
+                                (SearchScope::Group, i18n::t("当前分组", "Group")),
+                            ]
+                        } else {
+                            vec![
+                                (SearchScope::All, i18n::t("全部", "All")),
+                                (SearchScope::Group, i18n::t("当前分组", "Group")),
+                                (SearchScope::Category, i18n::t("当前分类", "Category")),
+                            ]
+                        };
+                        let mut scope_val = app.main_view.search_scope;
+                        let sel_resp = ui
+                            .select(&mut scope_val, &scope_options)
+                            .w(104)
+                            .aria_label(i18n::t("搜索范围", "Search scope"))
+                            .response();
+                        if sel_resp.focused() {
+                            app.main_view.non_grid_focused = true;
+                        }
+                        if sel_resp.changed() {
+                            next_scope = Some(scope_val);
+                        }
+
+                        let placeholder = i18n::t("搜索项目", "Search items");
+                        let input_resp = ui
+                            .text_input(&mut app.main_view.search_query)
+                            .placeholder(placeholder)
+                            .w_fill()
+                            .disabled(app.main_view.batch_confirm)
+                            .aria_label(i18n::t("搜索已收录项目", "Search saved items"))
+                            .response();
+
+                        let input_ime_active = ui
+                            .ime_on(&input_resp)
+                            .is_some_and(|ime| !ime.preedit().is_empty());
+                        if input_ime_active {
+                            app.main_view.composing = true;
+                        }
+                        app.main_view.search_input_focused = input_resp.focused();
+
+                        if std::mem::take(&mut app.main_view.focus_search_next) {
+                            ui.focus(&input_resp);
+                            let len = app.main_view.search_query.len();
+                            if std::mem::take(&mut app.main_view.search_caret_end_next) {
+                                ui.select_text(&input_resp, len..len);
+                            } else if std::mem::take(&mut app.main_view.search_select_all_next) {
+                                ui.select_text(&input_resp, 0..len);
+                            }
+                        }
+                        if input_resp.changed() {
+                            query_changed = true;
+                        }
+                        if input_resp.submitted() && !composing_blocked && !input_ime_active {
+                            submitted = true;
+                        }
+
+                        let clear_tip = if app.main_view.search_query.is_empty() {
+                            i18n::t("关闭搜索", "Close search")
+                        } else {
+                            i18n::t("清空搜索", "Clear search")
+                        };
+                        let clear_resp = ui_helpers::chrome_icon_button(
+                            ui,
+                            palette,
+                            IconName::Close,
+                            clear_tip,
+                            false,
+                            false,
+                            true,
+                        );
+                        if clear_resp.focused() {
+                            app.main_view.non_grid_focused = true;
+                        }
+                        if clear_resp.clicked() {
+                            clear_or_close_search = true;
+                        }
+                    });
+            } else {
+                // Search button (28x28 chrome icon button on the left)
+                let search_tip = i18n::t("搜索 · Ctrl+F", "Search · Ctrl+F");
+                let search_resp = ui_helpers::chrome_icon_button(
+                    ui,
+                    palette,
+                    IconName::Search,
+                    search_tip,
+                    false,
+                    false,
+                    true,
+                );
+                if search_resp.focused() {
+                    app.main_view.non_grid_focused = true;
+                }
+                if search_resp.clicked() {
+                    open_search_clicked = true;
+                }
+
+                // Draggable blank spacer (`begin_launcher_drag` w/ DRAG_THRESHOLD_DIP)
                 let (_, drag_resp) = ui
                     .row()
                     .w(Sizing::FILL)
                     .h(28)
-                    .gap(7)
-                    .items_center()
-                    .children_with_response(|ui| {
-                        if let Some(bmp) = &logo {
-                            ui.image(bmp).size(16.0, 16.0);
-                        } else {
-                            ui.icon(IconName::Rocket)
-                                .size(15)
-                                .text_color(palette.accent);
-                        }
-                        ui.text("Raptim")
-                            .font_semibold()
-                            .text_size(13)
-                            .text_color(palette.foreground)
-                            .truncate();
-                    });
+                    .children_with_response(|_| {});
                 if drag_resp.pressed() && !app.main_view.titlebar_pressed {
                     app.main_view.titlebar_pressed = true;
                     emit(app, UiCommand::StartTitleDrag);
@@ -72,46 +184,28 @@ pub(super) fn render_titlebar(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Flue
                     app.main_view.titlebar_pressed = false;
                 }
                 if drag_resp.secondary_clicked() {
-                    open_context_menu(app, 0, 0);
-                }
-
-                // Search button (active accent highlight when search overlay is open)
-                let search_tip = i18n::t("搜索 · Ctrl+F", "Search · Ctrl+F");
-                let search_resp = titlebar_icon_btn(
-                    ui,
-                    IconName::Search,
-                    search_tip,
-                    app.main_view.search_open,
-                    false,
-                    palette,
-                );
-                if search_resp.focused() {
-                    app.main_view.non_grid_focused = true;
-                }
-                if search_resp.clicked() {
-                    if app.main_view.search_open {
-                        super::close_search_and_restore(app);
-                    } else {
-                        app.main_view.search_saved_selection = app.main_view.selected_id;
-                        app.main_view.search_open = true;
-                        app.main_view.focus_search_next = true;
-                        app.main_view.search_select_all_next = true;
-                        app.refresh_search_results();
-                    }
+                    open_more_clicked = true;
                 }
 
                 // Add (+) button
                 let add_tip = i18n::t("添加项目 · Ctrl+N", "Add Item · Ctrl+N");
-                let add_resp =
-                    titlebar_icon_btn(ui, IconName::Plus, add_tip, false, false, palette);
+                let add_resp = ui_helpers::chrome_icon_button(
+                    ui,
+                    palette,
+                    IconName::Plus,
+                    add_tip,
+                    false,
+                    false,
+                    true,
+                );
                 if add_resp.focused() {
                     app.main_view.non_grid_focused = true;
                 }
                 if add_resp.clicked() {
-                    emit(app, UiCommand::OpenEditor(0));
+                    open_add_clicked = true;
                 }
 
-                // Pin toggle (active accent highlight when pinned, shows custom pin shortcut)
+                // Pin toggle (always `IconName::Pin`, borderless checked style)
                 let pin_base = if app.main_view.pinned {
                     i18n::t("取消固定", "Unpin Window")
                 } else {
@@ -124,108 +218,123 @@ pub(super) fn render_titlebar(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Flue
                 } else {
                     pin_base.to_string()
                 };
-                let pin_icon = if app.main_view.pinned {
-                    IconName::Pin
-                } else {
-                    IconName::PinOff
-                };
-                let pin_resp =
-                    titlebar_icon_btn(ui, pin_icon, &pin_tip, app.main_view.pinned, false, palette);
+                let pin_resp = ui_helpers::chrome_icon_button(
+                    ui,
+                    palette,
+                    IconName::Pin,
+                    &pin_tip,
+                    app.main_view.pinned,
+                    false,
+                    true,
+                );
                 if pin_resp.focused() {
                     app.main_view.non_grid_focused = true;
                 }
                 if pin_resp.clicked() {
-                    emit(app, UiCommand::TogglePin);
+                    toggle_pin_clicked = true;
                 }
+            }
 
-                // More button -> native Win32 Fluent menu (kind = 0)
-                let more_tip = i18n::t("更多", "More");
-                let more_resp = titlebar_icon_btn(
-                    ui,
-                    IconName::More,
-                    more_tip,
-                    app.main_view.more_open,
-                    false,
-                    palette,
-                );
-                if more_resp.focused() {
-                    app.main_view.non_grid_focused = true;
-                }
-                if more_resp.clicked() {
-                    open_context_menu(app, 0, 0);
-                }
+            // More button -> native Win32 Fluent menu (kind = 0)
+            let more_tip = i18n::t("更多", "More");
+            let more_resp = ui_helpers::chrome_icon_button(
+                ui,
+                palette,
+                IconName::More,
+                more_tip,
+                app.main_view.more_open,
+                false,
+                true,
+            );
+            if more_resp.focused() {
+                app.main_view.non_grid_focused = true;
+            }
+            if more_resp.clicked() {
+                open_more_clicked = true;
+            }
 
-                // Close button (hides main window to tray; no minimize button)
-                let close_tip = i18n::t("隐藏到托盘", "Hide to Tray");
-                let close_resp =
-                    titlebar_icon_btn(ui, IconName::Close, close_tip, false, true, palette);
-                if close_resp.focused() {
-                    app.main_view.non_grid_focused = true;
-                }
-                if close_resp.clicked() {
-                    emit(app, UiCommand::RequestHideMain);
-                }
-            });
-
-        ui.row().w_fill().h(palette.hairline).bg(palette.stroke);
-    });
-}
-
-#[inline(never)]
-fn titlebar_icon_btn(
-    ui: &mut Ui<'_>,
-    icon: IconName,
-    tooltip: &str,
-    checked: bool,
-    danger: bool,
-    palette: &FluentPalette,
-) -> cpui::Response {
-    let base_bg = if checked {
-        palette.selection
-    } else {
-        transparent()
-    };
-    let hover_bg = if danger {
-        palette.danger_hover
-    } else if checked {
-        palette.selection
-    } else {
-        palette.hover
-    };
-    let active_bg = if danger {
-        palette.danger_hover
-    } else {
-        palette.active
-    };
-    let (_, resp) = ui
-        .row()
-        .size(28, 28)
-        .center()
-        .rounded(palette.radius_md)
-        .bg(base_bg)
-        .border(
-            if checked { palette.hairline } else { 0.0 },
-            if checked {
-                palette.accent.alpha(0.45)
-            } else {
-                transparent()
-            },
-        )
-        .hover(|s| s.bg(hover_bg))
-        .active(|s| s.bg(active_bg))
-        .children_with_response(|ui| {
-            let color = if checked {
-                palette.accent
-            } else {
-                palette.foreground
-            };
-            ui.icon(icon).size(14).text_color(color);
+            // Close button (hides main window to tray; red hover)
+            let close_tip = i18n::t("隐藏到托盘", "Hide to Tray");
+            let close_resp = ui_helpers::chrome_icon_button(
+                ui,
+                palette,
+                IconName::Close,
+                close_tip,
+                false,
+                true,
+                true,
+            );
+            if close_resp.focused() {
+                app.main_view.non_grid_focused = true;
+            }
+            if close_resp.clicked() {
+                close_window_clicked = true;
+            }
         });
-    if resp.hovered() {
-        ui.set_cursor(CursorIcon::Pointer);
+
+    // Apply deferred titlebar & inline-search actions
+    if open_search_clicked {
+        app.main_view.search_saved_selection = app.main_view.selected_id;
+        app.main_view.search_open = true;
+        app.main_view.focus_search_next = true;
+        app.main_view.search_select_all_next = true;
+        app.refresh_search_results();
     }
-    ui.tooltip(&resp, tooltip);
-    resp
+    if clear_or_close_search {
+        if app.main_view.search_query.is_empty() {
+            close_search_and_restore(app);
+        } else {
+            app.main_view.search_query.clear();
+            app.refresh_search_results();
+            app.main_view.focus_search_next = true;
+        }
+    }
+    if let Some(scope) = next_scope {
+        app.main_view.search_scope = scope;
+        app.refresh_search_results();
+        app.main_view.focus_search_next = true;
+        emit(app, UiCommand::SetSearchScope(scope));
+    } else if query_changed {
+        app.refresh_search_results();
+    }
+    if submitted {
+        let launch_id = if app.main_view.selected_id != 0
+            && app.search_results.contains(&app.main_view.selected_id)
+        {
+            app.main_view.selected_id
+        } else {
+            app.search_results.first().copied().unwrap_or(0)
+        };
+        if launch_id != 0 {
+            if batch_mode {
+                let selectable = selectable_ids_for_view(app);
+                if selectable.contains(&launch_id) {
+                    app.browsing.toggle(launch_id, false, &selectable);
+                }
+            } else {
+                emit(
+                    app,
+                    UiCommand::LaunchEntry {
+                        id: launch_id,
+                        elevated: ui.input().shift,
+                        confirmed: false,
+                    },
+                );
+            }
+        }
+    }
+    if open_add_clicked {
+        emit(app, UiCommand::OpenEditor(0));
+    }
+    if toggle_pin_clicked {
+        emit(app, UiCommand::TogglePin);
+    }
+    if open_more_clicked {
+        open_context_menu(app, 0, 0);
+    }
+    if close_window_clicked {
+        emit(app, UiCommand::RequestHideMain);
+    }
 }
 
 /// Renders the horizontal scrollable Group Tab Bar + `+` new group button.
@@ -256,18 +365,19 @@ pub(super) fn render_group_tabs(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fl
             .row()
             .w_fill()
             .h(34)
-            .pl(6)
+            .pl(8)
             .pr(6)
+            .pb(6)
             .gap(4)
             .items_center()
-            .bg(palette.navigation)
+            .bg(palette.canvas)
             .children_with_response(|ui| {
                 let (_, scroll_resp) = ui
                     .scroll()
                     .flex_row()
                     .w(Sizing::FILL)
-                    .h(32)
-                    .gap(3)
+                    .h(28)
+                    .gap(4)
                     .items_center()
                     .children_with_response(|ui| {
                         for (id, name) in &groups {
@@ -350,10 +460,8 @@ pub(super) fn render_group_tabs(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fl
                                 }
 
                                 let highlight_drop = drop_mode >= 2;
-                                let bg_color = if highlight_drop {
+                                let bg_color = if active || highlight_drop {
                                     palette.selection
-                                } else if active {
-                                    palette.elevated
                                 } else {
                                     transparent()
                                 };
@@ -362,8 +470,6 @@ pub(super) fn render_group_tabs(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fl
                                     palette.danger
                                 } else if highlight_drop {
                                     palette.accent
-                                } else if active {
-                                    palette.subtle_stroke
                                 } else {
                                     transparent()
                                 };
@@ -371,8 +477,6 @@ pub(super) fn render_group_tabs(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fl
                                     || (entry_clash && pointer_over && dragging_active)
                                 {
                                     1.0
-                                } else if active {
-                                    palette.hairline
                                 } else {
                                     0.0
                                 };
@@ -381,7 +485,7 @@ pub(super) fn render_group_tabs(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fl
                                     .stack()
                                     .min_w(52)
                                     .h(28)
-                                    .rounded(palette.radius_sm)
+                                    .rounded(palette.radius_md)
                                     .bg(bg_color)
                                     .border(border_w, border_color)
                                     .hover(|s| {
@@ -395,22 +499,18 @@ pub(super) fn render_group_tabs(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fl
                                     .children_with_response(|ui| {
                                         ui.row()
                                             .h(28)
-                                            .px(10)
+                                            .px(8)
                                             .items_center()
                                             .justify_center()
                                             .children(|ui| {
                                                 ui.text(name)
-                                                    .text_size(12)
+                                                    .text_size(13)
                                                     .text_color(if active || highlight_drop {
                                                         palette.accent
                                                     } else {
                                                         palette.foreground
                                                     })
-                                                    .font_weight(if active {
-                                                        FontWeight::SEMIBOLD
-                                                    } else {
-                                                        FontWeight::NORMAL
-                                                    })
+                                                    .font_weight(FontWeight::NORMAL)
                                                     .truncate();
                                             });
                                         // Fluent active underline indicator
@@ -490,25 +590,20 @@ pub(super) fn render_group_tabs(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fl
                         }
                     });
 
-                // Fixed "+" new group button
+                // Fixed "+" new group button (28x28 chrome icon button)
                 let add_group_tip = i18n::t("新建分组", "New Group");
-                let (_, add_btn) = ui
-                    .row()
-                    .size(26, 26)
-                    .center()
-                    .rounded(palette.radius_sm)
-                    .bg(transparent())
-                    .hover(|s| s.bg(palette.hover))
-                    .active(|s| s.bg(palette.active))
-                    .children_with_response(|ui| {
-                        ui.icon(IconName::Plus)
-                            .size(13)
-                            .text_color(palette.foreground);
-                    });
-                if add_btn.hovered() {
-                    ui.set_cursor(CursorIcon::Pointer);
+                let add_btn = ui_helpers::chrome_icon_button(
+                    ui,
+                    palette,
+                    IconName::Plus,
+                    add_group_tip,
+                    false,
+                    false,
+                    true,
+                );
+                if add_btn.focused() {
+                    app.main_view.non_grid_focused = true;
                 }
-                ui.tooltip(&add_btn, add_group_tip);
                 if add_btn.clicked() {
                     open_inline_new(app, true, 0);
                 }
@@ -567,10 +662,7 @@ pub(super) fn render_group_tabs(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fl
             }
         }
 
-        ui.row()
-            .w_fill()
-            .h(palette.hairline)
-            .bg(palette.subtle_stroke);
+        ui_helpers::hairline_h(ui, palette, palette.stroke);
     });
 
     // Apply deferred actions from group tabs
@@ -640,10 +732,10 @@ pub(super) fn render_category_rail(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: 
 
     let (_, rail_resp) = ui
         .column()
-        .w(88)
+        .w(76)
         .h_fill()
         .p(4)
-        .gap(4)
+        .gap(2)
         .bg(palette.navigation)
         .children_with_response(|ui| {
             let (_, scroll_resp) = ui
@@ -745,90 +837,94 @@ pub(super) fn render_category_rail(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: 
                                 0.0
                             };
 
-                            let (_, resp) =
-                                ui.stack()
-                                    .w_fill()
-                                    .rounded(palette.radius_sm)
-                                    .bg(bg)
-                                    .border(border_w, border_color)
-                                    .hover(|s| {
-                                        if active || drop_highlight {
-                                            s
-                                        } else {
-                                            s.bg(palette.hover)
-                                        }
-                                    })
-                                    .active(|s| s.bg(palette.active))
-                                    .children_with_response(|ui| {
-                                        ui.column().w_fill().pl(9).pr(6).py(6).gap(2).children(
-                                            |ui| {
-                                                // Wrapping category name (never truncated single-line)
-                                                ui.text(name)
-                                                    .text_size(12)
-                                                    .w_fill()
-                                                    .text_color(if active || drop_highlight {
-                                                        palette.accent
-                                                    } else {
-                                                        palette.foreground
-                                                    })
-                                                    .font_weight(if active {
-                                                        FontWeight::SEMIBOLD
-                                                    } else {
-                                                        FontWeight::NORMAL
-                                                    });
-                                                if linked {
-                                                    ui.row()
-                                                        .w_fill()
-                                                        .gap(3)
-                                                        .items_center()
-                                                        .children(|ui| {
-                                                            ui.icon(IconName::Folder)
-                                                                .size(10)
-                                                                .text_color(if active {
-                                                                    palette.accent
-                                                                } else {
-                                                                    palette.muted
-                                                                });
-                                                            ui.text(i18n::t("镜像", "Link"))
-                                                                .text_size(10)
-                                                                .text_color(if active {
-                                                                    palette.accent.alpha(0.85)
-                                                                } else {
-                                                                    palette.muted
-                                                                })
-                                                                .truncate();
-                                                        });
-                                                }
-                                            },
-                                        );
-                                        // Fluent active vertical accent pill
-                                        if active {
-                                            ui.column()
-                                                .absolute()
-                                                .left(1)
-                                                .top(6)
-                                                .bottom(6)
-                                                .w(3)
-                                                .rounded(1.5)
-                                                .bg(palette.accent);
-                                        }
-                                        // Reorder insertion bar
-                                        if drop_mode == 1 {
-                                            let bar = ui
-                                                .row()
-                                                .absolute()
-                                                .left(2)
-                                                .right(2)
-                                                .h(2.0)
-                                                .rounded(1)
-                                                .bg(palette.accent);
-                                            if insert_after {
-                                                bar.bottom(0);
-                                            } else {
-                                                bar.top(0);
+                            let pill_min_h = if linked { 38 } else { 28 };
+                            let (_, resp) = ui
+                                .stack()
+                                .w_fill()
+                                .min_h(pill_min_h)
+                                .rounded(palette.radius_md)
+                                .bg(bg)
+                                .border(border_w, border_color)
+                                .hover(|s| {
+                                    if active || drop_highlight {
+                                        s
+                                    } else {
+                                        s.bg(palette.hover)
+                                    }
+                                })
+                                .active(|s| s.bg(palette.active))
+                                .children_with_response(|ui| {
+                                    ui.column()
+                                        .w_fill()
+                                        .min_h(pill_min_h)
+                                        .pl(6)
+                                        .pr(6)
+                                        .py(4)
+                                        .gap(2)
+                                        .justify_center()
+                                        .children(|ui| {
+                                            // Wrapping category name (never truncated single-line)
+                                            ui.text(name)
+                                                .text_size(13)
+                                                .w_fill()
+                                                .text_color(if active || drop_highlight {
+                                                    palette.accent
+                                                } else {
+                                                    palette.foreground
+                                                })
+                                                .font_weight(FontWeight::NORMAL);
+                                            if linked {
+                                                ui.row().w_fill().gap(3).items_center().children(
+                                                    |ui| {
+                                                        ui.icon(IconName::Folder)
+                                                            .size(9)
+                                                            .text_color(if active {
+                                                                palette.accent
+                                                            } else {
+                                                                palette.muted
+                                                            });
+                                                        ui.text(i18n::t("镜像", "Link"))
+                                                            .text_size(9.5)
+                                                            .text_color(if active {
+                                                                palette.accent.alpha(0.85)
+                                                            } else {
+                                                                palette.muted
+                                                            })
+                                                            .truncate();
+                                                    },
+                                                );
                                             }
+                                        });
+                                    // Fluent active vertical accent pill (`left(0)`, `w(3)`, fixed `h(16)`, centered)
+                                    if active {
+                                        ui.column()
+                                            .absolute()
+                                            .left(0)
+                                            .top(0)
+                                            .bottom(0)
+                                            .w(3)
+                                            .justify_center()
+                                            .children(|ui| {
+                                                ui.row().w(3).h(16).rounded(2).bg(palette.accent);
+                                            });
+                                    }
+                                    // Reorder insertion bar
+                                    if drop_mode == 1 {
+                                        let bar = ui
+                                            .row()
+                                            .absolute()
+                                            .left(2)
+                                            .right(2)
+                                            .h(2.0)
+                                            .rounded(1)
+                                            .bg(palette.accent);
+                                        if insert_after {
+                                            bar.bottom(0);
+                                        } else {
+                                            bar.top(0);
                                         }
-                                    });
+                                    }
+                                });
 
                             ui.local_mut(rect_key, cpui::Rect::default, |r| *r = resp.rect());
 
@@ -889,25 +985,20 @@ pub(super) fn render_category_rail(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: 
                 });
             let _ = scroll_resp;
 
-            // Bottom "+" button to create a new subcategory
+            // Bottom left-aligned 28x28 chrome icon button to create a new subcategory
             let add_cat_tip = i18n::t("新建子分类", "New Category");
-            let (_, add_btn) = ui
-                .row()
-                .w_fill()
-                .h(26)
-                .center()
-                .gap(4)
-                .rounded(palette.radius_sm)
-                .bg(transparent())
-                .hover(|s| s.bg(palette.hover))
-                .active(|s| s.bg(palette.active))
-                .children_with_response(|ui| {
-                    ui.icon(IconName::Plus).size(13).text_color(palette.muted);
-                });
-            if add_btn.hovered() {
-                ui.set_cursor(CursorIcon::Pointer);
+            let add_btn = ui_helpers::chrome_icon_button(
+                ui,
+                palette,
+                IconName::FolderPlus,
+                add_cat_tip,
+                false,
+                false,
+                true,
+            );
+            if add_btn.focused() {
+                app.main_view.non_grid_focused = true;
             }
-            ui.tooltip(&add_btn, add_cat_tip);
             if add_btn.clicked() {
                 open_inline_new(app, false, app.group);
             }

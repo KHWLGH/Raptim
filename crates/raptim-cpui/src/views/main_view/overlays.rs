@@ -12,7 +12,7 @@ use super::{
 use crate::state::{CpuiApp, UiCommand};
 use crate::theme::FluentPalette;
 use crate::ui_helpers::{self, transparent};
-use cpui::{Align, CursorIcon, FontWeight, IconName, Place, Sizing, Ui};
+use cpui::{Align, CursorIcon, FontWeight, IconName, Key, Place, Rect, Sizing, Ui};
 use raptim_core::{
     i18n,
     icons::target_physical_edge,
@@ -184,21 +184,13 @@ pub(super) fn tick_toast_timers(app: &mut CpuiApp, ui: &mut Ui<'_>, now: Instant
 // -----------------------------------------------------------------------------
 
 #[inline(never)]
-pub(super) fn render_search_overlay(
-    app: &mut CpuiApp,
-    ui: &mut Ui<'_>,
-    palette: &FluentPalette,
-    composing_blocked: bool,
-) {
-    let waterfall = app.settings.hide_category_rail;
+pub(super) fn render_search_overlay(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
     let batch_mode = app.main_view.batch_mode;
     let scale = ui.scale_factor().max(0.5);
     let edge = target_physical_edge(24, scale);
 
     let mut dismiss_clicked = false;
     let mut clear_recent_clicked = false;
-    let mut query_changed = false;
-    let mut submitted = false;
     let mut next_scope: Option<SearchScope> = None;
     let mut pending_entry_click: Option<(i64, bool, bool, bool)> = None;
     let mut pending_middle: Option<i64> = None;
@@ -206,114 +198,30 @@ pub(super) fn render_search_overlay(
     let mut empty_add = false;
     let mut empty_scan = false;
 
-    // Scrim covering body area below the 36px titlebar
+    // Scrim covering body area below the 34px inline-search titlebar
     let (_, scrim_resp) = ui
         .column()
         .absolute()
-        .top(36)
-        .left(0)
-        .right(0)
-        .bottom(0)
+        .top(34)
+        .left(palette.hairline)
+        .right(palette.hairline)
+        .bottom(palette.hairline)
         .pt(6)
         .px(8)
-        .pb(if batch_mode { 56 } else { 10 })
+        .pb(if batch_mode { 56 } else { 8 })
         .bg(palette.scrim)
         .children_with_response(|ui| {
-            // Elevated search card (consumes pointer so clicks inside card do NOT hit scrim)
+            // Elevated search results card (consumes pointer so clicks inside card do NOT hit scrim)
             let (_, card_resp) = ui
                 .column()
                 .fill()
                 .p(8)
                 .gap(6)
                 .bg(palette.elevated)
-                .border(palette.hairline, palette.elevated_stroke)
+                .border(palette.hairline, palette.stroke)
                 .rounded(palette.radius_lg)
                 .shadow_md()
                 .children_with_response(|ui| {
-                    // Search controls row: scope select + input + close/clear
-                    ui.row().w_fill().gap(6).items_center().children(|ui| {
-                        let scope_options: Vec<(SearchScope, &str)> = if waterfall {
-                            vec![
-                                (SearchScope::All, i18n::t("全部", "All")),
-                                (SearchScope::Group, i18n::t("当前分组", "Group")),
-                            ]
-                        } else {
-                            vec![
-                                (SearchScope::All, i18n::t("全部", "All")),
-                                (SearchScope::Group, i18n::t("当前分组", "Group")),
-                                (SearchScope::Category, i18n::t("当前分类", "Category")),
-                            ]
-                        };
-                        let mut scope_val = app.main_view.search_scope;
-                        let sel_resp = ui
-                            .select(&mut scope_val, &scope_options)
-                            .small()
-                            .w(94)
-                            .aria_label(i18n::t("搜索范围", "Search scope"))
-                            .response();
-                        if sel_resp.focused() {
-                            app.main_view.non_grid_focused = true;
-                        }
-                        if sel_resp.changed() {
-                            next_scope = Some(scope_val);
-                        }
-
-                        let placeholder = i18n::t(
-                            "搜索名称、拼音、别名或备注…",
-                            "Search name, pinyin, alias or notes…",
-                        );
-                        let input_resp = ui
-                            .text_input(&mut app.main_view.search_query)
-                            .placeholder(placeholder)
-                            .small()
-                            .clearable()
-                            .w_fill()
-                            .response();
-
-                        // Also check `ui.ime_on(&input_resp)` explicitly for IME composition guard
-                        let input_ime_active = ui
-                            .ime_on(&input_resp)
-                            .is_some_and(|ime| !ime.preedit().is_empty());
-                        if input_ime_active {
-                            app.main_view.composing = true;
-                        }
-                        app.main_view.search_input_focused = input_resp.focused();
-
-                        if std::mem::take(&mut app.main_view.focus_search_next) {
-                            ui.focus(&input_resp);
-                            let len = app.main_view.search_query.len();
-                            if std::mem::take(&mut app.main_view.search_caret_end_next) {
-                                ui.select_text(&input_resp, len..len);
-                            } else if std::mem::take(&mut app.main_view.search_select_all_next) {
-                                ui.select_text(&input_resp, 0..len);
-                            }
-                        }
-                        if input_resp.changed() {
-                            query_changed = true;
-                        }
-                        if input_resp.submitted() && !composing_blocked && !input_ime_active {
-                            submitted = true;
-                        }
-
-                        let close_tip = i18n::t("关闭搜索 (Esc)", "Close Search (Esc)");
-                        if ui
-                            .button(close_tip)
-                            .icon(IconName::Close)
-                            .icon_only()
-                            .ghost()
-                            .small()
-                            .tooltip(close_tip)
-                            .clicked()
-                        {
-                            dismiss_clicked = true;
-                        }
-                    });
-
-                    ui.row()
-                        .w_fill()
-                        .h(palette.hairline)
-                        .bg(palette.subtle_stroke);
-
                     let query = app.main_view.search_query.trim().to_string();
 
                     // Recent header when query is empty and recent items are present
@@ -324,17 +232,16 @@ pub(super) fn render_search_overlay(
                         ui.row()
                             .w_fill()
                             .px(4)
-                            .h(24)
+                            .h(28)
                             .justify_between()
                             .items_center()
                             .children(|ui| {
                                 ui.text(i18n::t("最近使用 · 本次运行", "Recent · This session"))
                                     .text_size(12)
-                                    .font_semibold()
                                     .text_color(palette.muted);
                                 if ui
                                     .button(i18n::t("清空", "Clear"))
-                                    .ghost()
+                                    .outline()
                                     .small()
                                     .clicked()
                                 {
@@ -408,6 +315,7 @@ pub(super) fn render_search_overlay(
                                 let linked = app.settings.is_linked_category(entry.collection_id);
                                 let col_name = app.collection_name(entry.collection_id).to_string();
                                 let hint = search::match_hint(&entry, &query);
+                                let row_batch_checked = batch_mode && checked;
 
                                 ui.key(("sr", id), |ui| {
                                     let (_, resp) = ui
@@ -418,21 +326,21 @@ pub(super) fn render_search_overlay(
                                         .gap(8)
                                         .items_center()
                                         .rounded(palette.radius_md)
-                                        .bg(if selected || (batch_mode && checked) {
+                                        .bg(if selected || row_batch_checked {
                                             palette.selection
                                         } else {
                                             transparent()
                                         })
                                         .border(
-                                            if selected { 1.0 } else { 0.0 },
-                                            if selected {
-                                                palette.accent.alpha(0.55)
+                                            if row_batch_checked { 1.5 } else { 0.0 },
+                                            if row_batch_checked {
+                                                palette.accent.alpha(0.5)
                                             } else {
                                                 transparent()
                                             },
                                         )
                                         .hover(|s| {
-                                            if selected || (batch_mode && checked) {
+                                            if selected || row_batch_checked {
                                                 s
                                             } else {
                                                 s.bg(palette.hover)
@@ -444,7 +352,7 @@ pub(super) fn render_search_overlay(
                                                 render_small_checkbox(ui, checked, palette);
                                             }
                                             render_entry_icon(app, ui, &entry, 24.0, edge, palette);
-                                            ui.column().w(Sizing::FILL).gap(2).children(|ui| {
+                                            ui.column().w(Sizing::FILL).gap(1).children(|ui| {
                                                 render_highlighted_name(
                                                     ui,
                                                     &entry.name,
@@ -467,7 +375,7 @@ pub(super) fn render_search_overlay(
                                                                 });
                                                         }
                                                         ui.text(&col_name)
-                                                            .text_size(11)
+                                                            .text_size(12)
                                                             .text_color(palette.muted)
                                                             .truncate();
                                                     },
@@ -517,14 +425,11 @@ pub(super) fn render_search_overlay(
 
                         // Keyboard navigation hint footer
                         let hint_footer = if batch_mode {
-                            i18n::t(
-                                "↑↓ 选择   Enter / Space 勾选",
-                                "↑↓ Navigate   Enter / Space Select",
-                            )
+                            i18n::t("↑↓ 选择   Enter 勾选", "↑↓ Navigate   Enter Select")
                         } else {
                             i18n::t(
-                                "↑↓ 选择   Enter 打开   Shift+Enter 管理员   Alt+Enter 编辑",
-                                "↑↓ Navigate   Enter Open   Shift+Enter Admin   Alt+Enter Edit",
+                                "↑↓ 选择   Enter 打开   Alt+Enter 编辑",
+                                "↑↓ Navigate   Enter Open   Alt+Enter Edit",
                             )
                         };
                         ui.text(hint_footer)
@@ -555,8 +460,6 @@ pub(super) fn render_search_overlay(
         app.refresh_search_results();
         app.main_view.focus_search_next = true;
         emit(app, UiCommand::SetSearchScope(scope));
-    } else if query_changed {
-        app.refresh_search_results();
     }
     if empty_add {
         close_search_and_restore(app);
@@ -567,32 +470,6 @@ pub(super) fn render_search_overlay(
         close_search_and_restore(app);
         emit(app, UiCommand::OpenDiscover);
         return;
-    }
-    if submitted {
-        let launch_id = if app.main_view.selected_id != 0
-            && app.search_results.contains(&app.main_view.selected_id)
-        {
-            app.main_view.selected_id
-        } else {
-            app.search_results.first().copied().unwrap_or(0)
-        };
-        if launch_id != 0 {
-            if batch_mode {
-                let selectable = selectable_ids_for_view(app);
-                if selectable.contains(&launch_id) {
-                    app.browsing.toggle(launch_id, false, &selectable);
-                }
-            } else {
-                emit(
-                    app,
-                    UiCommand::LaunchEntry {
-                        id: launch_id,
-                        elevated: ui.input().shift,
-                        confirmed: false,
-                    },
-                );
-            }
-        }
     }
     if let Some((id, is_double, ctrl, shift)) = pending_entry_click {
         handle_entry_pointer_click(app, id, is_double, ctrl, shift);
@@ -663,6 +540,122 @@ fn render_small_checkbox(ui: &mut Ui<'_>, checked: bool, palette: &FluentPalette
         });
 }
 
+/// Compact `26px` Fluent ghost button used in the floating batch action bar (`BatchActionButton`).
+///
+/// Uses a focusable `Role::Button` background canvas inside a `stack` so Tab focus, Enter/Space
+/// activation, AccessKit button semantics, and hover/active/danger-hover fills match `chrome.slint`
+/// while the foreground `ui.text()` sizes the button intrinsically.
+#[inline(never)]
+pub(super) fn batch_action_button(
+    ui: &mut Ui<'_>,
+    palette: &FluentPalette,
+    label: &str,
+    tooltip: Option<&str>,
+    danger: bool,
+    enabled: bool,
+) -> cpui::Response {
+    let text_color = if !enabled {
+        palette.muted
+    } else if danger {
+        palette.danger
+    } else {
+        palette.foreground
+    };
+    ui.stack().h(26).children(|ui| {
+        let resp = ui
+            .row()
+            .absolute()
+            .inset(0)
+            .disabled(!enabled)
+            .children(|ui| {
+                ui.canvas(Sizing::FILL, Sizing::FILL)
+                    .focusable()
+                    .keys(&[Key::Enter, Key::Space])
+                    .rounded(palette.radius_md)
+                    .aria_role(cpui::accesskit::Role::Button)
+                    .aria_label(label)
+                    .paint(|p| {
+                        let hovered = enabled && p.response().hovered();
+                        let pressed = enabled && p.response().pressed();
+                        let bg = if pressed {
+                            if danger {
+                                palette.danger_hover
+                            } else {
+                                palette.active
+                            }
+                        } else if hovered {
+                            if danger {
+                                palette.danger_hover
+                            } else {
+                                palette.hover
+                            }
+                        } else {
+                            transparent()
+                        };
+                        if bg.a > 0.0 {
+                            let (w, h) = p.size();
+                            p.rounded(Rect::new(0.0, 0.0, w, h), palette.radius_md, bg);
+                        }
+                    })
+            });
+        ui.row().h(26).px(7).center().children(|ui| {
+            ui.text(label)
+                .text_size(12)
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(text_color);
+        });
+        if enabled && resp.hovered() {
+            ui.set_cursor(CursorIcon::Pointer);
+        }
+        if let Some(tip) = tooltip {
+            ui.tooltip(&resp, tip);
+        }
+        resp
+    })
+}
+
+/// Compact `22x22` ghost close button (`11px` close icon, matching `ToastBar`).
+#[inline(never)]
+pub(super) fn toast_close_button(
+    ui: &mut Ui<'_>,
+    palette: &FluentPalette,
+    tooltip: &str,
+) -> cpui::Response {
+    let resp = ui
+        .canvas(22, 22)
+        .focusable()
+        .keys(&[Key::Enter, Key::Space])
+        .rounded(palette.radius_md)
+        .aria_role(cpui::accesskit::Role::Button)
+        .aria_label(tooltip)
+        .paint(|p| {
+            let hovered = p.response().hovered();
+            let pressed = p.response().pressed();
+            let bg = if pressed {
+                palette.active
+            } else if hovered {
+                palette.hover
+            } else {
+                transparent()
+            };
+            if bg.a > 0.0 {
+                p.rounded(Rect::new(0.0, 0.0, 22.0, 22.0), palette.radius_md, bg);
+            }
+            p.icon(
+                IconName::Close,
+                Rect::new(5.5, 5.5, 11.0, 11.0),
+                palette.muted,
+            );
+        });
+    if resp.hovered() {
+        ui.set_cursor(CursorIcon::Pointer);
+    }
+    if !tooltip.is_empty() {
+        ui.tooltip(&resp, tooltip);
+    }
+    resp
+}
+
 // -----------------------------------------------------------------------------
 // 2. Batch Multi-Select Bottom Bar + Selected-Items Popover
 // -----------------------------------------------------------------------------
@@ -686,21 +679,24 @@ pub(super) fn render_batch_bar(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Flu
     let mut open_delete = false;
     let mut close_batch = false;
 
+    let pill_max_w = (ui.available_width() - 262.0).max(44.0);
+
     ui.row()
         .absolute()
         .left(10)
         .right(10)
         .bottom(8)
         .h(40)
-        .px(8)
-        .gap(4)
+        .pl(8)
+        .pr(4)
+        .gap(3)
         .items_center()
         .bg(palette.elevated)
         .border(palette.hairline, palette.elevated_stroke)
         .rounded(palette.radius_lg)
         .shadow_md()
         .children(|ui| {
-            // Clickable selected count pill -> toggles selected items popover
+            // Clickable selected count pill (no chevron icon inside) -> toggles selected items popover
             let count_label = if hidden > 0 {
                 if i18n::is_en() {
                     format!("{count} · {hidden} hidden")
@@ -715,8 +711,8 @@ pub(super) fn render_batch_bar(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Flu
             let (_, pill_resp) = ui
                 .row()
                 .h(24)
-                .px(8)
-                .gap(4)
+                .max_w(pill_max_w)
+                .px(7)
                 .items_center()
                 .rounded(palette.radius_md)
                 .bg(if count > 0 {
@@ -734,15 +730,6 @@ pub(super) fn render_batch_bar(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Flu
                             palette.foreground
                         })
                         .truncate();
-                    if count > 0 {
-                        ui.icon(if app.main_view.batch_popover_open {
-                            IconName::ChevronDown
-                        } else {
-                            IconName::ChevronUp
-                        })
-                        .size(11)
-                        .text_color(palette.accent_foreground);
-                    }
                 });
             if count > 0 {
                 if pill_resp.hovered() {
@@ -766,62 +753,67 @@ pub(super) fn render_batch_bar(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Flu
             } else {
                 i18n::t("全选", "All")
             };
-            if ui
-                .button(all_label)
-                .ghost()
-                .small()
-                .tooltip("Ctrl+A")
-                .clicked()
-            {
+            let all_resp = batch_action_button(ui, palette, all_label, Some("Ctrl+A"), false, true);
+            if all_resp.focused() {
+                app.main_view.non_grid_focused = true;
+            }
+            if all_resp.clicked() {
                 toggle_all = true;
             }
 
             ui.spacer();
 
             // Move to...
-            if ui
-                .button(i18n::t("移动", "Move"))
-                .ghost()
-                .small()
-                .disabled(count == 0)
-                .clicked()
-            {
+            let move_resp =
+                batch_action_button(ui, palette, i18n::t("移动", "Move"), None, false, count > 0);
+            if move_resp.focused() {
+                app.main_view.non_grid_focused = true;
+            }
+            if move_resp.clicked() {
                 open_move = true;
             }
             // Copy to...
-            if ui
-                .button(i18n::t("复制", "Copy"))
-                .ghost()
-                .small()
-                .disabled(count == 0)
-                .clicked()
-            {
+            let copy_resp =
+                batch_action_button(ui, palette, i18n::t("复制", "Copy"), None, false, count > 0);
+            if copy_resp.focused() {
+                app.main_view.non_grid_focused = true;
+            }
+            if copy_resp.clicked() {
                 open_copy = true;
             }
-            // Delete
-            if ui
-                .button(i18n::t("删除", "Delete"))
-                .danger()
-                .small()
-                .disabled(count == 0)
-                .clicked()
-            {
+            // Delete (ghost danger text + danger_hover on hover, NOT solid red fill)
+            let delete_resp = batch_action_button(
+                ui,
+                palette,
+                i18n::t("删除", "Delete"),
+                None,
+                true,
+                count > 0,
+            );
+            if delete_resp.focused() {
+                app.main_view.non_grid_focused = true;
+            }
+            if delete_resp.clicked() {
                 open_delete = true;
             }
 
             ui.column().w(palette.hairline).h(16).bg(palette.stroke);
 
-            // Done (exit batch mode)
+            // Done (exit batch mode, 28x28 chrome icon button)
             let done_tip = i18n::t("完成 · Esc", "Done · Esc");
-            if ui
-                .button(done_tip)
-                .icon(IconName::Close)
-                .icon_only()
-                .ghost()
-                .small()
-                .tooltip(done_tip)
-                .clicked()
-            {
+            let done_resp = ui_helpers::chrome_icon_button(
+                ui,
+                palette,
+                IconName::Close,
+                done_tip,
+                false,
+                false,
+                true,
+            );
+            if done_resp.focused() {
+                app.main_view.non_grid_focused = true;
+            }
+            if done_resp.clicked() {
                 close_batch = true;
             }
         });
@@ -907,14 +899,7 @@ fn render_batch_selection_popover(
                         {
                             clear_all = true;
                         }
-                        if ui
-                            .button(i18n::t("关闭", "Close"))
-                            .icon(IconName::Close)
-                            .icon_only()
-                            .ghost()
-                            .small()
-                            .clicked()
-                        {
+                        if toast_close_button(ui, palette, i18n::t("关闭", "Close")).clicked() {
                             close_pop = true;
                         }
                     });
@@ -1191,7 +1176,7 @@ fn render_inline_name_modal(
                     ui.row().w_fill().justify_end().gap(8).children(|ui| {
                         if ui
                             .button(i18n::t("取消", "Cancel"))
-                            .ghost()
+                            .outline()
                             .small()
                             .clicked()
                         {
@@ -1254,26 +1239,9 @@ fn render_batch_target_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fluen
                 .rounded(palette.radius_lg)
                 .shadow_md()
                 .children(|ui| {
-                    ui.row()
-                        .w_fill()
-                        .justify_between()
-                        .items_center()
-                        .children(|ui| {
-                            ui.text(title)
-                                .text_size(14)
-                                .font_semibold()
-                                .text_color(palette.foreground);
-                            if ui
-                                .button(i18n::t("关闭", "Close"))
-                                .icon(IconName::Close)
-                                .icon_only()
-                                .ghost()
-                                .small()
-                                .clicked()
-                            {
-                                close_modal = true;
-                            }
-                        });
+                    if ui_helpers::modal_header(ui, palette, title) {
+                        close_modal = true;
+                    }
 
                     if hidden > 0 {
                         let warn = if i18n::is_en() {
@@ -1394,7 +1362,7 @@ fn render_batch_target_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fluen
                     ui.row().w_fill().justify_end().gap(8).children(|ui| {
                         if ui
                             .button(i18n::t("取消", "Cancel"))
-                            .ghost()
+                            .outline()
                             .small()
                             .clicked()
                         {
@@ -1635,7 +1603,7 @@ fn render_delete_collection_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &
                         .justify_end()
                         .gap(8)
                         .children(|ui| {
-                            if ui.button(i18n::t("取消", "Cancel")).ghost().small().clicked() {
+                            if ui.button(i18n::t("取消", "Cancel")).outline().small().clicked() {
                                 cancel = true;
                             }
                             if ui
@@ -1937,7 +1905,7 @@ fn render_relocate_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPal
                     ui.row().w_fill().justify_end().gap(8).children(|ui| {
                         if ui
                             .button(i18n::t("关闭", "Dismiss"))
-                            .ghost()
+                            .outline()
                             .small()
                             .clicked()
                         {
@@ -2050,15 +2018,7 @@ pub(super) fn render_undo_toast(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fl
                 do_undo = true;
             }
             let close_tip = i18n::t("关闭提示", "Dismiss");
-            if ui
-                .button(close_tip)
-                .icon(IconName::Close)
-                .icon_only()
-                .ghost()
-                .small()
-                .tooltip(close_tip)
-                .clicked()
-            {
+            if toast_close_button(ui, palette, close_tip).clicked() {
                 do_dismiss = true;
             }
         });
@@ -2105,10 +2065,11 @@ pub(super) fn render_status_toast(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &
         .left(10)
         .right(10)
         .bottom(bottom_offset)
-        .min_h(34)
-        .px(10)
+        .min_h(32)
+        .pl(9)
+        .pr(5)
         .py(6)
-        .gap(8)
+        .gap(6)
         .items_center()
         .bg(palette.elevated)
         .border(palette.hairline, palette.elevated_stroke)
@@ -2122,15 +2083,7 @@ pub(super) fn render_status_toast(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &
                 .text_color(palette.foreground)
                 .line_clamp(2);
             let close_tip = i18n::t("关闭提示", "Dismiss");
-            if ui
-                .button(close_tip)
-                .icon(IconName::Close)
-                .icon_only()
-                .ghost()
-                .small()
-                .tooltip(close_tip)
-                .clicked()
-            {
+            if toast_close_button(ui, palette, close_tip).clicked() {
                 dismiss = true;
             }
         });
