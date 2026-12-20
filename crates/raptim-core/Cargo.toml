@@ -1,11 +1,11 @@
 [package]
 name = "raptim-core"
-version = "0.2.3"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.92"
 publish = false
 description = "UI-agnostic core library and Windows platform layer for Raptim"
-license = "GPL-3.0-only"
+license = "Apache-2.0"
 repository = "https://github.com/KHWLGH/Raptim"
 
 [dependencies]

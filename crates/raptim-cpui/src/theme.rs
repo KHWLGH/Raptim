@@ -167,6 +167,11 @@ impl FluentPalette {
                 Color::hex(0xffffff)
             },
             ring: self.accent.alpha(if self.dark { 0.40 } else { 0.28 }),
+            shadow: if self.dark {
+                Color::hex(0x000000).alpha(0.42)
+            } else {
+                Color::hex(0x000000).alpha(0.16)
+            },
             scrim: self.scrim,
             tooltip: self.elevated,
             tooltip_foreground: self.foreground,

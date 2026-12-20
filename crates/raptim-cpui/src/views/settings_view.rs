@@ -138,7 +138,7 @@ impl SettingsState {
         self.mark_saved();
     }
 
-    /// Opens the in-window GPL-3.0 / Third-party legal modal (`0 = License`, `1 = Notices`).
+    /// Opens the in-window Apache-2.0 / Third-party legal modal (`0 = License`, `1 = Notices`).
     #[inline(never)]
     pub fn open_preview_legal(&mut self, tab: i32) {
         self.open_legal(tab);
@@ -2209,7 +2209,7 @@ fn render_data_about_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPal
             .items_center()
             .children(|ui| {
                 ui.column().w(Sizing::FILL).gap(2).children(|ui| {
-                    ui.text("GPL-3.0-only")
+                    ui.text("Apache-2.0")
                         .text_size(12.5)
                         .font_semibold()
                         .text_color(palette.foreground);
@@ -2450,7 +2450,7 @@ fn render_legal_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalett
                 ui.segmented(&mut next_tab)
                     .aria_label(i18n::t("许可与声明", "License and notices"))
                     .children(|g| {
-                        g.item(0, i18n::t("GPL-3.0 许可证", "GPL-3.0"));
+                        g.item(0, i18n::t("Apache-2.0 许可证", "Apache-2.0"));
                         g.item(1, i18n::t("第三方组件", "Third-party"));
                     });
                 ui.spacer();
@@ -2573,8 +2573,8 @@ fn render_legal_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalett
                 });
 
             ui.text(i18n::t(
-                            "其余传递依赖均采用与 GPL-3.0-only 兼容的宽松开源许可。Rust 标志采用 CC BY 4.0，CPUI 标志仅作「Built with CPUI」指称性归属（受上游 TRADEMARKS.md 保护）。运行期提取的本机与网页图标仅保存在本地数据库中，不随软件分发。",
-                            "All other transitive dependencies use permissive licenses compatible with GPL-3.0-only. The Rust logo is CC BY 4.0 and the CPUI logo is shown for referential \"Built with CPUI\" attribution per upstream TRADEMARKS.md. Icons extracted at runtime stay in your local database and are not redistributed.",
+                            "其余传递依赖均采用与 Apache-2.0 兼容的宽松开源许可。Rust 标志采用 CC BY 4.0，CPUI 标志仅作「Built with CPUI」指称性归属（受上游 TRADEMARKS.md 保护）。运行期提取的本机与网页图标仅保存在本地数据库中，不随软件分发。",
+                            "All other transitive dependencies use permissive licenses compatible with Apache-2.0. The Rust logo is CC BY 4.0 and the CPUI logo is shown for referential \"Built with CPUI\" attribution per upstream TRADEMARKS.md. Icons extracted at runtime stay in your local database and are not redistributed.",
                         ))
                         .text_size(11)
                         .text_color(palette.muted);
@@ -2590,7 +2590,7 @@ fn render_legal_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalett
         match platform::set_clipboard_text(logic::license_text()) {
             Ok(()) => {
                 app.settings_state.status =
-                    i18n::t("已复制 GPL-3.0 许可证全文", "GPL-3.0 license copied").into();
+                    i18n::t("已复制 Apache-2.0 许可证全文", "Apache-2.0 license copied").into();
             }
             Err(err) => {
                 app.settings_state.status =

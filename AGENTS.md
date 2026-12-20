@@ -20,13 +20,13 @@ Raptim 是面向 Windows 的本地快速启动器，基于 **Rust（Edition 2024
 | `crates/raptim-core/` | 零 UI 依赖的核心业务与 Windows 原生平台层（18 个模块：模型、SQLite 存储、去重、搜索、WIC/重采样图标、策略、停靠、窗口缩放几何、菜单树、诊断脱敏与 `platform/` 全部 Win32 实现） |
 | `crates/raptim-icons-vec/` | 编译期纯 `std` 将 42 项 `ui/icons/system/*.svg` 转为静态矢量路径表（约 22.1 KiB `.rodata`，零 `resvg`）并经 `cpui-render` 光栅化 |
 | `crates/raptim-cpui/` | CPUI 桌面前端与离屏渲染（`shell` Win32 桥接与 `0xD1A6` 子类、`dock_loop` 主状态机、`state`、`theme` Fluent 令牌、`icons` 位图缓存、`ui_helpers` 非泛型 UI 构件、`views/{main,editor,settings,tools}_view` 与 `offscreen` 模块） |
-| `vendor/cpui/` | 随仓 vendored 的 CPUI 0.4.0（Apache-2.0，保留 `LICENSE` 与 `NOTICE`），经根 `Cargo.toml` `[patch.crates-io]` 接管，包含 4 项 Windows 补丁与 `&mut dyn` 去单态化优化 |
+| `vendor/cpui/` · `vendor/cpui-render/` | 随仓 vendored 的 CPUI 0.4.0 与 `cpui-render 0.4.0`（Apache-2.0，保留各自 `LICENSE` 与 `NOTICE`），经根 `Cargo.toml` `[patch.crates-io]` 接管，包含 Windows 集成补丁、零扫描字体直连、空闲 DIB 释放与 `&mut dyn` 去单态化优化 |
 | `ui/icons/` | 应用图标 `raptim.ico`、42 项 `ui/icons/system/*.svg` 矢量源及辅助图标资源 |
 | `tests/compat_v023.rs` · `tests/fixtures/` | v0.2.3 磁盘格式（SQLite v2 / 旧 JSON v2 / 严格 `deny_unknown_fields` / 路径与单实例契约）向后兼容回归测试套件 |
 | `scripts/verify.ps1` · `scripts/preview.ps1` · `scripts/perf-baseline.ps1` · `examples/{ui_preview,perf_bench}` | 无头工作区门禁脚本（`fmt` + `clippy` + `test` + `release build`）、离屏双语界面预览生成器与性能基线采集脚本 |
 | `.cargo/config.toml` · `build.rs` | SQLite 编译裁剪 `CFLAGS`、manifest/图标嵌入与编译期 `RAPTIM_RUST_VERSION` 注入 |
 | `docs/` · `docs/en/` · `changelog/` | 中英文专题文档、界面预览截图、版本索引与分版本双语更新日志 |
-| `LICENSE` · `THIRD_PARTY_NOTICES.md` | GNU GPLv3（`GPL-3.0-only`）许可证原文与第三方依赖、CPUI/Winc `NOTICE` 及图标资产归属清单 |
+| `LICENSE` · `THIRD_PARTY_NOTICES.md` | Apache-2.0 许可证原文与第三方依赖、CPUI/Winc `NOTICE` 及图标资产归属清单 |
 
 ## 环境与验证命令
 
@@ -46,8 +46,8 @@ powershell -File scripts/verify.ps1 -TargetDir C:\Temp\raptim-target -Jobs 1
 ## 实现约定与硬性不变量
 
 1. **Vendored CPUI 0.4.0、去单态化与 `raptim-core` 零 UI 边界**：
-   - `vendor/cpui` 通过根 `Cargo.toml` 的 `[patch.crates-io]` 锁定并接管 `cpui = "0.4.0"`，承载 4 项面向 Windows 的补丁（可关闭内置 `native_drop_target` / `native_frame_hooks` 以让 Raptim 独占 `RegisterDragDrop` 与 `frame_proc`/`shell_proc`、单窗口 `window_zoom` 阻尼覆盖、`show_unfocused` 无焦点 `SW_SHOWNOACTIVATE` 显示与可靠隐藏、`AppControl::window_handle` 原始句柄查询）以及 `&mut dyn` 去单态化瘦身（保持 0 稳态帧分配），并剔除了未使用的 `i18n` 可选特性。未经实测验证不要直接升级或替换回上游未打补丁版本，且须完整保留 `vendor/cpui/LICENSE` 与 `vendor/cpui/NOTICE`。
-   - `crates/raptim-core` 保持严格零 UI 框架依赖（禁止引入 `cpui`、`winit`、`softbuffer`、`image`、`resvg` 等前端或重型图像库）；图像编解码统一经 Windows 原生 WIC（`crates/raptim-core/src/icons/wic.rs`）与纯 Rust 预乘 Alpha 重采样器（`resample.rs`）实现，系统动作图标经 `crates/raptim-icons-vec` 在编译期生成静态路径表。
+   - `vendor/cpui` 与 `vendor/cpui-render` 通过根 `Cargo.toml` 的 `[patch.crates-io]` 锁定并接管 `cpui = "0.4.0"` 与 `cpui-render = "0.4.0"`，承载面向 Windows 的补丁（可关闭内置 `native_drop_target` / `native_frame_hooks` 以让 Raptim 独占 `RegisterDragDrop` 与 `frame_proc`/`shell_proc`、单窗口 `window_zoom` 阻尼覆盖、`show_unfocused` 无焦点 `SW_SHOWNOACTIVATE` 显示与可靠隐藏、`AppControl::window_handle` 原始句柄查询、`AppControl::wake_at` 事件循环定时唤醒、`FontSpec::PathIndex` 集合索引直读与空闲 DIB 释放）以及 `&mut dyn` 去单态化瘦身（保持 0 稳态帧分配），并剔除了未使用的 `i18n`、`cpui-icons`、`icu_segmenter*` 与 `png` 等依赖。未经实测验证不要直接升级或替换回上游未打补丁版本，且须完整保留 `vendor/cpui/` 与 `vendor/cpui-render/` 各自的 `LICENSE` 与 `NOTICE`。
+   - `crates/raptim-core` 保持严格零 UI 框架依赖（禁止引入 `cpui`、`winit`、`softbuffer`、`image`、`resvg` 等前端或重型图像库，同时已移除 `pinyin`、`url`、`idna`、`miniz_oxide`）；图像编解码统一经 Windows 原生 WIC（`crates/raptim-core/src/icons/wic.rs`）与纯 Rust SSE2 预乘 Alpha 重采样器（`resample.rs`）实现，系统动作图标与关于页官方徽标经 `crates/raptim-icons-vec` 在编译期/离线光栅化生成。
    - `crates/raptim-cpui/src/shell.rs` 支持通过 `RAPTIM_SCALE_FACTOR`（优先）或向后兼容的 `SLINT_SCALE_FACTOR` 环境变量覆盖缩放系数；新增视图公共结构优先复用 `crates/raptim-cpui/src/ui_helpers.rs` 的非泛型构建块以避免 `.text` 单态化膨胀。
 2. **构建配置保护**：不要删除或修改 `.cargo/config.toml` 中的 SQLite 裁剪集（关闭了 FTS/RTree/JSON1 等未使用模块），它们按目标写在 `CFLAGS_x86_64_pc_windows_msvc`（cl 语法）与 `CFLAGS_x86_64_pc_windows_gnu`（GCC/Clang 语法）中，两者必须保持同一裁剪集，且不要合并回无后缀 `CFLAGS`（cc-rs 会把它与目标变量叠加）；`scripts/verify.ps1`、`scripts/preview.ps1` 与 `scripts/perf-baseline.ps1` 必须保持纯 ASCII，确保 Windows PowerShell 5.1 读取时不乱码。
 3. **存储与去重统一口径（`dup_key`）**：
@@ -60,8 +60,8 @@ powershell -File scripts/verify.ps1 -TargetDir C:\Temp\raptim-target -Jobs 1
    - 一切显示或唤出入口必须经过 `DisplayPolicy::allows(source, ticket)` 闸门；不要绕过保护状态或伪造确认。
    - 保持本地离线优先：启动图标回填禁止联网抓取 `Target::Url` 图标；外部日志（`error-log.txt` / `protection-log.csv`）必须经 `diagnostics::redact` 对用户目录与数据目录脱敏。
 6. **开源许可与依赖合规**：
-   - 项目自有代码与整体分发采用 `GPL-3.0-only`；随仓 vendored 的 `CPUI 0.4.0`（`cpui` / `cpui-render` / `cpui-icons`）采用与 GPLv3 兼容的 `Apache-2.0`，必须保留 `vendor/cpui/LICENSE`、`vendor/cpui/NOTICE` 及 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 中的归属声明，并在关于页展示 Rust 与 CPUI 技术归属。
-   - 新增或升级依赖时必须离线核查其与 `GPL-3.0-only` 的兼容性并同步更新 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+   - 项目自有代码与整体分发采用 `Apache-2.0`（`v0.2.3` 及更早历史版本仍为 `GPL-3.0-only`）；随仓 vendored 的 `CPUI 0.4.0`（`cpui` / `cpui-render`）同样采用 `Apache-2.0`，必须保留 `vendor/cpui/` 与 `vendor/cpui-render/` 的 `LICENSE`、`NOTICE` 及 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 中的归属声明，并在关于页展示 Rust 与 CPUI 技术归属。
+   - 新增或升级依赖时必须离线核查其与 `Apache-2.0` 的兼容性并同步更新 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
 ## 测试与回归边界
 

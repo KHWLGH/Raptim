@@ -2282,4 +2282,37 @@ mod tests {
         assert_eq!(state.external_category, 0);
         assert_eq!(state.undo_toast.count, 0);
     }
+
+    #[test]
+    fn search_input_autofocuses_and_renders_selection_cleanly() {
+        use cpui::{App, Context, Offscreen};
+
+        struct MainHarness(CpuiApp);
+        impl App for MainHarness {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                render(&mut self.0, ui);
+            }
+        }
+
+        let dir = tempdir().unwrap();
+        let mut app = CpuiApp::new_headless_for_preview(dir.path().to_path_buf(), false, true)
+            .expect("headless app");
+        app.store.ensure_categories().unwrap();
+        app.refresh().unwrap();
+        app.main_view.search_open = true;
+        app.main_view.search_query = "code".into();
+        app.main_view.focus_search_next = true;
+        app.main_view.search_select_all_next = true;
+        app.refresh_search_results();
+
+        let (light, _) = crate::theme::themes();
+        let mut renderer = Offscreen::new(396.0, 540.0, 1.0).unwrap();
+        let mut ctx = Context::new(light);
+        let mut harness = MainHarness(app);
+        ctx.frame(&mut renderer, &mut harness);
+        ctx.frame(&mut renderer, &mut harness);
+        assert!(harness.0.main_view.search_input_focused);
+        assert!(!harness.0.main_view.focus_search_next);
+        assert!(!harness.0.main_view.search_select_all_next);
+    }
 }

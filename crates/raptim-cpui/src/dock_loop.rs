@@ -63,6 +63,55 @@ pub fn linked_sync_matches(
     current_epoch == reply_epoch && active_gen == Some(reply_gen)
 }
 
+pub(crate) fn should_reposition_on_summon(
+    source: ShowSource,
+    summon_pos: u8,
+    auxiliary_open: bool,
+    dragging: bool,
+    sizing: bool,
+) -> bool {
+    matches!(source, ShowSource::Hotkey | ShowSource::MiddleClick)
+        && summon_pos != Settings::SUMMON_POSITION_REMEMBER
+        && !auxiliary_open
+        && !dragging
+        && !sizing
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn can_toggle_summon_off(
+    main_visible: bool,
+    collapsed: bool,
+    edge_progress: f32,
+    edge_motion_active: bool,
+    window_active: bool,
+    native_visible: bool,
+    editor_open: bool,
+    settings_open: bool,
+    file_dialog_open: bool,
+    modal_open: bool,
+    tools_open: bool,
+    inline_kind: i32,
+    search_open: bool,
+    batch_mode: bool,
+    more_open: bool,
+) -> bool {
+    main_visible
+        && !collapsed
+        && edge_progress == 0.0
+        && !edge_motion_active
+        && window_active
+        && native_visible
+        && !editor_open
+        && !settings_open
+        && !file_dialog_open
+        && !modal_open
+        && !tools_open
+        && inline_kind == 0
+        && !search_open
+        && !batch_mode
+        && !more_open
+}
+
 fn movement(ids: &[i64], id: i64) -> (bool, bool) {
     match ids.iter().position(|other| *other == id) {
         Some(index) => (index > 0, index + 1 < ids.len()),
@@ -501,8 +550,11 @@ impl CpuiApp {
                     return;
                 }
                 if focus_main && !self.phase.is_collapsed() && !self.file_dialog_open() {
-                    if self.should_focus_main_on_post_show() && !platform::app_has_focus() {
-                        let _ = shell::focus(hwnd);
+                    if self.should_focus_main_on_post_show()
+                        && !platform::app_has_focus()
+                        && !shell::focus(hwnd)
+                    {
+                        app.focus_window(WINDOW_MAIN);
                     }
                     if self.phase.dock_anchor().is_some() && self.settings.effective_edge_hide() {
                         let focused = platform::app_has_focus();
@@ -511,6 +563,9 @@ impl CpuiApp {
                         }
                         self.edge_hold.arm(Instant::now(), focused);
                     }
+                }
+                if self.phase.dock_anchor().is_none() && self.saved_window.edge.is_some() {
+                    self.save_window(true, app);
                 }
                 self.install_external_drop(app);
                 self.sync_child_layering(app);
@@ -3156,18 +3211,18 @@ impl CpuiApp {
 
         let already_visible = self.is_main_visible(app) && platform::is_native_visible(hwnd);
         let summon_pos = self.settings.effective_summon_position();
-        let has_active_dock =
-            self.settings.effective_edge_hide() && self.phase.persisted_edge().is_some();
-        let reposition = !has_active_dock
-            && matches!(source, ShowSource::Hotkey | ShowSource::MiddleClick)
-            && summon_pos != Settings::SUMMON_POSITION_REMEMBER
-            && !self.auto_hide_guard(app).auxiliary_open()
-            && !self.drag.is_engaged()
-            && !platform::is_sizing(hwnd);
+        let reposition = should_reposition_on_summon(
+            source,
+            summon_pos,
+            self.auto_hide_guard(app).auxiliary_open(),
+            self.drag.is_engaged(),
+            platform::is_sizing(hwnd),
+        );
         let at_cursor = summon_pos == Settings::SUMMON_POSITION_AT_CURSOR;
         let mut positioned = false;
         if reposition && platform::native_ready(hwnd) {
             self.detach_dock_for_reposition(false, app);
+            shell::finish_edge_motion(hwnd);
             positioned = self.position_main_for_summon(at_cursor, app);
             if positioned {
                 self.position_restored = true;
@@ -3210,6 +3265,7 @@ impl CpuiApp {
         self.initialize_native_state(app);
         if reposition && !positioned {
             self.detach_dock_for_reposition(false, app);
+            shell::finish_edge_motion(hwnd);
             self.position_main_for_summon(at_cursor, app);
             self.phase.float_window();
         }
@@ -3224,9 +3280,11 @@ impl CpuiApp {
 
         if reposition {
             self.edge_since = Instant::now();
+            shell::finish_edge_motion(hwnd);
             self.sync_edge_appearance(app);
             shell::decorate(hwnd);
             if already_visible {
+                self.save_window(true, app);
                 shell::request_redraw_hwnd(hwnd);
             }
         } else if visible_edge && !self.auto_hide_guard(app).auxiliary_open() {
@@ -3281,18 +3339,23 @@ impl CpuiApp {
 
     pub fn toggle_summon_visibility(&mut self, source: ShowSource, app: &mut AppControl<'_>) {
         let hwnd = self.main_hwnd(app);
-        let can_toggle_off = self.is_main_visible(app)
-            && !self.phase.is_collapsed()
-            && self.edge_progress == 0.0
-            && self.edge_motion.is_none()
-            && platform::window_active(hwnd)
-            && platform::is_native_visible(hwnd)
-            && !self.editor_state.open
-            && !self.settings_state.open
-            && !self.file_dialog_open()
-            && !self.main_view.modal_open()
-            && !self.tools_state.any_open()
-            && self.main_view.inline_kind == 0;
+        let can_toggle_off = can_toggle_summon_off(
+            self.is_main_visible(app),
+            self.phase.is_collapsed(),
+            self.edge_progress,
+            self.edge_motion.is_some(),
+            platform::window_active(hwnd),
+            platform::is_native_visible(hwnd),
+            self.editor_state.open,
+            self.settings_state.open,
+            self.file_dialog_open(),
+            self.main_view.modal_open(),
+            self.tools_state.any_open(),
+            self.main_view.inline_kind,
+            self.main_view.search_open,
+            self.main_view.batch_mode,
+            self.main_view.more_open,
+        );
         if can_toggle_off {
             if self.phase.dock_anchor().is_some()
                 && self.settings.effective_edge_hide()
@@ -3450,6 +3513,27 @@ impl CpuiApp {
                 shell::request_redraw_hwnd(hwnd);
             }
             self.edge_since = Instant::now();
+        }
+        if self.settings.effective_summon_position() != previous.effective_summon_position()
+            && self.settings.effective_summon_position() != Settings::SUMMON_POSITION_REMEMBER
+            && (self.phase.dock_anchor().is_some()
+                || self.phase.persisted_edge().is_some()
+                || self.saved_window.edge.is_some())
+        {
+            self.detach_dock_for_reposition(true, app);
+            if hwnd != 0 {
+                shell::finish_edge_motion(hwnd);
+                shell::decorate(hwnd);
+                self.sync_edge_appearance(app);
+                shell::request_redraw_hwnd(hwnd);
+            }
+            if self.is_main_visible(app) && self.position_restored {
+                self.save_window(true, app);
+            }
+            if self.saved_window.edge.is_some() {
+                self.saved_window.edge = None;
+                let _ = self.store.save_window_state(&self.saved_window);
+            }
         }
         if self.settings.hide_on_focus_loss != previous.hide_on_focus_loss {
             self.focus_hide.reset();
@@ -5507,5 +5591,117 @@ mod tests {
         app.editor_open_pending = false;
 
         assert!(app.should_focus_main_on_post_show());
+    }
+
+    #[test]
+    fn should_reposition_on_summon_matches_v022_contract() {
+        for source in [ShowSource::Hotkey, ShowSource::MiddleClick] {
+            assert!(!should_reposition_on_summon(
+                source,
+                Settings::SUMMON_POSITION_REMEMBER,
+                false,
+                false,
+                false
+            ));
+            for pos in [
+                Settings::SUMMON_POSITION_CURSOR_SCREEN,
+                Settings::SUMMON_POSITION_AT_CURSOR,
+            ] {
+                assert!(should_reposition_on_summon(
+                    source, pos, false, false, false
+                ));
+                assert!(!should_reposition_on_summon(
+                    source, pos, true, false, false
+                ));
+                assert!(!should_reposition_on_summon(
+                    source, pos, false, true, false
+                ));
+                assert!(!should_reposition_on_summon(
+                    source, pos, false, false, true
+                ));
+            }
+        }
+        for source in [
+            ShowSource::Startup,
+            ShowSource::Tray,
+            ShowSource::EdgeHover,
+            ShowSource::Restore,
+            ShowSource::Settings,
+            ShowSource::Editor,
+            ShowSource::SecondaryInstance,
+        ] {
+            assert!(!should_reposition_on_summon(
+                source,
+                Settings::SUMMON_POSITION_CURSOR_SCREEN,
+                false,
+                false,
+                false
+            ));
+            assert!(!should_reposition_on_summon(
+                source,
+                Settings::SUMMON_POSITION_AT_CURSOR,
+                false,
+                false,
+                false
+            ));
+        }
+    }
+
+    #[test]
+    fn reconcile_settings_clears_dock_when_switching_to_center_or_cursor() {
+        for next_pos in [
+            Settings::SUMMON_POSITION_CURSOR_SCREEN,
+            Settings::SUMMON_POSITION_AT_CURSOR,
+        ] {
+            let (mut app, waker, _) = headless_with_waker();
+            let rect = Rect {
+                x: 1520,
+                y: 200,
+                width: 400,
+                height: 540,
+            };
+            let work = Rect {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1040,
+            };
+            let anchor = DockAnchor::new(Edge::Right, rect, work, 1.0, "DISPLAY1".into());
+            app.saved_window.edge = Some(Edge::Right as u8);
+            app.phase.dock_at(anchor, true, false);
+            app.main_view.dock_edge = Some(Edge::Right);
+            app.settings.summon_position = Some(Settings::SUMMON_POSITION_REMEMBER);
+
+            let previous = app.settings.clone();
+            app.settings.summon_position = Some(next_pos);
+            let _ = cpui::doctest::update_with(&[WINDOW_MAIN], &[], &waker, |ctrl| {
+                app.reconcile_settings(&previous, ctrl);
+            });
+
+            assert_eq!(app.phase.dock_anchor(), None);
+            assert_eq!(app.phase.persisted_edge(), None);
+            assert_eq!(app.saved_window.edge, None);
+            assert_eq!(app.main_view.dock_edge, None);
+        }
+    }
+
+    #[test]
+    fn can_toggle_summon_off_respects_interacting_states() {
+        assert!(can_toggle_summon_off(
+            true, false, 0.0, false, true, true, false, false, false, false, false, 0, false,
+            false, false
+        ));
+        assert!(!can_toggle_summon_off(
+            true, false, 0.0, false, true, true, false, false, false, false, false, 0, true, false,
+            false
+        ));
+        assert!(!can_toggle_summon_off(
+            true, false, 0.0, false, true, true, false, false, false, false, false, 0, false, true,
+            false
+        ));
+        assert!(!can_toggle_summon_off(
+            true, false, 0.0, false, true, true, false, false, false, false, false, 0, false,
+            false, true
+        ));
     }
 }

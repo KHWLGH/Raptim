@@ -1059,9 +1059,9 @@ mod tests {
 
     #[test]
     fn legal_texts_and_environment_summary_are_offline_and_cpui_branded() {
-        assert!(license_text().contains("GNU GENERAL PUBLIC LICENSE"));
-        assert!(license_text().contains("Version 3, 29 June 2007"));
-        assert!(third_party_notices_text().contains("GPL-3.0-only"));
+        assert!(license_text().contains("Apache License"));
+        assert!(license_text().contains("Version 2.0, January 2004"));
+        assert!(third_party_notices_text().contains("Apache-2.0"));
         let env = environment_summary();
         assert!(env.contains("Raptim "));
         assert!(env.contains("CPUI 0.4.0"));

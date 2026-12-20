@@ -24,6 +24,7 @@ pub(crate) struct Ink {
     accent: Color,
     accent_hover: Color,
     accent_foreground: Color,
+    danger: Color,
     pub(crate) ring: Color,
     pub(crate) selection: Color,
     radius_sm: f32,
@@ -39,6 +40,7 @@ impl Ink {
             accent: theme.accent,
             accent_hover: theme.accent_hover,
             accent_foreground: theme.accent_foreground,
+            danger: theme.danger,
             ring: theme.ring,
             selection: theme.selection,
             radius_sm: theme.radius_sm,
@@ -56,6 +58,7 @@ impl Hash for Ink {
             self.accent,
             self.accent_hover,
             self.accent_foreground,
+            self.danger,
             self.ring,
             self.selection,
         ];
@@ -468,6 +471,7 @@ fn paint_node(
                         frame.rect_clipped(band, 0.0, *color, area);
                     }
                 }
+                frame.text_line(face, (x0, baseline), s, dir, color, area);
                 // A selection crossing the line end extends, to include the newline.
                 let (lo, hi) = (sel.start.max(a), sel.end.min(b));
                 if *focused && !sel.is_empty() && (lo < hi || (sel.start <= b && sel.end > b)) {
@@ -475,7 +479,18 @@ fn paint_node(
                     let (bands, n) = spans(frame, face, s, dir, range);
                     for &(x1, x2) in &bands[..n] {
                         let band = Rect::new(x0 + x1, top, x2 - x1, line);
-                        frame.rect_clipped(band, 0.0, theme.selection, area);
+                        frame.rect_clipped(band, 0.0, theme.accent, area);
+                        let sel_clip = band.intersect(area);
+                        if sel_clip.w > 0.0 && sel_clip.h > 0.0 {
+                            frame.text_line(
+                                face,
+                                (x0, baseline),
+                                s,
+                                dir,
+                                theme.accent_foreground,
+                                sel_clip,
+                            );
+                        }
                     }
                     if sel.end > b {
                         let tail = *size * 0.3;
@@ -488,10 +503,9 @@ fn paint_node(
                             false => end,
                         };
                         let band = Rect::new(x, top, tail, line);
-                        frame.rect_clipped(band, 0.0, theme.selection, area);
+                        frame.rect_clipped(band, 0.0, theme.accent, area);
                     }
                 }
-                frame.text_line(face, (x0, baseline), s, dir, color, area);
                 // A composition is underlined, the segment being converted more heavily.
                 for (range, thickness) in [(preedit, 1.0), (converting, 2.0)] {
                     let (lo, hi) = (
@@ -512,13 +526,24 @@ fn paint_node(
             }
             if *caret {
                 let y = inner.y + caret_at.1;
-                let bar = Rect::new(
-                    inner.x + caret_at.0,
-                    y + (line - m.ascent - m.descent) / 2.0,
-                    1.5,
-                    line,
-                );
-                frame.rect_clipped(rule(bar, frame.scale()), 0.0, theme.accent, area);
+                let bar = Rect::new(inner.x + caret_at.0, y + 1.0, 1.5, (line - 2.0).max(1.0));
+                frame.rect_clipped(rule(bar, frame.scale()), 0.0, theme.foreground, area);
+            }
+            if *focused && style.border.is_some() {
+                let box_rect = boxed(style, rect, frame.scale());
+                let bar_h = line_width(2.0, frame.scale());
+                let bar_color = if style.border.is_some_and(|(_, c)| c == theme.danger) {
+                    theme.danger
+                } else {
+                    theme.accent
+                };
+                let bottom_clip = clip.intersect(Rect::new(
+                    box_rect.x,
+                    box_rect.bottom() - bar_h,
+                    box_rect.w,
+                    bar_h,
+                ));
+                frame.rect_clipped(box_rect, style.radius, bar_color, bottom_clip);
             }
         }
         Content::Check {

@@ -675,7 +675,7 @@ impl Widget for TextInput<'_> {
         let view = (last.w - 2.0 * inset, last.h - 2.0 * pad.1);
         // Without a width, a multiline input cannot wrap, nor a focused one show its caret;
         // rebuild after layout.
-        if (multiline || autofocus) && last.w <= 0.0 {
+        if (multiline || autofocus || ui.ctx.focus == Some(id)) && last.w <= 0.0 {
             ui.ctx.relayout = true;
         }
 
@@ -879,7 +879,8 @@ impl Widget for TextInput<'_> {
         // A composition shows the caret throughout: the input method sends the frames.
         let composing = composition.is_some();
         let was_composing = !ctx.followed.preedit.is_empty();
-        if blinking {
+        let has_selection = cursor.has_selection();
+        if blinking && (composing || !has_selection) {
             // A preedit that came or went shows the caret at once, on its first and last frames.
             let composed = composing != was_composing;
             let again = composed
@@ -896,7 +897,7 @@ impl Widget for TextInput<'_> {
         } else {
             ctx.end_caret(id);
         }
-        let caret_shown = blinking && (composing || ctx.caret_shown());
+        let caret_shown = blinking && (composing || (!has_selection && ctx.caret_shown()));
         let caret_point = editor.caret_point();
         // A growing input is as tall as its text, up to its limit, and does not scroll until then.
         let advance = editor.layout.advance;
@@ -1001,7 +1002,7 @@ impl Widget for TextInput<'_> {
                 true => base,
                 false => (base.rounded(theme.radius).bg(theme.surface)).field_frame(
                     &theme,
-                    (hover, ring, ring),
+                    (hover, if grouped { ring } else { 0.0 }, 0.0),
                     invalid,
                 ),
             };

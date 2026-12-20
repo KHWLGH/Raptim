@@ -22,7 +22,7 @@
 <p>
   <a href="https://github.com/KHWLGH/Raptim/releases"><img src="https://img.shields.io/github/v/release/KHWLGH/Raptim?style=flat-square&labelColor=1E293B&color=006EC8" alt="Release" /></a>
   <a href="#quick-start"><img src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20x64-0078D4?style=flat-square&labelColor=1E293B&logo=windows11&logoColor=white" alt="Platform" /></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--only-334155?style=flat-square&labelColor=1E293B" alt="License" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-334155?style=flat-square&labelColor=1E293B" alt="License" /></a>
   <a href="https://github.com/KHWLGH/Raptim/stargazers"><img src="https://img.shields.io/github/stars/KHWLGH/Raptim?style=flat-square&labelColor=1E293B&color=0284C7" alt="Stars" /></a>
   <a href="https://github.com/KHWLGH/Raptim/releases"><img src="https://img.shields.io/github/downloads/KHWLGH/Raptim/total?style=flat-square&labelColor=1E293B&color=006EC8" alt="Downloads" /></a>
   <a href="https://github.com/KHWLGH/Raptim/issues"><img src="https://img.shields.io/github/issues/KHWLGH/Raptim?style=flat-square&labelColor=1E293B&color=0284C7" alt="Issues" /></a>
@@ -190,38 +190,38 @@ Built natively with **Rust**, vendored **CPUI 0.4.0** (CPU software renderer), a
 
 ## Performance & Lightweight Benchmarks
 
-Binary size and dependency counts are measured on the current CPUI workspace (`x86_64-pc-windows-gnu` / Zig CC release build via `scripts/verify.ps1`). Startup, live desktop Private memory, and search figures are preserved from earlier **300-item** baselines and have not yet been re-benchmarked on a live desktop for the new CPUI binary.
+Binary size and dependency counts are measured on the current CPUI workspace (`x86_64-pc-windows-gnu` / Zig CC release build). Startup, memory, and hot-path figures come from same-machine **300-item** fixture benchmarks (`scripts/perf-baseline.ps1`; full before/after tables in [Performance & Boundaries](docs/en/PERFORMANCE.md)). Real personal large-DB long-runs and interactive desktop scenarios (browser OLE drop, mixed-DPI hot-plug, game DND) still require manual real-machine verification.
 
 <table width="100%">
   <tr>
     <td width="25%" align="center">
-      <h3>5.21 MiB</h3>
-      <sub>Single EXE · ~1.87 MiB 7z</sub>
+      <h3>4.69 MiB</h3>
+      <sub>Single EXE · ~1.75 MiB 7z</sub>
     </td>
     <td width="25%" align="center">
-      <h3>328 Crates</h3>
-      <sub>Cargo.lock Total (down from 562, -41.6%)</sub>
+      <h3>300 Crates</h3>
+      <sub>Cargo.lock Total (down from 562, -46.6%)</sub>
     </td>
     <td width="25%" align="center">
-      <h3>138.8 ms</h3>
-      <sub>Historical Cold-Start Baseline (pending live re-test)</sub>
+      <h3>2.92 MiB</h3>
+      <sub>--silent Fixture Private RAM (6.54 MiB visible)</sub>
     </td>
     <td width="25%" align="center">
       <h3>0.015 ms</h3>
-      <sub>300-Item Pinyin Query (historical baseline)</sub>
+      <sub>300-Item Pinyin Query (14.7 µs avg)</sub>
     </td>
   </tr>
 </table>
 
 | Metric | Measured Baseline | Key Mechanism |
 | --- | ---: | --- |
-| Release binary size (CPUI · GNU/Zig) | **5.21 MiB** (5,458,432 B) | `opt-level = "z"` + `lto = true` + `strip = true` + vendored CPUI 0.4.0 (`&mut dyn` de-monomorphization) + Windows WIC + compile-time vector paths (zero `resvg`) + SQLite trimming (-61.1% vs. GNU Slint 13.37 MiB; -59.3% vs. `0.2.3` MSVC Slint 12.77 MiB) |
-| 7z (`-mx=9`) archive size | **1.87 MiB** (1,957,236 B) | `.text` 3.81 MiB / `.rdata` 1.20 MiB / `.rsrc` 66.5 KiB (-60.4% vs. ~4.71 MiB pre-migration) |
-| `Cargo.lock` package count | **328** (was 562) | **-41.6%** (-234 packages); zero `slint`, `parley`, `resvg`, `image`, `png`, or `flate2` |
-| Cold start to first frame (historical) | **138.8 ms** | Metadata-only startup; decodes visible viewport icons only (300 items / 2.98 MB real-icon historical sample; pending live CPUI re-test) |
-| Idle Private memory (historical) | **17.2 MB** | CPU software renderer (zero resident GPU VRAM) + hidden cache shrink (~5.8 MiB historical `--silent`; pending live CPUI re-test) |
-| Refresh all 300 entries (historical) | **0.27 ms** | `PRAGMA data_version` covering-index fast path; skips icon BLOBs |
-| 300-item Pinyin query (historical) | **0.015 ms** | Lazy single-allocation NUL-arena tone-less index with `u64` fingerprint reuse (15.3 µs avg across 6 queries) |
+| Release binary size (CPUI · GNU/Zig) | **4.69 MiB** (4,920,320 B) | `opt-level = "z"` + `lto = true` + `strip = true` + vendored CPUI 0.4.0 / `cpui-render 0.4.0` (`&mut dyn` de-monomorphization) + Windows WIC + compile-time vector paths (zero `resvg`) + embedded 56 KiB Pinyin table + zero-dep URL normalizer + SQLite trimming (-64.9% vs. GNU Slint 13.37 MiB; -63.3% vs. `0.2.3` MSVC Slint 12.77 MiB) |
+| 7z (`-mx=9`) archive size | **1.75 MiB** (1,838,339 B) | `.text` 3.66 MiB / `.rdata` 862.5 KiB / `.rsrc` 66.0 KiB (-62.8% vs. ~4.71 MiB pre-migration) |
+| `Cargo.lock` package count | **300** (was 562) | **-46.6%** (-262 packages; 90 Windows x64 third-party deps); zero `slint`, `parley`, `resvg`, `image`, `png`, `flate2`, `url`, `idna`, `pinyin`, `cpui-icons`, `icu_segmenter*`, `miniz_oxide`, or `adler2` |
+| Startup `input_idle_ms` (300-item fixture) | **39.6 ms** (`--silent` **35.0 ms**) | **-20.8%** / **-15.7%** vs. Slint baseline (50.0 / 41.5 ms); direct `%SystemRoot%\Fonts` + `msyh.ttc` indexing (zero font-dir scan) + deferred tray/hooks |
+| Settled Private memory (300-item fixture) | **2.92 MiB** (visible **6.54 MiB**) | `--silent` 2,988 KiB (-34.6% vs. 4,570 KiB, 8 threads, **0 ms** 10 s idle CPU); visible settled 6,702 KiB (-42.6% vs. 11,668 KiB) with idle DIB buffer purge |
+| 36-icon viewport decode (48 / 64 px) & meta refresh | **1.26 / 1.29 ms** · **0.244 ms** | WIC + SSE2 premultiplied resampler (-79.5% / -85.0% vs. Slint 6.13 / 8.57 ms); `entries_meta` uses the `PRAGMA data_version` covering-index fast path |
+| 300-item Pinyin query | **0.015 ms** (88.2 µs / 6 queries) | Embedded ~56 KiB static table + lazy single-allocation NUL-arena index (14.7 µs avg per query) |
 | Idle polling / Always-on-top slide writes | **0 polls / 0 writes** | Zero polling while hidden & normal; zero window frame/style writes during always-on-top slide |
 
 ```mermaid
@@ -257,12 +257,12 @@ flowchart LR
 
 | Layer | Choice | Rationale |
 | --- | --- | --- |
-| Language & workspace | Rust 1.92+ (Edition 2024) multi-crate workspace | Split into thin root `raptim`, zero-UI `raptim-core`, compile-time vector icons `raptim-icons-vec`, and `raptim-cpui` frontend; release builds use `opt-level = "z"`, `lto = true`, and `strip = true` for a 5.21 MiB single `.exe`. |
-| UI & renderer | Vendored CPUI 0.4.0 (`Apache-2.0`, CPU software renderer, `winit` 0.30, `softbuffer`, `AccessKit`, custom Fluent theme) | Pure-Rust immediate-mode CPU rendering with zero WebView/Electron overhead and no resident GPU VRAM/shader cache; `vendor/cpui` carries 4 Windows integration patches and `&mut dyn` de-monomorphization. |
+| Language & workspace | Rust 1.92+ (Edition 2024) multi-crate workspace | Split into thin root `raptim`, zero-UI `raptim-core`, compile-time vector icons `raptim-icons-vec`, and `raptim-cpui` frontend; release builds use `opt-level = "z"`, `lto = true`, and `strip = true` for a 4.69 MiB single `.exe`. |
+| UI & renderer | Vendored CPUI 0.4.0 & `cpui-render 0.4.0` (`Apache-2.0`, CPU software renderer, `winit` 0.30, `softbuffer`, `AccessKit`, custom Fluent theme) | Pure-Rust immediate-mode CPU rendering with zero WebView/Electron overhead and no resident GPU VRAM/shader cache; `vendor/cpui` and `vendor/cpui-render` carry Windows integration patches, zero-scan font loading, idle DIB release, and `&mut dyn` de-monomorphization. |
 | Icons & imaging | Windows native WIC + pure-Rust resampler + `raptim-icons-vec` | Decodes PNG/JPEG/ICO and encodes 128 px PNGs via Windows WIC without the `image` crate; all 42 Lucide `SystemAction` SVGs compile down to static vector paths (~22.1 KiB `.rodata`, zero `resvg`). |
 | Local storage | `rusqlite` (embedded SQLite, WAL mode) | Single-file database holds all configuration, collections, and icons without external services; `.cargo/config.toml` trims unused FTS/RTree/JSON1 SQLite modules to keep binary size down. |
 | Windows integration | `windows` 0.62 | Direct Win32 Shell, DWM, WIC, OLE drag-and-drop, global hotkeys, system tray, native dialogs, clipboard, and WinHTTP calls. |
-| Minimal features | `pinyin`, `serde`, `base64`, `url`, etc. | Only required crate features are enabled (e.g., tone-less dictionary for `pinyin`), trimming `Cargo.lock` to 328 packages with heavy work offloaded to worker threads. |
+| Minimal features | `serde` / `serde_json`, `base64`, `thiserror` + embedded Pinyin table & Win32 IDN URL normalizer | Embedded ~56 KiB `mozillazg/pinyin-data` static table and Win32 IDN replace `pinyin`/`url`/`idna`, trimming `Cargo.lock` to 300 packages (90 Windows x64 third-party deps) with heavy work offloaded to worker threads. |
 
 For module layout, threading model, and Win32/DWM boundaries, see [Architecture](docs/en/ARCHITECTURE.md).
 
@@ -270,7 +270,7 @@ For module layout, threading model, and Win32/DWM boundaries, see [Architecture]
 
 ### Download Pre-built Binary
 
-Download `Raptim-0.2.3-windows-x64.zip` and `SHA256SUMS.txt` from the same [GitHub release](https://github.com/KHWLGH/Raptim/releases). Run `Get-FileHash .\Raptim-0.2.3-windows-x64.zip -Algorithm SHA256` in the download folder. Compare the hash with the entry for that filename, ignoring case. If they match, extract the ZIP and run `raptim.exe`. By default, Raptim stores its data in `raptim.db` next to the executable.
+Download `Raptim-0.3.0-windows-x64.zip` and `SHA256SUMS.txt` from the same [GitHub release](https://github.com/KHWLGH/Raptim/releases). Run `Get-FileHash .\Raptim-0.3.0-windows-x64.zip -Algorithm SHA256` in the download folder. Compare the hash with the entry for that filename, ignoring case. If they match, extract the ZIP and run `raptim.exe`. By default, Raptim stores its data in `raptim.db` next to the executable.
 
 Before upgrading from 0.1.6, back up your database and exit Raptim before replacing `raptim.exe`. Older builds do not recognize the new item types and settings fields. Use the pre-upgrade backup to roll back.
 
@@ -307,7 +307,7 @@ The compiled executable is placed at `target/release/raptim.exe`. Supported laun
 | [Development & Build](docs/en/DEVELOPMENT.md) | Environment setup, Cargo/SQLite build config, headless verification gate, preview generator, tests, and changelog workflow |
 | [Performance & Boundaries](docs/en/PERFORMANCE.md) | Storage and startup benchmarks, icon cache budget, edge frame-write findings, and rejected optimizations |
 | [Changelog](CHANGELOG.md) | Release index (`zh-CN` & `en-US`; latest [0.2.3](changelog/0.2.3/en-US.md)) |
-| [License (GPL-3.0-only)](LICENSE) · [Third-Party Notices](THIRD_PARTY_NOTICES.md) | Full GNU GPLv3 text, direct dependency license review, and asset attribution |
+| [License (Apache-2.0)](LICENSE) · [Third-Party Notices](THIRD_PARTY_NOTICES.md) | Full Apache License 2.0 text, direct dependency license review, and asset attribution |
 
 <details>
 <summary>Development &amp; Headless Verification Gate</summary>
@@ -327,9 +327,9 @@ See [Development & Build](docs/en/DEVELOPMENT.md#quality-checks-and-verification
 
 Copyright (C) 2026 KHWLGH
 
-Released under the **GNU General Public License v3.0 (`GPL-3.0-only`)**. See [LICENSE](LICENSE) for full terms. This software is provided as-is without any warranty.
+Starting with **0.3.0**, Raptim is released under the **Apache License 2.0 (`Apache-2.0`)** (`v0.2.3` and earlier releases remain under `GPL-3.0-only`). See [LICENSE](LICENSE) for full terms. This software is provided as-is without any warranty.
 
-Vendored **CPUI 0.4.0** (`cpui` / `cpui-render` / `cpui-icons`) is licensed under `Apache-2.0` (compatible with `GPL-3.0-only`, retaining `vendor/cpui/NOTICE` and displaying Rust & CPUI 0.4.0 attribution in **Settings → Data & About**), and all remaining dependencies use permissive licenses compatible with `GPL-3.0-only`. System Action icons are adapted from Lucide 0.468.0 (`ISC`), and the repository's `ui/icons/rust.svg` logo is licensed under CC BY 4.0. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the complete inventory.
+Vendored **CPUI 0.4.0** (`cpui` / `cpui-render`) is also licensed under `Apache-2.0` (retaining both `vendor/cpui/NOTICE` and `vendor/cpui-render/NOTICE`), and all remaining dependencies use permissive licenses compatible with `Apache-2.0`. The embedded static Pinyin table derives from `mozillazg/pinyin-data` v0.13.0 (`MIT`), System Action icons are adapted from Lucide 0.468.0 (`ISC`), the official Rust logo (`ui/icons/rust.svg`) is licensed under CC BY 4.0, and the official CPUI logo on **Settings → Data & About** is displayed solely for referential "Built with CPUI" attribution per upstream `TRADEMARKS.md`. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the complete inventory.
 
 ### Star History
 

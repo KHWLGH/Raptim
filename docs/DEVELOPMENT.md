@@ -18,9 +18,9 @@
 | 组件 | 要求 | 说明 |
 | --- | --- | --- |
 | 操作系统 | Windows 10 / 11 (x64) | 仅支持 Windows 目标平台，Manifest 启用 PerMonitorV2 DPI |
-| Rust 工具链 | Rust 1.92+（Edition 2024） | `Cargo.toml` 声明 `rust-version = "1.92"`；工程曾于 Rust 1.98.1 验证 |
+| Rust 工具链 | Rust 1.92+（Edition 2024） | `Cargo.toml` 声明 `rust-version = "1.92"`；工程已于 Rust 1.98.1（MSVC）与 Rust 1.100.1（GNU/Zig）验证 |
 | C/C++ 工具链 | GNU ABI：Zig 0.17+（`zig cc` + cargo-zigbuild 参数过滤）；或 MSVC ABI：Visual Studio C++ Build Tools + Windows SDK | `x86_64-pc-windows-gnu` 由 `zig cc` 编译 `libsqlite3-sys` 并链接，`zig rc`（缺失时回退 MinGW `windres`）编译 `raptim.rc`；`x86_64-pc-windows-msvc` 需 MSVC 链接器与 `rc.exe` |
-| 依赖锁 | `Cargo.lock`（使用 `--locked`） | 全工作区共 328 个包；`cpui = "0.4.0"` 经根 `Cargo.toml` `[patch.crates-io]` 指向随仓 `vendor/cpui`（零 Slint / `image` / `resvg`） |
+| 依赖锁 | `Cargo.lock`（使用 `--locked`） | 全工作区共 300 个包（Windows x64 第三方依赖 90 个）；`cpui = "0.4.0"` 与 `cpui-render = "0.4.0"` 经根 `Cargo.toml` `[patch.crates-io]` 指向随仓 `vendor/cpui` 与 `vendor/cpui-render`（零 Slint / `image` / `resvg` / `pinyin` / `url` / `idna` / `cpui-icons` / `icu_segmenter*` / `miniz_oxide`） |
 
 ## 构建与运行
 
@@ -41,7 +41,7 @@ cargo run --release --locked -- --data-dir C:\Temp\RaptimTrial
 cargo build --release --locked
 ```
 
-产物位于 `target/release/raptim.exe`。发布配置启用 `opt-level = "z"`、`lto = true`、`codegen-units = 1`、`panic = "abort"`、`strip = true` 与 `debug = false`（仅对 `miniz_oxide`、`base64`、`serde_json`、`pinyin` 4 个计算热点依赖启用 `opt-level = 3`），并在 MSVC 发布链接时启用 `/OPT:REF`、`/OPT:ICF` 与 `/DEBUG:NONE`；GNU 目标沿用 rustc 默认的 `--gc-sections` 与 Cargo `strip`。
+产物位于 `target/release/raptim.exe`。发布配置启用 `opt-level = "z"`、`lto = true`、`codegen-units = 1`、`panic = "abort"`、`strip = true` 与 `debug = false`（仅对 `base64` 与 `serde_json` 2 个计算热点依赖启用 `opt-level = 3`），并在 MSVC 发布链接时启用 `/OPT:REF`、`/OPT:ICF` 与 `/DEBUG:NONE`；GNU 目标沿用 rustc 默认的 `--gc-sections` 与 Cargo `strip`。
 
 为避免本地开发期产生庞大的增量缓存与 MSVC `.pdb` 符号文件，`[profile.dev]` 默认设置 `debug = false`、`incremental = false`、`strip = "debuginfo"`（并对全部依赖与构建脚本禁用 `debug`），同时 `.cargo/config.toml` 在 `x86_64-pc-windows-msvc` 目标上默认传入 `-C link-arg=/DEBUG:NONE`（构建脚本、过程宏、测试与示例均实现 0 个 `.pdb` 文件）。如需单次会话开启源码行号调试或增量编译，可通过环境变量按需覆盖：
 
@@ -59,8 +59,8 @@ $env:CARGO_INCREMENTAL = '1'
 
 - **`.cargo/config.toml`（必须保留）**：通过按目标限定的 `[env] CFLAGS_x86_64_pc_windows_msvc`（cl 语法 `/USQLITE_ENABLE_FTS5 ... /DSQLITE_OMIT_LOAD_EXTENSION`）与 `CFLAGS_x86_64_pc_windows_gnu`（同一裁剪集的 GCC/Clang 语法 `-U` / `-D`）裁剪 SQLite 未使用的全文检索、RTree、JSON1 与动态扩展模块，显著减小二进制体积。cc-rs 会合并 `CFLAGS_<target>` 与无后缀 `CFLAGS`，因此两种语法必须分别限定目标，不要改回无后缀 `CFLAGS`；同时通过 `[target.x86_64-pc-windows-msvc]` 传入 `-C link-arg=/DEBUG:NONE` 消除数百 MB 冗余 PDB 文件。删除或修改裁剪集会静默改变出厂产物。
 - **根 `build.rs` 与子 crate 构建脚本**：
-  - 根 `build.rs`：MSVC 目标自动探测 Windows SDK `rc.exe` 编译 `raptim.rc`（嵌入 `ui/icons/raptim.ico`）并通过链接参数嵌入 `raptim.manifest`；GNU 目标在 `OUT_DIR` 生成追加 `RT_MANIFEST` 条目的 `raptim-gnu.rc`，用 `zig rc`（可用 `ZIG` 环境变量指定路径，缺失时回退 MinGW `windres`）编译后作为链接输入，图标与 manifest 同样嵌入；同时抓取本机 `rustc --version` 写入 `RAPTIM_RUST_VERSION` 供关于页与 `perf_bench` 使用。
-  - `crates/raptim-cpui/build.rs`：编译期从 `ui/icons/raptim.ico` 中提取 64×64 PNG 帧写入 `OUT_DIR/app_logo.png`（约 4.2 KiB，避免向 `.rdata` 重复嵌入 65.5 KiB 多帧 `.ico`），并在直接构建 `raptim-cpui` 时复用相同的资源与 `RAPTIM_RUST_VERSION` 注入逻辑。
+  - 根 `build.rs`：MSVC 目标自动探测 Windows SDK `rc.exe` 编译 `raptim.rc`（嵌入 `ui/icons/raptim.ico`）并通过链接参数嵌入 `raptim.manifest`；GNU 目标在 `OUT_DIR` 生成追加 `RT_MANIFEST` 条目的 `raptim-gnu.rc`，用 `zig rc`（可用 `ZIG` 环境变量指定路径，缺失时回退 MinGW `windres`）编译后作为链接输入，图标与 manifest 同样嵌入；同时抓取本机 `rustc --version` 写入 `RAPTIM_RUST_VERSION` 供根包及 `perf_bench` 使用。
+  - `crates/raptim-cpui/build.rs`：编译期从 `ui/icons/raptim.ico` 中提取 64×64 PNG 帧写入 `OUT_DIR/app_logo.png`（约 4.2 KiB，避免向 `.rdata` 重复嵌入 65.5 KiB 多帧 `.ico`），并写入 `RAPTIM_RUST_VERSION` 供关于页使用（`raptim-cpui` 为纯库 crate，不产出重复可执行文件）。
   - `crates/raptim-icons-vec/build.rs`：纯 `std` 解析 42 项 `ui/icons/system/*.svg`，在编译期生成 `OUT_DIR/system_icons_data.rs` 静态矢量路径表（约 22.1 KiB `.rodata`，零 `resvg`）。
 
 ## 质量检查与验证门禁
@@ -92,7 +92,7 @@ powershell -File scripts/verify.ps1 -Prune
 在仓库根目录执行。`-TargetDir` 指定 Cargo 构建目录，`-OutDir` 指定预览输出目录。两种语言分开生成，避免相互覆盖。
 
 ```powershell
-$build = 'target/verify-0.2.3'
+$build = 'target/verify-0.3.0'
 if (Test-Path -LiteralPath $build) { throw '请选择尚不存在的构建目录' }
 powershell -NoProfile -File scripts/verify.ps1 -Release -TargetDir $build
 if ($LASTEXITCODE) { throw 'Release 验证失败' }
@@ -106,7 +106,7 @@ foreach ($lang in 'zh', 'en') {
 2. 在构建目录之外的 `target/dist/<version>/` 准备发布包。Windows x64 ZIP 根目录只放本次生成的 `$build/release/raptim.exe`、`LICENSE` 和 `THIRD_PARTY_NOTICES.md`。源码 ZIP 使用 `Raptim-<version>/` 前缀，包含本次构建对应的源码、资源、`Cargo.lock`、`.cargo/config.toml` 和双语文档。排除构建目录、运行数据和日志。
 3. 重新打开两份 ZIP，比对文件清单和各项内容，尤其是程序哈希。将两份 ZIP 的 SHA-256 写入 `SHA256SUMS.txt` 并复核。确认发布包和需保留的程序已放在 `$build` 之外，检查 `$build` 的绝对路径及内容后，才可用 `cargo clean --locked --target-dir $build` 回收该次构建。验证脚本不会自动打包、提交或发布。
 
-**CPUI 迁移工作区门禁核对（`refactor` 分支，GNU/Zig）**：`x86_64-pc-windows-gnu`（Zig CC）下 `scripts/verify.ps1` 全套无头门禁通过——`rustfmt`、`clippy --workspace --all-targets --locked -- -D warnings`（0 告警）、`test --workspace --all-targets --locked` 共 **261 项测试全部通过**（`raptim-core` 185、`raptim-cpui` 52、`examples/ui_preview` 10、`tests/compat_v023` 7、`raptim-icons-vec` 7），`raptim.exe` 体积 **5,458,432 B（5.21 MiB）**（`.text` 3,991,040 B / `.rdata` 1,258,496 B / `.rsrc` 68,096 B；7z `-mx=9` **1,957,236 B / 1.87 MiB**），`Cargo.lock` 共 **328** 个包。本次为无头自动化验证，真实桌面运行期内存及[真机回归项目](#测试与回归边界)尚需人工实机验收。
+**CPUI 迁移工作区门禁核对（`refactor` 分支 `0.3.0` / `Apache-2.0`，GNU/Zig）**：`x86_64-pc-windows-gnu`（Zig CC，Rust 1.100.1）下 `scripts/verify.ps1` 全套无头门禁通过——`rustfmt`、`clippy --workspace --all-targets --locked -- -D warnings`（0 告警）、`test --workspace --all-targets --locked` 共 **295 项测试全部通过**（`raptim-core` 194、`raptim-cpui` 74、`examples/ui_preview` 11、`raptim-icons-vec` 9、`tests/compat_v023` 7；另随仓 `vendor/cpui` **154** 项〔含 6 项 `zero_alloc`〕与 `vendor/cpui-render` **184** 项测试通过），`raptim.exe` 体积 **4,920,320 B（4.69 MiB）**（`.text` 3,837,440 B / `.rdata` 883,200 B / `.rsrc` 67,584 B；7z `-mx=9` **1,838,339 B / 1.75 MiB**），`Cargo.lock` 共 **300** 个包（Windows x64 第三方依赖 90 个）。同机 300 项夹具运行期探针已记录于 [PERFORMANCE.md](PERFORMANCE.md)；个人真实大库长期驻留及[真机回归项目](#测试与回归边界)尚需人工实机验收。
 
 **0.2.3 发布构建核对（2026-12-16，历史 Slint/MSVC 正式版）**：Rust 1.98.1、Windows x64 MSVC。格式检查、Clippy（`-D warnings`）、Release 单元测试与 Release 构建全部通过，共 199 项测试通过（库 184、主程序 6、预览工具 9），`raptim.exe` 体积 `13,393,920 B`（`12.77 MiB`）。已重新无头生成双语 60+60 张全场景预览并刷新 README 引用的 36 张双语预览截图（其中编辑弹窗、批量选择栏与双语总览共 20 张随界面布局修复更新，其余 16 张与基线逐字节一致）。本次仅做无头验证，未执行[真机回归项目](#测试与回归边界)。
 
@@ -204,7 +204,7 @@ cargo run --release --locked --example ui_preview -- --help
   - 置顶状态下的原生文件/文件夹选择框：开启「始终置顶」或图钉固定后，从设置/编辑/主界面打开备份、恢复、浏览等原生选择器，验证对话框稳定位于 Raptim 窗口前方且关闭后正确恢复置顶层级。
   - 真实浏览器（Edge / Chrome / Firefox 等）OLE 拖入交互、仅允许 `DROPEFFECT_LINK` 的拖源以及含点号/`#` 标题的 `text/x-moz-url` 标签页拖入。
   - 多显示器共享边贴边 `HRGN` 裁切、收起态混合 DPI 显示器热插拔、任务栏自动隐藏/改高/移边后的工作区重对齐，以及隐藏到托盘/进入保护/退出重启后的停靠态持久化。
-  - Windows Narrator（讲述人）、系统高对比度主题、Fluent 右键菜单方向键跨越分隔线导航及设置页 GPL-3.0 许可正文横向滚动。
+  - Windows Narrator（讲述人）、系统高对比度主题、Fluent 右键菜单方向键跨越分隔线导航及设置页 Apache-2.0 许可正文横向滚动。
   - 各类全屏游戏（如 `osu!lazer`、独占全屏与无边框全屏）下游戏勿扰保护的实机触发与解除恢复（含隐藏到托盘后 120 ms 内快速 Alt+Tab 或启动器切入游戏的严格保护与 `WH_MOUSE_LL` 卸载）。
 
 ## 提交与协作规范
@@ -230,7 +230,7 @@ cargo run --release --locked --example ui_preview -- --help
 
 ## 第三方组件与许可维护
 
-- 本项目自有代码与整体分发采用 **GNU General Public License v3.0 only（`GPL-3.0-only`）**，根目录 [LICENSE](../LICENSE) 保留完整 GPLv3 原文。随仓 vendored 的 **CPUI 0.4.0**（`vendor/cpui/`，含 `cpui` / `cpui-render` / `cpui-icons`）采用与 GPLv3 兼容的 `Apache-2.0`，必须保留 `vendor/cpui/LICENSE` 与 `vendor/cpui/NOTICE` 归属声明并在「设置 → 数据与关于」展示 Rust 与 CPUI 技术归属。
-- 新增或升级 Cargo 依赖时，需使用 `cargo metadata --locked --offline --filter-platform x86_64-pc-windows-gnu`（及 `x86_64-pc-windows-msvc`）核对传递依赖许可证与 `GPL-3.0-only` 的兼容性，并同步更新 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)。
-- 公开分发编译好的二进制产物时，应按 GPLv3 第 6 条与 Apache-2.0 第 4(d) 条随附 [LICENSE](../LICENSE)、[THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)（含 CPUI/Winc `NOTICE`）及对应版本完整源码（含锁定 `Cargo.lock` 与 `vendor/cpui/`）。
+- 本项目自有代码与整体分发自 **0.3.0** 起采用 **Apache License 2.0（`Apache-2.0`）**（`v0.2.3` 及更早历史版本仍为 `GPL-3.0-only`），根目录 [LICENSE](../LICENSE) 保留完整 Apache-2.0 原文。随仓 vendored 的 **CPUI 0.4.0**（`vendor/cpui/` 与 `vendor/cpui-render/`，即 `cpui` / `cpui-render`）同样采用 `Apache-2.0`，必须保留两者各自的 `LICENSE` 与 `NOTICE` 归属声明并在「设置 → 数据与关于」展示 Rust 与 CPUI 技术归属。
+- 新增或升级 Cargo 依赖时，需使用 `cargo metadata --locked --offline --filter-platform x86_64-pc-windows-gnu`（及 `x86_64-pc-windows-msvc`）核对传递依赖许可证与 `Apache-2.0` 的兼容性，并同步更新 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)。
+- 公开分发编译好的二进制产物时，应按 Apache-2.0 第 4(a) 与 4(d) 条随附 [LICENSE](../LICENSE) 与 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)（含 CPUI/Winc `NOTICE`）；分发源码时应保留锁定 `Cargo.lock`、`vendor/cpui/` 与 `vendor/cpui-render/`。
 

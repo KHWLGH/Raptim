@@ -102,6 +102,7 @@ pub(super) fn render_titlebar(
                         let input_resp = ui
                             .text_input(&mut app.main_view.search_query)
                             .placeholder(placeholder)
+                            .autofocus()
                             .w_fill()
                             .disabled(app.main_view.batch_confirm)
                             .aria_label(i18n::t("搜索已收录项目", "Search saved items"))

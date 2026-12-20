@@ -2318,13 +2318,34 @@ impl Style {
     }
 }
 
-/// A missing color is the other one, fully transparent.
+/// Blends two optional colors using premultiplied alpha so fading to or from any
+/// transparent color (including `rgba(0, 0, 0, 0)`) never darkens through black.
 fn blend_color(from: Option<Color>, to: Option<Color>, t: f32) -> Option<Color> {
+    let from = from.filter(|c| c.a > 0.0);
+    let to = to.filter(|c| c.a > 0.0);
     match (from, to) {
         (None, None) => None,
-        (Some(a), Some(b)) => Some(a.mix(b, t)),
         (None, Some(b)) => Some(b.alpha(b.a * t)),
         (Some(a), None) => Some(a.alpha(a.a * (1.0 - t))),
+        (Some(a), Some(b)) => {
+            let alpha = a.a + (b.a - a.a) * t;
+            if alpha <= 0.0 {
+                return Some(Color {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 0.0,
+                });
+            }
+            let wa = a.a * (1.0 - t);
+            let wb = b.a * t;
+            Some(Color {
+                r: (a.r * wa + b.r * wb) / alpha,
+                g: (a.g * wa + b.g * wb) / alpha,
+                b: (a.b * wa + b.b * wb) / alpha,
+                a: alpha,
+            })
+        }
     }
 }
 
@@ -2389,6 +2410,57 @@ fn blend_shadow(from: Option<BoxShadow>, to: Option<BoxShadow>, t: f32) -> Optio
         blur: lerp(a.blur, b.blur),
         offset: (lerp(a.offset.0, b.offset.0), lerp(a.offset.1, b.offset.1)),
         spread: lerp(a.spread, b.spread),
-        color: a.color.mix(b.color, t),
+        color: blend_color(Some(a.color), Some(b.color), t).unwrap_or(Color {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 0.0,
+        }),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn approx(a: f32, b: f32) -> bool {
+        (a - b).abs() < 1e-4
+    }
+
+    #[test]
+    fn blend_color_fades_transparent_black_without_darkening() {
+        let clear = Color::hex(0x000000).alpha(0.0);
+        let hover = Color::hex(0xe3e3e3);
+
+        let enter = blend_color(Some(clear), Some(hover), 0.5).expect("color");
+        assert!(approx(enter.r, hover.r), "r={}", enter.r);
+        assert!(approx(enter.g, hover.g), "g={}", enter.g);
+        assert!(approx(enter.b, hover.b), "b={}", enter.b);
+        assert!(approx(enter.a, 0.5), "a={}", enter.a);
+
+        let leave = blend_color(Some(hover), Some(clear), 0.5).expect("color");
+        assert!(approx(leave.r, hover.r), "r={}", leave.r);
+        assert!(approx(leave.g, hover.g), "g={}", leave.g);
+        assert!(approx(leave.b, hover.b), "b={}", leave.b);
+        assert!(approx(leave.a, 0.5), "a={}", leave.a);
+    }
+
+    #[test]
+    fn blend_color_opaque_and_translucent_endpoints() {
+        let a = Color::hex(0x204060);
+        let b = Color::hex(0x80a0c0);
+        let mid = blend_color(Some(a), Some(b), 0.5).expect("opaque");
+        let expected = a.mix(b, 0.5);
+        assert!(approx(mid.r, expected.r));
+        assert!(approx(mid.g, expected.g));
+        assert!(approx(mid.b, expected.b));
+        assert!(approx(mid.a, 1.0));
+
+        let semi = Color::hex(0x204060).alpha(0.2);
+        let mixed = blend_color(Some(semi), Some(b), 0.5).expect("translucent");
+        assert!(mixed.a > semi.a && mixed.a < b.a);
+        assert!(mixed.r >= semi.r && mixed.r <= b.r);
+        assert!(mixed.g >= semi.g && mixed.g <= b.g);
+        assert!(mixed.b >= semi.b && mixed.b <= b.b);
+    }
 }

@@ -13,28 +13,54 @@ This document records Raptim's measured binary/dependency footprint, storage and
 
 ## Post-CPUI Binary Size & Dependency Footprint
 
-The following artifact and dependency measurements come from headless `scripts/verify.ps1` release builds of the 4-crate CPUI workspace on `x86_64-pc-windows-gnu` (Zig CC; `opt-level = "z"`, `lto = true`, `codegen-units = 1`, `panic = "abort"`, `strip = true`, with `opt-level = 3` limited to `miniz_oxide`, `base64`, `serde_json`, and `pinyin`):
+The following artifact and dependency measurements come from headless `scripts/verify.ps1` release builds of the CPUI workspace on `x86_64-pc-windows-gnu` (Zig CC; `opt-level = "z"`, `lto = true`, `codegen-units = 1`, `panic = "abort"`, `strip = true`, with `opt-level = 3` limited to `base64` and `serde_json`):
 
 | Artifact / Metric | Slint Baseline | Current CPUI Measured | Change |
 | --- | ---: | ---: | --- |
-| `target/release/raptim.exe` (vs. GNU Slint baseline) | 14,020,608 B (13.37 MiB) | **5,458,432 B (5.21 MiB)** | **↓ 61.1%** (-8.16 MiB) |
-| `target/release/raptim.exe` (vs. `0.2.3` MSVC Slint release) | 13,393,920 B (12.77 MiB) | **5,458,432 B (5.21 MiB)** | **↓ 59.3%** (-7.57 MiB) |
-| PE `.text` section | — | **3,991,040 B (3.81 MiB)** | — |
-| PE `.rdata` section | ~5.60 MiB | **1,258,496 B (1.20 MiB)** | Removed `parley` `icu_segmenter` tables & `resvg` |
-| PE `.rsrc` section | 68,096 B (66.5 KiB) | **68,096 B (66.5 KiB)** | Retains embedded `raptim.ico` & `raptim.manifest` |
-| 7z (`-mx=9`) archive | ~4.71 MiB | **1,957,236 B (1.87 MiB)** | **↓ 60.4%** |
-| `Cargo.lock` total packages | 562 | **328** | **-234 packages (↓ 41.6%)** |
+| `target/release/raptim.exe` (vs. GNU Slint baseline) | 14,020,608 B (13.37 MiB) | **4,920,320 B (4.69 MiB)** | **↓ 64.9%** (-8.68 MiB) |
+| `target/release/raptim.exe` (vs. `0.2.3` MSVC Slint release) | 13,393,920 B (12.77 MiB) | **4,920,320 B (4.69 MiB)** | **↓ 63.3%** (-8.08 MiB) |
+| PE `.text` section | — | **3,837,440 B (3.66 MiB)** | — |
+| PE `.rdata` section | ~5.60 MiB | **883,200 B (862.5 KiB)** | Removed `parley` `icu_segmenter`, `pinyin`, `url`/`idna` & `resvg` |
+| PE `.rsrc` section | 68,096 B (66.5 KiB) | **67,584 B (66.0 KiB)** | Retains embedded `raptim.ico` & `raptim.manifest` |
+| 7z (`-mx=9`) archive | ~4.71 MiB | **1,838,339 B (1.75 MiB)** | **↓ 62.8%** |
+| `Cargo.lock` total packages | 562 | **300** | **-262 packages (↓ 46.6%)** (90 Windows x64 third-party deps) |
 | System Action vector icons (`raptim-icons-vec`) | Embedded SVG + `resvg` | Static `PathCmd` table (~**22.1 KiB** `.rodata`) | Zero `resvg` / `usvg` / `roxmltree` |
 
 Primary reduction drivers:
 
-1. **CPUI 0.4.0 migration & `&mut dyn` de-monomorphization**: Replaced Slint 1.18.0 (~14.2 MB generated `app.rs` + `parley`/`resvg` stack) with vendored **CPUI 0.4.0**; delegated container/overlay closures through stack `&mut dyn FnMut` / `&mut dyn App` adapters inside `vendor/cpui/` and concrete Fluent helpers in `crates/raptim-cpui/src/ui_helpers.rs` (cutting `raptim-cpui.exe` alone by 1.66 MiB / 22.8% in Wave 4 while preserving zero steady-frame allocations verified by `zero_alloc`).
-2. **Windows native WIC & zero `image` dependency**: Removed `image`, `png`, `zune-jpeg`, `fdeflate`, and `flate2` in favor of Windows native WIC (`Win32_Graphics_Imaging`) for PNG/JPEG/ICO decoding and PNG encoding, paired with a compact pure-Rust separable premultiplied-alpha resampler (`crates/raptim-core/src/icons/resample.rs`).
+1. **CPUI 0.4.0 migration, vendored `cpui-render` trimming & `&mut dyn` de-monomorphization**: Replaced Slint 1.18.0 (~14.2 MB generated `app.rs` + `parley`/`resvg` stack) with vendored **CPUI 0.4.0** and **cpui-render 0.4.0**; delegated closures through stack `&mut dyn FnMut` / `&mut dyn App` adapters and concrete helpers in `crates/raptim-cpui/src/ui_helpers.rs` (preserving zero steady-frame allocations verified by `zero_alloc`), subset `cpui-icons` to 37 icons, replaced `icu_segmenter*` with a zero-alloc UAX#14/CJK breaker, disabled `skrifa` autohinting, deduplicated 4× `zeno::stroke` instantiations, and feature-gated `png.rs` off (removing `miniz_oxide`/`adler2`).
+2. **Core dependency replacements**: Replaced `image`/`png`/`zune-jpeg`/`fdeflate`/`flate2` with Windows native **WIC** (`Win32_Graphics_Imaging`) plus a pure-Rust SSE2 premultiplied-alpha resampler (`crates/raptim-core/src/icons/resample.rs`), replaced `pinyin` with an embedded ~56 KiB `mozillazg/pinyin-data` static table (`pinyin_table.rs` / `pinyin_plain.bin`), and replaced `url`/`idna` with a Win32 IDN URL normalizer (`url_norm.rs`).
 3. **Compile-time vector paths & 64×64 logo extraction**: `crates/raptim-icons-vec/build.rs` lowers all 42 Lucide SVGs with pure `std` into a ~22.1 KiB static `.rodata` path table; `crates/raptim-cpui/build.rs` extracts just the 64×64 PNG frame (4,204 B) from `ui/icons/raptim.ico` for UI branding instead of duplicating the 65.5 KiB 8-frame `.ico` into `.rdata`.
 4. **SQLite compile-time trimming**: `.cargo/config.toml` continues omitting FTS3/FTS5/RTree/JSON1/loadable extensions identically across MSVC and GNU targets.
 
+### Same-Machine Before/After Benchmark (`scripts/perf-baseline.ps1`)
+
+Collected on the same AC-powered machine via `scripts/perf-baseline.ps1`: baseline from [refactor-baseline.md](refactor-baseline.md) (`d19e7ea`, `x86_64-pc-windows-msvc`, `rustc 1.98.1`), post-refactor from commit `d2646b9` (`x86_64-pc-windows-gnu` / Zig CC, `rustc 1.100.1`). Because the toolchain ABI and rustc version differ across runs, comparisons reflect the combined architectural and optimization changes:
+
+| Category / Metric | Slint Baseline (`d19e7ea`) | CPUI Measured (`d2646b9`) | Change |
+| --- | ---: | ---: | --- |
+| `dev` cold / touch UI view / touch `storage.rs` | 71.45 / 39.01 / 36.72 s | **43.14 / 4.12 / 7.36 s** | ↓ 39.6% / **↓ 89.4%** / **↓ 80.0%** |
+| `release` cold / touch `main.rs` | 216.72 / 77.56 s | **84.57 / 36.68 s** | **↓ 61.0%** / **↓ 52.7%** |
+| `--silent`: first window / `input_idle_ms` | 19.6 / 41.5 ms | 22.1 / **35.0 ms** | +12.8% / **↓ 15.7%** |
+| `--silent`: Private RAM / Working Set | 4,570 / 22,584 KiB | **2,988 / 13,776 KiB** | **↓ 34.6%** / **↓ 39.0%** |
+| `--silent`: handles / threads / GDI / USER | 256 / 14 / 11 / 19 | **173 / 8 / 7 / 12** | Lower across the board |
+| `--silent`: CPU to settled / 10 s idle CPU | 46.9 / 0 ms | **31.2 / 0 ms** | ↓ 33.5% / remains 0 ms |
+| `-Visible`: window / visible / `input_idle_ms` | 24.3 / 25.3 / 50.0 ms | 27.1 / 28.9 / **39.6 ms** | +11.5% / +14.2% / **↓ 20.8%** |
+| `-Visible`: Private RAM / WS / Peak WS | 11,668 / 32,780 / 33,020 KiB | **6,702 / 25,644 / 28,988 KiB** | **↓ 42.6%** / ↓ 21.8% / ↓ 12.2% |
+| `-Visible`: handles / threads / GDI / USER / CPU | 281 / 18 / 16 / 28 / 164.1 ms | 284 / 18 / **13** / 28 / **101.6 ms** | GDI ↓ 3 · CPU **↓ 38.1%** |
+| `perf_bench`: `Store::open` (300 / 1,000) | 1.458 / 3.213 ms | 1.456 / 3.415 ms | Parity / +6.3% |
+| `perf_bench`: `entries_meta` (300 / 1,000) | 267.5 / 870.9 µs | **244.4 / 860.6 µs** | ↓ 8.6% / ↓ 1.2% |
+| `perf_bench`: `search_sync_cold` (300 / 1,000) | 306.3 / 1,033 µs | 306.3 / 1,028 µs | Parity |
+| `perf_bench`: `search_sync_noop` (300 / 1,000) | 19.8 / 63.2 µs | **17.5** / 63.5 µs | ↓ 11.6% / parity |
+| `perf_bench`: `search_query` 6-query total (300 / 1,000) | 92.0 / 323.5 µs | **88.2 / 307.5 µs** | ↓ 4.1% / ↓ 4.9% |
+| `perf_bench`: 36-icon viewport decode 48 px (300 / 1,000) | 6.126 / 5.264 ms | **1.256 / 1.281 ms** | **↓ 79.5% / ↓ 75.7%** |
+| `perf_bench`: 36-icon viewport decode 64 px (300 / 1,000) | 8.573 / 8.145 ms | **1.290 / 1.269 ms** | **↓ 85.0% / ↓ 84.4%** |
+| `perf_bench`: row projection (300 / 1,000) | 27.6 / 92.6 µs | **4.2 / 13.9 µs** | **↓ 84.8% / ↓ 85.0%** |
+
+> Note: `add_entries` (`42.98 → 2.46 ms`) and `export_validate` (`52.81 / 174.68 → 1.34 / 4.63 ms`) dropped primarily because WIC PNG encoding compressed the deterministic synthetic fixture icon from `25,417 B` to `837 B` (`raptim.db` `7,823,360 B → 450,560 B`), not purely from faster SQLite writes. `--silent` Private RAM remained flat at `2,988 KiB` after 10 s idle, and `runs_without_tray` was `0` in both runs.
+
 > [!NOTE]
-> **Real-machine acceptance boundary**: The figures above come from headless automated verification and release builds. **Live desktop cold startup-to-first-frame, idle Private RAM, browser OLE drag-and-drop, mixed-DPI monitor hot-plug, Narrator/high-contrast, and fullscreen game DND** have not yet been re-benchmarked on the full CPUI binary and require manual real-machine verification (e.g., via `powershell -File scripts/perf-baseline.ps1 -Visible` on desktop hardware).
+> **Real-machine acceptance boundary**: Same-machine 300-item fixture runtime probes (`scripts/perf-baseline.ps1`) are recorded above; **real personal large-DB long-runs, live browser OLE drag-and-drop, mixed-DPI monitor hot-plug, Precision Touchpad pinch zoom, Narrator/high-contrast, and fullscreen game DND** still require manual real-machine verification.
 
 ## Storage & Startup Benchmarks (Historical Baseline)
 
@@ -98,9 +124,9 @@ Measured via `cargo run --release --locked --example perf_bench` (300 and 1,000 
 
 - **Lazy & compact search indexing**: `SearchIndex` builds Pinyin/initial tokens lazily on the first non-empty query (zero startup cost). `SearchIndex::sync` uses a length-prefixed `u64` fingerprint, sequential documents, and a lazy `OnceCell` ID index to reuse unchanged entries, returning immediately when the ordered input is unchanged. Each document packs names, romanizations, initials, and notes into a single NUL-delimited heap allocation (`[names]\0[full]\0[initials]\0[notes]`), paired with reusable build scratch buffers, ASCII romanization/dedup fast paths, single `str::find` early rejection, and scope-filtered queries.
 - **Zero-alloc CPUI steady frames & transient buffer release**: `vendor/cpui` maintains zero steady-frame heap allocations (verified by its `zero_alloc` test suite) and repaints damaged rectangles only. Closing Settings or Editor destroys its CPUI child window and frees its framebuffer (Settings remembers the last active tab); `LICENSE` and `THIRD_PARTY_NOTICES.md` lines split lazily only when the legal dialog opens and clear via `shrink_to_fit()` on close; cancelling restore or closing tool panels/editor immediately releases transient buffers (`pending_import`, `discovered_apps`, `broken_items`, `installed_apps`, `conversion_preview`).
-- **Lightweight background threads & syscall caching**: `system_dark_mode()` is cached in an `AtomicU8` invalidated on `WM_SETTINGCHANGE` (`SystemThemeChanged`); `ensure_custom_frame` guards `SetWindowSubclass` with a window property; `classify_foreground` checks own PID before `GetClassNameW`; `FrameClock` lazily creates its OS handles and worker thread on the first edge animation; pure wait threads (`FrameClock`, hotkey, single-instance listener, mouse hook, `Scheduler`) use compact 128 KiB stacks, while foreground watching and icon decoding use 256 KiB stacks.
+- **Lightweight background threads, zero-scan fonts & lazy init**: `system_dark_mode()` is cached in an `AtomicU8` invalidated on `WM_SETTINGCHANGE` (`SystemThemeChanged`); `ensure_custom_frame` guards `SetWindowSubclass` with a window property; `classify_foreground` checks own PID before `GetClassNameW`; startup opens `%SystemRoot%\Fonts` directly (including `FontSpec::PathIndex` for `msyh.ttc`, `known_windows_siblings`, and deferred monospace italic lookup), eliminating all 683-file font directory scans; `--silent` lazily defers `WINDOW_MAIN` creation, `WS_EX_TOOLWINDOW` avoids winit's synchronous `CLSID_TaskbarList` COM IPC on window creation, and visible startup defers tray/hooks and OLE drop until after Frame 1; `FrameClock` and `DirectManipulation` touchpad support initialize lazily on first edge animation / `DM_POINTERHITTEST`; `Scheduler` uses `AppControl::wake_at` deadline wakeups (zero dedicated scheduler thread), and wakeups route through `request_app_frame` so `softbuffer` drops its idle DIB buffer after 2 s (and immediately on `set_occluded(true)`). Pure wait threads (`FrameClock`, hotkey, single-instance listener, mouse hook) use 128 KiB stacks; foreground watching and icon decoding use 256 KiB stacks.
 - **Adaptive wakeups & zero-polling idle**:
-  - When Main, Editor, and Settings windows are hidden and protection state is `Normal`, 500 ms periodic checks and interaction timers stop completely (`should_poll_tick` returns `false`), leaving `Scheduler` and second-instance wakeups blocked on OS signals with zero polling.
+  - When Main, Editor, and Settings windows are hidden and protection state is `Normal`, 500 ms periodic checks and interaction timers stop completely (`should_poll_tick` returns `false`), leaving `AppControl::wake_at` idle and second-instance wakeups blocked on OS signals with zero polling.
   - While edge-hidden with **Hover reveal** enabled, pointer polling runs at **32 ms** outside the 96 px approach zone and tightens to **16 ms** near the reveal strip; when **Hover reveal** is off, high-rate pointer polling stops while collapsed until a manual summon occurs. Un-docked focus-loss fade ticks at **8 ms**. Edge slide motion is paced by `FrameClock` aligned to DWM VBlank composition timing and stops as soon as the slide settles.
 
 ## Edge Frame Writes & Compositor Boundaries
@@ -123,7 +149,7 @@ With "Always on top" producing **0** process-side frame writes during sliding, o
 
 The following candidates were benchmarked on the same fixture (commit `764b608`) and intentionally rejected:
 
-- **Raising the entire release profile to `opt-level = 2`**: Historically gained ~1.2 ms while bloating binary size by +6.45 MB and degrading single-frame timing. The default remains `opt-level = "z"`, with `opt-level = 3` limited to the 4 remaining hot-path dependencies (`miniz_oxide`, `base64`, `serde_json`, `pinyin`).
+- **Raising the entire release profile to `opt-level = 2`**: Historically gained ~1.2 ms while bloating binary size by +6.45 MB and degrading single-frame timing. The default remains `opt-level = "z"`, with `opt-level = 3` limited to the 2 remaining hot-path dependencies (`base64` and `serde_json`).
 - **Calling `EmptyWorkingSet` when hidden**: Only lowered Task Manager's Working Set display metric (~435 KB) while leaving real Private committed bytes untouched and causing extra page faults on wake.
 - **Capping SQLite page cache (`PRAGMA cache_size = -4000`, 4 MiB)**: Because icon BLOBs exceed 4 MiB, shrinking page cache doubled `Store::open` full-table read time (27.8 → 56.5 ms); keep SQLite's ~12.5 MiB default.
 - **Installing `SetWindowRgn` clips during animations**: Setting a custom HRGN on a window inside a single visible work area disables DWM anti-aliased corners and creates jagged high-DPI edges; only apply a clip region when multi-monitor docking would bleed across an adjacent display.

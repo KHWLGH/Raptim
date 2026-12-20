@@ -355,6 +355,8 @@ impl<A: App> Runner<A> {
             return;
         };
         if self.views[index].hidden {
+            let show_focused = keyboard || self.views[index].options.focused;
+            self.views[index].show_focused_override = Some(show_focused);
             self.views[index].hidden = false;
             self.sync_visible(event_loop);
         }

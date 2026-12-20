@@ -1415,7 +1415,10 @@ unsafe extern "system" fn frame_proc(
         }
         match message {
             WM_NCCALCSIZE | WM_NCPAINT => LRESULT(0),
-            WM_NCACTIVATE => LRESULT(1),
+            // Forward WM_NCACTIVATE to winit so WindowState::is_active updates (needed for
+            // WindowEvent::Focused, Window::has_focus(), and blinking text carets), while
+            // passing LPARAM(-1) so DefWindowProcW skips non-client frame repainting.
+            WM_NCACTIVATE => DefSubclassProc(hwnd, message, wparam, LPARAM(-1)),
             WM_ERASEBKGND => LRESULT(1),
             WM_ENTERSIZEMOVE => {
                 set_prop_value(hwnd, w!("Raptim.Sizing"), 1);
@@ -2804,6 +2807,80 @@ mod tests {
             assert!(take_drag_moved(native));
             assert!(!take_drag_moved(native));
             let _ = DestroyWindow(hwnd);
+        }
+    }
+
+    #[test]
+    fn frame_proc_forwards_wm_ncactivate_with_minus_one_lparam() {
+        use std::cell::RefCell;
+        use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+
+        thread_local! {
+            static RECORDED: RefCell<Vec<(usize, isize)>> = const { RefCell::new(Vec::new()) };
+        }
+
+        unsafe extern "system" fn base_proc(
+            hwnd: HWND,
+            msg: u32,
+            wparam: WPARAM,
+            lparam: LPARAM,
+        ) -> LRESULT {
+            if msg == WM_NCACTIVATE {
+                RECORDED.with(|log| log.borrow_mut().push((wparam.0, lparam.0)));
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+
+        let class_name = w!("Raptim.FrameProcNcActivateTest");
+        RECORDED.with(|log| log.borrow_mut().clear());
+        unsafe {
+            let instance: HINSTANCE = GetModuleHandleW(None).expect("module handle").into();
+            let wc = WNDCLASSW {
+                lpfnWndProc: Some(base_proc),
+                hInstance: instance,
+                lpszClassName: class_name,
+                ..Default::default()
+            };
+            let atom = RegisterClassW(&wc);
+            let hwnd = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                class_name,
+                PCWSTR::null(),
+                WINDOW_STYLE(0),
+                0,
+                0,
+                0,
+                0,
+                None,
+                None,
+                Some(instance),
+                None,
+            );
+            let (res_active, res_inactive, recorded) = match hwnd {
+                Ok(hwnd) => {
+                    assert!(
+                        SetWindowSubclass(hwnd, Some(frame_proc), 0xD1A5, 0).as_bool(),
+                        "subclass test window"
+                    );
+                    let r1 = SendMessageW(hwnd, WM_NCACTIVATE, Some(WPARAM(1)), Some(LPARAM(0)));
+                    let r0 = SendMessageW(hwnd, WM_NCACTIVATE, Some(WPARAM(0)), Some(LPARAM(0)));
+                    let log = RECORDED.with(|l| l.borrow().clone());
+                    let _ = DestroyWindow(hwnd);
+                    (r1, r0, log)
+                }
+                Err(err) => {
+                    if atom != 0 {
+                        let _ = UnregisterClassW(class_name, Some(instance));
+                    }
+                    panic!("create test window: {err}");
+                }
+            };
+            if atom != 0 {
+                let _ = UnregisterClassW(class_name, Some(instance));
+            }
+            assert_eq!(res_active, LRESULT(1));
+            assert_eq!(res_inactive, LRESULT(1));
+            assert_eq!(recorded, vec![(1, -1), (0, -1)]);
         }
     }
 }

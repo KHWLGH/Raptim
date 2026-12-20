@@ -655,6 +655,13 @@ impl View {
         let tapped = self.lifted && ctx.input.pressed && !ctx.input.cancel;
         let zoom_before = ctx.zoom();
         ctx.native = Some(Arc::clone(&surface.window));
+        #[cfg(windows)]
+        if self.shown {
+            let has_focus = surface.window.has_focus();
+            if has_focus != ctx.window_focused {
+                ctx.set_window_focused(has_focus);
+            }
+        }
         #[cfg_attr(
             not(any(feature = "drag-out", feature = "file-dialog")),
             allow(unused_mut)

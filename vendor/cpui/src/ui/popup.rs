@@ -357,7 +357,9 @@ impl<'a> Ui<'a> {
             .max_w(t.wider(TOOLTIP_WIDTH))
             .padding(Edges::xy(8.0, 4.0))
             .bg(t.tooltip)
+            .border(1, t.border)
             .rounded(t.radius_sm)
+            .shadow(10, 3, t.shadow)
             .opacity(shown);
         let place = Place::Anchored {
             anchor,
@@ -2403,5 +2405,39 @@ mod tests {
             !has_tooltip(&ctx),
             "tooltip must stay suppressed within 300 ms scroll quiet period"
         );
+    }
+
+    #[test]
+    fn tooltip_overlay_renders_border_and_elevation_shadow() {
+        let mut renderer = Offscreen::new(320.0, 260.0, 1.0).unwrap();
+        let theme = Theme {
+            motion: 0.0,
+            ..Theme::light()
+        };
+        let mut ctx = Context::new(theme);
+        let mut app = TooltipScrollApp::default();
+        let t0 = Instant::now();
+
+        ctx.input.time = Some(t0);
+        ctx.frame(&mut renderer, &mut app);
+        ctx.input.pointer = Some(center(app.btn_a));
+        ctx.input.time = Some(t0 + Duration::from_millis(50));
+        ctx.frame(&mut renderer, &mut app);
+        ctx.input.time = Some(t0 + Duration::from_millis(650));
+        ctx.frame(&mut renderer, &mut app);
+
+        assert!(has_tooltip(&ctx), "tooltip must be open after 600 ms");
+        let tip_node = ctx
+            .tree
+            .nodes
+            .iter()
+            .find(|n| n.style.background == Some(theme.tooltip))
+            .expect("tooltip overlay node with theme.tooltip background");
+        assert_eq!(tip_node.style.border, Some((1.0, theme.border)));
+        let shadow = tip_node
+            .style
+            .shadow
+            .expect("tooltip should have elevation shadow");
+        assert!(shadow.blur > 0.0 && shadow.offset > 0.0 && shadow.color.a > 0.0);
     }
 }

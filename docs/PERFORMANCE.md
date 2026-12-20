@@ -13,28 +13,54 @@
 
 ## CPUI 迁移后的发布体积与依赖实测
 
-以下产物体积与依赖收敛数据来自当前 4-crate CPUI 工作区在 `x86_64-pc-windows-gnu`（Zig CC）下执行 `scripts/verify.ps1` 的无头发布构建实测（`opt-level = "z"`、`lto = true`、`codegen-units = 1`、`panic = "abort"`、`strip = true`，仅 `miniz_oxide`、`base64`、`serde_json`、`pinyin` 4 个计算热点依赖启用 `opt-level = 3`）：
+以下产物体积与依赖收敛数据来自当前 CPUI 工作区在 `x86_64-pc-windows-gnu`（Zig CC）下执行 `scripts/verify.ps1` 的无头发布构建实测（`opt-level = "z"`、`lto = true`、`codegen-units = 1`、`panic = "abort"`、`strip = true`，仅 `base64` 与 `serde_json` 2 个计算热点依赖启用 `opt-level = 3`）：
 
 | 产物 / 指标 | Slint 历史基线 | 当前 CPUI 实测 | 变化 |
 | --- | ---: | ---: | --- |
-| `target/release/raptim.exe`（vs. GNU Slint 基线） | 14,020,608 B（13.37 MiB） | **5,458,432 B（5.21 MiB）** | ↓ **61.1%**（-8.16 MiB） |
-| `target/release/raptim.exe`（vs. `0.2.3` MSVC Slint 正式版） | 13,393,920 B（12.77 MiB） | **5,458,432 B（5.21 MiB）** | ↓ **59.3%**（-7.57 MiB） |
-| PE `.text` 段 | — | **3,991,040 B（3.81 MiB）** | — |
-| PE `.rdata` 段 | ~5.60 MiB | **1,258,496 B（1.20 MiB）** | 移除 `parley` `icu_segmenter` 大表与 `resvg` |
-| PE `.rsrc` 段 | 68,096 B（66.5 KiB） | **68,096 B（66.5 KiB）** | 保持嵌入式 `raptim.ico` 与 `raptim.manifest` |
-| 7z（`-mx=9`）压缩包体积 | ~4.71 MiB | **1,957,236 B（1.87 MiB）** | ↓ **60.4%** |
-| `Cargo.lock` 锁定包总数 | 562 | **328** | **-234 包（↓ 41.6%）** |
+| `target/release/raptim.exe`（vs. GNU Slint 基线） | 14,020,608 B（13.37 MiB） | **4,920,320 B（4.69 MiB）** | ↓ **64.9%**（-8.68 MiB） |
+| `target/release/raptim.exe`（vs. `0.2.3` MSVC Slint 正式版） | 13,393,920 B（12.77 MiB） | **4,920,320 B（4.69 MiB）** | ↓ **63.3%**（-8.08 MiB） |
+| PE `.text` 段 | — | **3,837,440 B（3.66 MiB）** | — |
+| PE `.rdata` 段 | ~5.60 MiB | **883,200 B（862.5 KiB）** | 移除 `parley` `icu_segmenter` 大表、`pinyin`、`url`/`idna` 与 `resvg` |
+| PE `.rsrc` 段 | 68,096 B（66.5 KiB） | **67,584 B（66.0 KiB）** | 保持嵌入式 `raptim.ico` 与 `raptim.manifest` |
+| 7z（`-mx=9`）压缩包体积 | ~4.71 MiB | **1,838,339 B（1.75 MiB）** | ↓ **62.8%** |
+| `Cargo.lock` 锁定包总数 | 562 | **300** | **-262 包（↓ 46.6%）**（Windows x64 第三方依赖 90 个） |
 | 系统动作矢量表（`raptim-icons-vec`） | 内嵌 SVG + `resvg` | 静态 `PathCmd` 表（约 **22.1 KiB** `.rodata`） | 零 `resvg` / `usvg` / `roxmltree` |
 
 体积收敛的核心来源：
 
-1. **前端迁移与 `&mut dyn` 去单态化**：以随仓 vendored 的 **CPUI 0.4.0** 取代 Slint 1.18.0（消除约 14.2 MB 生成代码 `app.rs` 与 `parley` / `resvg` 栈）；在 `vendor/cpui/` 中将容器与浮层闭包链路通过栈上 `&mut dyn FnMut` / `&mut dyn App` 适配并在 `crates/raptim-cpui/src/ui_helpers.rs` 抽取非泛型 Fluent 构件（Wave 4 阶段单就 `raptim-cpui.exe` 即减少 1.66 MiB / 22.8%，同时通过 `zero_alloc` 验证保持 0 稳态帧分配）。
-2. **Windows 原生 WIC 与零 `image` 依赖**：移除 `image`、`png`、`zune-jpeg`、`fdeflate`、`flate2`，改用 Windows 原生 WIC（`Win32_Graphics_Imaging`）完成 PNG/JPEG/ICO 解码与 PNG 编码，并配以紧凑的纯 Rust 两遍分离预乘 Alpha 重采样器（`crates/raptim-core/src/icons/resample.rs`）。
+1. **前端迁移、双 crate vendored 裁剪与 `&mut dyn` 去单态化**：以随仓 vendored 的 **CPUI 0.4.0** 与 **cpui-render 0.4.0** 取代 Slint 1.18.0（消除约 14.2 MB 生成代码 `app.rs` 与 `parley` / `resvg` 栈）；在 `vendor/cpui/` 中通过 `&mut dyn FnMut` / `&mut dyn App` 适配并配合 `crates/raptim-cpui/src/ui_helpers.rs` 抽取非泛型构件（保持 0 稳态帧分配），同时将 `cpui-icons` 收敛为 37 项内置子集、用零分配 UAX#14/CJK 换行器替代 `icu_segmenter*`、在 `vendor/cpui-render/` 中关闭 `skrifa` 自动微调、合并 4× `zeno::stroke` 单态化并将 `png` 解码设为默认关闭特性（移除 `miniz_oxide` / `adler2`）。
+2. **核心业务去依赖替换**：以 Windows 原生 **WIC**（`Win32_Graphics_Imaging`）与纯 Rust SSE2 预乘 Alpha 重采样器（`crates/raptim-core/src/icons/resample.rs`）替代 `image` / `png` / `zune-jpeg` / `fdeflate` / `flate2`；以内嵌约 56 KiB 的 `mozillazg/pinyin-data` 静态查表（`pinyin_table.rs` / `pinyin_plain.bin`）替代 `pinyin`；以 Win32 IDN 规范化器（`url_norm.rs`）替代 `url` / `idna`。
 3. **编译期静态矢量路径与 64×64 徽标提取**：`crates/raptim-icons-vec/build.rs` 在编译期以纯 `std` 将 42 项 Lucide SVG 降为静态路径表（约 22.1 KiB `.rodata`）；`crates/raptim-cpui/build.rs` 仅提取 `ui/icons/raptim.ico` 中的 64×64 PNG 帧（4,204 B）用于界面绘制，避免将 65.5 KiB 多帧 `.ico` 重复打入 `.rdata`。
 4. **保持 SQLite 编译裁剪**：`.cargo/config.toml` 继续按 MSVC / GNU 双目标裁剪 FTS3/FTS5/RTree/JSON1/动态扩展。
 
+### 同机迁移前后实测对照（`scripts/perf-baseline.ps1`）
+
+以下对照在同一台机器接通电源条件下通过 `scripts/perf-baseline.ps1` 采集：重构前基线为 [refactor-baseline.md](refactor-baseline.md)（`d19e7ea`，`x86_64-pc-windows-msvc`，`rustc 1.98.1`），重构后为提交 `d2646b9`（`x86_64-pc-windows-gnu` / Zig CC，`rustc 1.100.1`）。两轮构建工具链 ABI 与编译器版本不同，跨轮次对比主要反映架构与优化的综合结果：
+
+| 类别 / 指标 | Slint 基线（`d19e7ea`） | CPUI 实测（`d2646b9`） | 变化 |
+| --- | ---: | ---: | --- |
+| `dev` 冷构建 / 改 UI 视图 / 改 `storage.rs` | 71.45 / 39.01 / 36.72 s | **43.14 / 4.12 / 7.36 s** | ↓ 39.6% / **↓ 89.4%** / **↓ 80.0%** |
+| `release` 冷构建 / 改 `main.rs` | 216.72 / 77.56 s | **84.57 / 36.68 s** | **↓ 61.0%** / **↓ 52.7%** |
+| `--silent`：首窗 / 首次输入空闲 | 19.6 / 41.5 ms | 22.1 / **35.0 ms** | +12.8% / **↓ 15.7%** |
+| `--silent`：Private 内存 / 工作集 | 4,570 / 22,584 KiB | **2,988 / 13,776 KiB** | **↓ 34.6%** / **↓ 39.0%** |
+| `--silent`：句柄 / 线程 / GDI / USER | 256 / 14 / 11 / 19 | **173 / 8 / 7 / 12** | 全面下降 |
+| `--silent`：启动至静置 CPU / 空闲 10 s CPU | 46.9 / 0 ms | **31.2 / 0 ms** | ↓ 33.5% / 保持 0 ms |
+| `-Visible`：首窗 / 可见 / 首次输入空闲 | 24.3 / 25.3 / 50.0 ms | 27.1 / 28.9 / **39.6 ms** | +11.5% / +14.2% / **↓ 20.8%** |
+| `-Visible`：Private 内存 / 工作集 / 峰值工作集 | 11,668 / 32,780 / 33,020 KiB | **6,702 / 25,644 / 28,988 KiB** | **↓ 42.6%** / ↓ 21.8% / ↓ 12.2% |
+| `-Visible`：句柄 / 线程 / GDI / USER / CPU | 281 / 18 / 16 / 28 / 164.1 ms | 284 / 18 / **13** / 28 / **101.6 ms** | GDI ↓ 3 · CPU **↓ 38.1%** |
+| `perf_bench`：`Store::open`（300 / 1,000 项） | 1.458 / 3.213 ms | 1.456 / 3.415 ms | 持平 / +6.3% |
+| `perf_bench`：`entries_meta`（300 / 1,000 项） | 267.5 / 870.9 µs | **244.4 / 860.6 µs** | ↓ 8.6% / ↓ 1.2% |
+| `perf_bench`：`search_sync_cold`（300 / 1,000 项） | 306.3 / 1,033 µs | 306.3 / 1,028 µs | 持平 |
+| `perf_bench`：`search_sync_noop`（300 / 1,000 项） | 19.8 / 63.2 µs | **17.5** / 63.5 µs | ↓ 11.6% / 持平 |
+| `perf_bench`：`search_query` 6 组总耗时（300 / 1,000 项） | 92.0 / 323.5 µs | **88.2 / 307.5 µs** | ↓ 4.1% / ↓ 4.9% |
+| `perf_bench`：36 图标视口解码 48 px（300 / 1,000 项） | 6.126 / 5.264 ms | **1.256 / 1.281 ms** | **↓ 79.5% / ↓ 75.7%** |
+| `perf_bench`：36 图标视口解码 64 px（300 / 1,000 项） | 8.573 / 8.145 ms | **1.290 / 1.269 ms** | **↓ 85.0% / ↓ 84.4%** |
+| `perf_bench`：列表显示路径投影（300 / 1,000 项） | 27.6 / 92.6 µs | **4.2 / 13.9 µs** | **↓ 84.8% / ↓ 85.0%** |
+
+> 说明：`add_entries`（`42.98 → 2.46 ms`）与 `export_validate`（`52.81 / 174.68 → 1.34 / 4.63 ms`）的降幅主要来自 WIC PNG 编码把确定性合成夹具图标由 `25,417 B` 压缩至 `837 B`（`raptim.db` 由 `7,823,360 B` 降至 `450,560 B`），不应单纯解读为 SQLite 写入提速。`--silent` 10 s 空闲后 Private 内存保持 `2,988 KiB` 无增长，两轮探针 `runs_without_tray` 均为 `0`。
+
 > [!NOTE]
-> **真机运行期验收边界**：上述数据均来自无头自动化门禁与发布构建实测。新 CPUI 完整二进制的**真实桌面运行期冷启动首帧、空闲 Private 内存、浏览器 OLE 拖放、混合 DPI 显示器热插拔、讲述人/高对比度及全屏游戏勿扰**尚未在真机桌面环境重新采集，需人工真机验收（可在真机执行 `powershell -File scripts/perf-baseline.ps1 -Visible` 采集完整运行期样本）。
+> **真机运行期验收边界**：同机 300 项夹具运行期探针（`scripts/perf-baseline.ps1`）已完成采集；但**个人真实大库长期驻留、真实浏览器 OLE 拖放、混合 DPI 显示器热插拔、精确触控板双指缩放、讲述人/高对比度及全屏游戏勿扰**仍需人工真机验收。
 
 ## 存储与启动实测（历史基线）
 
@@ -97,10 +123,10 @@
 ## 事件循环、窗口生命周期与渲染调度
 
 - **搜索索引懒初始化与紧凑文档**：`SearchIndex` 在首次非空搜索时才构建拼音/首字母文档（启动零开销）；`SearchIndex::sync` 用 `(name, aliases, notes)` 的长度前缀 `u64` 指纹、顺序文档向量与惰性 `OnceCell` ID 索引复用未变化项目，无变化同步会提前返回。每个文档把名称、拼音、首字母与备注压入单次堆分配的 NUL 分隔字符串区（`[names]\0[full]\0[initials]\0[notes]`），配合可复用构建草稿缓冲、ASCII 罗马化/去重快路径、单次 `str::find` 早剪枝与作用域过滤查询显著压低分配与扫描成本。
-- **CPUI 稳态零分配与按需销毁辅助状态**：`vendor/cpui` 通过 `zero_alloc` 测试保证稳态帧零堆分配并采用脏矩形局部重绘；设置窗口与编辑窗口关闭时直接销毁对应 CPUI 窗口释放帧缓冲（设置窗记住上次分页），GPL-3.0 许可证全文与 `THIRD_PARTY_NOTICES.md` 文本行仅在打开法律声明弹窗时按需切分，关闭弹窗或恢复确认/工具面板时同步清空并 `shrink_to_fit()` 回收临时缓冲（`pending_import`、`discovered_apps`、`broken_items`、`installed_apps`、`conversion_preview`）。
-- **轻量后台线程与系统调用缓存**：`system_dark_mode()` 结果缓存在 `AtomicU8` 中并在 `WM_SETTINGCHANGE`（`SystemThemeChanged`）时失效，避免每次唤出/贴边重复读注册表；`ensure_custom_frame` 以窗口属性守卫 `SetWindowSubclass` 避免重复挂载；`classify_foreground` 先比对本进程 PID 再查询类名；`FrameClock` 延迟至首次贴边动画启动时才创建系统定时器与后台线程；纯等待线程（`FrameClock`、热键、单实例监听、鼠标钩子、`Scheduler`）使用紧凑栈空间（128 KiB），前台监听与图标解码线程使用 256 KiB 栈空间。
+- **CPUI 稳态零分配与按需销毁辅助状态**：`vendor/cpui` 通过 `zero_alloc` 测试保证稳态帧零堆分配并采用脏矩形局部重绘；设置窗口与编辑窗口关闭时直接销毁对应 CPUI 窗口释放帧缓冲（设置窗记住上次分页），Apache-2.0 许可证全文与 `THIRD_PARTY_NOTICES.md` 文本行仅在打开法律声明弹窗时按需切分，关闭弹窗或恢复确认/工具面板时同步清空并 `shrink_to_fit()` 回收临时缓冲（`pending_import`、`discovered_apps`、`broken_items`、`installed_apps`、`conversion_preview`）。
+- **轻量后台线程、零扫描字体与按需初始化**：`system_dark_mode()` 结果缓存在 `AtomicU8` 中并在 `WM_SETTINGCHANGE`（`SystemThemeChanged`）时失效；`ensure_custom_frame` 以窗口属性守卫 `SetWindowSubclass` 避免重复挂载；`classify_foreground` 先比对本进程 PID 再查询类名；启动期直连 `%SystemRoot%\Fonts`（含 `FontSpec::PathIndex` 直读 `msyh.ttc` 索引与常见 Windows 字体粗细快速路径、延迟等宽斜体查找），彻底消除 683 文件字体目录扫描；`--silent` 按需延迟创建 `WINDOW_MAIN`，`WS_EX_TOOLWINDOW` 建窗路径避免 `winit` 同步 `CLSID_TaskbarList` COM IPC，可见启动首帧后再初始化托盘/钩子与 OLE 拖放；`FrameClock` 与 `DirectManipulation` 触控板分别延迟至首次贴边动画与首次 `DM_POINTERHITTEST` 触控板手势时初始化；`Scheduler` 改经 `AppControl::wake_at` 在事件循环内定时唤醒（零独立调度线程），应用唤醒走 `request_app_frame` 路径使空闲 2 秒后 `softbuffer` 自动释放 DIB 缓冲（`set_occluded(true)` 同步释放）；其余纯等待线程（`FrameClock`、热键、单实例监听、鼠标钩子）使用 128 KiB 紧凑栈，前台监听与图标解码线程使用 256 KiB 栈。
 - **按状态自适应唤醒**：
-  - 主窗口、设置与编辑窗口均隐藏且保护态正常时，500 ms 常规巡检与交互定时器全部停止（`should_poll_tick` 返回 `false`），`Scheduler` 与第二实例均静默阻塞等待系统唤醒信号，实现隐藏态零轮询。
+  - 主窗口、设置与编辑窗口均隐藏且保护态正常时，500 ms 常规巡检与交互定时器全部停止（`should_poll_tick` 返回 `false`），`AppControl::wake_at` 不挂起定时且第二实例静默阻塞等待系统唤醒信号，实现隐藏态零轮询。
   - 贴边收纳态开启「悬停呼出」时，鼠标在揭示带外 96 px 接近区之外时探测间隔为 **32 ms**，靠近边缘后切回 **16 ms**；关闭「悬停呼出」时收纳态停止高频光标轮询，仅静待热键/中键/托盘主动呼出。未贴边失焦淡出阶段为 **8 ms**；贴边滑入/滑出动画交由高分辨率 `FrameClock` 对齐显示刷新节拍推进，动画结束即停止调度。
 
 ## 贴边改框写入与合成器边界
@@ -123,7 +149,7 @@
 
 以下优化方案已在同机夹具上经实测否定并写入代码结论（提交 `764b608`），后续维护不应重复引入：
 
-- **将整个 release profile 提高至 `opt-level = 2`**：历史测试中仅换取约 1.2 ms 收益却令二进制体积暴涨 +6.45 MB 且单帧耗时变差；当前默认维持 `opt-level = "z"`，仅将 `miniz_oxide`、`base64`、`serde_json` 与 `pinyin` 4 个小型计算热点依赖设为 `opt-level = 3`。
+- **将整个 release profile 提高至 `opt-level = 2`**：历史测试中仅换取约 1.2 ms 收益却令二进制体积暴涨 +6.45 MB 且单帧耗时变差；当前默认维持 `opt-level = "z"`，仅将 `base64` 与 `serde_json` 2 个小型计算热点依赖设为 `opt-level = 3`。
 - **隐藏态调用 `EmptyWorkingSet`**：仅将任务管理器显示的 Working Set 表面压低至 ~435 KB，而实际 Private 提交内存纹丝不动，无助于降低真实内存占用，且唤醒后引发额外缺页中断。
 - **限制 SQLite 页缓存 `PRAGMA cache_size = -4000`（4 MiB）**：由于图标 BLOB 列体积已超出 4 MiB，限制页缓存反而使 `Store::open` 全表读耗时翻倍（27.8 → 56.5 ms）；继续保持 SQLite 默认约 12.5 MiB 页缓存。
 - **动画期主动设置 `SetWindowRgn` 裁剪**：对完全位于可见工作区内的窗口强制安装 HRGN 会关闭 DWM 抗锯齿圆角并造成高 DPI 锯齿边缘；现仅在多屏跨界会漏出邻屏像素时才按工作区矩形裁剪。

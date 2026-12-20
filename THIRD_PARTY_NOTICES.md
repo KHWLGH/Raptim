@@ -1,6 +1,6 @@
 # 第三方组件说明
 
-本项目自有贡献采用 **GNU General Public License v3.0 only（`GPL-3.0-only`）** 发布，`Copyright (C) 2026 KHWLGH`，完整许可正文见 [LICENSE](LICENSE)。本文件记录 Raptim 所使用的第三方依赖、许可兼容情况、CPUI / Winc 上游归属声明以及内置图形资源的版权信息。
+本项目自有贡献自 **0.3.0** 起采用 **Apache License 2.0（`Apache-2.0`）** 发布（`v0.2.3` 及更早历史版本仍保留为 `GPL-3.0-only`），`Copyright (C) 2026 KHWLGH`，完整许可正文见 [LICENSE](LICENSE)。本文件记录 Raptim 所使用的第三方依赖、许可兼容情况、CPUI / Winc 上游归属声明以及内置图形资源的版权信息。
 
 ## 直接依赖与核心传递依赖清单
 
@@ -30,7 +30,7 @@
 | `zeno` | `0.3.3` | `Apache-2.0 OR MIT` | CPU 2D 矢量路径抗锯齿光栅化（`cpui-render` 传递依赖） |
 | `raw-window-handle` | `0.6.2` | `MIT OR Apache-2.0 OR Zlib` | 跨层读取 Win32 原生 `HWND` 句柄（经 `cpui` 重导出） |
 
-经离线 `cargo metadata --locked --offline --filter-platform x86_64-pc-windows-gnu` 与 `x86_64-pc-windows-msvc` 逐包核对，Windows x64 构建图中的全部 90 个第三方依赖均采用与 `GPL-3.0-only` 兼容的宽松开源许可（`MIT`、`Apache-2.0`、`Unicode-3.0`、`Zlib`、`Unlicense` 及其多选或组合表达；Apache-2.0 与 GPLv3 单向兼容）。公开分发二进制产物时，应随附 [LICENSE](LICENSE)、本文件（含下方 CPUI / Winc `NOTICE` 与内嵌数据许可声明）并按 GPLv3 第 6 条提供对应版本源码（含锁定 `Cargo.lock`、`vendor/cpui/` 与 `vendor/cpui-render/`）。
+经离线 `cargo metadata --locked --offline --filter-platform x86_64-pc-windows-gnu` 与 `x86_64-pc-windows-msvc` 逐包核对，Windows x64 构建图中的全部 90 个第三方依赖均采用与 `Apache-2.0` 兼容的宽松开源许可（`MIT`、`Apache-2.0`、`Unicode-3.0`、`Zlib`、`Unlicense` 及其多选或组合表达）。公开分发二进制产物时，应按 Apache-2.0 第 4(a) 与 4(d) 条随附 [LICENSE](LICENSE) 与本文件（含下方 CPUI / Winc `NOTICE` 与内嵌数据许可声明）；分发源码时应保留 `vendor/cpui/` 与 `vendor/cpui-render/` 各自的 `LICENSE` 与 `NOTICE`。
 
 ## CPUI 与 Winc 上游 NOTICE 声明（Apache-2.0）
 

@@ -16,7 +16,7 @@
 
 ## 仓库布局与模块职责
 
-Raptim 为 4-crate Cargo 工作区（加随仓 `vendor/cpui`）：核心纯逻辑与 Windows 平台/存储层隔离在零 UI 依赖的 `crates/raptim-core`，42 项系统功能矢量图标在 `crates/raptim-icons-vec` 中于编译期转为静态路径表，桌面前端与离屏预览桥接位于 `crates/raptim-cpui`，根包 `raptim` 作为薄二进制与库重导出入口统一承接构建、测试与示例。
+Raptim 为多 crate Cargo 工作区（含随仓 `vendor/cpui` 与 `vendor/cpui-render`）：核心纯逻辑与 Windows 平台/存储层隔离在零 UI 依赖的 `crates/raptim-core`，42 项系统功能矢量图标在 `crates/raptim-icons-vec` 中于编译期转为静态路径表（并离线光栅化关于页 Rust/CPUI 官方标志），桌面前端与离屏预览桥接位于 `crates/raptim-cpui`，根包 `raptim` 作为薄二进制与库重导出入口统一承接构建、测试与示例。
 
 ```mermaid
 ---
@@ -32,10 +32,10 @@ flowchart TB
     VIEWS["theme.rs · icons.rs · ui_helpers.rs<br/>views/{main,editor,settings,tools}_view<br/>offscreen 无头渲染"]
     SHELL <--> VIEWS
   end
-  VENDOR["vendor/cpui · CPUI 0.4.0 (Apache-2.0)<br/>CPU 软件渲染 · winit 0.30 · softbuffer · AccessKit<br/>4 项 Windows 补丁 + &mut dyn 去单态化"]
-  VEC["crates/raptim-icons-vec<br/>42 项 Lucide SVG -> 静态路径表 (~22.1 KiB)"]
+  VENDOR["vendor/cpui · vendor/cpui-render<br/>CPUI 0.4.0 (Apache-2.0) · CPU 软件渲染<br/>Windows 补丁 · 零扫描字体 · &mut dyn 去单态化"]
+  VEC["crates/raptim-icons-vec<br/>42 项 Lucide SVG -> 静态路径表 (~22.1 KiB)<br/>+ 关于页 Rust / CPUI 官方标志"]
   subgraph CORE_LAYER["零 UI 核心库 · crates/raptim-core"]
-    CORE["model · storage · paths · search<br/>icons/{wic,resample,system} · i18n · menus<br/>policy · docking · gestures · hotkey<br/>importing · launch · session<br/>commands · diagnostics · windowing"]
+    CORE["model · storage · paths · search · pinyin_table<br/>url_norm · icons/{wic,resample,system} · i18n<br/>menus · policy · docking · gestures · hotkey<br/>importing · launch · session · commands<br/>diagnostics · windowing"]
     PLAT["platform/windows_impl.rs<br/>autostart · dialogs · discovery<br/>drop_target · fluent_menu · frame_clock<br/>hotkey_worker · launch_monitor · mouse_hook<br/>protection · release_check · shell_actions<br/>tray · web_icon"]
     CORE --> PLAT
   end
@@ -52,18 +52,18 @@ flowchart TB
 | 路径 | 职责 |
 | --- | --- |
 | `src/main.rs` · `src/lib.rs` | 根包薄入口（`raptim_cpui::run()`）与重导出入口（`pub use raptim_core::*; pub use raptim_cpui;`），供根目录示例（`ui_preview` / `perf_bench`）与集成测试（`tests/compat_v023.rs`）统一引用 |
-| `crates/raptim-cpui/src/lib.rs` · `main.rs` | 启动参数解析（`--data-dir` / `--portable` / `--silent`）、单实例接入、`CpuiApp` 装配、`cpui::run_in_background` 启动与 `offscreen` 离屏渲染导出 |
+| `crates/raptim-cpui/src/lib.rs` | 启动参数解析（`--data-dir` / `--portable` / `--silent`）、单实例接入、`CpuiApp` 装配、`cpui::run_in_background` 启动与 `offscreen` 离屏渲染导出 |
 | `crates/raptim-cpui/src/shell.rs` | Win32 HWND 桥接、CPUI 窗口选项构造（关闭内置拖放/窗口框钩子、单窗口 `window_zoom`）、`RAPTIM_SCALE_FACTOR`（回退 `SLINT_SCALE_FACTOR`）解析与轻量 `0xD1A6` 子类（`WM_GETMINMAXINFO` / `WM_DPICHANGED` 防邻屏污染 / `WM_MOVE` / `WM_SIZE` / `InvalidateRect`） |
 | `crates/raptim-cpui/src/dock_loop.rs` | 主循环协调器：事件消费、贴边保护恢复（`restore_dock_collapsed`）、外部 OLE 拖放接入、多尺寸 `(id, edge)` 图标刷新、`save_window` 生命周期相位保护、设置原子同步、上下文菜单命令路由、关联文件夹异步同步与后台扫描/导入调度 |
-| `crates/raptim-cpui/src/state.rs` | `CpuiApp` 业务状态、`EventSink`（`mpsc` + `cpui::Waker`）、零轮询 `Scheduler`、`UiCommand` 与各视图状态结构 |
+| `crates/raptim-cpui/src/state.rs` | `CpuiApp` 业务状态、`EventSink`（`mpsc` + `cpui::Waker`）、基于 `AppControl::wake_at` 的零线程 `Scheduler`、`settings_open_pending` / `editor_open_pending` 首次点击建窗状态、`UiCommand` 与各视图状态结构 |
 | `crates/raptim-cpui/src/theme.rs` · `ui_helpers.rs` · `icons.rs` | Fluent 浅/深色 `Theme` 与 `FluentPalette`（`hairline` / 同心圆角 / `Segoe UI` 与 `Microsoft YaHei UI` 字体栈）、非泛型 `&mut dyn FnMut` UI 构件（避免 `.text` 单态化膨胀）以及 `IconStore`（包装 `raptim_core::icons::Cache` 并记忆化零复制 `cpui::Bitmap` 与 `raptim-icons-vec` 系统图标位图） |
 | `crates/raptim-cpui/src/views/{main,editor,settings,tools}_view` | 主窗口（网格/纯图标/常规与紧凑列表/瀑布流/搜索/多选/内联浮层）、独立编辑窗口（含 EXE/DLL 图标库、AUMID 选择与未保存保护）、按需创建的设置窗口（`0.80` 阻尼缩放、录制热键、在线备份恢复、检查更新、离线 `LICENSE`/`THIRD_PARTY_NOTICES.md` 与 Rust/CPUI 归属）与工具浮层（扫描导入、失效巡检、路径转换） |
-| `crates/raptim-icons-vec/` | 编译期纯 `std` 解析 42 项 `ui/icons/system/*.svg` 生成静态 `PathCmd` 表（约 22.1 KiB `.rodata`，零 `resvg`），通过 `cpui-render` 光栅化为非预乘 RGBA |
-| `vendor/cpui/` | 随仓 vendored 的 **CPUI 0.4.0**（Apache-2.0，保留 `LICENSE` 与 `NOTICE`），经根 `Cargo.toml` `[patch.crates-io]` 接管，承载 4 项 Windows 集成补丁与 `&mut dyn` 去单态化优化，剔除未使用的 `i18n` 可选依赖 |
-| `crates/raptim-core/src/model.rs` | 八类 `Target`（含 42 项 `SystemAction` 与 `Keystroke`）、网址归一化与非法字符拦截（`normalize_url` / `Target::Url::validate`）、`Entry`（旧 JSON Base64 图标）、5% 界面缩放步进、`Settings` 与 `Export` |
+| `crates/raptim-icons-vec/` | 编译期纯 `std` 解析 42 项 `ui/icons/system/*.svg` 生成静态 `PathCmd` 表（约 22.1 KiB `.rodata`，零 `resvg`），并离线光栅化关于页 Rust 官方标志（`ui/icons/rust.svg`）与 CPUI 官方等轴 3D「C」标志，通过 `cpui-render` 输出非预乘 RGBA |
+| `vendor/cpui/` · `vendor/cpui-render/` | 随仓 vendored 的 **CPUI 0.4.0** 与 **cpui-render 0.4.0**（Apache-2.0，保留各自 `LICENSE` 与 `NOTICE`），经根 `Cargo.toml` `[patch.crates-io]` 接管，承载 Windows 集成补丁、`wake_at` 定时唤醒、零扫描字体直连、空闲 DIB 释放、`focus_visible()`、14 DIP 全轨滚动条与 `&mut dyn` 去单态化优化（剔除 `i18n`、`cpui-icons`、`icu_segmenter*` 与 `png` 等未使用依赖） |
+| `crates/raptim-core/src/model.rs` | 八类 `Target`（含 42 项 `SystemAction` 与 `Keystroke`）、经 `url_norm` 实现的网址归一化与非法字符拦截（`normalize_url` / `Target::Url::validate`）、`Entry`（旧 JSON Base64 图标）、5% 界面缩放步进、`Settings` 与 `Export` |
 | `crates/raptim-core/src/storage.rs` · `storage/backup.rs` | SQLite 读写、WAL 事务、`DEFERRED` 快照 `PRAGMA data_version` 与覆盖索引 `dup_key` 校验、元数据懒加载与批量读图标、`save_settings` 权威 `linked_folders` 过滤、`save_always_on_top` 独立置顶持久化、SQLite 在线备份与旧 JSON v2 恢复 |
-| `crates/raptim-core/src/icons.rs` · `icons/{wic,resample,system}.rs` | Windows 原生 **WIC** PNG/JPEG/ICO 解码与 PNG 编码（零 `image` 依赖）、纯 Rust 两遍分离预乘 Alpha 重采样器（`Lanczos3` / `CatmullRom`）、`STORE_MAX = 128` 入库编码、1:1 物理显示目标 `target_physical_edge`、惰性多线程解码池、单调 `generation` 防 ABA 与 16 MiB 多尺寸 `(id, edge)` LRU 缓存 |
-| `crates/raptim-core/src/{paths,search,i18n,menus,policy,docking,gestures,hotkey,importing,launch,session,commands,diagnostics,windowing}.rs` | 零 UI 纯业务模块：基准路径转换、懒初始化 `pinyin` 搜索索引、无锁双语 `i18n`、纯数据菜单树与区域路由、全屏/严格保护 `DisplayPolicy`、边缘/四角 `DockAnchor` 停靠与阻尼动画、180 ms/12 DIP 拖拽与 IME 保护、热键/快捷键解析、外部拖放解析、启动错误分类、主窗阶段状态机 `MainWindowPhase`、日志脱敏截断与分层缩放纯计算 `windowing` |
+| `crates/raptim-core/src/icons.rs` · `icons/{wic,resample,system}.rs` | Windows 原生 **WIC** PNG/JPEG/ICO 解码与 PNG 编码（零 `image` 依赖）、纯 Rust SSE2 两遍分离预乘 Alpha 重采样器（`Lanczos3` / `CatmullRom`）、`STORE_MAX = 128` 入库编码、1:1 物理显示目标 `target_physical_edge`、惰性多线程解码池、单调 `generation` 防 ABA 与 16 MiB 多尺寸 `(id, edge)` LRU 缓存 |
+| `crates/raptim-core/src/{paths,search,pinyin_table,url_norm,i18n,menus,policy,docking,gestures,hotkey,importing,launch,session,commands,diagnostics,windowing}.rs` | 零 UI 纯业务模块：基准路径转换、懒初始化搜索索引与内嵌约 56 KiB 静态无声调拼音查表（`pinyin_plain.bin`，源自 `mozillazg/pinyin-data` v0.13.0，零 `pinyin` crate）、Win32 IDN URL 规范化（零 `url`/`idna` crate）、无锁双语 `i18n`、纯数据菜单树与区域路由、全屏/严格保护 `DisplayPolicy`、边缘/四角 `DockAnchor` 停靠与阻尼动画、180 ms/12 DIP 拖拽与 IME 保护、热键/快捷键解析、外部拖放解析、启动错误分类、主窗阶段状态机 `MainWindowPhase`、日志脱敏截断与分层缩放纯计算 `windowing` |
 | `crates/raptim-core/src/platform/` | Win32 原生平台层：`windows_impl.rs`（`0xD1A5` `frame_proc` 子类、DWM、显示器 DPI、单实例事件、剪贴板、窗口几何）及 `autostart`、`dialogs`、`discovery`、`drop_target`、`fluent_menu`、`frame_clock`、`hotkey_worker`、`launch_monitor`、`mouse_hook`、`protection`、`release_check`、`shell_actions`、`tray`、`web_icon` |
 | `tests/compat_v023.rs` · `tests/fixtures/` | v0.2.3 磁盘与序列化格式向后兼容回归测试套件（SQLite v2、快照恢复、旧 JSON v2、严格 `#[serde(deny_unknown_fields)]` 镜像校验与单实例/自启动路径契约） |
 | `build.rs` · `.cargo/config.toml` | 编译期注入清单/图标资源（MSVC `rc.exe` / GNU `zig rc`）、`RAPTIM_RUST_VERSION` 及双目标 SQLite `CFLAGS` 裁剪 |
@@ -88,7 +88,7 @@ flowchart LR
     FG["ForegroundWatch<br/>WinEvent 前台窗口<br/>与显示变化"]
     INST["Instance<br/>按数据目录哈希隔离命名事件"]
     FC["FrameClock<br/>高分辨率 WaitableTimer<br/>+ DWM 时序"]
-    SCHED["Scheduler<br/>零轮询定时器调度线程"]
+    SCHED["AppControl::wake_at<br/>零线程事件循环定时唤醒"]
     ICON["Icons / WebIcon / Discovery<br/>WIC + Shell 提取 · WinHTTP<br/>失效巡检"]
   end
 
@@ -105,7 +105,7 @@ flowchart LR
   - **拦截长按模式**（默认）：除 UIPI 保护的高完整性进程 `ElevatedApp` 直接透传外，立即吞掉按下（`LRESULT(1)`）并在工作线程以世代计数启动 `240 ms` `SetTimer`；按住满 `240 ms` 且位移 ≤ `6 px` 时直接发送 `MOUSE_HOOK_TRIGGER` 并吞掉后续 `WM_MBUTTONUP`（浏览器全程无自动滚屏与关标签冲突）；若未到期松开或出现超过 `6 px` 位移/滚轮/左右键/修饰键取消，则立即停止计时器并通过带 `RAPTIM_REPLAY_MAGIC` 标记的 `SendInput` 回放完整点击或按下事件。
   - **单击模式**：按 `6 px` 位移与 `600 ms` 时限识别单击；若光标在自身窗口、桌面或任务栏则吞掉按键对避免点穿，普通应用内透传放行；所有触发均投递 `NativeSignal::MiddleClickSummon` → `toggle_summon_visibility(ShowSource::MiddleClick)` → `DisplayPolicy::allows` 门控。
 - **低功耗空闲与动画调度**：
-  - 主窗口、设置与编辑窗口全部隐藏且保护态为 `Normal` 时，500 ms 常规评估停止轮询（`should_poll_tick` 返回 `false`），`Scheduler` 阻塞休眠等待新定时任务或系统唤醒信号，实现隐藏态零轮询。当 `ForegroundChanged` 或 `DisplayChanged` 在 120 ms 冷却窗口内密集到达时，装填单次尾部防抖定时（投递 `AppEvent::EvaluateProtection`），避免轮询停机期间丢失快速切换进入严格/全屏游戏的保护判定。`protection::display_proc` 亦将携带 `SPI_SETWORKAREA` 的 `WM_SETTINGCHANGE` 路由为 `NativeSignal::DisplayChanged`，使任务栏自动隐藏、改高或移边能即时刷新停靠工作区。
+  - 主窗口、设置与编辑窗口全部隐藏且保护态为 `Normal` 时，500 ms 常规评估停止轮询（`should_poll_tick` 返回 `false`），`Scheduler` 经 `AppControl::wake_at` 撤除事件循环截止时间唤醒，实现零线程隐藏态零轮询。当 `ForegroundChanged` 或 `DisplayChanged` 在 120 ms 冷却窗口内密集到达时，装填单次尾部防抖定时（投递 `AppEvent::EvaluateProtection`），避免轮询停机期间丢失快速切换进入严格/全屏游戏的保护判定。`protection::display_proc` 亦将携带 `SPI_SETWORKAREA` 的 `WM_SETTINGCHANGE` 路由为 `NativeSignal::DisplayChanged`，使任务栏自动隐藏、改高或移边能即时刷新停靠工作区。
   - 贴边收纳态检测鼠标与停靠揭示带的距离：鼠标位于 96 px 接近带（`APPROACH_MARGIN_PX`）外时降频至 **32 ms**，进入接近带内恢复 **16 ms**；展开触发统一经过 `docking::should_reveal_edge` 校验驻留时间（`edge_reveal_delay_ms`，默认 `120 ms`）并结合 `platform::any_mouse_button_down()` 与 `drop_hover` 抑制按键拖拽期间误展开；未贴边失焦淡出期间为 **8 ms**。收纳态复用 500 ms 巡检校准工作区和感应带。
   - `Edge` 保留左、右、上编号 `0–2`，左上、右上、左下、右下使用 `3–6`。停靠态由 `MainWindowPhase` + `DockAnchor` 统一维护（区分 `Hidden { last_dock }`、`Floating`、`Docked { anchor, collapsed, waiting_hover_after_protection }`、`ProtectedSuspended { resume_anchor, last_dock }`），视觉露边宽度统一遵循设置值（`1–12 px`），悬停感应带则经 `reveal_hotzone` 独立按 OS DPI 保证下限（四边 `>= 4 OS-DIP`、四角 `>= 14 OS-DIP` 且裁切在目标屏幕工作区内）。`tray.rs` 同步监听 `WM_ENDSESSION` 触发 `NativeSignal::SessionEnding` 在关机/注销前即时落盘窗口与停靠锚点。
   - 贴边滑动动画由专用线程 `FrameClock`（高分辨率可等待定时器配合 `DwmGetCompositionTimingInfo` 计算下一次 VBlank 时刻）按单帧未确认队列推进，不阻塞 UI 线程，静止或隐藏后立即休眠。
@@ -195,26 +195,28 @@ sequenceDiagram
 
 ## 窗口管理与 CPUI 渲染桥接
 
-- **Vendored CPUI 0.4.0、4 项 Windows 补丁与 `&mut dyn` 去单态化（`vendor/cpui/`、`crates/raptim-cpui/src/shell.rs`）**：
-  - 根 `Cargo.toml` 通过 `[patch.crates-io]` 将 `cpui = "0.4.0"` 指向随仓 `vendor/cpui/`（`Apache-2.0`，CPU 软件渲染，底层由 `winit` 0.30 + `softbuffer` + `AccessKit` + `cpui-render`/`harfrust`/`skrifa`/`zeno` 驱动），移除未使用的可选 `i18n` 特性依赖以支持离线锁构建，并维持以下 4 项面向 Windows 的定向补丁：
-    1. **原生钩子可选关闭**：`Options::native_drop_target(false)` 与 `Options::native_frame_hooks(false)` 使 CPUI 不安装自带 `IDropTarget` 与窗口框钩子，把 `RegisterDragDrop`（`drop_target.rs`）与子类化控制权完整留给 Raptim。
+- **Vendored CPUI 0.4.0、`cpui-render 0.4.0`、Windows 补丁与 `&mut dyn` 去单态化（`vendor/cpui/`、`vendor/cpui-render/`、`crates/raptim-cpui/src/shell.rs`）**：
+  - 根 `Cargo.toml` 通过 `[patch.crates-io]` 将 `cpui = "0.4.0"` 与 `cpui-render = "0.4.0"` 指向随仓 `vendor/cpui/` 与 `vendor/cpui-render/`（`Apache-2.0`，CPU 软件渲染，底层由 `winit` 0.30 + `softbuffer` + `AccessKit` + `harfrust`/`skrifa`/`zeno` 驱动），移除未使用的 `i18n`、`cpui-icons`、`icu_segmenter*` 与 `png` 等依赖，并维持以下定向补丁与交互改进：
+    1. **原生钩子可选关闭**：`Options::native_drop_target(false)` 与 `Options::native_frame_hooks(false)` 使 CPUI 不安装自带 `IDropTarget` 与窗口框钩子，把 `RegisterDragDrop`（`drop_target.rs`，同时覆盖 `WINDOW_MAIN` 与 `WINDOW_EDITOR`，并在关闭/销毁前与 `WM_DESTROY` 兜底 `RevokeDragDrop`）与子类化控制权完整留给 Raptim。
     2. **单窗口缩放覆盖**：`Options::window_zoom(f32)` / `Context::set_window_zoom(Option<f32>)` 允许 `SettingsWindow` 按 `ScaleMode::Damped`（`0.80` OS 锚定阻尼曲线 `[0.84, 1.40]`）独立缩放，而 `MainWindow` 与 `EditorWindow` 共享 `ScaleMode::Full`。
-    3. **无焦点显示与可靠隐藏**：`AppControl::show_unfocused`（经 Win32 `SW_SHOWNOACTIVATE`）与 `ensure_hidden` / `focus_window` 同步 `winit` 缓存可见位，保证 `--silent` 与保护解除恢复贴边条不抢焦点且后续显式聚焦正常生效。
-    4. **原始窗口句柄访问**：`AppControl::window_handle(Window)` 在窗口隐藏或最小化期间仍可提取实时 Win32 `HWND`（`raw-window-handle`），消除全局句柄表同步风险。
+    3. **无焦点显示与可靠隐藏**：`AppControl::show_unfocused`（经 Win32 `SW_SHOWNOACTIVATE`）与 `ensure_hidden` / `focus_window` 同步 `winit` 缓存可见位；子窗口通过 `settings_open_pending` / `editor_open_pending` 追踪待创建状态，避免 `on_update` 末尾 `ensure_child_windows_decorated` 在 `Runner::apply` 建窗前清空 `open`，确保首次点击即弹出且不抢主窗焦点。
+    4. **原始窗口句柄与事件循环定时唤醒**：`AppControl::window_handle(Window)` 在隐藏或最小化期间提取实时 Win32 `HWND`（`raw-window-handle`）；`AppControl::wake_at` 提供零独立线程的截止时间唤醒。
+    5. **零扫描字体直连、空闲缓冲释放与惰性触控板**：`FontSpec::PathIndex` 直读 `%SystemRoot%\Fonts\msyh.ttc` 集合索引、`known_windows_siblings` 与延迟等宽斜体查找消除启动期字体目录扫描；Win32 `softbuffer::Surface` 延迟至首帧创建且 `set_occluded(true)` 与应用唤醒（`request_app_frame`）空闲 2 秒后自动释放 DIB 缓冲；`DirectManipulation` 触控板支持延迟至首次 `DM_POINTERHITTEST` 初始化。
+    6. **交互体验修整**：`Response::focus_visible()` 区分键盘焦点环与鼠标点击（点击标签页不残留蓝框）；滚动条采用 `14 DIP` 全轨交互热区（`BAR_MIN = 32 DIP`，0 稳态分配）并在主窗/设置/编辑滚动区预留独立槽位；悬停提示延迟设为 `600 ms` 且在滚动条上、拖拽中与滚动后 `300 ms` 静默期内抑制。
   - 此外，`vendor/cpui/` 与 `crates/raptim-cpui/src/ui_helpers.rs` 对容器/浮层闭包与高频控件实施了 `&mut dyn FnMut` / `&mut dyn App` 去单态化瘦身（零 API 变更、零堆分配，通过 `vendor/cpui` 的 `zero_alloc` 测试）。
 - **分层界面缩放与环境变量覆盖（`crates/raptim-core/src/windowing.rs`、`crates/raptim-cpui/src/shell.rs`、`crates/raptim-cpui/src/theme.rs`）**：
   - 原子状态 `ACTIVE_UI_SCALE_PERCENT`（校验 `80%–175%`，界面精细调节 `80%–150%` 步进 `5%`）经 `effective_scale_factor_for_mode` 与 `shell::window_zoom_for` 计算 CPUI `zoom`（自动适配工作区并防止大档位顶出屏幕），通过 `reconcile_base_logical` 保留未被裁切的基线逻辑尺寸（同时拦截 `work < 160` 或 `rect < 100` 等极小瞬态几何）。`platform::fluent_menu` 按 `menu_scale_factor_for` 采用锚定 OS DPI 的 `0.45` 阻尼（`0.92×–1.24×`）；`FluentPalette` 计算 1 OS-DIP `hairline` 与同心圆角。
   - 若外部显式设置环境变量 **`RAPTIM_SCALE_FACTOR`**（优先）或兼容旧版的 **`SLINT_SCALE_FACTOR`**，`shell::forced_scale_factor()` 会解析并钳制至 `[0.5, 4.0]` 后覆盖自动缩放计算。
 - **双层 Win32 子类、无边框创建与跨 DPI 一致性（`crates/raptim-cpui/src/shell.rs`、`crates/raptim-core/src/platform/windows_impl.rs`）**：
-  - 全部窗口均以 `decorations(false).skip_taskbar(true).visible(false).native_drop_target(false).native_frame_hooks(false)` 创建。
-  - `0xD1A5`（`raptim-core` `frame_proc`）：拦截 `WM_STYLECHANGING` 防止 `winit` 抹除 `WS_EX_TOOLWINDOW`；原生接管 `WM_NCHITTEST`（按原生 DPI 提供 `8 OS-DIP` 侧/底边、`6 OS-DIP` 顶边与 `18 OS-DIP` L 形角落命中，按停靠边/收起态动态屏蔽无效边）及 `WM_ENTERSIZEMOVE` / `WM_EXITSIZEMOVE`；在贴边窗口外侧引入 `DOCK_OVERHANG_DIP = 10.0` 过伸使贴边侧系统圆角保持在屏幕外；`decorate()` 与 `topmost()` 写入前均核对当前 HWND 状态（严禁经 `winit::set_window_level` 或 CPUI 置顶标志改写层级）。
+  - 全部窗口均以 `decorations(false).skip_taskbar(false).visible(false).native_drop_target(false).native_frame_hooks(false)` 创建（Raptim 在首显前强制施加 `WS_EX_TOOLWINDOW` 排除任务栏，从而避免 `winit` 建窗期触发同步 `CLSID_TaskbarList` COM IPC）。
+  - `0xD1A5`（`raptim-core` `frame_proc`）：拦截 `WM_STYLECHANGING` 防止 `winit` 抹除 `WS_EX_TOOLWINDOW`；原生接管 `WM_NCHITTEST`（按原生 DPI 提供 **`5 OS-DIP`** 左/右/底/顶缩放边与 **`16 OS-DIP`** L 形角落命中，与主/设置/编辑滚动条独立槽位互不冲突，按停靠边/收起态动态屏蔽无效边）及 `WM_ENTERSIZEMOVE` / `WM_EXITSIZEMOVE`；在贴边窗口外侧引入 `DOCK_OVERHANG_DIP = 10.0` 过伸使贴边侧系统圆角保持在屏幕外；`decorate()` 与 `topmost()` 写入前均核对当前 HWND 状态（严禁经 `winit::set_window_level` 或 CPUI 置顶标志改写层级）。
   - `0xD1A6`（`raptim-cpui` `shell_proc`）：通过 `WM_GETMINMAXINFO` 动态执行物理最小尺寸约束；在主窗口处于贴边收起或滑动时拦截 `WM_DPICHANGED` 屏蔽邻屏 DPI 污染并转为 `AppEvent::DockMonitorSync`，浮动/展开态则发送 `AppEvent::ScaleChanged` 重算缩放与最小物理尺寸；同步投递 `WM_MOVE` / `WM_SIZE` / `WM_EXITSIZEMOVE` 通知，并在解除 DWM Cloak 或透明度变更后直接 `InvalidateRect` 触发重绘。
   - 原生文件/文件夹选择框打开期间（`file_dialog_open()`），暂时降下主窗与可见设置/编辑窗的 Win32 `WS_EX_TOPMOST`，待对话框关闭后再恢复，避免遮挡无主文件框。
 - **WIC 图像与零 `resvg` 图标管线（`crates/raptim-core/src/icons/`、`crates/raptim-icons-vec/`、`crates/raptim-cpui/src/icons.rs`）**：
   - PNG / JPEG / ICO 解码与入库/预览 PNG 编码全部走 Windows 原生 **WIC**（`wic.rs`），搭配纯 Rust 两遍分离预乘 Alpha 重采样器（`resample.rs`，降采样 >2× 及 128 px 入库采用 `Lanczos3`，其余采用 `CatmullRom`），消除暗边并彻底移除 `image` / `png` / `zune-jpeg` / `fdeflate` / `flate2`。
   - `raptim_core::icons::Cache` 以 `(id, edge)` 为键维护 16 MiB LRU 缓存与惰性多线程解码池；`IconStore` 将解码所得 `Arc<[u8]>` 零复制包装为带稳定键的 `cpui::Bitmap`，让 CPUI 脏矩形重绘跳过未变化图标。42 项内置 `SystemAction` 图标由 `raptim-icons-vec` 在编译期转为约 22.1 KiB 静态 `PathCmd` 表，运行期经 `cpui-render` 按需光栅化并缓存，完全不依赖 `resvg`。
 - **热键/中键呼出与目标程序光标屏幕启动（`crates/raptim-core/src/platform/launch_monitor.rs`、`crates/raptim-cpui/src/dock_loop.rs`）**：
-  - `ShowSource::Hotkey` / `ShowSource::MiddleClick` 唤出时，已贴边（或带记忆停靠锚点从托盘唤出且开启 `edge_hide`）则从原边缘展开；浮动窗口按 `settings.effective_summon_position()`（`0` 上次位置 / `1` 光标屏幕居中 / `2` 跟随光标）经 `shell::move_to_cursor_screen` 跨屏定位与同步 DPI。启动外部项目始终携带 `SEE_MASK_HMONITOR`，开启 `launch_on_cursor_screen` 时在多屏下由 `edge-launch-relocate`（128 KiB 栈、3.5 s 超时、遇 D3D 全屏即退、规避提权/系统壳/保护进程）按跨屏 DPI 与工作区比例迁回目标显示器。
+  - `ShowSource::Hotkey` / `ShowSource::MiddleClick` 唤出时，若 `settings.effective_summon_position()` 为 `0`（上次位置）则保留停靠并从原边缘展开；为 `1`（光标屏幕居中）或 `2`（跟随光标）则主动解除贴边（并清除 `Raptim.EdgeClip` 与持久化 `edge`），经 `shell::move_to_cursor_screen` 跨屏定位与同步 DPI（设置中从「上次位置」切至居中/跟随光标时亦立即解除贴边，对齐 `v0.2.2`）。启动外部项目始终携带 `SEE_MASK_HMONITOR`，开启 `launch_on_cursor_screen` 时在多屏下由 `edge-launch-relocate`（128 KiB 栈、3.5 s 超时、遇 D3D 全屏即退、规避提权/系统壳/保护进程）按跨屏 DPI 与工作区比例迁回目标显示器。
 - **Shell 子 PIDL 内存安全、快捷方式与 OLE 拖放边界（`crates/raptim-core/src/platform/{shell_actions,drop_target,windows_impl}.rs`）**：
   - `SHBindToParent` 输出的 `ppidlLast`（`child`）为父级 `ITEMIDLIST` 块内偏移指针，绝不调用 `CoTaskMemFree`，父级 `Pidl` 持续存活至 `GetUIObjectOf` 完成。
   - `resolve_lnk_file()` 与 `effective_working_dir()` 展开 `.lnk` 工作目录中的 `%VAR%` 环境变量（无效目录回退到程序父目录）；`create_shortcut_in()` 对 `.url` 类型的 `Target::Shortcut` 直接写出校验后的 `.url` 副本。
@@ -222,18 +224,18 @@ sequenceDiagram
 
 ## 单元测试与兼容测试分布
 
-全工作区共在 **44 个源文件** 中维护了 **50 个 `#[cfg(test)]` 单元测试模块**，外加根目录兼容性集成测试 **`tests/compat_v023.rs`**，在无头门禁 `scripts/verify.ps1` 中共计 **261 项自动化测试**（全部聚焦于不依赖真机桌面图形窗口的纯逻辑、离屏渲染与磁盘契约）：
+全工作区共在 **51 个源文件** 中维护了 **57 个 `#[cfg(test)]` 单元测试块**，外加根目录兼容性集成测试 **`tests/compat_v023.rs`**，在无头门禁 `scripts/verify.ps1` 中共计 **295 项自动化测试**（另随仓 `vendor/cpui` 含 **154** 项测试〔含 6 项 `zero_alloc`〕，`vendor/cpui-render` 含 **184** 项测试，全部聚焦于不依赖真机桌面图形窗口的纯逻辑、离屏渲染与磁盘契约）：
 
 | 范围 | 测试数 | 模块路径 | 核心验证点 |
 | --- | ---: | --- | --- |
-| `crates/raptim-core` | **185** | 30 个源文件（`model` / `paths` / `storage` / `search` / `icons` / `icons/{wic,system}` / `importing` / `launch` / `i18n` / `menus` / `policy` / `docking` / `windowing` / `gestures` / `hotkey` / `session` / `diagnostics` / `platform/*`） | 网址规范化、窗口模式 `dup_key`、SQLite CRUD/覆盖索引/在线备份/旧 JSON 恢复/权威 `linked_folders`、拼音与多词排序、WIC 编解码与预乘 Alpha 重采样、16 MiB LRU 图标缓存、双语菜单树与 `Region` 路由、`DisplayPolicy` 与三域 `AutoHideGuard`、`DockAnchor` 四角防误吸与阻尼缩放、拖拽/IME/热键、日志脱敏截断、`IDataObject`/`MiddleClickMachine`/`launch_monitor`/`SPI_SETWORKAREA` 等全部 Win32 纯逻辑 |
-| `crates/raptim-cpui` | **52** | 10 个源文件（`lib` / `shell` / `dock_loop` / `state` / `theme` / `icons` / `views/{main,editor,settings/logic,tools/logic}`） | CLI 参数契约、`RAPTIM_SCALE_FACTOR`/`SLINT_SCALE_FACTOR` 解析、CPUI 4 项 Windows 补丁选项与 `0.80` 设置阻尼、Fluent 令牌、零复制 `IconStore` 缓存、主窗相位守卫与 120 ms 节流/关联同步代际、设置/编辑/工具视图纯逻辑与 `offscreen::render_rgb` 离屏渲染冒烟 |
-| `examples/ui_preview` | **10** | 3 个源文件（`main` / `compose` / `scenes`） | 离屏预览 CLI 解析、画框合成、预乘 Lanczos3 总览缩图以及端到端 CPUI 离屏渲染 + WIC PNG 编码验证 |
+| `crates/raptim-core` | **194** | 33 个源文件（`model` / `paths` / `storage` / `search` / `pinyin_table` / `url_norm` / `icons` / `icons/{wic,system}` / `importing` / `launch` / `i18n` / `menus` / `policy` / `docking` / `windowing` / `gestures` / `hotkey` / `session` / `diagnostics` / `platform/*`） | 网址规范化、静态拼音查表一致性、窗口模式 `dup_key`、SQLite CRUD/覆盖索引/在线备份/旧 JSON 恢复/权威 `linked_folders`、拼音与多词排序、WIC 编解码与 SSE2 预乘 Alpha 重采样、16 MiB LRU 图标缓存、双语菜单树与 `Region` 路由、`DisplayPolicy` 与三域 `AutoHideGuard`、`DockAnchor` 四角防误吸与阻尼缩放、拖拽/IME/热键、日志脱敏截断、`IDataObject`/`MiddleClickMachine`/`launch_monitor`/`SPI_SETWORKAREA` 等全部 Win32 纯逻辑 |
+| `crates/raptim-cpui` | **74** | 14 个源文件（`lib` / `shell` / `dock_loop` / `state` / `theme` / `icons` / `views/{main,editor,settings/logic,tools/logic}` 等） | CLI 参数契约、`RAPTIM_SCALE_FACTOR`/`SLINT_SCALE_FACTOR` 解析、CPUI Windows 补丁选项与 `0.80` 设置阻尼、子窗首次点击建窗多轮状态测试、Fluent 令牌、零复制 `IconStore` 缓存、主窗相位守卫与 120 ms 节流/关联同步代际、设置/编辑/工具视图纯逻辑与 `offscreen::render_rgb` 离屏渲染冒烟 |
+| `examples/ui_preview` | **11** | 3 个源文件（`main` / `compose` / `scenes`） | 离屏预览 CLI 解析、画框合成、预乘 Lanczos3 总览缩图以及端到端 CPUI 离屏渲染 + WIC PNG 编码验证 |
 | `tests/compat_v023.rs` | **7** | `tests/compat_v023.rs` + `tests/fixtures/` | 锁定 v0.2.3 磁盘库打开/非唯一 `dup_key` 索引、v0.2.3 快照与旧 JSON v2 恢复、严格 `#[serde(deny_unknown_fields)]` 反向反序列化校验与路径/单实例/自启动不变量 |
-| `crates/raptim-icons-vec` | **7** | `crates/raptim-icons-vec/src/lib.rs` | 全部 42 项系统功能矢量几何唯一性与色值校验、`cpui-render` 光栅化、复杂路径空间特征检验与静态表体积上限校验（< 32 KiB） |
+| `crates/raptim-icons-vec` | **9** | `crates/raptim-icons-vec/src/lib.rs` | 全部 42 项系统功能矢量几何唯一性与色值校验、Rust/CPUI 官方标志光栅化、`cpui-render` 输出检查与静态表体积上限校验（< 32 KiB） |
 
 ## 安全与网络边界
 
 - **本地优先与按需联网**：除用户显式打开设置关于页点击官网外链或手动点击「检查更新」（只读 `GET https://api.github.com/repos/KHWLGH/Raptim/releases/latest`，响应上限 256 KiB，严格校验返回链接归属本仓库 Releases 命名空间，绝不自动/强制更新，新版本提示不落库且随点击/切页/关窗/15 秒自动消退）、以及对 `Url` 类型项目执行「新增保存 / 外部拖入 / 手动刷新图标缓存」时通过 WinHTTP `GET` 抓取页面图标外，应用不建立任何网络连接；启动阶段对空图标的后台回填明确跳过 `Target::Url`，避免启动暗中联网。
 - **网页抓取限制（`crates/raptim-core/src/platform/web_icon.rs`）**：仅接受 `http`/`https`，严格校验 HTTP `2xx` 响应（拒绝 404 错误页或门户页返回的图片/HTML），页面大小上限 256 KiB、图片下载上限 1 MiB、入库上限 200 KiB、单网址总预算 10 秒、尺寸限制 16 px – 4096 px（输出经 WIC 缩放编码为最长边 ≤ 128 px PNG）。
-- **路径输入、网址净化与日志脱敏**：`Target::validate()` 拒绝空字符、超长字符串、非 http(s) 协议及裸相对路径（允许驱动器绝对路径、UNC、同盘根相对 `\...` 与显式 `.\` / `..\` 相对路径）；`normalize_url()` 与 `Target::Url::validate()` 共同拦截空白、控制字符及 `"`、`<`、`>`、`\`，`launch_with_cursor_screen()` 在调用 `ShellExecuteExW` 前亦经 `url::Url::parse` 复核规范化。日志模块（`crates/raptim-core/src/diagnostics.rs`）按原始、长路径前缀与规范化变体由长到短依次替换用户主目录与数据目录为 `<用户>` / `<数据目录>`，即使 `--data-dir` 为主目录祖先路径也不会破坏脱敏。
+- **路径输入、网址净化与日志脱敏**：`Target::validate()` 拒绝空字符、超长字符串、非 http(s) 协议及裸相对路径（允许驱动器绝对路径、UNC、同盘根相对 `\...` 与显式 `.\` / `..\` 相对路径）；`normalize_url()` 与 `Target::Url::validate()` 共同拦截空白、控制字符及 `"`、`<`、`>`、`\`，`launch_with_cursor_screen()` 在调用 `ShellExecuteExW` 前亦经内部 `url_norm`（Win32 IDN 规范化，零 `url`/`idna` 外部依赖）复核规范化。日志模块（`crates/raptim-core/src/diagnostics.rs`）按原始、长路径前缀与规范化变体由长到短依次替换用户主目录与数据目录为 `<用户>` / `<数据目录>`，即使 `--data-dir` 为主目录祖先路径也不会破坏脱敏。

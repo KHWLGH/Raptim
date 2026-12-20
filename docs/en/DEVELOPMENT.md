@@ -18,9 +18,9 @@ This guide covers Raptim's development environment, build configuration, headles
 | Component | Requirement | Notes |
 | --- | --- | --- |
 | Operating system | Windows 10 / 11 (x64) | Windows-only target; application manifest enables PerMonitorV2 DPI |
-| Rust toolchain | Rust 1.92+ (Edition 2024) | `Cargo.toml` sets `rust-version = "1.92"` (verified on Rust 1.98.1) |
+| Rust toolchain | Rust 1.92+ (Edition 2024) | `Cargo.toml` sets `rust-version = "1.92"` (verified on Rust 1.98.1 MSVC and Rust 1.100.1 GNU/Zig) |
 | C/C++ toolchain | GNU ABI: Zig 0.17+ (`zig cc` with cargo-zigbuild argument filtering); or MSVC ABI: Visual Studio C++ Build Tools + Windows SDK | `x86_64-pc-windows-gnu` compiles `libsqlite3-sys` and links with `zig cc`, and compiles `raptim.rc` with `zig rc` (falling back to MinGW `windres`); `x86_64-pc-windows-msvc` needs the MSVC linker and `rc.exe` |
-| Lockfile | `Cargo.lock` (use `--locked`) | 328 resolved packages; `cpui = "0.4.0"` patched to vendored `vendor/cpui` via root `Cargo.toml` `[patch.crates-io]` (zero Slint / `image` / `resvg`) |
+| Lockfile | `Cargo.lock` (use `--locked`) | 300 resolved packages (90 Windows x64 third-party deps); `cpui = "0.4.0"` and `cpui-render = "0.4.0"` patched to vendored `vendor/cpui` and `vendor/cpui-render` via root `Cargo.toml` `[patch.crates-io]` (zero Slint / `image` / `resvg` / `pinyin` / `url` / `idna` / `cpui-icons` / `icu_segmenter*` / `miniz_oxide`) |
 
 ## Building & Running
 
@@ -41,7 +41,7 @@ Build the release executable only:
 cargo build --release --locked
 ```
 
-The release profile produces `target/release/raptim.exe` with `opt-level = "z"`, `lto = true`, `codegen-units = 1`, `panic = "abort"`, `strip = true`, and `debug = false` (with `opt-level = 3` reserved for the 4 small hot-path crates `miniz_oxide`, `base64`, `serde_json`, and `pinyin`), plus MSVC linker flags `/OPT:REF`, `/OPT:ICF`, and `/DEBUG:NONE`; GNU targets rely on rustc's default `--gc-sections` and Cargo's `strip`.
+The release profile produces `target/release/raptim.exe` with `opt-level = "z"`, `lto = true`, `codegen-units = 1`, `panic = "abort"`, `strip = true`, and `debug = false` (with `opt-level = 3` reserved for the 2 small hot-path crates `base64` and `serde_json`), plus MSVC linker flags `/OPT:REF`, `/OPT:ICF`, and `/DEBUG:NONE`; GNU targets rely on rustc's default `--gc-sections` and Cargo's `strip`.
 
 To avoid oversized local incremental caches and dead MSVC `.pdb` files during daily development, `[profile.dev]` sets `debug = false`, `incremental = false`, and `strip = "debuginfo"` (with debuginfo disabled across dependencies and build overrides), and `.cargo/config.toml` passes `-C link-arg=/DEBUG:NONE` on `x86_64-pc-windows-msvc` (yielding zero `.pdb` files across build scripts, proc-macros, tests, and examples). Opt back in for a single debugging session via environment variables when needed:
 
@@ -59,8 +59,8 @@ Use `cargo test --locked` or `cargo build --release --locked` when working on a 
 
 - **`.cargo/config.toml` (do not remove)**: Omits unused SQLite modules (FTS, RTree, JSON1, dynamic extensions) to keep binary size compact through target-scoped `[env] CFLAGS_x86_64_pc_windows_msvc` (cl syntax `/USQLITE_ENABLE_FTS5 ... /DSQLITE_OMIT_LOAD_EXTENSION`) and `CFLAGS_x86_64_pc_windows_gnu` (the same trim set in GCC/Clang `-U` / `-D` syntax). cc-rs merges `CFLAGS_<target>` with an unsuffixed `CFLAGS`, so each syntax must stay target-scoped; do not fold them back into a plain `CFLAGS`. It also passes `-C link-arg=/DEBUG:NONE` under `[target.x86_64-pc-windows-msvc]` to prevent hundreds of megabytes of dead `.pdb` files. Never remove or modify the trim set.
 - **Root `build.rs` & workspace crate build scripts**:
-  - Root `build.rs`: on MSVC targets, locates Windows SDK `rc.exe` to compile `raptim.rc` (embedding `ui/icons/raptim.ico`) and embeds `raptim.manifest` via linker arguments; on GNU targets, writes `raptim-gnu.rc` with an extra `RT_MANIFEST` entry into `OUT_DIR`, compiles it with `zig rc` (path overridable via `ZIG`, falling back to MinGW `windres`), and passes it to the linker; also injects `rustc --version` into `RAPTIM_RUST_VERSION` for the About page and `perf_bench`.
-  - `crates/raptim-cpui/build.rs`: extracts the 64×64 PNG frame (`4,204 B`) from `ui/icons/raptim.ico` into `OUT_DIR/app_logo.png` at build time (avoiding duplicating the 65.5 KiB 8-frame `.ico` into `.rdata`) and applies matching resource/`RAPTIM_RUST_VERSION` wiring when building `raptim-cpui` directly.
+  - Root `build.rs`: on MSVC targets, locates Windows SDK `rc.exe` to compile `raptim.rc` (embedding `ui/icons/raptim.ico`) and embeds `raptim.manifest` via linker arguments; on GNU targets, writes `raptim-gnu.rc` with an extra `RT_MANIFEST` entry into `OUT_DIR`, compiles it with `zig rc` (path overridable via `ZIG`, falling back to MinGW `windres`), and passes it to the linker; also injects `rustc --version` into `RAPTIM_RUST_VERSION` for the root crate and `perf_bench`.
+  - `crates/raptim-cpui/build.rs`: extracts the 64×64 PNG frame (`4,204 B`) from `ui/icons/raptim.ico` into `OUT_DIR/app_logo.png` at build time (avoiding duplicating the 65.5 KiB 8-frame `.ico` into `.rdata`) and injects `RAPTIM_RUST_VERSION` for the About page (`raptim-cpui` is a library-only crate; the single executable is built from the root `raptim` crate).
   - `crates/raptim-icons-vec/build.rs`: parses all 42 `ui/icons/system/*.svg` assets at build time using pure `std` into `OUT_DIR/system_icons_data.rs` (~22.1 KiB static `.rodata`, zero `resvg`).
 
 ## Quality Checks and Verification Gate
@@ -92,7 +92,7 @@ The gate prints Cargo output as it arrives and stops at the first failure, keepi
 Run from the repository root. `-TargetDir` selects the Cargo build directory. `-OutDir` selects the preview output directory. Use separate outputs so one language does not overwrite the other.
 
 ```powershell
-$build = 'target/verify-0.2.3'
+$build = 'target/verify-0.3.0'
 if (Test-Path -LiteralPath $build) { throw 'Choose a new build directory' }
 powershell -NoProfile -File scripts/verify.ps1 -Release -TargetDir $build
 if ($LASTEXITCODE) { throw 'Release verification failed' }
@@ -106,7 +106,7 @@ foreach ($lang in 'zh', 'en') {
 2. Prepare packages outside the build directory in `target/dist/<version>/`. The Windows x64 ZIP contains only the freshly built `$build/release/raptim.exe`, `LICENSE` and `THIRD_PARTY_NOTICES.md` at the root. The source ZIP uses a `Raptim-<version>/` prefix and includes the matching source, assets, `Cargo.lock`, `.cargo/config.toml` and bilingual docs. Exclude build outputs, runtime data and logs.
 3. Reopen both ZIPs and compare their file lists and contents, especially the executable hash. Generate `SHA256SUMS.txt` for the two ZIPs and verify it. Keep the packages and any executable you need outside `$build`. Check its absolute path and contents before reclaiming that build with `cargo clean --locked --target-dir $build`. The verification script does not package, commit or publish anything.
 
-**CPUI migration workspace gate (`refactor` branch, GNU/Zig)**: On `x86_64-pc-windows-gnu` (Zig CC), `scripts/verify.ps1` passed completely — `rustfmt`, `clippy --workspace --all-targets --locked -- -D warnings` (0 warnings), `test --workspace --all-targets --locked` with **261 passed, 0 failed** (`raptim-core` 185, `raptim-cpui` 52, `examples/ui_preview` 10, `tests/compat_v023` 7, `raptim-icons-vec` 7), and release build producing `raptim.exe` at **5,458,432 B (5.21 MiB)** (`.text` 3,991,040 B, `.rdata` 1,258,496 B, `.rsrc` 68,096 B; 7z `-mx=9` **1,957,236 B / 1.87 MiB**), with `Cargo.lock` at **328** packages. This was a headless automated gate; live desktop runtime memory and the [manual regression checks](#testing--regression-boundaries) require real-machine acceptance.
+**CPUI migration workspace gate (`refactor` branch `0.3.0` / `Apache-2.0`, GNU/Zig)**: On `x86_64-pc-windows-gnu` (Zig CC, Rust 1.100.1), `scripts/verify.ps1` passed completely — `rustfmt`, `clippy --workspace --all-targets --locked -- -D warnings` (0 warnings), `test --workspace --all-targets --locked` with **295 passed, 0 failed** (`raptim-core` 194, `raptim-cpui` 74, `examples/ui_preview` 11, `raptim-icons-vec` 9, `tests/compat_v023` 7; plus standalone `vendor/cpui` **154** incl. 6 `zero_alloc` and `vendor/cpui-render` **184**), and release build producing `raptim.exe` at **4,920,320 B (4.69 MiB)** (`.text` 3,837,440 B, `.rdata` 883,200 B, `.rsrc` 67,584 B; 7z `-mx=9` **1,838,339 B / 1.75 MiB**), with `Cargo.lock` at **300** packages (90 Windows x64 third-party deps). Same-machine 300-item fixture runtime probes are recorded in [PERFORMANCE.md](PERFORMANCE.md); real personal large-DB long-runs and the [manual regression checks](#testing--regression-boundaries) require real-machine acceptance.
 
 **0.2.3 release verification (2026-12-16, historical Slint/MSVC release)**: Rust 1.98.1, Windows x64 MSVC. Formatting, Clippy (`-D warnings`), release unit tests and the release build passed, with all 199 tests passing (184 library, 6 binary, 9 preview tool) and `raptim.exe` measuring `13,393,920 B` (`12.77 MiB`). All 60+60 full-scene bilingual previews were re-rendered headlessly and the 36 README-referenced preview images were refreshed (20 updated across the editor dialog, batch action bar, and overviews after UI layout fixes; the other 16 are byte-identical to baseline). This was a headless run; the [manual regression checks](#testing--regression-boundaries) were not performed.
 
@@ -200,7 +200,7 @@ Automated tests focus on **core pure logic and data invariants**, avoiding fragi
   - Topmost native file/folder pickers: with **Always on top** or **Pin** enabled, open Backup/Restore/Browse pickers from Settings, Editor, and MainWindow and verify dialogs open in front of Raptim and topmost restores on close/cancel.
   - Browser OLE drag-and-drop (Edge / Chrome / Firefox), including link-only (`DROPEFFECT_LINK`) sources and `text/x-moz-url` tabs with dotted or `#`-prefixed titles.
   - Multi-monitor interior-edge `HRGN` clipping, mixed-DPI monitor hotplug/unplug while collapsed, taskbar auto-hide/resize/edge-move realignment, and dock persistence across hide/protection/quit.
-  - Windows Narrator, High Contrast themes, Fluent context menu keyboard traversal over separators, and Settings GPL-3.0 license horizontal scrolling.
+  - Windows Narrator, High Contrast themes, Fluent context menu keyboard traversal over separators, and Settings Apache-2.0 license horizontal scrolling.
   - Fullscreen Game DND trigger and release across exclusive fullscreen / borderless games (such as `osu!lazer`), including rapid `< 120 ms` Alt+Tab / launcher-to-game transitions while hidden to tray and `WH_MOUSE_LL` unhooking under anti-cheat games.
 
 ## Commits & Delivery Checklist
@@ -226,6 +226,6 @@ Raptim uses a single root index (`CHANGELOG.md`) pointing to per-version and unr
 
 ## Third-Party Dependencies & License Compliance
 
-- Raptim's own code and combined binaries are licensed under **GNU General Public License v3.0 only (`GPL-3.0-only`)**, with the full license text in [LICENSE](../../LICENSE). Vendored **CPUI 0.4.0** (`vendor/cpui/`, `cpui` / `cpui-render` / `cpui-icons`) is licensed under `Apache-2.0` (compatible with `GPL-3.0-only`); `vendor/cpui/LICENSE` and `vendor/cpui/NOTICE` must be retained, and **Settings → Data & About** displays Rust & CPUI 0.4.0 attribution.
+- Starting with **0.3.0**, Raptim's own code and combined binaries are licensed under **Apache License 2.0 (`Apache-2.0`)** (`v0.2.3` and earlier releases remain under `GPL-3.0-only`), with the full license text in [LICENSE](../../LICENSE). Vendored **CPUI 0.4.0** (`vendor/cpui/` and `vendor/cpui-render/`, i.e. `cpui` / `cpui-render`) is also licensed under `Apache-2.0`; `LICENSE` and `NOTICE` in both directories must be retained, and **Settings → Data & About** displays Rust & CPUI 0.4.0 attribution.
 - When adding or updating Cargo dependencies, verify transitive license compatibility offline via `cargo metadata --locked --offline --filter-platform x86_64-pc-windows-gnu` (and `x86_64-pc-windows-msvc`) and update [THIRD_PARTY_NOTICES.md](../../THIRD_PARTY_NOTICES.md).
-- Binary distributions must comply with GPLv3 Section 6 and Apache-2.0 Section 4(d) by shipping [LICENSE](../../LICENSE), [THIRD_PARTY_NOTICES.md](../../THIRD_PARTY_NOTICES.md) (including the CPUI/Winc `NOTICE`), and exact corresponding source code (including `Cargo.lock` and `vendor/cpui/`).
+- Binary distributions must comply with Apache-2.0 Sections 4(a) and 4(d) by shipping [LICENSE](../../LICENSE) and [THIRD_PARTY_NOTICES.md](../../THIRD_PARTY_NOTICES.md) (including the CPUI/Winc `NOTICE`); source distributions must retain `Cargo.lock`, `vendor/cpui/`, and `vendor/cpui-render/`.
