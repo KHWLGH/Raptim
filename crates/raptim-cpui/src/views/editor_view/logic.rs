@@ -62,6 +62,25 @@ pub(super) fn show_mode_options() -> [(i32, &'static str); 3] {
     ]
 }
 
+/// Conditional 3rd icon action button label.
+///
+/// Hidden (`None`) for `SystemAction`/`Keystroke` (`kind >= 6`) when no custom icon is set;
+/// otherwise shows target-appropriate label (`Auto`/`Web`/`App`/`Reset`).
+pub(super) fn icon_reset_button_label(kind: i32, has_custom_icon: bool) -> Option<&'static str> {
+    if kind >= 6 && !has_custom_icon {
+        return None;
+    }
+    Some(if kind >= 6 {
+        i18n::t("默认图标", "Reset")
+    } else if kind == 3 {
+        i18n::t("网页图标", "Web")
+    } else if kind == 5 {
+        i18n::t("应用图标", "App")
+    } else {
+        i18n::t("目标图标", "Auto")
+    })
+}
+
 /// Fallback vector icon matching each `Target` kind when no custom/native bitmap is present.
 pub(super) fn kind_fallback_icon(kind: i32) -> IconName {
     match kind {

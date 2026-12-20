@@ -17,7 +17,7 @@ use super::{
 use crate::state::CpuiApp;
 use crate::theme::FluentPalette;
 use crate::ui_helpers::{self, transparent};
-use cpui::{CursorIcon, IconName, Sizing, Ui};
+use cpui::{CursorIcon, IconName, Ui};
 use raptim_core::{i18n, icons, model::SystemAction};
 
 /// Renders the highest-priority active modal overlay on top of a full-window scrim.
@@ -260,9 +260,16 @@ fn render_category_tree_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Flue
                 .text_color(palette.muted)
                 .w_fill()
                 .truncate();
-                if ui.button(i18n::t("关闭", "Close")).outline().clicked() {
-                    close = true;
-                }
+                ui.column().min_w(72).children(|ui| {
+                    if ui
+                        .button(i18n::t("关闭", "Close"))
+                        .outline()
+                        .w_fill()
+                        .clicked()
+                    {
+                        close = true;
+                    }
+                });
             });
     });
 
@@ -378,9 +385,16 @@ fn render_system_action_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Flue
             });
 
         ui.row().w_fill().justify_end().children(|ui| {
-            if ui.button(i18n::t("取消", "Cancel")).outline().clicked() {
-                close = true;
-            }
+            ui.column().min_w(72).children(|ui| {
+                if ui
+                    .button(i18n::t("取消", "Cancel"))
+                    .outline()
+                    .w_fill()
+                    .clicked()
+                {
+                    close = true;
+                }
+            });
         });
     });
 
@@ -515,20 +529,30 @@ fn render_app_picker_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentP
                 .text_size(11)
                 .text_color(palette.muted);
                 ui.row().gap(8).children(|ui| {
-                    if ui.button(i18n::t("取消", "Cancel")).outline().clicked() {
-                        close = true;
-                    }
-                    if ui
-                        .button(i18n::t("选择", "Select"))
-                        .primary()
-                        .disabled(!can_select)
-                        .clicked()
-                    {
-                        confirm = Some((
-                            app.editor_state.picker_selected_aumid.clone(),
-                            app.editor_state.picker_selected_name.clone(),
-                        ));
-                    }
+                    ui.column().min_w(72).children(|ui| {
+                        if ui
+                            .button(i18n::t("取消", "Cancel"))
+                            .outline()
+                            .w_fill()
+                            .clicked()
+                        {
+                            close = true;
+                        }
+                    });
+                    ui.column().min_w(72).children(|ui| {
+                        if ui
+                            .button(i18n::t("选择", "Select"))
+                            .primary()
+                            .w_fill()
+                            .disabled(!can_select)
+                            .clicked()
+                        {
+                            confirm = Some((
+                                app.editor_state.picker_selected_aumid.clone(),
+                                app.editor_state.picker_selected_name.clone(),
+                            ));
+                        }
+                    });
                 });
             });
     });
@@ -550,29 +574,66 @@ fn render_pe_icon_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPale
         &app.editor_state.target,
         &app.data_dir,
     );
-    let loading = app.editor_state.icon_picker_loading;
-    let selected = app.editor_state.icon_picker_selected;
-    let source_text = app
-        .editor_state
+    let preview_edge = icons::target_physical_edge(32, ui.scale_factor()).clamp(32, 64);
+    let outcome = render_pe_icon_modal_ui(&mut app.editor_state, ui, palette, target_pe.is_some());
+
+    if let Some(idx) = outcome.select_index {
+        app.editor_state.icon_picker_selected = idx;
+    }
+    if let Some(idx) = outcome.apply_index {
+        apply_pe_icon(app, idx);
+    } else if let Some(action) = outcome.source_action {
+        match action {
+            0 => start_browse_pe_source(app, preview_edge),
+            1 => {
+                if let Some(path) = target_pe {
+                    load_pe_icons(app, path, preview_edge, false);
+                }
+            }
+            2 => load_pe_icons(app, system_icon_dll("shell32.dll"), preview_edge, false),
+            3 => load_pe_icons(app, system_icon_dll("imageres.dll"), preview_edge, false),
+            _ => {}
+        }
+    } else if outcome.close {
+        close_icon_picker(app);
+    }
+}
+
+pub(super) struct PeIconModalOutcome {
+    pub close: bool,
+    pub source_action: Option<i32>,
+    pub select_index: Option<i32>,
+    pub apply_index: Option<i32>,
+}
+
+#[inline(never)]
+pub(super) fn render_pe_icon_modal_ui(
+    state: &mut super::EditorState,
+    ui: &mut Ui<'_>,
+    palette: &FluentPalette,
+    has_target_pe: bool,
+) -> PeIconModalOutcome {
+    let loading = state.icon_picker_loading;
+    let selected = state.icon_picker_selected;
+    let source_text = state
         .icon_picker_source
         .as_ref()
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let error_text = app.editor_state.icon_picker_error.clone();
-    let item_count = app.editor_state.icon_picker_items.len();
+    let error_text = state.icon_picker_error.clone();
+    let item_count = state.icon_picker_items.len();
 
     let mut close = false;
     let mut source_action: Option<i32> = None;
     let mut select_index: Option<i32> = None;
     let mut apply_index: Option<i32> = None;
-    let preview_edge = icons::target_physical_edge(32, ui.scale_factor()).clamp(32, 64);
 
     let backdrop = render_scrim_modal(ui, palette, 12.0, false, |ui| {
         if modal_header(ui, palette, i18n::t("选择图标资源", "Choose icon resource")) {
             close = true;
         }
         ui.row().w_fill().gap(6).children(|ui| {
-            if target_pe.is_some()
+            if has_target_pe
                 && ui
                     .button(i18n::t("当前目标", "Target"))
                     .outline()
@@ -658,142 +719,119 @@ fn render_pe_icon_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPale
                     let avail = ui.available_width().max(200.0);
                     let cell = 44.0_f32;
                     let gap = 4.0_f32;
-                    let cols = (((avail - 16.0 + gap) / (cell + gap)).floor() as usize).max(4);
+                    let cols = (((avail - 8.0 + gap) / (cell + gap)).floor() as usize).max(4);
                     let row_count = item_count.div_ceil(cols);
-                    let list_resp = ui
-                        .list(row_count)
-                        .fill()
-                        .row_height(cell + gap)
-                        .scrollbar_gutter()
-                        .show(|ui, row_idx| {
-                            let start = row_idx * cols;
-                            let end = (start + cols).min(item_count);
-                            ui.row()
-                                .w_fill()
-                                .h(cell + gap)
-                                .px(4)
-                                .gap(gap)
-                                .items_center()
-                                .children(|ui| {
-                                    for item in &app.editor_state.icon_picker_items[start..end] {
-                                        let is_selected = item.index == selected;
-                                        let (_, resp) = ui.key(("pe-icon", item.index), |ui| {
-                                            ui.column()
-                                                .size(cell, cell)
-                                                .center()
-                                                .rounded(palette.radius_md)
-                                                .bg(if is_selected {
-                                                    palette.selection
-                                                } else {
-                                                    transparent()
-                                                })
-                                                .border(
-                                                    if is_selected {
-                                                        1.5
-                                                    } else {
-                                                        palette.hairline
-                                                    },
-                                                    if is_selected {
-                                                        palette.accent
-                                                    } else {
-                                                        transparent()
-                                                    },
-                                                )
-                                                .hover(|s| {
-                                                    if is_selected {
-                                                        s
-                                                    } else {
-                                                        s.bg(palette.hover).border(
-                                                            palette.hairline,
-                                                            palette.stroke,
-                                                        )
-                                                    }
-                                                })
-                                                .children_with_response(|ui| {
-                                                    ui.image(&item.bitmap).size(32, 32);
-                                                })
-                                        });
-                                        if resp.hovered() {
-                                            ui.set_cursor(CursorIcon::Pointer);
-                                            ui.tooltip(&resp, format_args!("#{}", item.index));
+                    let hover_border = ui.theme().border;
+                    let list_resp =
+                        ui.list(row_count)
+                            .fill()
+                            .row_height(cell + gap)
+                            .show(|ui, row_idx| {
+                                let start = row_idx * cols;
+                                let end = (start + cols).min(item_count);
+                                ui.row()
+                                    .w_fill()
+                                    .h(cell + gap)
+                                    .px(4)
+                                    .gap(gap)
+                                    .items_center()
+                                    .children(|ui| {
+                                        for item in &state.icon_picker_items[start..end] {
+                                            let is_selected = item.index == selected;
+                                            ui.column().w_fill().h(cell).center().children(|ui| {
+                                                let (_, resp) =
+                                                    ui.key(("pe-icon", item.index), |ui| {
+                                                        ui.column()
+                                                            .size(cell, cell)
+                                                            .center()
+                                                            .rounded(palette.radius_md)
+                                                            .bg(if is_selected {
+                                                                palette.selection
+                                                            } else {
+                                                                transparent()
+                                                            })
+                                                            .border(
+                                                                if is_selected {
+                                                                    1.5
+                                                                } else {
+                                                                    palette.hairline
+                                                                },
+                                                                if is_selected {
+                                                                    palette.accent
+                                                                } else {
+                                                                    transparent()
+                                                                },
+                                                            )
+                                                            .hover(|s| {
+                                                                if is_selected {
+                                                                    s
+                                                                } else {
+                                                                    s.bg(palette.hover).border(
+                                                                        palette.hairline,
+                                                                        hover_border,
+                                                                    )
+                                                                }
+                                                            })
+                                                            .children_with_response(|ui| {
+                                                                ui.image(&item.bitmap).size(32, 32);
+                                                            })
+                                                    });
+                                                if resp.hovered() {
+                                                    ui.set_cursor(CursorIcon::Pointer);
+                                                    ui.tooltip(
+                                                        &resp,
+                                                        format_args!("#{}", item.index),
+                                                    );
+                                                }
+                                                if resp.double_clicked() {
+                                                    select_index = Some(item.index);
+                                                    apply_index = Some(item.index);
+                                                } else if resp.clicked() {
+                                                    select_index = Some(item.index);
+                                                }
+                                            });
                                         }
-                                        if resp.double_clicked() {
-                                            select_index = Some(item.index);
-                                            apply_index = Some(item.index);
-                                        } else if resp.clicked() {
-                                            select_index = Some(item.index);
+                                        // Pad partial final row so columns stay aligned
+                                        for _ in (end - start)..cols {
+                                            ui.column().w_fill().h(cell);
                                         }
-                                    }
-                                    // Pad partial final row so spacing stays uniform
-                                    for _ in (end - start)..cols {
-                                        ui.row().size(cell, cell);
-                                    }
-                                });
-                        });
-                    if std::mem::take(&mut app.editor_state.icon_picker_reset_scroll) {
+                                    });
+                            });
+                    if std::mem::take(&mut state.icon_picker_reset_scroll) {
                         ui.set_scroll_offset(&list_resp, 0);
                     }
                 }
             });
 
-        ui.row()
-            .w_fill()
-            .gap(8)
-            .items_center()
-            .justify_between()
-            .children(|ui| {
-                let status = if loading {
-                    String::new()
-                } else if selected >= 0 {
-                    if i18n::is_en() {
-                        format!("{item_count} icons · #{selected}")
-                    } else {
-                        format!("共 {item_count} 个图标 · #{selected}")
-                    }
-                } else if i18n::is_en() {
-                    format!("{item_count} icons")
-                } else {
-                    format!("共 {item_count} 个图标")
-                };
-                ui.text(status)
-                    .text_size(11)
-                    .text_color(palette.muted)
-                    .w(Sizing::FILL)
-                    .truncate();
-                ui.row().gap(8).children(|ui| {
-                    if ui.button(i18n::t("取消", "Cancel")).outline().clicked() {
-                        close = true;
-                    }
-                    if ui
-                        .button(i18n::t("应用", "Apply"))
-                        .primary()
-                        .disabled(loading || selected < 0)
-                        .clicked()
-                    {
-                        apply_index = Some(selected);
-                    }
-                });
+        ui.row().w_fill().gap(8).justify_end().children(|ui| {
+            ui.column().min_w(72).children(|ui| {
+                if ui
+                    .button(i18n::t("取消", "Cancel"))
+                    .outline()
+                    .w_fill()
+                    .clicked()
+                {
+                    close = true;
+                }
             });
+            ui.column().min_w(72).children(|ui| {
+                if ui
+                    .button(i18n::t("应用", "Apply"))
+                    .primary()
+                    .w_fill()
+                    .disabled(loading || selected < 0)
+                    .clicked()
+                {
+                    apply_index = Some(selected);
+                }
+            });
+        });
     });
 
-    if let Some(idx) = select_index {
-        app.editor_state.icon_picker_selected = idx;
-    }
-    if let Some(idx) = apply_index {
-        apply_pe_icon(app, idx);
-    } else if let Some(action) = source_action {
-        match action {
-            0 => start_browse_pe_source(app, preview_edge),
-            1 => {
-                if let Some(path) = target_pe {
-                    load_pe_icons(app, path, preview_edge, false);
-                }
-            }
-            2 => load_pe_icons(app, system_icon_dll("shell32.dll"), preview_edge, false),
-            3 => load_pe_icons(app, system_icon_dll("imageres.dll"), preview_edge, false),
-            _ => {}
-        }
-    } else if close || backdrop {
-        close_icon_picker(app);
+    PeIconModalOutcome {
+        close: close || backdrop,
+        source_action,
+        select_index,
+        apply_index,
     }
 }

@@ -10,15 +10,15 @@ mod modals;
 use crate::state::{AppEvent, CpuiApp};
 use crate::theme::FluentPalette;
 use crate::ui_helpers;
-use cpui::{Bitmap, CursorIcon, IconName, Key, KeyCode, Sizing, Ui};
+use cpui::{Bitmap, CursorIcon, IconName, Key, KeyCode, Ui};
 use logic::{
     PeIconItem, TreeKeyStep, build_category_tree_nodes, build_entry_draft_unchecked,
-    detect_target_kind_for_path, first_regular_category, is_default_system_action_name,
-    is_editor_dirty, is_supported_drop_icon_file, is_valid_editable_category, keystroke_value,
-    kind_accent_color, kind_fallback_icon, kind_options, maybe_auto_switch_url,
-    merge_keystroke_text, prepare_entry_for_save, resolve_icon_initial_dir, resolve_target_pe_path,
-    should_extract_local_icon, should_fetch_url_favicon, show_mode_options, step_category_tree,
-    system_icon_dll,
+    detect_target_kind_for_path, first_regular_category, icon_reset_button_label,
+    is_default_system_action_name, is_editor_dirty, is_supported_drop_icon_file,
+    is_valid_editable_category, keystroke_value, kind_accent_color, kind_fallback_icon,
+    kind_options, maybe_auto_switch_url, merge_keystroke_text, prepare_entry_for_save,
+    resolve_icon_initial_dir, resolve_target_pe_path, should_extract_local_icon,
+    should_fetch_url_favicon, show_mode_options, step_category_tree, system_icon_dll,
 };
 use raptim_core::{
     hotkey::{self, KeystrokeInput},
@@ -346,8 +346,8 @@ pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
     }
 
     let any_overlay = app.editor_state.any_overlay_open();
-    let label_width = if i18n::is_en() { 84.0 } else { 62.0 };
-    let icon_edge = icons::target_physical_edge(24, ui.scale_factor());
+    let label_width = if i18n::is_en() { 78.0 } else { 56.0 };
+    let icon_edge = icons::target_physical_edge(22, ui.scale_factor());
     let pe_preview_edge = icons::target_physical_edge(32, ui.scale_factor()).clamp(32, 64);
 
     // Pre-fetch SystemAction bitmap before borrowing `&mut app.editor_state` inside closures.
@@ -381,722 +381,23 @@ pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
         }
     };
 
-    let mut action_cancel = false;
-    let mut action_save = false;
-    let mut action_browse_icon = false;
-    let mut action_open_icon_library = false;
-    let mut action_default_icon = false;
-    let mut action_open_category = false;
-    let mut action_open_system_action = false;
-    let mut action_browse_target = false;
-    let mut action_browse_working_dir = false;
-    let mut action_open_app_picker = false;
-    let mut action_convert_path: Option<bool> = None;
-    let mut kind_changed_to: Option<i32> = None;
-    let mut target_edited = false;
-    let mut keystroke_edited = false;
-    let mut keystroke_realigned = false;
-
-    ui.column()
-        .fill()
-        .bg(palette.navigation)
-        .border(palette.hairline, palette.stroke)
-        .disabled(any_overlay)
-        .children(|ui| {
-            // Custom Fluent draggable titlebar
-            ui.row()
-                .w_fill()
-                .h(36)
-                .pl(14)
-                .pr(8)
-                .gap(8)
-                .items_center()
-                .drag_window()
-                .children(|ui| {
-                    ui.text(title)
-                        .font_semibold()
-                        .text_size(14)
-                        .text_color(palette.foreground)
-                        .w_fill()
-                        .truncate();
-                    let close_label = i18n::t("关闭", "Close");
-                    if ui
-                        .button(close_label)
-                        .icon(IconName::Close)
-                        .icon_only()
-                        .ghost()
-                        .small()
-                        .tab_stop(false)
-                        .tooltip(close_label)
-                        .clicked()
-                    {
-                        action_cancel = true;
-                    }
-                });
-            ui.row().w_fill().h(palette.hairline).bg(palette.stroke);
-
-            // Single scrollable body
-            ui.scroll()
-                .fill()
-                .px(14)
-                .py(10)
-                .gap(10)
-                .scrollbar_gutter()
-                .children(|ui| {
-                    let saving = app.editor_state.saving;
-
-                    // ---------------------------------------------------------
-                    // Card 1: Basic Info
-                    // ---------------------------------------------------------
-                    render_card(ui, &palette, i18n::t("基本信息", "Basics"), |ui| {
-                        // Name row
-                        field_row(ui, &palette, label_width, i18n::t("名称", "Name"), |ui| {
-                            let resp = ui
-                                .text_input(&mut app.editor_state.name)
-                                .placeholder(i18n::t("项目名称", "Item name"))
-                                .disabled(saving)
-                                .w_fill()
-                                .response();
-                            if std::mem::take(&mut app.editor_state.focus_name_next) {
-                                ui.focus(&resp);
-                            }
-                            if resp.changed() {
-                                app.editor_state.error.clear();
-                            }
-                            if resp.submitted() && !composing && !any_overlay && !saving {
-                                action_save = true;
-                            }
-                        });
-
-                        // Icon row
-                        field_row(ui, &palette, label_width, i18n::t("图标", "Icon"), |ui| {
-                            ui.row().w_fill().gap(6).items_center().children(|ui| {
-                                // Crisp icon preview box
-                                ui.column()
-                                    .size(32, 32)
-                                    .center()
-                                    .bg(palette.navigation)
-                                    .border(palette.hairline, palette.subtle_stroke)
-                                    .rounded(palette.radius_sm)
-                                    .children(|ui| {
-                                        if !app.editor_state.icon_bytes.is_empty()
-                                            && let Some(bmp) = &app.editor_state.icon_bitmap
-                                        {
-                                            ui.image(bmp).size(24, 24);
-                                        } else if let Some(bmp) = &system_action_preview_bmp {
-                                            ui.image(bmp).size(24, 24);
-                                        } else {
-                                            ui.icon(kind_fallback_icon(app.editor_state.kind))
-                                                .size(20)
-                                                .text_color(kind_accent_color(
-                                                    app.editor_state.kind,
-                                                    &palette,
-                                                ));
-                                        }
-                                    });
-
-                                if ui
-                                    .button(i18n::t("选择文件", "Choose file"))
-                                    .outline()
-                                    .w_fill()
-                                    .disabled(saving)
-                                    .clicked()
-                                {
-                                    action_browse_icon = true;
-                                }
-                                if ui
-                                    .button(i18n::t("图标库", "Icon library"))
-                                    .outline()
-                                    .w_fill()
-                                    .disabled(saving)
-                                    .clicked()
-                                {
-                                    action_open_icon_library = true;
-                                }
-                                if ui
-                                    .button(i18n::t("默认图标", "Default icon"))
-                                    .outline()
-                                    .w_fill()
-                                    .disabled(
-                                        saving
-                                            || (app.editor_state.icon_bytes.is_empty()
-                                                && app.editor_state.kind >= 6),
-                                    )
-                                    .clicked()
-                                {
-                                    action_default_icon = true;
-                                }
-                            });
-                        });
-
-                        // Target kind selector (all 8 kinds)
-                        field_row(ui, &palette, label_width, i18n::t("类型", "Type"), |ui| {
-                            let options = kind_options();
-                            if ui
-                                .select(&mut app.editor_state.kind, &options)
-                                .w_fill()
-                                .disabled(saving)
-                                .changed()
-                            {
-                                kind_changed_to = Some(app.editor_state.kind);
-                            }
-                        });
-
-                        // Expandable Category Tree selector button
-                        field_row(
-                            ui,
-                            &palette,
-                            label_width,
-                            i18n::t("所属分类", "Category"),
-                            |ui| {
-                                let border = if !category_valid {
-                                    palette.danger
-                                } else {
-                                    palette.stroke
-                                };
-                                let (_, cat_resp) = ui
-                                    .row()
-                                    .w_fill()
-                                    .h(28)
-                                    .px(10)
-                                    .gap(8)
-                                    .items_center()
-                                    .bg(palette.elevated)
-                                    .border(palette.hairline, border)
-                                    .rounded(palette.radius_sm)
-                                    .hover(|s| s.bg(palette.hover))
-                                    .children_with_response(|ui| {
-                                        ui.text(&category_display)
-                                            .text_size(13)
-                                            .text_color(if !category_valid {
-                                                palette.danger
-                                            } else {
-                                                palette.foreground
-                                            })
-                                            .w_fill()
-                                            .truncate();
-                                        ui.icon(IconName::ChevronRight)
-                                            .size(13)
-                                            .text_color(palette.muted);
-                                    });
-                                if cat_resp.hovered() {
-                                    ui.set_cursor(CursorIcon::Pointer);
-                                }
-                                if cat_resp.clicked() && !saving {
-                                    action_open_category = true;
-                                }
-                            },
-                        );
-                    });
-
-                    // ---------------------------------------------------------
-                    // Card 2: Target-Specific Fields (All 8 Kinds)
-                    // ---------------------------------------------------------
-                    let target_card_title = match app.editor_state.kind {
-                        0 | 4 => i18n::t("目标与启动", "Target & launch"),
-                        _ => i18n::t("目标", "Target"),
-                    };
-                    render_card(ui, &palette, target_card_title, |ui| {
-                        let kind = app.editor_state.kind;
-                        match kind {
-                            6 => {
-                                // SystemAction grouped selector with live icon preview
-                                field_row(
-                                    ui,
-                                    &palette,
-                                    label_width,
-                                    i18n::t("系统功能", "Action"),
-                                    |ui| {
-                                        let label = current_sys_action.dropdown_label();
-                                        let (_, resp) = ui
-                                            .row()
-                                            .w_fill()
-                                            .h(28)
-                                            .px(10)
-                                            .gap(8)
-                                            .items_center()
-                                            .bg(palette.elevated)
-                                            .border(palette.hairline, palette.stroke)
-                                            .rounded(palette.radius_sm)
-                                            .hover(|s| s.bg(palette.hover))
-                                            .children_with_response(|ui| {
-                                                if let Some(bmp) = &system_action_row_bmp {
-                                                    ui.image(bmp).size(18, 18);
-                                                }
-                                                ui.text(&label)
-                                                    .text_size(13)
-                                                    .text_color(palette.foreground)
-                                                    .w_fill()
-                                                    .truncate();
-                                                if current_sys_action.is_destructive() {
-                                                    ui.badge(i18n::t("需确认", "Confirm"))
-                                                        .warning();
-                                                }
-                                                ui.icon(IconName::ChevronDown)
-                                                    .size(13)
-                                                    .text_color(palette.muted);
-                                            });
-                                        if resp.hovered() {
-                                            ui.set_cursor(CursorIcon::Pointer);
-                                        }
-                                        if resp.clicked() && !saving {
-                                            action_open_system_action = true;
-                                        }
-                                    },
-                                );
-                            }
-                            7 => {
-                                // Keystroke: 4 modifier toggle buttons + main key input (no hook!)
-                                field_row(
-                                    ui,
-                                    &palette,
-                                    label_width,
-                                    i18n::t("修饰键", "Modifiers"),
-                                    |ui| {
-                                        ui.grid_cols(4).gap(6).children(|ui| {
-                                            for (label, flag) in [
-                                                ("Win", &mut app.editor_state.key_win),
-                                                ("Ctrl", &mut app.editor_state.key_ctrl),
-                                                ("Alt", &mut app.editor_state.key_alt),
-                                                ("Shift", &mut app.editor_state.key_shift),
-                                            ] {
-                                                let btn = if *flag {
-                                                    ui.button(label).primary()
-                                                } else {
-                                                    ui.button(label).outline()
-                                                };
-                                                if btn.w_fill().disabled(saving).clicked() {
-                                                    *flag = !*flag;
-                                                    app.editor_state.error.clear();
-                                                    app.editor_state.focus_key_input_next = true;
-                                                }
-                                            }
-                                        });
-                                    },
-                                );
-                                field_row(
-                                    ui,
-                                    &palette,
-                                    label_width,
-                                    i18n::t("主键", "Key"),
-                                    |ui| {
-                                        let key_resp = ui
-                                            .text_input(&mut app.editor_state.key_input)
-                                            .placeholder(i18n::t(
-                                                "例如 D、F12、Space，或粘贴 Ctrl+Shift+S",
-                                                "e.g. D, F12, Space, or paste Ctrl+Shift+S",
-                                            ))
-                                            .disabled(saving)
-                                            .w_fill()
-                                            .response();
-                                        if std::mem::take(
-                                            &mut app.editor_state.focus_key_input_next,
-                                        ) {
-                                            ui.focus(&key_resp);
-                                        }
-                                        if key_resp.changed() {
-                                            keystroke_edited = true;
-                                            if merge_keystroke_text(
-                                                &mut app.editor_state.key_ctrl,
-                                                &mut app.editor_state.key_alt,
-                                                &mut app.editor_state.key_shift,
-                                                &mut app.editor_state.key_win,
-                                                &mut app.editor_state.key_input,
-                                                composing,
-                                            ) {
-                                                let end = app.editor_state.key_input.len();
-                                                ui.select_text(&key_resp, end..end);
-                                                keystroke_realigned = true;
-                                            }
-                                        }
-                                        if key_resp.submitted()
-                                            && !composing
-                                            && !any_overlay
-                                            && !saving
-                                        {
-                                            action_save = true;
-                                        }
-                                    },
-                                );
-                                // Live keystroke preview & reserved-combo warning
-                                let preview = keystroke_value(
-                                    app.editor_state.key_ctrl,
-                                    app.editor_state.key_alt,
-                                    app.editor_state.key_shift,
-                                    app.editor_state.key_win,
-                                    &app.editor_state.key_input,
-                                );
-                                if !preview.is_empty() {
-                                    ui.row()
-                                        .w_fill()
-                                        .pl(label_width + 10.0)
-                                        .gap(6)
-                                        .items_center()
-                                        .children(|ui| match hotkey::parse_keystroke(&preview) {
-                                            Ok(sc) => {
-                                                ui.badge(&sc.label).primary();
-                                                ui.text(i18n::t(
-                                                    "可直接输入或粘贴组合键（不拦截实体按键）",
-                                                    "Type or paste combo text (no keyboard hook)",
-                                                ))
-                                                .text_size(11)
-                                                .text_color(palette.muted)
-                                                .w_fill()
-                                                .truncate();
-                                            }
-                                            Err(err) => {
-                                                ui.text(&err)
-                                                    .text_size(11)
-                                                    .text_color(palette.danger);
-                                            }
-                                        });
-                                }
-                            }
-                            _ => {
-                                // Program (0), File (1), Folder (2), Url (3), Shortcut (4), App (5)
-                                let target_label = match kind {
-                                    3 => i18n::t("网址", "URL"),
-                                    5 => i18n::t("应用标识", "App ID"),
-                                    _ => i18n::t("目标路径", "Target path"),
-                                };
-                                let placeholder = match kind {
-                                    3 => i18n::t(
-                                        "https://example.com 或 example.com",
-                                        "https://example.com or example.com",
-                                    ),
-                                    4 => i18n::t(
-                                        "选择或输入 .lnk 快捷方式路径",
-                                        "Choose or enter .lnk shortcut path",
-                                    ),
-                                    5 => i18n::t(
-                                        "输入 AUMID 或从已安装应用选择",
-                                        "Enter AUMID or choose from installed apps",
-                                    ),
-                                    _ => i18n::t("选择或输入目标", "Choose or enter target"),
-                                };
-                                field_row(ui, &palette, label_width, target_label, |ui| {
-                                    ui.row().w_fill().gap(6).items_center().children(|ui| {
-                                        let t_resp = ui
-                                            .text_input(&mut app.editor_state.target)
-                                            .placeholder(placeholder)
-                                            .disabled(saving)
-                                            .w_fill()
-                                            .response();
-                                        if t_resp.hovered()
-                                            && !app.editor_state.target.trim().is_empty()
-                                        {
-                                            ui.tooltip(&t_resp, &app.editor_state.target);
-                                        }
-                                        if t_resp.changed() {
-                                            target_edited = true;
-                                        }
-                                        if t_resp.submitted()
-                                            && !composing
-                                            && !any_overlay
-                                            && !saving
-                                        {
-                                            action_save = true;
-                                        }
-                                        if kind == 5 {
-                                            let pick_tip = i18n::t(
-                                                "从已安装应用选择",
-                                                "Choose from installed apps",
-                                            );
-                                            if ui
-                                                .button(i18n::t("应用列表", "Installed"))
-                                                .icon(IconName::Sparkle)
-                                                .outline()
-                                                .disabled(saving)
-                                                .tooltip(pick_tip)
-                                                .clicked()
-                                            {
-                                                action_open_app_picker = true;
-                                            }
-                                        } else if kind != 3 {
-                                            let browse_tip = if kind == 2 {
-                                                i18n::t("选择文件夹…", "Browse folder…")
-                                            } else {
-                                                i18n::t("浏览目标…", "Browse…")
-                                            };
-                                            if ui
-                                                .button(i18n::t("浏览…", "Browse…"))
-                                                .icon(IconName::Folder)
-                                                .outline()
-                                                .disabled(saving)
-                                                .tooltip(browse_tip)
-                                                .clicked()
-                                            {
-                                                action_browse_target = true;
-                                            }
-                                        }
-                                    });
-                                });
-
-                                // Normalized URL preview hint for Url targets
-                                if kind == 3 && !app.editor_state.target.trim().is_empty() {
-                                    let raw = app.editor_state.target.trim();
-                                    ui.row().w_fill().pl(label_width + 10.0).children(|ui| {
-                                        if let Some(norm) = normalize_url(raw) {
-                                            if norm != raw {
-                                                ui.text(format!("-> {norm}"))
-                                                    .text_size(11)
-                                                    .text_color(palette.muted)
-                                                    .w_fill()
-                                                    .truncate();
-                                            }
-                                        } else {
-                                            ui.text(i18n::t(
-                                                "网址仅支持 http:// 或 https://（可省略协议）",
-                                                "URLs support http:// or https:// (scheme optional)",
-                                            ))
-                                            .text_size(11)
-                                            .text_color(palette.danger);
-                                        }
-                                    });
-                                }
-
-                                // Path conversion row for local path targets (0, 1, 2, 4)
-                                if matches!(kind, 0 | 1 | 2 | 4) {
-                                    field_row(
-                                        ui,
-                                        &palette,
-                                        label_width,
-                                        i18n::t("路径转换", "Path format"),
-                                        |ui| {
-                                            ui.row().w_fill().gap(6).children(|ui| {
-                                                if ui
-                                                    .button(i18n::t("转为相对路径", "To relative"))
-                                                    .outline()
-                                                    .w_fill()
-                                                    .disabled(saving)
-                                                    .clicked()
-                                                {
-                                                    action_convert_path = Some(true);
-                                                }
-                                                if ui
-                                                    .button(i18n::t("转为绝对路径", "To absolute"))
-                                                    .outline()
-                                                    .w_fill()
-                                                    .disabled(saving)
-                                                    .clicked()
-                                                {
-                                                    action_convert_path = Some(false);
-                                                }
-                                            });
-                                        },
-                                    );
-                                }
-
-                                // Program-specific fields: Arguments & Working Directory
-                                if kind == 0 {
-                                    field_row(
-                                        ui,
-                                        &palette,
-                                        label_width,
-                                        i18n::t("启动参数", "Arguments"),
-                                        |ui| {
-                                            let arg_resp = ui
-                                                .text_input(&mut app.editor_state.arguments)
-                                                .placeholder(i18n::t(
-                                                    "可选命令行参数",
-                                                    "Optional launch flags",
-                                                ))
-                                                .disabled(saving)
-                                                .w_fill()
-                                                .response();
-                                            if arg_resp.submitted()
-                                                && !composing
-                                                && !any_overlay
-                                                && !saving
-                                            {
-                                                action_save = true;
-                                            }
-                                        },
-                                    );
-                                    field_row(
-                                        ui,
-                                        &palette,
-                                        label_width,
-                                        i18n::t("工作目录", "Working dir"),
-                                        |ui| {
-                                            ui.row().w_fill().gap(6).items_center().children(
-                                                |ui| {
-                                                    let wd_resp = ui
-                                                        .text_input(
-                                                            &mut app.editor_state.working_dir,
-                                                        )
-                                                        .placeholder(i18n::t(
-                                                            "留空默认目标所在目录",
-                                                            "Default: target folder",
-                                                        ))
-                                                        .disabled(saving)
-                                                        .w_fill()
-                                                        .response();
-                                                    if wd_resp.submitted()
-                                                        && !composing
-                                                        && !any_overlay
-                                                        && !saving
-                                                    {
-                                                        action_save = true;
-                                                    }
-                                                    let wd_tip = i18n::t(
-                                                        "选择工作目录…",
-                                                        "Browse folder…",
-                                                    );
-                                                    if ui
-                                                        .button(wd_tip)
-                                                        .icon(IconName::Folder)
-                                                        .icon_only()
-                                                        .outline()
-                                                        .disabled(saving)
-                                                        .tooltip(wd_tip)
-                                                        .clicked()
-                                                    {
-                                                        action_browse_working_dir = true;
-                                                    }
-                                                },
-                                            );
-                                        },
-                                    );
-                                }
-
-                                // Window mode (Program & Shortcut)
-                                if kind == 0 || kind == 4 {
-                                    field_row(
-                                        ui,
-                                        &palette,
-                                        label_width,
-                                        i18n::t("打开方式", "Window mode"),
-                                        |ui| {
-                                            let modes = show_mode_options();
-                                            ui.segmented(&mut app.editor_state.show_mode)
-                                                .w_fill()
-                                                .aria_label(i18n::t("打开方式", "Window mode"))
-                                                .children(|group| {
-                                                    for (idx, label) in modes {
-                                                        group.item(idx, label).disabled(saving);
-                                                    }
-                                                });
-                                        },
-                                    );
-                                }
-
-                                // Run as administrator (Program only)
-                                if kind == 0 {
-                                    ui.row()
-                                        .w_fill()
-                                        .h(palette.hairline)
-                                        .bg(palette.subtle_stroke);
-                                    ui.row()
-                                        .w_fill()
-                                        .h(28)
-                                        .items_center()
-                                        .justify_between()
-                                        .children(|ui| {
-                                            ui.text(i18n::t(
-                                                "以管理员身份运行",
-                                                "Run as administrator",
-                                            ))
-                                            .text_size(13)
-                                            .text_color(palette.foreground);
-                                            ui.switch(&mut app.editor_state.elevated, "")
-                                                .aria_label(i18n::t(
-                                                    "以管理员身份运行",
-                                                    "Run as administrator",
-                                                ))
-                                                .disabled(saving);
-                                        });
-                                }
-                            }
-                        }
-                    });
-
-                    // ---------------------------------------------------------
-                    // Card 3: Search & Notes (Aliases + Multiline Notes)
-                    // ---------------------------------------------------------
-                    render_card(ui, &palette, i18n::t("搜索与备注", "Search & notes"), |ui| {
-                        field_row(ui, &palette, label_width, i18n::t("别名", "Aliases"), |ui| {
-                            let alias_resp = ui
-                                .text_input(&mut app.editor_state.aliases)
-                                .placeholder(i18n::t(
-                                    "搜索关键词，用逗号或空格分隔",
-                                    "Keywords for search (comma or space separated)",
-                                ))
-                                .disabled(saving)
-                                .w_fill()
-                                .response();
-                            if alias_resp.submitted() && !composing && !any_overlay && !saving {
-                                action_save = true;
-                            }
-                        });
-                        ui.row().w_fill().gap(10).items_start().children(|ui| {
-                            ui.row()
-                                .w(label_width)
-                                .h(28)
-                                .items_center()
-                                .children(|ui| {
-                                    ui.text(i18n::t("备注", "Notes"))
-                                        .text_size(13)
-                                        .text_color(palette.foreground);
-                                });
-                            ui.textarea(&mut app.editor_state.notes)
-                                .placeholder(i18n::t("可选说明或备注", "Optional notes"))
-                                .multiline(3)
-                                .h(68)
-                                .disabled(saving)
-                                .w_fill();
-                        });
-                    });
-                });
-
-            // Inline error banner above sticky footer
-            if !app.editor_state.error.is_empty() {
-                ui.row().w_fill().px(14).pb(8).children(|ui| {
-                    ui_helpers::error_banner(ui, &palette, &app.editor_state.error);
-                });
-            }
-
-            // Sticky bottom footer
-            ui_helpers::hairline_h(ui, &palette, palette.subtle_stroke);
-            ui.row()
-                .w_fill()
-                .px(14)
-                .py(8)
-                .gap(8)
-                .items_center()
-                .justify_end()
-                .bg(palette.navigation)
-                .children(|ui| {
-                    ui.row().w(Sizing::FILL);
-                    if ui
-                        .button(i18n::t("取消", "Cancel"))
-                        .outline()
-                        .w(76)
-                        .clicked()
-                    {
-                        action_cancel = true;
-                    }
-                    let primary_label = if app.editor_state.saving {
-                        i18n::t("正在保存…", "Saving…")
-                    } else if editing {
-                        i18n::t("保存", "Save")
-                    } else {
-                        i18n::t("添加", "Add")
-                    };
-                    if ui
-                        .button(primary_label)
-                        .primary()
-                        .w(76)
-                        .disabled(app.editor_state.saving)
-                        .clicked()
-                    {
-                        action_save = true;
-                    }
-                });
-        });
+    let actions = render_form_shell(
+        &mut app.editor_state,
+        ui,
+        &palette,
+        title,
+        editing,
+        composing,
+        any_overlay,
+        label_width,
+        category_valid,
+        &category_display,
+        system_action_preview_bmp.as_ref(),
+        system_action_row_bmp.as_ref(),
+    );
 
     // Apply form reactions collected during render
-    if let Some(new_kind) = kind_changed_to {
+    if let Some(new_kind) = actions.kind_changed_to {
         app.editor_state.error.clear();
         app.editor_state.icon_attempted = false;
         if new_kind == 6 {
@@ -1104,7 +405,7 @@ pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
             select_system_action(app, action);
         }
     }
-    if target_edited {
+    if actions.target_edited {
         app.editor_state.error.clear();
         app.editor_state.icon_attempted = false;
         if !composing {
@@ -1115,33 +416,33 @@ pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
             );
         }
     }
-    if keystroke_edited || keystroke_realigned {
+    if actions.keystroke_edited || actions.keystroke_realigned {
         app.editor_state.error.clear();
     }
-    if let Some(relative) = action_convert_path {
+    if let Some(relative) = actions.convert_path {
         convert_editor_path(app, relative);
     }
-    if action_browse_icon {
+    if actions.browse_icon {
         start_browse_icon(app, pe_preview_edge);
-    } else if action_open_icon_library {
+    } else if actions.open_icon_library {
         open_icon_picker(app, pe_preview_edge);
-    } else if action_default_icon {
+    } else if actions.default_icon {
         reset_to_default_icon(app);
-    } else if action_open_category {
+    } else if actions.open_category {
         open_category_picker(app);
-    } else if action_open_system_action {
+    } else if actions.open_system_action {
         app.editor_state.action_filter.clear();
         app.editor_state.action_picker_open = true;
         app.editor_state.focus_action_filter_next = true;
-    } else if action_browse_target {
+    } else if actions.browse_target {
         start_browse_target(app);
-    } else if action_browse_working_dir {
+    } else if actions.browse_working_dir {
         start_browse_working_dir(app);
-    } else if action_open_app_picker {
+    } else if actions.open_app_picker {
         open_app_picker(app);
-    } else if action_save {
+    } else if actions.save {
         save_editor(app);
-    } else if action_cancel {
+    } else if actions.cancel {
         request_cancel(app);
     }
 
@@ -1154,6 +455,750 @@ pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
     }
 }
 
+#[derive(Default)]
+struct FormActions {
+    cancel: bool,
+    save: bool,
+    browse_icon: bool,
+    open_icon_library: bool,
+    default_icon: bool,
+    open_category: bool,
+    open_system_action: bool,
+    browse_target: bool,
+    browse_working_dir: bool,
+    open_app_picker: bool,
+    convert_path: Option<bool>,
+    kind_changed_to: Option<i32>,
+    target_edited: bool,
+    keystroke_edited: bool,
+    keystroke_realigned: bool,
+}
+
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn render_form_shell(
+    state: &mut EditorState,
+    ui: &mut Ui<'_>,
+    palette: &FluentPalette,
+    title: &str,
+    editing: bool,
+    composing: bool,
+    any_overlay: bool,
+    label_width: f32,
+    category_valid: bool,
+    category_display: &str,
+    system_action_preview_bmp: Option<&Bitmap>,
+    system_action_row_bmp: Option<&Bitmap>,
+) -> FormActions {
+    let mut actions = FormActions::default();
+    let current_sys_action = SystemAction::from_index(state.system_action_index);
+
+    ui.column()
+        .fill()
+        .bg(palette.navigation)
+        .border(palette.hairline, palette.stroke)
+        .disabled(any_overlay)
+        .children(|ui| {
+            // Custom Fluent draggable titlebar (flows seamlessly into form cards with no divider)
+            ui.row()
+                .w_fill()
+                .h(36)
+                .px(14)
+                .py(4)
+                .gap(8)
+                .items_center()
+                .drag_window()
+                .children(|ui| {
+                    ui_helpers::text_truncate(ui, title, 14.0, true, palette.foreground);
+                    let close_label = i18n::t("关闭", "Close");
+                    if ui_helpers::chrome_icon_button(
+                        ui,
+                        palette,
+                        IconName::Close,
+                        close_label,
+                        false,
+                        true,
+                        true,
+                    )
+                    .clicked()
+                    {
+                        actions.cancel = true;
+                    }
+                });
+
+            // Scrollable form body + inline error banner (outer pr(4) + scroll pr(10) = 14px symmetry)
+            ui.column().fill().pr(4).children(|ui| {
+                ui.scroll()
+                    .fill()
+                    .pl(14)
+                    .pr(10)
+                    .pt(2)
+                    .pb(6)
+                    .gap(8)
+                    .children(|ui| {
+                        let saving = state.saving;
+                        let control_border = ui.theme().border;
+
+                        // ---------------------------------------------------------
+                        // Card 1: Basic Info
+                        // ---------------------------------------------------------
+                        render_card(ui, palette, i18n::t("基本信息", "Basics"), |ui| {
+                            // Name row
+                            field_row(ui, palette, label_width, i18n::t("名称", "Name"), |ui| {
+                                let resp = ui
+                                    .text_input(&mut state.name)
+                                    .placeholder(i18n::t("项目名称", "Item name"))
+                                    .disabled(saving)
+                                    .w_fill()
+                                    .response();
+                                if std::mem::take(&mut state.focus_name_next) {
+                                    ui.focus(&resp);
+                                }
+                                if resp.changed() {
+                                    state.error.clear();
+                                }
+                                if resp.submitted() && !composing && !any_overlay && !saving {
+                                    actions.save = true;
+                                }
+                            });
+
+                            // Icon row
+                            field_row(ui, palette, label_width, i18n::t("图标", "Icon"), |ui| {
+                                ui.row().w_fill().gap(5).items_center().children(|ui| {
+                                    // Compact 28x28 icon preview box with 22x22 inner icon
+                                    ui.column()
+                                        .size(28, 28)
+                                        .center()
+                                        .bg(palette.navigation)
+                                        .border(palette.hairline, palette.subtle_stroke)
+                                        .rounded(palette.radius_sm)
+                                        .children(|ui| {
+                                            if !state.icon_bytes.is_empty()
+                                                && let Some(bmp) = &state.icon_bitmap
+                                            {
+                                                ui.image(bmp).size(22, 22);
+                                            } else if let Some(bmp) = system_action_preview_bmp {
+                                                ui.image(bmp).size(22, 22);
+                                            } else {
+                                                ui.icon(kind_fallback_icon(state.kind))
+                                                    .size(20)
+                                                    .text_color(kind_accent_color(
+                                                        state.kind, palette,
+                                                    ));
+                                            }
+                                        });
+
+                                    if ui
+                                        .button(i18n::t("选择文件", "Browse"))
+                                        .outline()
+                                        .w_fill()
+                                        .disabled(saving)
+                                        .clicked()
+                                    {
+                                        actions.browse_icon = true;
+                                    }
+                                    if ui
+                                        .button(i18n::t("图标库", "EXE/DLL"))
+                                        .outline()
+                                        .w_fill()
+                                        .disabled(saving)
+                                        .clicked()
+                                    {
+                                        actions.open_icon_library = true;
+                                    }
+                                    if let Some(reset_label) = icon_reset_button_label(
+                                        state.kind,
+                                        !state.icon_bytes.is_empty(),
+                                    ) && ui
+                                        .button(reset_label)
+                                        .outline()
+                                        .w_fill()
+                                        .disabled(saving)
+                                        .clicked()
+                                    {
+                                        actions.default_icon = true;
+                                    }
+                                });
+                            });
+
+                            // Target kind selector (all 8 kinds)
+                            field_row(ui, palette, label_width, i18n::t("类型", "Type"), |ui| {
+                                let options = kind_options();
+                                if ui
+                                    .select(&mut state.kind, &options)
+                                    .w_fill()
+                                    .disabled(saving)
+                                    .changed()
+                                {
+                                    actions.kind_changed_to = Some(state.kind);
+                                }
+                            });
+
+                            // Expandable Category Tree selector button
+                            field_row(
+                                ui,
+                                palette,
+                                label_width,
+                                i18n::t("所属分类", "Category"),
+                                |ui| {
+                                    let border = if !category_valid {
+                                        palette.danger
+                                    } else {
+                                        control_border
+                                    };
+                                    let (_, cat_resp) = ui
+                                        .row()
+                                        .w_fill()
+                                        .h(28)
+                                        .px(10)
+                                        .gap(8)
+                                        .items_center()
+                                        .bg(palette.control_bg)
+                                        .border(1, border)
+                                        .rounded(palette.radius_sm)
+                                        .hover(|s| s.bg(palette.hover))
+                                        .children_with_response(|ui| {
+                                            ui.text(category_display)
+                                                .text_size(13)
+                                                .text_color(if !category_valid {
+                                                    palette.danger
+                                                } else {
+                                                    palette.foreground
+                                                })
+                                                .w_fill()
+                                                .truncate();
+                                            ui.icon(IconName::ChevronRight)
+                                                .size(12)
+                                                .text_color(palette.muted);
+                                        });
+                                    if cat_resp.hovered() {
+                                        ui.set_cursor(CursorIcon::Pointer);
+                                    }
+                                    if cat_resp.clicked() && !saving {
+                                        actions.open_category = true;
+                                    }
+                                },
+                            );
+                        });
+
+                        // ---------------------------------------------------------
+                        // Card 2: Target-Specific Fields (All 8 Kinds)
+                        // ---------------------------------------------------------
+                        let target_card_title = match state.kind {
+                            0 | 4 => i18n::t("目标与启动", "Target & launch"),
+                            _ => i18n::t("目标", "Target"),
+                        };
+                        let is_program = state.kind == 0;
+                        render_target_card(
+                            ui,
+                            palette,
+                            target_card_title,
+                            is_program,
+                            |ui| {
+                                let kind = state.kind;
+                                match kind {
+                                    6 => {
+                                        // SystemAction grouped selector with live icon preview
+                                        field_row(
+                                            ui,
+                                            palette,
+                                            label_width,
+                                            i18n::t("系统功能", "Action"),
+                                            |ui| {
+                                                let label = current_sys_action.dropdown_label();
+                                                let (_, resp) = ui
+                                                    .row()
+                                                    .w_fill()
+                                                    .h(28)
+                                                    .px(10)
+                                                    .gap(8)
+                                                    .items_center()
+                                                    .bg(palette.control_bg)
+                                                    .border(1, control_border)
+                                                    .rounded(palette.radius_sm)
+                                                    .hover(|s| s.bg(palette.hover))
+                                                    .children_with_response(|ui| {
+                                                        if let Some(bmp) = system_action_row_bmp {
+                                                            ui.image(bmp).size(18, 18);
+                                                        }
+                                                        ui.text(&label)
+                                                            .text_size(13)
+                                                            .text_color(palette.foreground)
+                                                            .w_fill()
+                                                            .truncate();
+                                                        if current_sys_action.is_destructive() {
+                                                            ui.badge(i18n::t("需确认", "Confirm"))
+                                                                .warning();
+                                                        }
+                                                        ui.icon(IconName::ChevronDown)
+                                                            .size(12)
+                                                            .text_color(palette.muted);
+                                                    });
+                                                if resp.hovered() {
+                                                    ui.set_cursor(CursorIcon::Pointer);
+                                                }
+                                                if resp.clicked() && !saving {
+                                                    actions.open_system_action = true;
+                                                }
+                                            },
+                                        );
+                                    }
+                                    7 => {
+                                        // Keystroke: 4 equal modifier buttons + primary key input (no hook!)
+                                        field_row(
+                                            ui,
+                                            palette,
+                                            label_width,
+                                            i18n::t("修饰键", "Modifiers"),
+                                            |ui| {
+                                                ui.row().w_fill().gap(5).children(|ui| {
+                                                    for (label, flag) in [
+                                                        ("Win", &mut state.key_win),
+                                                        ("Ctrl", &mut state.key_ctrl),
+                                                        ("Alt", &mut state.key_alt),
+                                                        ("Shift", &mut state.key_shift),
+                                                    ] {
+                                                        let btn = if *flag {
+                                                            ui.button(label).primary()
+                                                        } else {
+                                                            ui.button(label).outline()
+                                                        };
+                                                        if btn.w_fill().disabled(saving).clicked() {
+                                                            *flag = !*flag;
+                                                            state.error.clear();
+                                                            state.focus_key_input_next = true;
+                                                        }
+                                                    }
+                                                });
+                                            },
+                                        );
+                                        field_row(
+                                            ui,
+                                            palette,
+                                            label_width,
+                                            i18n::t("主键", "Key"),
+                                            |ui| {
+                                                let key_resp = ui
+                                                    .text_input(&mut state.key_input)
+                                                    .placeholder(i18n::t(
+                                                        "例如 D、F12、Space",
+                                                        "e.g. D, F12, Space",
+                                                    ))
+                                                    .disabled(saving)
+                                                    .w_fill()
+                                                    .response();
+                                                if std::mem::take(&mut state.focus_key_input_next) {
+                                                    ui.focus(&key_resp);
+                                                }
+                                                if key_resp.changed() {
+                                                    actions.keystroke_edited = true;
+                                                    if merge_keystroke_text(
+                                                        &mut state.key_ctrl,
+                                                        &mut state.key_alt,
+                                                        &mut state.key_shift,
+                                                        &mut state.key_win,
+                                                        &mut state.key_input,
+                                                        composing,
+                                                    ) {
+                                                        let end = state.key_input.len();
+                                                        ui.select_text(&key_resp, end..end);
+                                                        actions.keystroke_realigned = true;
+                                                    }
+                                                }
+                                                if key_resp.submitted()
+                                                    && !composing
+                                                    && !any_overlay
+                                                    && !saving
+                                                {
+                                                    actions.save = true;
+                                                }
+                                            },
+                                        );
+                                        // Compact inline warning shown only when combo is invalid/reserved
+                                        let preview = keystroke_value(
+                                            state.key_ctrl,
+                                            state.key_alt,
+                                            state.key_shift,
+                                            state.key_win,
+                                            &state.key_input,
+                                        );
+                                        if !preview.is_empty()
+                                            && let Err(err) = hotkey::parse_keystroke(&preview)
+                                        {
+                                            ui.row()
+                                                .w_fill()
+                                                .pl(label_width + 10.0)
+                                                .children(|ui| {
+                                                    ui.text(&err)
+                                                        .text_size(11)
+                                                        .text_color(palette.danger);
+                                                });
+                                        }
+                                    }
+                                    _ => {
+                                        // Program (0), File (1), Folder (2), Url (3), Shortcut (4), App (5)
+                                        let target_label = match kind {
+                                            3 => i18n::t("网址", "URL"),
+                                            5 => i18n::t("应用标识", "App ID"),
+                                            _ => i18n::t("目标路径", "Target path"),
+                                        };
+                                        let placeholder = match kind {
+                                            3 => i18n::t(
+                                                "https://example.com 或 example.com",
+                                                "https://example.com or example.com",
+                                            ),
+                                            4 => i18n::t(
+                                                "选择或输入 .lnk 快捷方式路径",
+                                                "Choose or enter .lnk shortcut path",
+                                            ),
+                                            5 => i18n::t(
+                                                "输入 AUMID 或从已安装应用选择",
+                                                "Enter AUMID or choose from installed apps",
+                                            ),
+                                            _ => i18n::t("选择或输入目标", "Choose or enter target"),
+                                        };
+                                        field_row(ui, palette, label_width, target_label, |ui| {
+                                            ui.row().w_fill().gap(6).items_center().children(|ui| {
+                                                let t_resp = ui
+                                                    .text_input(&mut state.target)
+                                                    .placeholder(placeholder)
+                                                    .disabled(saving)
+                                                    .w_fill()
+                                                    .response();
+                                                if t_resp.hovered()
+                                                    && !state.target.trim().is_empty()
+                                                {
+                                                    ui.tooltip(&t_resp, &state.target);
+                                                }
+                                                if t_resp.changed() {
+                                                    actions.target_edited = true;
+                                                }
+                                                if t_resp.submitted()
+                                                    && !composing
+                                                    && !any_overlay
+                                                    && !saving
+                                                {
+                                                    actions.save = true;
+                                                }
+                                                if kind == 5 {
+                                                    let pick_tip = i18n::t(
+                                                        "从已安装应用选择",
+                                                        "Choose from installed apps",
+                                                    );
+                                                    if ui_helpers::chrome_icon_button(
+                                                        ui,
+                                                        palette,
+                                                        IconName::Sparkle,
+                                                        pick_tip,
+                                                        false,
+                                                        false,
+                                                        !saving,
+                                                    )
+                                                    .clicked()
+                                                    {
+                                                        actions.open_app_picker = true;
+                                                    }
+                                                } else if kind != 3 {
+                                                    let browse_tip = if kind == 2 {
+                                                        i18n::t("选择文件夹…", "Browse folder…")
+                                                    } else {
+                                                        i18n::t("浏览目标…", "Browse target…")
+                                                    };
+                                                    if ui_helpers::chrome_icon_button(
+                                                        ui,
+                                                        palette,
+                                                        IconName::Folder,
+                                                        browse_tip,
+                                                        false,
+                                                        false,
+                                                        !saving,
+                                                    )
+                                                    .clicked()
+                                                    {
+                                                        actions.browse_target = true;
+                                                    }
+                                                }
+                                            });
+                                        });
+
+                                        // Normalized URL preview hint for Url targets
+                                        if kind == 3 && !state.target.trim().is_empty() {
+                                            let raw = state.target.trim();
+                                            ui.row().w_fill().pl(label_width + 10.0).children(
+                                                |ui| {
+                                                    if let Some(norm) = normalize_url(raw) {
+                                                        if norm != raw {
+                                                            ui.text(format!("-> {norm}"))
+                                                                .text_size(11)
+                                                                .text_color(palette.muted)
+                                                                .w_fill()
+                                                                .truncate();
+                                                        }
+                                                    } else {
+                                                        ui.text(i18n::t(
+                                                            "网址仅支持 http:// 或 https://（可省略协议）",
+                                                            "URLs support http:// or https:// (scheme optional)",
+                                                        ))
+                                                        .text_size(11)
+                                                        .text_color(palette.danger);
+                                                    }
+                                                },
+                                            );
+                                        }
+
+                                        // Path conversion row for local path targets (0, 1, 2, 4)
+                                        if matches!(kind, 0 | 1 | 2 | 4) {
+                                            field_row(
+                                                ui,
+                                                palette,
+                                                label_width,
+                                                i18n::t("路径转换", "Path format"),
+                                                |ui| {
+                                                    ui.row().w_fill().gap(6).children(|ui| {
+                                                        if ui
+                                                            .button(i18n::t(
+                                                                "转为相对路径",
+                                                                "To relative",
+                                                            ))
+                                                            .outline()
+                                                            .w_fill()
+                                                            .disabled(saving)
+                                                            .clicked()
+                                                        {
+                                                            actions.convert_path = Some(true);
+                                                        }
+                                                        if ui
+                                                            .button(i18n::t(
+                                                                "转为绝对路径",
+                                                                "To absolute",
+                                                            ))
+                                                            .outline()
+                                                            .w_fill()
+                                                            .disabled(saving)
+                                                            .clicked()
+                                                        {
+                                                            actions.convert_path = Some(false);
+                                                        }
+                                                    });
+                                                },
+                                            );
+                                        }
+
+                                        // Program-specific fields: Arguments & Working Directory
+                                        if kind == 0 {
+                                            field_row(
+                                                ui,
+                                                palette,
+                                                label_width,
+                                                i18n::t("启动参数", "Arguments"),
+                                                |ui| {
+                                                    let arg_resp = ui
+                                                        .text_input(&mut state.arguments)
+                                                        .placeholder(i18n::t(
+                                                            "可选命令行参数",
+                                                            "Optional launch flags",
+                                                        ))
+                                                        .disabled(saving)
+                                                        .w_fill()
+                                                        .response();
+                                                    if arg_resp.submitted()
+                                                        && !composing
+                                                        && !any_overlay
+                                                        && !saving
+                                                    {
+                                                        actions.save = true;
+                                                    }
+                                                },
+                                            );
+                                            field_row(
+                                                ui,
+                                                palette,
+                                                label_width,
+                                                i18n::t("工作目录", "Working dir"),
+                                                |ui| {
+                                                    ui.row()
+                                                        .w_fill()
+                                                        .gap(6)
+                                                        .items_center()
+                                                        .children(|ui| {
+                                                            let wd_resp = ui
+                                                                .text_input(&mut state.working_dir)
+                                                                .placeholder(i18n::t(
+                                                                    "留空默认目标所在目录",
+                                                                    "Default: target folder",
+                                                                ))
+                                                                .disabled(saving)
+                                                                .w_fill()
+                                                                .response();
+                                                            if wd_resp.submitted()
+                                                                && !composing
+                                                                && !any_overlay
+                                                                && !saving
+                                                            {
+                                                                actions.save = true;
+                                                            }
+                                                            let wd_tip = i18n::t(
+                                                                "选择工作目录…",
+                                                                "Browse working directory…",
+                                                            );
+                                                            if ui_helpers::chrome_icon_button(
+                                                                ui,
+                                                                palette,
+                                                                IconName::Folder,
+                                                                wd_tip,
+                                                                false,
+                                                                false,
+                                                                !saving,
+                                                            )
+                                                            .clicked()
+                                                            {
+                                                                actions.browse_working_dir = true;
+                                                            }
+                                                        });
+                                                },
+                                            );
+                                        }
+
+                                        // Window mode (Program & Shortcut)
+                                        if kind == 0 || kind == 4 {
+                                            field_row(
+                                                ui,
+                                                palette,
+                                                label_width,
+                                                i18n::t("打开方式", "Run mode"),
+                                                |ui| {
+                                                    let modes = show_mode_options();
+                                                    ui.segmented(&mut state.show_mode)
+                                                        .w_fill()
+                                                        .aria_label(i18n::t(
+                                                            "打开方式",
+                                                            "Run mode",
+                                                        ))
+                                                        .children(|group| {
+                                                            for (idx, label) in modes {
+                                                                group
+                                                                    .item(idx, label)
+                                                                    .disabled(saving);
+                                                            }
+                                                        });
+                                                },
+                                            );
+                                        }
+                                    }
+                                }
+                            },
+                            |ui| {
+                                // Program only: inset hairline divider + flush h(40) SwitchRow
+                                ui_helpers::card_divider(ui, palette);
+                                ui_helpers::setting_row(
+                                    ui,
+                                    palette,
+                                    i18n::t("以管理员身份运行", "Run as administrator"),
+                                    None,
+                                    false,
+                                    &mut |ui| {
+                                        ui.switch(&mut state.elevated, "")
+                                            .aria_label(i18n::t(
+                                                "以管理员身份运行",
+                                                "Run as administrator",
+                                            ))
+                                            .disabled(saving);
+                                    },
+                                );
+                            },
+                        );
+
+                        // ---------------------------------------------------------
+                        // Card 3: Search & Notes (Aliases + Multiline Notes)
+                        // ---------------------------------------------------------
+                        render_card(ui, palette, i18n::t("搜索与备注", "Search & notes"), |ui| {
+                            field_row(ui, palette, label_width, i18n::t("别名", "Aliases"), |ui| {
+                                let alias_resp = ui
+                                    .text_input(&mut state.aliases)
+                                    .placeholder(i18n::t(
+                                        "搜索关键词，用逗号或空格分隔",
+                                        "Keywords for search",
+                                    ))
+                                    .disabled(saving)
+                                    .w_fill()
+                                    .response();
+                                if alias_resp.submitted() && !composing && !any_overlay && !saving {
+                                    actions.save = true;
+                                }
+                            });
+                            ui.row().w_fill().gap(10).items_start().children(|ui| {
+                                ui.row()
+                                    .w(label_width)
+                                    .h(28)
+                                    .items_center()
+                                    .children(|ui| {
+                                        ui.text(i18n::t("备注", "Notes"))
+                                            .text_size(13)
+                                            .text_color(palette.foreground);
+                                    });
+                                ui.textarea(&mut state.notes)
+                                    .aria_label(i18n::t("备注", "Notes"))
+                                    .h(60)
+                                    .disabled(saving)
+                                    .w_fill();
+                            });
+                        });
+                    });
+
+                // Inline error banner above sticky footer
+                if !state.error.is_empty() {
+                    ui.row().w_fill().pl(14).pr(10).pb(8).children(|ui| {
+                        ui_helpers::error_banner(ui, palette, &state.error);
+                    });
+                }
+            });
+
+            // Sticky bottom footer
+            ui_helpers::hairline_h(ui, palette, palette.subtle_stroke);
+            ui.row()
+                .w_fill()
+                .h(40)
+                .px(14)
+                .py(6)
+                .gap(8)
+                .items_center()
+                .justify_end()
+                .bg(palette.navigation)
+                .children(|ui| {
+                    ui.column().min_w(72).children(|ui| {
+                        if ui
+                            .button(i18n::t("取消", "Cancel"))
+                            .outline()
+                            .w_fill()
+                            .clicked()
+                        {
+                            actions.cancel = true;
+                        }
+                    });
+                    let primary_label = if state.saving {
+                        i18n::t("正在保存…", "Saving…")
+                    } else if editing {
+                        i18n::t("保存", "Save")
+                    } else {
+                        i18n::t("添加", "Add")
+                    };
+                    ui.column().min_w(72).children(|ui| {
+                        if ui
+                            .button(primary_label)
+                            .primary()
+                            .w_fill()
+                            .disabled(state.saving)
+                            .clicked()
+                        {
+                            actions.save = true;
+                        }
+                    });
+                });
+        });
+
+    actions
+}
+
 fn render_card(
     ui: &mut Ui<'_>,
     palette: &FluentPalette,
@@ -1164,6 +1209,32 @@ fn render_card(
     ui_helpers::editor_card(ui, palette, title, &mut |ui| {
         if let Some(content) = content.take() {
             content(ui);
+        }
+    });
+}
+
+fn render_target_card(
+    ui: &mut Ui<'_>,
+    palette: &FluentPalette,
+    title: &str,
+    with_flush_footer: bool,
+    fields: impl FnOnce(&mut Ui<'_>),
+    flush_footer: impl FnOnce(&mut Ui<'_>),
+) {
+    if !with_flush_footer {
+        render_card(ui, palette, title, fields);
+        return;
+    }
+    let mut fields = Some(fields);
+    let mut flush_footer = Some(flush_footer);
+    ui_helpers::section_card(ui, palette, title, None, 0.0, 0.0, &mut |ui| {
+        ui.column().w_fill().px(14).py(6).gap(6).children(|ui| {
+            if let Some(fields) = fields.take() {
+                fields(ui);
+            }
+        });
+        if let Some(flush_footer) = flush_footer.take() {
+            flush_footer(ui);
         }
     });
 }
@@ -1334,6 +1405,9 @@ fn reset_to_default_icon(app: &mut CpuiApp) {
     app.editor_state.icon_bitmap = None;
     app.editor_state.icon_attempted = false;
     app.editor_state.error.clear();
+    if !matches!(app.editor_state.kind, 3 | 6 | 7) {
+        extract_local_icon_preview(app, false);
+    }
 }
 
 /// Extracts a local file/app icon preview asynchronously (NEVER hits the network).
@@ -2358,5 +2432,17 @@ mod tests {
                 .flat_map(|(_, items)| items.iter())
                 .any(|&a| a == SystemAction::LockScreen)
         );
+    }
+
+    #[test]
+    fn icon_reset_button_hides_only_for_builtin_kinds_without_custom_icon() {
+        for kind in 0..=5 {
+            assert!(icon_reset_button_label(kind, false).is_some());
+            assert!(icon_reset_button_label(kind, true).is_some());
+        }
+        assert!(icon_reset_button_label(6, false).is_none());
+        assert!(icon_reset_button_label(7, false).is_none());
+        assert!(icon_reset_button_label(6, true).is_some());
+        assert!(icon_reset_button_label(7, true).is_some());
     }
 }
