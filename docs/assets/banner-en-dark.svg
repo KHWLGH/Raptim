@@ -114,7 +114,7 @@
       <!-- Timeless Feature Pills -->
       <g>
         <rect x="236" y="190" width="150" height="32" rx="16" fill="#1D293B" fill-opacity="0.90" stroke="#31425B" stroke-width="1"/>
-        <text x="311" y="211" text-anchor="middle" font-size="13" font-weight="500" fill="#E2E8F0">Native Rust + Slint</text>
+        <text x="311" y="211" text-anchor="middle" font-size="13" font-weight="500" fill="#E2E8F0">Native Rust + CPUI</text>
 
         <rect x="396" y="190" width="126" height="32" rx="16" fill="#1D293B" fill-opacity="0.90" stroke="#31425B" stroke-width="1"/>
         <text x="459" y="211" text-anchor="middle" font-size="13" font-weight="500" fill="#E2E8F0">Edge Auto-Hide</text>

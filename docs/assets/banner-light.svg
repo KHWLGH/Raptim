@@ -114,7 +114,7 @@
       <!-- Timeless Feature Pills -->
       <g>
         <rect x="236" y="190" width="148" height="32" rx="16" fill="#FFFFFF" fill-opacity="0.86" stroke="#CBD8E8" stroke-width="1"/>
-        <text x="310" y="211" text-anchor="middle" font-size="13.5" font-weight="500" fill="#1E293B">Rust + Slint 原生</text>
+        <text x="310" y="211" text-anchor="middle" font-size="13.5" font-weight="500" fill="#1E293B">Rust + CPUI 原生</text>
 
         <rect x="394" y="190" width="116" height="32" rx="16" fill="#FFFFFF" fill-opacity="0.86" stroke="#CBD8E8" stroke-width="1"/>
         <text x="452" y="211" text-anchor="middle" font-size="13.5" font-weight="500" fill="#1E293B">贴边自动隐藏</text>
