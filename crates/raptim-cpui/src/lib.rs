@@ -333,6 +333,8 @@ pub fn run_at_with_mode(
         main_hwnd_initialized: false,
         settings_hwnd_initialized: false,
         editor_hwnd_initialized: false,
+        settings_open_pending: false,
+        editor_open_pending: false,
         main_base_logical: saved_window
             .valid_geometry()
             .then_some((saved_window.width, saved_window.height)),

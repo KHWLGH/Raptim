@@ -235,7 +235,7 @@ impl CpuiApp {
             self.pending_main_ready.clear();
         }
 
-        self.ensure_child_windows_decorated(app);
+        self.ensure_child_windows_decorated(app, true);
 
         loop {
             let mut progressed = false;
@@ -288,48 +288,59 @@ impl CpuiApp {
         }
 
         // Re-check child decoration if a command in this batch opened settings/editor.
-        self.ensure_child_windows_decorated(app);
+        // Because `app.open_window` is deferred until `Runner::apply` runs AFTER `on_update`
+        // returns, pass `after_apply = false` so newly pending windows keep `*_state.open = true`.
+        self.ensure_child_windows_decorated(app, false);
 
         if !self.next_turn_events.is_empty()
             || (!self.pending_main_ready.is_empty() && self.main_opened)
+            || self.settings_open_pending
+            || self.editor_open_pending
         {
             self.events.wake_now();
         }
         self.sync_wake_deadline(app);
     }
 
-    fn ensure_child_windows_decorated(&mut self, app: &mut AppControl<'_>) {
+    fn ensure_child_windows_decorated(&mut self, app: &mut AppControl<'_>, after_apply: bool) {
         let main_hwnd = self.main_hwnd(app);
         let settings_win = window_settings();
         if app.windows().contains(&settings_win) {
+            let was_pending = std::mem::take(&mut self.settings_open_pending);
             let hwnd = self.settings_hwnd(app);
-            if hwnd != 0 && !self.settings_hwnd_initialized {
-                self.settings_hwnd_initialized = true;
-                shell::decorate(hwnd);
-                shell::install_shell_subclass(hwnd, false, self.events.clone());
-                if main_hwnd != 0 {
-                    shell::set_owner(hwnd, main_hwnd);
-                    shell::center_child(hwnd, main_hwnd);
+            if !self.settings_hwnd_initialized {
+                if hwnd != 0 {
+                    self.settings_hwnd_initialized = true;
+                    shell::decorate(hwnd);
+                    shell::install_shell_subclass(hwnd, false, self.events.clone());
+                    if main_hwnd != 0 {
+                        shell::set_owner(hwnd, main_hwnd);
+                        shell::center_child(hwnd, main_hwnd);
+                    }
+                    let os_scale = shell::os_scale_factor(hwnd);
+                    let work = platform::geometry(hwnd).map(|(_, w)| w);
+                    let eff = shell::effective_scale_for(
+                        os_scale,
+                        self.settings.ui_scale_percent,
+                        work,
+                        ScaleMode::Damped,
+                    );
+                    self.settings_target_zoom = (eff / os_scale.max(0.5)).clamp(0.5, 3.0);
+                    let (min_w, min_h) = windowing::scaled_min_physical_size(
+                        SETTINGS_MIN_LOGICAL.0,
+                        SETTINGS_MIN_LOGICAL.1,
+                        eff,
+                        work,
+                    );
+                    shell::set_min_physical_size(hwnd, min_w, min_h);
+                    shell::topmost(hwnd, self.child_topmost(app));
+                    shell::apply_native_dark_mode(hwnd, self.settings.theme_mode);
                 }
-                let os_scale = shell::os_scale_factor(hwnd);
-                let work = platform::geometry(hwnd).map(|(_, w)| w);
-                let eff = shell::effective_scale_for(
-                    os_scale,
-                    self.settings.ui_scale_percent,
-                    work,
-                    ScaleMode::Damped,
-                );
-                self.settings_target_zoom = (eff / os_scale.max(0.5)).clamp(0.5, 3.0);
-                let (min_w, min_h) = windowing::scaled_min_physical_size(
-                    SETTINGS_MIN_LOGICAL.0,
-                    SETTINGS_MIN_LOGICAL.1,
-                    eff,
-                    work,
-                );
-                shell::set_min_physical_size(hwnd, min_w, min_h);
-                shell::topmost(hwnd, self.child_topmost(app));
-                shell::apply_native_dark_mode(hwnd, self.settings.theme_mode);
-                if self.settings_state.open {
+                if (self.settings_hwnd_initialized || was_pending)
+                    && self.settings_state.open
+                    && self.is_main_visible(app)
+                    && self.policy.protection() == Protection::Normal
+                {
                     if self.file_dialog_open() {
                         app.show_window_unfocused(settings_win);
                     } else {
@@ -338,41 +349,49 @@ impl CpuiApp {
                     }
                 }
             }
-        } else {
+        } else if after_apply || !self.settings_open_pending {
+            self.settings_open_pending = false;
             self.settings_hwnd_initialized = false;
             self.settings_state.open = false;
         }
 
         let editor_win = window_editor();
         if app.windows().contains(&editor_win) {
+            let was_pending = std::mem::take(&mut self.editor_open_pending);
             let hwnd = self.editor_hwnd(app);
-            if hwnd != 0 && !self.editor_hwnd_initialized {
-                self.editor_hwnd_initialized = true;
-                shell::decorate(hwnd);
-                shell::install_shell_subclass(hwnd, false, self.events.clone());
-                if main_hwnd != 0 {
-                    shell::set_owner(hwnd, main_hwnd);
-                    shell::center_child(hwnd, main_hwnd);
+            if !self.editor_hwnd_initialized {
+                if hwnd != 0 {
+                    self.editor_hwnd_initialized = true;
+                    shell::decorate(hwnd);
+                    shell::install_shell_subclass(hwnd, false, self.events.clone());
+                    if main_hwnd != 0 {
+                        shell::set_owner(hwnd, main_hwnd);
+                        shell::center_child(hwnd, main_hwnd);
+                    }
+                    let os_scale = shell::os_scale_factor(hwnd);
+                    let work = platform::geometry(hwnd).map(|(_, w)| w);
+                    let eff = shell::effective_scale_for(
+                        os_scale,
+                        self.settings.ui_scale_percent,
+                        work,
+                        ScaleMode::Full,
+                    );
+                    let (min_w, min_h) = windowing::scaled_min_physical_size(
+                        EDITOR_MIN_LOGICAL.0,
+                        EDITOR_MIN_LOGICAL.1,
+                        eff,
+                        work,
+                    );
+                    shell::set_min_physical_size(hwnd, min_w, min_h);
+                    shell::topmost(hwnd, self.child_topmost(app));
+                    shell::apply_native_dark_mode(hwnd, self.settings.theme_mode);
+                    self.install_editor_drop(app);
                 }
-                let os_scale = shell::os_scale_factor(hwnd);
-                let work = platform::geometry(hwnd).map(|(_, w)| w);
-                let eff = shell::effective_scale_for(
-                    os_scale,
-                    self.settings.ui_scale_percent,
-                    work,
-                    ScaleMode::Full,
-                );
-                let (min_w, min_h) = windowing::scaled_min_physical_size(
-                    EDITOR_MIN_LOGICAL.0,
-                    EDITOR_MIN_LOGICAL.1,
-                    eff,
-                    work,
-                );
-                shell::set_min_physical_size(hwnd, min_w, min_h);
-                shell::topmost(hwnd, self.child_topmost(app));
-                shell::apply_native_dark_mode(hwnd, self.settings.theme_mode);
-                self.install_editor_drop(app);
-                if self.editor_state.open {
+                if (self.editor_hwnd_initialized || was_pending)
+                    && self.editor_state.open
+                    && self.is_main_visible(app)
+                    && self.policy.protection() == Protection::Normal
+                {
                     if self.file_dialog_open() {
                         app.show_window_unfocused(editor_win);
                     } else {
@@ -381,11 +400,19 @@ impl CpuiApp {
                     }
                 }
             }
-        } else {
+        } else if after_apply || !self.editor_open_pending {
             self.editor_drop = None;
+            self.editor_open_pending = false;
             self.editor_hwnd_initialized = false;
             self.editor_state.open = false;
         }
+    }
+
+    pub(crate) fn should_focus_main_on_post_show(&self) -> bool {
+        !self.settings_state.open
+            && !self.editor_state.open
+            && !self.settings_open_pending
+            && !self.editor_open_pending
     }
 
     fn sync_all_min_physical_sizes(&self, app: &AppControl<'_>) {
@@ -474,10 +501,7 @@ impl CpuiApp {
                     return;
                 }
                 if focus_main && !self.phase.is_collapsed() && !self.file_dialog_open() {
-                    if !self.settings_state.open
-                        && !self.editor_state.open
-                        && !platform::app_has_focus()
-                    {
+                    if self.should_focus_main_on_post_show() && !platform::app_has_focus() {
                         let _ = shell::focus(hwnd);
                     }
                     if self.phase.dock_anchor().is_some() && self.settings.effective_edge_hide() {
@@ -1247,8 +1271,8 @@ impl CpuiApp {
     pub fn auto_hide_guard(&self, app: &AppControl<'_>) -> AutoHideGuard {
         let hwnd = self.main_hwnd(app);
         AutoHideGuard {
-            editor: self.is_editor_visible(app),
-            settings: self.is_settings_visible(app),
+            editor: self.is_editor_visible(app) || self.editor_open_pending,
+            settings: self.is_settings_visible(app) || self.settings_open_pending,
             name: self.main_view.inline_kind != 0,
             file_dialog: self.file_dialog_open(),
             pinned: self.main_view.pinned,
@@ -2538,6 +2562,8 @@ impl CpuiApp {
         self.is_main_visible(app)
             || self.is_settings_visible(app)
             || self.is_editor_visible(app)
+            || self.settings_open_pending
+            || self.editor_open_pending
             || self.policy.protection() != Protection::Normal
             || self.phase.is_waiting_hover_after_protection()
             || self.phase.has_protection_resume()
@@ -3584,10 +3610,15 @@ impl CpuiApp {
         self.user_summon_edge(app);
         let silent = std::mem::take(&mut self.silent_startup);
         self.show_main_after_allowed(ShowSource::Settings, silent, app);
-        self.settings_state.open = true;
+        self.request_open_settings_window(app);
+        self.sync_poll_timer(app);
+    }
 
+    fn request_open_settings_window(&mut self, app: &mut AppControl<'_>) {
+        self.settings_state.open = true;
         let win = window_settings();
         if app.windows().contains(&win) {
+            self.settings_open_pending = false;
             let hwnd = self.settings_hwnd(app);
             if hwnd != 0 {
                 shell::topmost(hwnd, self.child_topmost(app));
@@ -3599,14 +3630,18 @@ impl CpuiApp {
                 app.show_window(win);
                 app.focus_window(win);
             }
-        } else {
+        } else if !self.settings_open_pending {
             let main_hwnd = self.main_hwnd(app);
             let os_scale = if main_hwnd != 0 {
                 shell::os_scale_factor(main_hwnd)
             } else {
                 1.0
             };
-            let work = platform::geometry(main_hwnd).map(|(_, w)| w);
+            let work = if main_hwnd != 0 {
+                platform::geometry(main_hwnd).map(|(_, w)| w)
+            } else {
+                None
+            };
             // SettingsWindow ALWAYS uses per-window damped zoom (`ScaleMode::Damped`, 0.80 curve).
             let damped_zoom = shell::window_zoom_for(
                 os_scale,
@@ -3627,11 +3662,8 @@ impl CpuiApp {
                 win,
                 shell::settings_window_options(title, (init_w, init_h), damped_zoom),
             );
-            // Wake on the next turn so `ensure_child_windows_decorated` decorates, centers,
-            // and applies theme/topmost to the hidden HWND before showing and focusing it.
-            self.events.wake_now();
+            self.settings_open_pending = true;
         }
-        self.sync_poll_timer(app);
     }
 
     pub fn close_settings(&mut self, app: &mut AppControl<'_>) {
@@ -3656,6 +3688,7 @@ impl CpuiApp {
             );
         }
         self.settings_state.open = false;
+        self.settings_open_pending = false;
         self.settings_state.recording_hotkey = false;
         self.settings_state.recording_pin_shortcut = false;
         self.sync_summon_inputs();
@@ -3680,7 +3713,11 @@ impl CpuiApp {
         self.focus_hide.reset();
         self.edge_since = Instant::now();
         app.close_window(window_settings());
-        if self.is_main_visible(app) && !self.phase.is_collapsed() && !self.editor_state.open {
+        if self.is_main_visible(app)
+            && !self.phase.is_collapsed()
+            && !self.editor_state.open
+            && !self.editor_open_pending
+        {
             app.focus_window(WINDOW_MAIN);
             self.post_apply(AppEvent::PostShowSync { focus_main: true });
         }
@@ -3761,25 +3798,38 @@ impl CpuiApp {
             self.editor_state.icon_bytes.clear();
             self.editor_state.icon_bitmap = None;
         }
-        self.editor_state.open = true;
+        self.request_open_editor_window(entry_id, app);
+        self.sync_poll_timer(app);
+    }
 
+    fn request_open_editor_window(&mut self, entry_id: i64, app: &mut AppControl<'_>) {
+        self.editor_state.open = true;
         let win = window_editor();
         if app.windows().contains(&win) {
+            self.editor_open_pending = false;
             let hwnd = self.editor_hwnd(app);
             if hwnd != 0 {
                 shell::topmost(hwnd, self.child_topmost(app));
                 shell::apply_native_dark_mode(hwnd, self.settings.theme_mode);
             }
-            app.show_window(win);
-            app.focus_window(win);
-        } else {
+            if self.file_dialog_open() {
+                app.show_window_unfocused(win);
+            } else {
+                app.show_window(win);
+                app.focus_window(win);
+            }
+        } else if !self.editor_open_pending {
             let main_hwnd = self.main_hwnd(app);
             let os_scale = if main_hwnd != 0 {
                 shell::os_scale_factor(main_hwnd)
             } else {
                 1.0
             };
-            let work = platform::geometry(main_hwnd).map(|(_, w)| w);
+            let work = if main_hwnd != 0 {
+                platform::geometry(main_hwnd).map(|(_, w)| w)
+            } else {
+                None
+            };
             let (init_w, init_h) = windowing::initial_child_logical_size_for_work(
                 self.editor_base_logical,
                 os_scale,
@@ -3793,11 +3843,8 @@ impl CpuiApp {
                 i18n::t("编辑项目", "Edit Item")
             };
             app.open_window(win, shell::editor_window_options(title, (init_w, init_h)));
-            // Wake on the next turn so `ensure_child_windows_decorated` decorates, centers,
-            // and applies theme/topmost to the hidden HWND before showing and focusing it.
-            self.events.wake_now();
+            self.editor_open_pending = true;
         }
-        self.sync_poll_timer(app);
     }
 
     pub fn close_editor(&mut self, app: &mut AppControl<'_>) {
@@ -3810,6 +3857,7 @@ impl CpuiApp {
         }
         self.editor_drop = None;
         self.editor_state.open = false;
+        self.editor_open_pending = false;
         self.editor_state.dirty = false;
         self.editor_state.discard_confirm = false;
         self.editor_state.error.clear();
@@ -3820,7 +3868,11 @@ impl CpuiApp {
         self.focus_hide.reset();
         self.edge_since = Instant::now();
         app.close_window(window_editor());
-        if self.is_main_visible(app) && !self.phase.is_collapsed() && !self.settings_state.open {
+        if self.is_main_visible(app)
+            && !self.phase.is_collapsed()
+            && !self.settings_state.open
+            && !self.settings_open_pending
+        {
             app.focus_window(WINDOW_MAIN);
             self.post_apply(AppEvent::PostShowSync { focus_main: true });
         }
@@ -5265,5 +5317,195 @@ mod tests {
             path: r"C:\Demo2".into(),
         });
         assert_eq!(resolve_discover_target_category(11, &cols, &settings), None);
+    }
+
+    fn headless_with_waker() -> (CpuiApp, cpui::Waker, Arc<std::sync::atomic::AtomicUsize>) {
+        let app = CpuiApp::new_headless_for_preview(PathBuf::from(r"D:\Tools\Raptim"), false, true)
+            .expect("headless app");
+        let wakes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let wakes_ref = Arc::clone(&wakes);
+        let waker = cpui::Waker::new(move || {
+            wakes_ref.fetch_add(1, Ordering::SeqCst);
+        });
+        app.events.attach_waker(waker.clone());
+        (app, waker, wakes)
+    }
+
+    #[test]
+    fn settings_opens_and_focuses_on_first_click_across_apply_turns() {
+        let (mut app, waker, wakes) = headless_with_waker();
+        app.main_opened = true;
+
+        // Turn 1: trigger Settings open twice in the same update turn (before `Runner::apply`).
+        app.defer_control(|this, ctrl| {
+            this.request_open_settings_window(ctrl);
+            this.request_open_settings_window(ctrl);
+        });
+        wakes.store(0, Ordering::SeqCst);
+        let turn1 = cpui::doctest::update_with(&[WINDOW_MAIN], &[], &waker, |ctrl| {
+            app.on_update(ctrl);
+        });
+        assert_eq!(
+            turn1.opened,
+            vec![window_settings()],
+            "should queue open_window exactly once"
+        );
+        assert!(
+            app.settings_state.open,
+            "post-loop ensure_child_windows_decorated must preserve settings_state.open while pending"
+        );
+        assert!(app.settings_open_pending);
+        assert!(
+            wakes.load(Ordering::SeqCst) >= 1,
+            "on_update must wake the next turn after mark_flushed so Turn 2 shows the window"
+        );
+
+        // Turn 2: `Runner::apply` created `window_settings()` hidden.
+        wakes.store(0, Ordering::SeqCst);
+        let turn2 = cpui::doctest::update_with(
+            &[WINDOW_MAIN, window_settings()],
+            &[window_settings()],
+            &waker,
+            |ctrl| app.on_update(ctrl),
+        );
+        assert!(!app.settings_open_pending);
+        assert!(app.settings_state.open);
+        assert_eq!(turn2.shown, vec![window_settings()]);
+        assert_eq!(turn2.focused, vec![window_settings()]);
+        assert_eq!(
+            wakes.load(Ordering::SeqCst),
+            0,
+            "Turn 2 must not re-wake once pending open is cleared"
+        );
+
+        // File-dialog open variant shows Settings unfocused instead of stealing focus.
+        let (mut app_fd, waker_fd, _) = headless_with_waker();
+        app_fd.main_opened = true;
+        app_fd.file_dialog_kind = Some(DialogKind::BackupDatabase);
+        app_fd.defer_control(|this, ctrl| this.request_open_settings_window(ctrl));
+        let _ = cpui::doctest::update_with(&[WINDOW_MAIN], &[], &waker_fd, |ctrl| {
+            app_fd.on_update(ctrl);
+        });
+        let turn2_fd = cpui::doctest::update_with(
+            &[WINDOW_MAIN, window_settings()],
+            &[window_settings()],
+            &waker_fd,
+            |ctrl| app_fd.on_update(ctrl),
+        );
+        assert_eq!(turn2_fd.shown_unfocused, vec![window_settings()]);
+        assert!(turn2_fd.focused.is_empty());
+    }
+
+    #[test]
+    fn editor_opens_and_focuses_on_first_click_across_apply_turns() {
+        let (mut app, waker, wakes) = headless_with_waker();
+        app.main_opened = true;
+
+        // Turn 1: trigger Editor open twice in the same update turn.
+        app.defer_control(|this, ctrl| {
+            this.request_open_editor_window(0, ctrl);
+            this.request_open_editor_window(42, ctrl);
+        });
+        wakes.store(0, Ordering::SeqCst);
+        let turn1 = cpui::doctest::update_with(&[WINDOW_MAIN], &[], &waker, |ctrl| {
+            app.on_update(ctrl);
+        });
+        assert_eq!(
+            turn1.opened,
+            vec![window_editor()],
+            "should queue open_window exactly once"
+        );
+        assert!(
+            app.editor_state.open,
+            "post-loop ensure_child_windows_decorated must preserve editor_state.open while pending"
+        );
+        assert!(app.editor_open_pending);
+        assert!(
+            wakes.load(Ordering::SeqCst) >= 1,
+            "on_update must wake Turn 2 when editor_open_pending is true"
+        );
+
+        // Turn 2: `Runner::apply` created `window_editor()` hidden.
+        wakes.store(0, Ordering::SeqCst);
+        let turn2 = cpui::doctest::update_with(
+            &[WINDOW_MAIN, window_editor()],
+            &[window_editor()],
+            &waker,
+            |ctrl| app.on_update(ctrl),
+        );
+        assert!(!app.editor_open_pending);
+        assert!(app.editor_state.open);
+        assert_eq!(turn2.shown, vec![window_editor()]);
+        assert_eq!(turn2.focused, vec![window_editor()]);
+        assert_eq!(wakes.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn child_window_open_failure_and_close_clear_pending_without_spin() {
+        let (mut app, waker, wakes) = headless_with_waker();
+        app.main_opened = true;
+
+        // Turn 1: request both Settings and Editor.
+        app.defer_control(|this, ctrl| {
+            this.request_open_settings_window(ctrl);
+            this.request_open_editor_window(0, ctrl);
+        });
+        let _ = cpui::doctest::update_with(&[WINDOW_MAIN], &[], &waker, |ctrl| {
+            app.on_update(ctrl);
+        });
+        assert!(app.settings_open_pending && app.settings_state.open);
+        assert!(app.editor_open_pending && app.editor_state.open);
+
+        // Turn 2: simulate `open_window` failing so neither window exists after `Runner::apply`.
+        wakes.store(0, Ordering::SeqCst);
+        let turn2 = cpui::doctest::update_with(&[WINDOW_MAIN], &[], &waker, |ctrl| {
+            app.on_update(ctrl);
+        });
+        assert!(!app.settings_open_pending);
+        assert!(!app.settings_state.open);
+        assert!(!app.editor_open_pending);
+        assert!(!app.editor_state.open);
+        assert!(turn2.shown.is_empty());
+        assert_eq!(
+            wakes.load(Ordering::SeqCst),
+            0,
+            "failed child window creation must not spin"
+        );
+
+        // Closing while pending clears `*_open_pending`.
+        app.settings_open_pending = true;
+        app.settings_state.open = true;
+        app.editor_open_pending = true;
+        app.editor_state.open = true;
+        let _ = cpui::doctest::update_with(&[WINDOW_MAIN], &[], &waker, |ctrl| {
+            app.close_settings(ctrl);
+            app.close_editor(ctrl);
+        });
+        assert!(!app.settings_open_pending && !app.settings_state.open);
+        assert!(!app.editor_open_pending && !app.editor_state.open);
+    }
+
+    #[test]
+    fn post_show_sync_does_not_steal_focus_while_child_open_or_pending() {
+        let (mut app, _, _) = headless_with_waker();
+        assert!(app.should_focus_main_on_post_show());
+
+        app.settings_state.open = true;
+        assert!(!app.should_focus_main_on_post_show());
+        app.settings_state.open = false;
+
+        app.editor_state.open = true;
+        assert!(!app.should_focus_main_on_post_show());
+        app.editor_state.open = false;
+
+        app.settings_open_pending = true;
+        assert!(!app.should_focus_main_on_post_show());
+        app.settings_open_pending = false;
+
+        app.editor_open_pending = true;
+        assert!(!app.should_focus_main_on_post_show());
+        app.editor_open_pending = false;
+
+        assert!(app.should_focus_main_on_post_show());
     }
 }

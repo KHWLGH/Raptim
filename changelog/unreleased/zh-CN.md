@@ -10,6 +10,8 @@
 ## 修复
 
 - 完善 CPUI 主窗口、编辑窗口、设置窗口与工具浮层的交互细节与边界处理：贯通编辑窗口原生 Win32 OLE 图标与 PE 图标容器拖入管线、修复「发现已安装软件」目标分类回退与保留、补齐 `App::close_requested` 的文件对话框/未保存变更保护与状态清理、修复多模态键盘焦点与 Toast 计时细节，并修正核心平台层的并发竞态。
+- 修复设置窗口与编辑窗口首次点击无法显示（需二次点击才弹出）的问题：在 `CpuiApp` 中追踪 `settings_open_pending` / `editor_open_pending` 待创建状态，避免 `on_update` 末尾 `ensure_child_windows_decorated` 在 `Runner::apply` 创建隐藏 HWND 前清空 `*_state.open`，在 `mark_flushed` 后主动唤醒下一轮完成装饰、居中、置顶与聚焦显示，同时防止 `PostShowSync` 将焦点抢回主窗口，并对建窗失败做防空转复位。
+- 修复「设置 → 数据与关于」页脚技术归属图标：在 `crates/raptim-icons-vec` 中以 `cpui-render` 离线光栅化 Rust 官方标志（`ui/icons/rust.svg`，CC BY 4.0，含 32 齿轮齿、5 内扣与 5 个抗锯齿透明镂空孔）与 CPUI 官方等轴 3D「C」标志（浅/深色独立配色），替代占位通用图标并同步更新 `THIRD_PARTY_NOTICES.md` 与窗内第三方声明。
 - 修复 Windows 壳层与生命周期边界问题：修正 `PostShowSync` 首显后的焦点/拖放/状态同步顺序与隐藏窗口聚焦保护、修正混合 DPI 贴边折叠时的 `WM_DPICHANGED` 锚定显示器校验与重定位抑制、确保退出及关闭窗口前先注销主窗口与编辑窗口 OLE 拖放目标（并加装 `WM_DESTROY` 兜底 `RevokeDragDrop`）、补齐 `WM_ENDSESSION` 同步落盘与确认及 `file_dialog_open` 异常复位保护。
 
 ## 性能与维护

@@ -206,6 +206,8 @@ impl CpuiApp {
             main_hwnd_initialized: false,
             settings_hwnd_initialized: false,
             editor_hwnd_initialized: false,
+            settings_open_pending: false,
+            editor_open_pending: false,
             saved_window: WindowState::default(),
             window_candidate: None,
             main_base_logical: None,

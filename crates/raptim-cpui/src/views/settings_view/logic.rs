@@ -82,11 +82,18 @@ pub fn environment_summary() -> String {
 pub fn third_party_entries() -> &'static [NoticeEntry] {
     &[
         NoticeEntry {
-            name: "cpui / cpui-render / cpui-icons",
+            name: "cpui / cpui-render",
             version: "0.4.0",
             license: "Apache-2.0",
-            detail_zh: "纯 CPU 渲染即时模式界面框架与矢量图标集",
-            detail_en: "CPU-rendered immediate-mode UI framework and vector icons",
+            detail_zh: "纯 CPU 渲染即时模式界面框架（关于页 CPUI 标志仅作 Built with CPUI 指称性归属，受上游 TRADEMARKS.md 保护）",
+            detail_en: "CPU-rendered immediate-mode UI framework (CPUI logo shown for referential \"Built with CPUI\" attribution per upstream TRADEMARKS.md)",
+        },
+        NoticeEntry {
+            name: "Rust Logo",
+            version: "rust-artwork",
+            license: "CC BY 4.0",
+            detail_zh: "Rust 项目官方标志（Rust Foundation），用于关于页 Rust 技术归属展示",
+            detail_en: "Official Rust project logo (Rust Foundation), used for Rust attribution on the About page",
         },
         NoticeEntry {
             name: "rusqlite",
@@ -110,11 +117,11 @@ pub fn third_party_entries() -> &'static [NoticeEntry] {
             detail_en: "System Action vector icons",
         },
         NoticeEntry {
-            name: "pinyin",
-            version: "0.10.0",
+            name: "mozillazg/pinyin-data",
+            version: "0.13.0",
             license: "MIT",
-            detail_zh: "离线中文全拼与首字母搜索",
-            detail_en: "Offline Chinese Pinyin and initial-letter search",
+            detail_zh: "内嵌离线无声调中文全拼与首字母查表",
+            detail_en: "Embedded offline plain Pinyin and initial-letter search table",
         },
         NoticeEntry {
             name: "base64",
@@ -129,13 +136,6 @@ pub fn third_party_entries() -> &'static [NoticeEntry] {
             license: "MIT OR Apache-2.0",
             detail_zh: "配置、本机窗口状态与旧 JSON 备份的序列化",
             detail_en: "Serialization for settings, window state, and legacy JSON backups",
-        },
-        NoticeEntry {
-            name: "url",
-            version: "2.5.8",
-            license: "MIT OR Apache-2.0",
-            detail_zh: "网址解析与网页图标地址拼接",
-            detail_en: "URL parsing and favicon URL resolution",
         },
         NoticeEntry {
             name: "thiserror",

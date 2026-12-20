@@ -81,7 +81,8 @@ SOFTWARE.
 ## 图形资产与本机提取图标
 
 - `ui/icons/system/`：42 项系统功能图标改编自 [Lucide 0.468.0](https://www.npmjs.com/package/lucide-static/v/0.468.0)，调整了画布、描边和背景色；由 `crates/raptim-icons-vec` 在编译期解析为静态矢量路径表（不依赖 `resvg`）并由 `cpui-render` 光栅化。许可全文如下。 / System Action icons are adapted from Lucide 0.468.0 with adjusted canvas, strokes and backgrounds, lowered at build time into static vector paths by `crates/raptim-icons-vec`.
-- `ui/icons/rust.svg`：Rust 项目官方标志，来源 `https://github.com/rust-lang/rust-artwork/blob/main/logo/rust-logo.svg`，采用 **CC BY 4.0**（`https://creativecommons.org/licenses/by/4.0/`），原文件未修改并保留于源码仓库（当前 CPUI 关于页使用内置 UI 图标展示 Rust 与 CPUI 0.4.0 技术归属）。Rust 名称与标志属于其权利人。
+- `ui/icons/rust.svg` 与 `crates/raptim-icons-vec` Rust 官方标志渲染：Rust 项目官方标志，来源 `https://github.com/rust-lang/rust-artwork/blob/main/logo/rust-logo.svg`，采用 **CC BY 4.0**（`https://creativecommons.org/licenses/by/4.0/`），原文件未修改并保留于源码仓库，并在「设置 → 数据与关于」中作为 Rust 技术归属标志展示。Rust 名称与标志属于 Rust Foundation。
+- CPUI 官方标志（`crates/raptim-icons-vec`）：源自 `DEEIX-AI/cpui` 仓库 `docs/images/logo.svg` 与 `docs/images/logo-dark.svg`，在「设置 → 数据与关于」中仅作指称性「Built with CPUI」技术归属展示，不代表官方背书；CPUI 名称与标志受上游 `TRADEMARKS.md`（`https://github.com/DEEIX-AI/cpui/blob/main/TRADEMARKS.md`）保护，版权归 Chenyme 与 DEEIX AI 所有。
 - 其余 `ui/icons/` 通用 SVG 与应用图标 `raptim.ico` / `raptim.svg` 均为本项目自建资产；托盘与可执行文件资源使用 `raptim.ico`，界面徽标由 `crates/raptim-cpui/build.rs` 在编译期提取 `raptim.ico` 中的 64×64 PNG 帧。界面运行期使用本机系统字体（`Segoe UI` / `Microsoft YaHei UI`）。
 - Windows Shell 图标、已安装应用图标及网页站点图标均于运行期从用户本机或用户指定网址提取，经 Windows 原生 WIC 编码后仅保存在用户本地 `raptim.db` 中，不会随本项目源码或安装包分发。
 

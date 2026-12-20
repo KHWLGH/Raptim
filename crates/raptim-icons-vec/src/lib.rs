@@ -6,8 +6,9 @@
 //! coordinates (`[-5.0..29.0]`), paired with each icon's rounded-square badge RGB color.
 
 use std::cell::RefCell;
+use std::f32::consts::TAU;
 
-use cpui_render::{Color, Frame, LineCap, LineJoin, Path, Rect, Renderer, StrokeStyle};
+use cpui_render::{Color, FillRule, Frame, LineCap, LineJoin, Path, Rect, Renderer, StrokeStyle};
 use raptim_core::model::SystemAction;
 
 /// Minimum X/Y coordinate of the shared SVG viewBox (`viewBox="-5 -5 34 34"`).
@@ -169,6 +170,19 @@ pub fn paint_system_icon(action: SystemAction, frame: &mut Frame<'_>, bounds: Re
 /// (`(width, height, rgba)`), suitable for `cpui::Bitmap::from_rgba` or `DecodedRgba`.
 #[must_use]
 pub fn rasterize_rgba(action: SystemAction, edge: u32) -> (u32, u32, Vec<u8>) {
+    render_offscreen_rgba(edge, |frame, bounds| {
+        paint_system_icon(action, frame, bounds);
+    })
+}
+
+fn color_from_rgb([r, g, b]: [u8; 3]) -> Color {
+    Color::hex(((r as u32) << 16) | ((g as u32) << 8) | (b as u32))
+}
+
+fn render_offscreen_rgba(
+    edge: u32,
+    mut draw: impl FnMut(&mut Frame<'_>, Rect),
+) -> (u32, u32, Vec<u8>) {
     if edge == 0 {
         return (0, 0, Vec::new());
     }
@@ -180,9 +194,7 @@ pub fn rasterize_rgba(action: SystemAction, edge: u32) -> (u32, u32, Vec<u8>) {
         });
         let side = edge as f32;
         let bounds = Rect::new(0.0, 0.0, side, side);
-        renderer.draw_transparent(side, side, |frame| {
-            paint_system_icon(action, frame, bounds);
-        })
+        renderer.draw_transparent(side, side, |frame| draw(frame, bounds))
     });
 
     let mut rgba = Vec::with_capacity(snapshot.pixels.len() * 4);
@@ -191,6 +203,276 @@ pub fn rasterize_rgba(action: SystemAction, edge: u32) -> (u32, u32, Vec<u8>) {
         rgba.extend_from_slice(&[r, g, b, a]);
     }
     (snapshot.width, snapshot.height, rgba)
+}
+
+/// Rasterizes the official Rust logo (`ui/icons/rust.svg`, `106×106` viewBox, CC BY 4.0) at
+/// `edge × edge` physical pixels into a non-premultiplied RGBA8 buffer colorized with `rgb`,
+/// with the 5 gear-mount holes punched cleanly to transparent alpha (`alpha = 0`) using
+/// antialiased circular SDF edges.
+#[must_use]
+pub fn rasterize_rust_logo_rgba(edge: u32, rgb: [u8; 3]) -> (u32, u32, Vec<u8>) {
+    if edge == 0 {
+        return (0, 0, Vec::new());
+    }
+    let scale = edge as f32 / 106.0;
+    let color = color_from_rgb(rgb);
+
+    let (w, h, mut rgba) = render_offscreen_rgba(edge, |frame, bounds| {
+        let mut path = Path::new();
+        let center = (53.0 * scale, 53.0 * scale);
+
+        // Gear ring (`<circle r="43" fill="none" stroke-width="9" />`).
+        path.arc(center, 43.0 * scale, 0.0, TAU).close();
+        frame.stroke_path(&path, StrokeStyle::new(9.0 * scale), color, bounds);
+
+        // 32 gear cogs (`points="46,3 51,0 46,-3"`, `stroke-width="3"`, every 11.25 deg).
+        path.clear();
+        for i in 0..32 {
+            let (sin, cos) = (i as f32 * 11.25_f32).to_radians().sin_cos();
+            let rot = |x: f32, y: f32| {
+                (
+                    (53.0 + x * cos - y * sin) * scale,
+                    (53.0 + x * sin + y * cos) * scale,
+                )
+            };
+            let p0 = rot(46.0, 3.0);
+            let p1 = rot(51.0, 0.0);
+            let p2 = rot(46.0, -3.0);
+            path.move_to(p0.0, p0.1)
+                .line_to(p1.0, p1.1)
+                .line_to(p2.0, p2.1)
+                .close();
+        }
+        frame.fill_path(&path, FillRule::NonZero, color, bounds);
+        frame.stroke_path(
+            &path,
+            StrokeStyle::new(3.0 * scale).join(LineJoin::Round),
+            color,
+            bounds,
+        );
+
+        // 5 inward mounts (`points="-7,-42 0,-35 7,-42"`, `stroke-width="6"`, every 72 deg).
+        path.clear();
+        for i in 0..5 {
+            let (sin, cos) = (i as f32 * 72.0_f32).to_radians().sin_cos();
+            let rot = |x: f32, y: f32| {
+                (
+                    (53.0 + x * cos - y * sin) * scale,
+                    (53.0 + x * sin + y * cos) * scale,
+                )
+            };
+            let p0 = rot(-7.0, -42.0);
+            let p1 = rot(0.0, -35.0);
+            let p2 = rot(7.0, -42.0);
+            path.move_to(p0.0, p0.1)
+                .line_to(p1.0, p1.1)
+                .line_to(p2.0, p2.1)
+                .close();
+        }
+        frame.fill_path(&path, FillRule::NonZero, color, bounds);
+        frame.stroke_path(
+            &path,
+            StrokeStyle::new(6.0 * scale).join(LineJoin::Round),
+            color,
+            bounds,
+        );
+
+        // Letter "R" (`transform="translate(0.5, 0.5)"`, `stroke-width="1"`, `stroke-linejoin="round"`).
+        path.clear();
+        let rpt = |x: f32, y: f32| ((53.5 + x) * scale, (53.5 + y) * scale);
+        // Inner counter of R.
+        let (x, y) = rpt(-9.0, -15.0);
+        path.move_to(x, y);
+        let (x, y) = rpt(4.0, -15.0);
+        path.line_to(x, y);
+        let (c1x, c1y) = rpt(12.0, -15.0);
+        let (c2x, c2y) = rpt(12.0, -7.0);
+        let (x, y) = rpt(4.0, -7.0);
+        path.cubic_to(c1x, c1y, c2x, c2y, x, y);
+        let (x, y) = rpt(-9.0, -7.0);
+        path.line_to(x, y);
+        path.close();
+
+        // Outer silhouette of R.
+        let (x, y) = rpt(-40.0, 22.0);
+        path.move_to(x, y);
+        for &(vx, vy) in &[
+            (0.0, 22.0),
+            (0.0, 11.0),
+            (-9.0, 11.0),
+            (-9.0, 3.0),
+            (1.0, 3.0),
+        ] {
+            let (px, py) = rpt(vx, vy);
+            path.line_to(px, py);
+        }
+        let (c1x, c1y) = rpt(12.0, 3.0);
+        let (c2x, c2y) = rpt(6.0, 22.0);
+        let (x, y) = rpt(15.0, 22.0);
+        path.cubic_to(c1x, c1y, c2x, c2y, x, y);
+        for &(vx, vy) in &[(40.0, 22.0), (40.0, 3.0), (34.0, 3.0), (34.0, 5.0)] {
+            let (px, py) = rpt(vx, vy);
+            path.line_to(px, py);
+        }
+        let (c1x, c1y) = rpt(34.0, 13.0);
+        let (c2x, c2y) = rpt(25.0, 12.0);
+        let (x, y) = rpt(24.0, 7.0);
+        path.cubic_to(c1x, c1y, c2x, c2y, x, y);
+        let (c1x, c1y) = rpt(23.0, 2.0);
+        let (c2x, c2y) = rpt(19.0, -2.0);
+        let (x, y) = rpt(18.0, -2.0);
+        path.cubic_to(c1x, c1y, c2x, c2y, x, y);
+        let (c1x, c1y) = rpt(33.0, -10.0);
+        let (c2x, c2y) = rpt(24.0, -26.0);
+        let (x, y) = rpt(12.0, -26.0);
+        path.cubic_to(c1x, c1y, c2x, c2y, x, y);
+        for &(vx, vy) in &[
+            (-35.0, -26.0),
+            (-35.0, -15.0),
+            (-25.0, -15.0),
+            (-25.0, 11.0),
+            (-40.0, 11.0),
+        ] {
+            let (px, py) = rpt(vx, vy);
+            path.line_to(px, py);
+        }
+        path.close();
+
+        frame.fill_path(&path, FillRule::NonZero, color, bounds);
+        frame.stroke_path(
+            &path,
+            StrokeStyle::new(1.0 * scale).join(LineJoin::Round),
+            color,
+            bounds,
+        );
+    });
+
+    // Punch the 5 circular mount holes (`<mask id="holes">`: `(0, -40)` r=3, every 72 deg)
+    // to true transparent alpha with antialiased circular SDF edges.
+    let hr = 3.0 * scale;
+    let margin = hr + 1.5;
+    for i in 0..5 {
+        let (sin, cos) = (i as f32 * 72.0_f32).to_radians().sin_cos();
+        let hx = (53.0 + 40.0 * sin) * scale;
+        let hy = (53.0 - 40.0 * cos) * scale;
+        let x0 = (hx - margin).floor().max(0.0) as u32;
+        let y0 = (hy - margin).floor().max(0.0) as u32;
+        let x1 = ((hx + margin).ceil() as u32).min(w.saturating_sub(1));
+        let y1 = ((hy + margin).ceil() as u32).min(h.saturating_sub(1));
+        for py in y0..=y1 {
+            let dy = (py as f32 + 0.5) - hy;
+            for px in x0..=x1 {
+                let dx = (px as f32 + 0.5) - hx;
+                let dist = dx.hypot(dy) - hr;
+                let keep = (dist + 0.5).clamp(0.0, 1.0);
+                if keep < 1.0 {
+                    let idx = ((py * w + px) * 4) as usize;
+                    let a = ((rgba[idx + 3] as f32) * keep).round() as u8;
+                    if a == 0 {
+                        rgba[idx] = 0;
+                        rgba[idx + 1] = 0;
+                        rgba[idx + 2] = 0;
+                        rgba[idx + 3] = 0;
+                    } else {
+                        rgba[idx + 3] = a;
+                    }
+                }
+            }
+        }
+    }
+
+    (w, h, rgba)
+}
+
+#[derive(Clone, Copy)]
+enum CpuiTone {
+    Primary,
+    Mid,
+    Top,
+}
+
+const CPUI_LOGO_POLYGONS: &[(CpuiTone, &[(f32, f32)])] = &[
+    (
+        CpuiTone::Mid,
+        &[(19.88, 40.0), (26.80, 36.0), (26.80, 16.0), (19.88, 20.0)],
+    ),
+    (
+        CpuiTone::Top,
+        &[(19.88, 40.0), (40.66, 52.0), (47.59, 48.0), (26.80, 36.0)],
+    ),
+    (
+        CpuiTone::Top,
+        &[(12.95, 8.0), (40.66, 24.0), (47.59, 20.0), (19.88, 4.0)],
+    ),
+    (
+        CpuiTone::Mid,
+        &[(40.66, 32.0), (47.59, 28.0), (47.59, 20.0), (40.66, 24.0)],
+    ),
+    (
+        CpuiTone::Mid,
+        &[(40.66, 60.0), (47.59, 56.0), (47.59, 48.0), (40.66, 52.0)],
+    ),
+    (
+        CpuiTone::Primary,
+        &[
+            (12.95, 8.0),
+            (40.66, 24.0),
+            (40.66, 32.0),
+            (19.88, 20.0),
+            (19.88, 40.0),
+            (40.66, 52.0),
+            (40.66, 60.0),
+            (12.95, 44.0),
+        ],
+    ),
+    (
+        CpuiTone::Top,
+        &[(37.20, 36.0), (44.12, 40.0), (51.05, 36.0), (44.12, 32.0)],
+    ),
+    (
+        CpuiTone::Mid,
+        &[(44.12, 48.0), (51.05, 44.0), (51.05, 36.0), (44.12, 40.0)],
+    ),
+    (
+        CpuiTone::Primary,
+        &[(37.20, 36.0), (44.12, 40.0), (44.12, 48.0), (37.20, 44.0)],
+    ),
+];
+
+/// Rasterizes the official CPUI isometric 3D "C" cube logo (verbatim from `DEEIX-AI/cpui`
+/// `docs/images/logo.svg` & `docs/images/logo-dark.svg`, `viewBox="0 0 64 64"`) at
+/// `edge × edge` physical pixels into a non-premultiplied RGBA8 buffer.
+#[must_use]
+pub fn rasterize_cpui_logo_rgba(edge: u32, dark: bool) -> (u32, u32, Vec<u8>) {
+    if edge == 0 {
+        return (0, 0, Vec::new());
+    }
+    let scale = edge as f32 / 64.0;
+    let tone_color = |tone: CpuiTone| match (dark, tone) {
+        (false, CpuiTone::Primary) => Color::hex(0x0a_0a0a),
+        (false, CpuiTone::Mid) => Color::hex(0xa3_a3a3),
+        (false, CpuiTone::Top) => Color::hex(0xd4_d4d4),
+        (true, CpuiTone::Primary) => Color::hex(0xfa_fafa),
+        (true, CpuiTone::Mid) => Color::hex(0x73_7373),
+        (true, CpuiTone::Top) => Color::hex(0x40_4040),
+    };
+    let seam_stroke = StrokeStyle::new(0.25 * scale).join(LineJoin::Round);
+
+    render_offscreen_rgba(edge, |frame, bounds| {
+        let mut path = Path::new();
+        for &(tone, pts) in CPUI_LOGO_POLYGONS {
+            path.clear();
+            let (x0, y0) = pts[0];
+            path.move_to(x0 * scale, y0 * scale);
+            for &(x, y) in &pts[1..] {
+                path.line_to(x * scale, y * scale);
+            }
+            path.close();
+            let color = tone_color(tone);
+            frame.fill_path(&path, FillRule::NonZero, color, bounds);
+            frame.stroke_path(&path, seam_stroke, color, bounds);
+        }
+    })
 }
 
 #[inline]
@@ -609,5 +891,111 @@ mod tests {
             "static table unexpectedly large: {total_bytes} bytes ({} cmds)",
             ALL_CMDS.len()
         );
+    }
+
+    #[test]
+    fn rust_logo_rasterizes_with_punched_holes_and_inner_r_counter() {
+        assert_eq!(
+            rasterize_rust_logo_rgba(0, [0x18, 0x18, 0x18]),
+            (0, 0, Vec::new())
+        );
+
+        const EDGE: u32 = 64;
+        let fg = [0x18, 0x18, 0x18];
+        let (w, h, rgba) = rasterize_rust_logo_rgba(EDGE, fg);
+        assert_eq!((w, h), (EDGE, EDGE));
+        assert_eq!(rgba.len(), (EDGE * EDGE * 4) as usize);
+
+        // Outer corners must remain transparent.
+        for (cx, cy) in [(0, 0), (EDGE - 1, 0), (0, EDGE - 1), (EDGE - 1, EDGE - 1)] {
+            assert_eq!(pixel_at(&rgba, EDGE, cx, cy)[3], 0);
+        }
+
+        // Solid foreground pixels must match requested RGB.
+        let solid = rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|px| px[3] == 255 && px[0] == fg[0] && px[1] == fg[1] && px[2] == fg[2])
+            .count();
+        assert!(
+            solid > 800,
+            "expected >800 solid Rust logo pixels, got {solid}"
+        );
+
+        // Inner counter of letter R around logo coords (-2, -11) -> (51.5, 42.5) must be transparent.
+        let scale = EDGE as f32 / 106.0;
+        let rx = (51.5 * scale).floor() as u32;
+        let ry = (42.5 * scale).floor() as u32;
+        assert_eq!(
+            pixel_at(&rgba, EDGE, rx, ry)[3],
+            0,
+            "inner counter of Rust 'R' at ({rx},{ry}) must be transparent"
+        );
+
+        // All 5 gear-mount holes at (0, -40) rotated by 72° must be punched to true alpha = 0.
+        for i in 0..5 {
+            let (sin, cos) = (i as f32 * 72.0_f32).to_radians().sin_cos();
+            let hx = ((53.0 + 40.0 * sin) * scale).floor() as u32;
+            let hy = ((53.0 - 40.0 * cos) * scale).floor() as u32;
+            assert_eq!(
+                pixel_at(&rgba, EDGE, hx, hy)[3],
+                0,
+                "Rust gear hole #{i} at ({hx},{hy}) must be punched transparent"
+            );
+        }
+
+        // Dark-mode colorization uses white foreground.
+        let (_, _, dark_rgba) = rasterize_rust_logo_rgba(EDGE, [0xff, 0xff, 0xff]);
+        let white = dark_rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|px| px[3] == 255 && px[0] == 255 && px[1] == 255 && px[2] == 255)
+            .count();
+        assert!(white > 800);
+        assert_ne!(rgba, dark_rgba);
+    }
+
+    #[test]
+    fn cpui_logo_rasterizes_distinct_light_and_dark_isometric_faces() {
+        assert_eq!(rasterize_cpui_logo_rgba(0, false), (0, 0, Vec::new()));
+
+        const EDGE: u32 = 64;
+        let (lw, lh, light) = rasterize_cpui_logo_rgba(EDGE, false);
+        let (dw, dh, dark) = rasterize_cpui_logo_rgba(EDGE, true);
+        assert_eq!((lw, lh), (EDGE, EDGE));
+        assert_eq!((dw, dh), (EDGE, EDGE));
+        assert_eq!(light.len(), (EDGE * EDGE * 4) as usize);
+        assert_ne!(light, dark, "Light and Dark CPUI logos must differ");
+
+        for rgba in [&light, &dark] {
+            for (cx, cy) in [(0, 0), (EDGE - 1, 0), (0, EDGE - 1), (EDGE - 1, EDGE - 1)] {
+                assert_eq!(pixel_at(rgba, EDGE, cx, cy)[3], 0);
+            }
+        }
+
+        let count_tone = |rgba: &[u8], target: [u8; 3]| {
+            rgba.as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|px| {
+                    px[3] == 255
+                        && px[0].abs_diff(target[0]) <= 2
+                        && px[1].abs_diff(target[1]) <= 2
+                        && px[2].abs_diff(target[2]) <= 2
+                })
+                .count()
+        };
+
+        // Light theme: Primary #0a0a0a, Mid #a3a3a3, Top #d4d4d4
+        assert!(count_tone(&light, [0x0a, 0x0a, 0x0a]) > 200);
+        assert!(count_tone(&light, [0xa3, 0xa3, 0xa3]) > 100);
+        assert!(count_tone(&light, [0xd4, 0xd4, 0xd4]) > 100);
+
+        // Dark theme: Primary #fafafa, Mid #737373, Top #404040
+        assert!(count_tone(&dark, [0xfa, 0xfa, 0xfa]) > 200);
+        assert!(count_tone(&dark, [0x73, 0x73, 0x73]) > 100);
+        assert!(count_tone(&dark, [0x40, 0x40, 0x40]) > 100);
     }
 }

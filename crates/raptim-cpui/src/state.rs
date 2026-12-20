@@ -457,6 +457,8 @@ pub struct CpuiApp {
     pub main_hwnd_initialized: bool,
     pub settings_hwnd_initialized: bool,
     pub editor_hwnd_initialized: bool,
+    pub settings_open_pending: bool,
+    pub editor_open_pending: bool,
     pub saved_window: WindowState,
     pub window_candidate: Option<(WindowState, Instant)>,
     pub main_base_logical: Option<(f32, f32)>,

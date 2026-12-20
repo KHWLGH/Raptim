@@ -21,7 +21,11 @@ use raptim_core::{
     },
     paths, platform,
 };
-use std::{sync::OnceLock, time::Instant};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, OnceLock},
+    time::Instant,
+};
 
 const APP_LOGO_PNG: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/app_logo.png"));
 
@@ -29,6 +33,50 @@ const APP_LOGO_PNG: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/app_logo.p
 fn app_logo_bitmap() -> Option<Bitmap> {
     static LOGO: OnceLock<Option<Bitmap>> = OnceLock::new();
     LOGO.get_or_init(|| display_bitmap(APP_LOGO_PNG)).clone()
+}
+
+fn color_to_rgb(c: Color) -> [u8; 3] {
+    [
+        (c.r.clamp(0.0, 1.0) * 255.0 + 0.5) as u8,
+        (c.g.clamp(0.0, 1.0) * 255.0 + 0.5) as u8,
+        (c.b.clamp(0.0, 1.0) * 255.0 + 0.5) as u8,
+    ]
+}
+
+type BrandBitmapCache<K> = OnceLock<Mutex<HashMap<K, Bitmap>>>;
+
+/// Returns a cached HiDPI `Bitmap` of the official Rust logo colorized to `rgb`.
+fn rust_logo_bitmap(rgb: [u8; 3], edge: u32) -> Option<Bitmap> {
+    static CACHE: BrandBitmapCache<([u8; 3], u32)> = OnceLock::new();
+    let map = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = map.lock().unwrap();
+    if let Some(bmp) = guard.get(&(rgb, edge)) {
+        return Some(bmp.clone());
+    }
+    if guard.len() >= 16 {
+        guard.clear();
+    }
+    let (w, h, rgba) = raptim_icons_vec::rasterize_rust_logo_rgba(edge, rgb);
+    let bmp = Bitmap::from_rgba(w, h, Arc::<[u8]>::from(rgba))?;
+    guard.insert((rgb, edge), bmp.clone());
+    Some(bmp)
+}
+
+/// Returns a cached HiDPI `Bitmap` of the official CPUI isometric 3D "C" logo for `dark` mode.
+fn cpui_logo_bitmap(dark: bool, edge: u32) -> Option<Bitmap> {
+    static CACHE: BrandBitmapCache<(bool, u32)> = OnceLock::new();
+    let map = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = map.lock().unwrap();
+    if let Some(bmp) = guard.get(&(dark, edge)) {
+        return Some(bmp.clone());
+    }
+    if guard.len() >= 16 {
+        guard.clear();
+    }
+    let (w, h, rgba) = raptim_icons_vec::rasterize_cpui_logo_rgba(edge, dark);
+    let bmp = Bitmap::from_rgba(w, h, Arc::<[u8]>::from(rgba))?;
+    guard.insert((dark, edge), bmp.clone());
+    Some(bmp)
 }
 
 /// Crisp Fluent control border visible on both light (`#DDDDDD`) and dark (`#484848` over `#3A3A3A`).
@@ -2190,9 +2238,15 @@ fn render_data_about_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPal
 
         // Clean flat 2-column Rust + CPUI (Apache-2.0) attribution footer (transparent at rest,
         // centered vertical hairline divider, hover -> `palette.hover`, NO nested bordered boxes).
+        let brand_edge = (32.0 * ui.scale_factor().max(1.0))
+            .round()
+            .clamp(32.0, 128.0) as u32;
+        let rust_logo = rust_logo_bitmap(color_to_rgb(palette.foreground), brand_edge);
+        let cpui_logo = cpui_logo_bitmap(palette.dark, brand_edge);
+
         ui.row()
             .w_fill()
-            .h(88)
+            .h(100)
             .px(6)
             .py(4)
             .gap(6)
@@ -2209,9 +2263,13 @@ fn render_data_about_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPal
                     .bg(ui_helpers::transparent())
                     .hover(|s| s.bg(palette.hover))
                     .children_with_response(|ui| {
-                        ui.icon(IconName::Terminal)
-                            .size(22)
-                            .text_color(palette.foreground);
+                        if let Some(bmp) = &rust_logo {
+                            ui.image(bmp).size(32.0, 32.0);
+                        } else {
+                            ui.icon(IconName::Terminal)
+                                .size(24)
+                                .text_color(palette.foreground);
+                        }
                         ui.text(format!("Rust {}", logic::rust_version()))
                             .text_size(12)
                             .font_semibold()
@@ -2231,7 +2289,7 @@ fn render_data_about_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPal
 
                 ui.column()
                     .w(palette.hairline)
-                    .h(60)
+                    .h(68)
                     .bg(palette.subtle_stroke);
 
                 let (_, cpui_resp) = ui
@@ -2245,9 +2303,13 @@ fn render_data_about_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPal
                     .bg(ui_helpers::transparent())
                     .hover(|s| s.bg(palette.hover))
                     .children_with_response(|ui| {
-                        ui.icon(IconName::Sparkle)
-                            .size(22)
-                            .text_color(palette.accent);
+                        if let Some(bmp) = &cpui_logo {
+                            ui.image(bmp).size(32.0, 32.0);
+                        } else {
+                            ui.icon(IconName::Sparkle)
+                                .size(24)
+                                .text_color(palette.accent);
+                        }
                         ui.text("CPUI 0.4.0")
                             .text_size(12)
                             .font_semibold()
@@ -2507,8 +2569,8 @@ fn render_legal_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalett
                 });
 
             ui.text(i18n::t(
-                            "其余传递依赖均采用与 GPL-3.0-only 兼容的宽松开源许可。运行期提取的本机与网页图标仅保存在本地数据库中，不随软件分发。",
-                            "All other transitive dependencies use permissive licenses compatible with GPL-3.0-only. Icons extracted at runtime stay in your local database and are not redistributed.",
+                            "其余传递依赖均采用与 GPL-3.0-only 兼容的宽松开源许可。Rust 标志采用 CC BY 4.0，CPUI 标志仅作「Built with CPUI」指称性归属（受上游 TRADEMARKS.md 保护）。运行期提取的本机与网页图标仅保存在本地数据库中，不随软件分发。",
+                            "All other transitive dependencies use permissive licenses compatible with GPL-3.0-only. The Rust logo is CC BY 4.0 and the CPUI logo is shown for referential \"Built with CPUI\" attribution per upstream TRADEMARKS.md. Icons extracted at runtime stay in your local database and are not redistributed.",
                         ))
                         .text_size(11)
                         .text_color(palette.muted);
