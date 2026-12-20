@@ -99,15 +99,8 @@ pub fn third_party_entries() -> &'static [NoticeEntry] {
             name: "windows / windows-core",
             version: "0.62.2",
             license: "MIT OR Apache-2.0",
-            detail_zh: "Win32 窗口、Shell、拖放、热键、托盘与网络接口",
-            detail_en: "Win32 windowing, Shell, drag-and-drop, hotkeys, tray, and HTTP bindings",
-        },
-        NoticeEntry {
-            name: "image",
-            version: "0.25.10",
-            license: "MIT OR Apache-2.0",
-            detail_zh: "PNG、JPEG 与 ICO 图标的解码、缩放与编码",
-            detail_en: "PNG, JPEG, and ICO image decoding, scaling, and encoding",
+            detail_zh: "Win32 窗口、Shell、WIC 图像、拖放、热键、托盘与网络接口",
+            detail_en: "Win32 windowing, Shell, WIC imaging, drag-and-drop, hotkeys, tray, and HTTP bindings",
         },
         NoticeEntry {
             name: "Lucide",
@@ -1074,7 +1067,7 @@ mod tests {
         assert!(
             !third_party_entries()
                 .iter()
-                .any(|e| e.name.to_ascii_lowercase().contains("slint"))
+                .any(|e| e.name.to_ascii_lowercase().contains("slint") || e.name == "image")
         );
     }
 
