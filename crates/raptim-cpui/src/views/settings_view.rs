@@ -3,11 +3,12 @@
 
 mod logic;
 
+use crate::icons::display_bitmap;
 use crate::shell;
 use crate::state::{AppEvent, CpuiApp, UiCommand};
 use crate::theme::FluentPalette;
 use crate::ui_helpers;
-use cpui::{Align, CursorIcon, IconName, Key, Scrollbar, Shortcut, Sizing, Ui};
+use cpui::{Bitmap, Color, CursorIcon, IconName, Key, Scrollbar, Shortcut, Sizing, Ui};
 use logic::{
     CaptureAction, SAVED_INDICATOR_DURATION, SettingErrorTarget, URL_CHANGELOG, URL_CPUI,
     URL_ISSUES, URL_REPO, URL_RUST,
@@ -20,7 +21,25 @@ use raptim_core::{
     },
     paths, platform,
 };
-use std::time::Instant;
+use std::{sync::OnceLock, time::Instant};
+
+const APP_LOGO_PNG: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/app_logo.png"));
+
+/// Returns the cached 64x64 Raptim logo `Bitmap` decoded once from `OUT_DIR/app_logo.png`.
+fn app_logo_bitmap() -> Option<Bitmap> {
+    static LOGO: OnceLock<Option<Bitmap>> = OnceLock::new();
+    LOGO.get_or_init(|| display_bitmap(APP_LOGO_PNG)).clone()
+}
+
+/// Crisp Fluent control border visible on both light (`#DDDDDD`) and dark (`#484848` over `#3A3A3A`).
+#[inline]
+fn control_border(ui: &Ui<'_>, palette: &FluentPalette) -> Color {
+    if palette.dark {
+        ui.theme().border
+    } else {
+        palette.stroke
+    }
+}
 
 /// Settings child window state (owned by `views/settings_view.rs`).
 #[derive(Default)]
@@ -277,92 +296,177 @@ pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
 }
 
 #[inline(never)]
+fn header_tab_pill(
+    ui: &mut Ui<'_>,
+    palette: &FluentPalette,
+    label: &str,
+    tooltip: &str,
+    width: f32,
+    active: bool,
+) -> (bool, i32) {
+    let border_col = control_border(ui, palette);
+    let resp = ui.stack().w(width).h(26).children(|ui| {
+        let resp = ui
+            .canvas(width, 26)
+            .focusable()
+            .keys(&[Key::Enter, Key::Space, Key::Left, Key::Right])
+            .rounded(5)
+            .aria_role(cpui::accesskit::Role::Tab)
+            .aria_label(label)
+            .paint(|_| {});
+        let bg = if active {
+            palette.control_bg
+        } else if resp.hovered() {
+            palette.surface
+        } else {
+            ui_helpers::transparent()
+        };
+        let mut pill = ui.row().fill().px(4).center().rounded(5).bg(bg);
+        if resp.focused() {
+            pill = pill.border(1, palette.accent);
+        } else if active {
+            pill = pill.border(palette.hairline, border_col);
+        }
+        pill.children(|ui| {
+            let mut txt = ui
+                .text(label)
+                .text_size(12)
+                .text_color(if active {
+                    palette.foreground
+                } else {
+                    palette.muted
+                })
+                .truncate();
+            if active {
+                txt = txt.font_semibold();
+            }
+            drop(txt);
+        });
+        resp
+    });
+    if resp.hovered() {
+        ui.set_cursor(CursorIcon::Pointer);
+    }
+    if !tooltip.is_empty() {
+        ui.tooltip(&resp, tooltip);
+    }
+    let mut step = 0;
+    let mut activated = resp.clicked();
+    if resp.focused() {
+        if ui.take_key(Key::Enter) || ui.take_key(Key::Space) {
+            activated = true;
+        } else if ui.take_key(Key::Left) {
+            step = -1;
+        } else if ui.take_key(Key::Right) {
+            step = 1;
+        }
+    }
+    (activated, step)
+}
+
+#[inline(never)]
 fn render_header(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
-    let mut page = app.settings_state.page.clamp(0, 3);
+    let current_page = app.settings_state.page.clamp(0, 3);
+    let mut next_page = current_page;
     let saved_visible =
         app.settings_state.saved_until.is_some() && !app.settings_state.has_inline_error();
+    let en = i18n::is_en();
+    let tabs: [(i32, &str, &str, f32); 4] = if en {
+        [
+            (0, "General", "General", 64.0),
+            (1, "Window", "Summon & Window", 66.0),
+            (2, "DND", "Do Not Disturb", 48.0),
+            (3, "Data & About", "Data & About", 94.0),
+        ]
+    } else {
+        [
+            (0, "常规", "常规", 52.0),
+            (1, "呼出与窗口", "呼出与窗口", 86.0),
+            (2, "勿扰", "游戏勿扰", 52.0),
+            (3, "数据与关于", "数据与关于", 86.0),
+        ]
+    };
 
-    ui.column().w_fill().children(|ui| {
-        ui.row()
-            .w_fill()
-            .h(46)
-            .px(14)
-            .gap(8)
-            .items_center()
-            .bg(palette.navigation)
-            .children(|ui| {
-                // 4 segmented pill tabs in the unified top bar.
-                let changed = ui
-                    .segmented(&mut page)
-                    .small()
-                    .aria_label(i18n::t("设置分组", "Settings tabs"))
-                    .children(|group| {
-                        group
-                            .item(0, i18n::t("常规", "General"))
-                            .tooltip(i18n::t("常规", "General"));
-                        group
-                            .item(1, i18n::t("呼出与窗口", "Window"))
-                            .tooltip(i18n::t("呼出与窗口", "Summon & Window"));
-                        group
-                            .item(2, i18n::t("勿扰", "DND"))
-                            .tooltip(i18n::t("游戏勿扰", "Do Not Disturb"));
-                        group
-                            .item(3, i18n::t("数据与关于", "Data & About"))
-                            .tooltip(i18n::t("数据与关于", "Data & About"));
-                    });
-                if changed {
-                    if page != 3
-                        && (app.settings_state.checking_update
-                            || !app.settings_state.update_version.is_empty())
-                    {
-                        logic::dismiss_update_notice(app, true);
-                    }
-                    logic::stop_recording(app);
-                    if page == 0 {
-                        logic::refresh_autostart_warning(app);
-                    } else if page == 3 {
-                        logic::refresh_error_log_flag(app);
-                    }
-                    app.settings_state.page = page;
-                }
-
-                // Draggable titlebar spacer + transient "Saved" indicator.
-                ui.row()
-                    .w(Sizing::FILL)
-                    .h(30)
-                    .gap(4)
-                    .justify_end()
-                    .items_center()
-                    .drag_window()
-                    .children(|ui| {
-                        if saved_visible {
-                            ui.icon(IconName::Check).size(13).text_color(palette.accent);
-                            ui.text(i18n::t("已保存", "Saved"))
-                                .text_size(12)
-                                .text_color(palette.muted);
+    ui.row()
+        .w_fill()
+        .h(46)
+        .pl(14)
+        .pr(14)
+        .pt(8)
+        .pb(6)
+        .gap(8)
+        .items_center()
+        .bg(palette.navigation)
+        .children(|ui| {
+            // Compact 4-pill track matching `ui/app.slint` SettingsWindow header.
+            ui.row()
+                .h(30)
+                .p(2)
+                .gap(2)
+                .items_center()
+                .bg(palette.hover)
+                .border(palette.hairline, palette.subtle_stroke)
+                .rounded(7)
+                .children(|ui| {
+                    for &(idx, label, tip, width) in &tabs {
+                        let (activated, step) =
+                            header_tab_pill(ui, palette, label, tip, width, idx == current_page);
+                        if activated {
+                            next_page = idx;
+                        } else if step != 0 {
+                            next_page = (current_page + step + 4) % 4;
                         }
-                    });
+                    }
+                });
 
-                let close = i18n::t("关闭", "Close");
-                if ui
-                    .button(close)
-                    .icon(IconName::Close)
-                    .icon_only()
-                    .ghost()
-                    .small()
-                    .tab_stop(false)
-                    .tooltip(close)
-                    .clicked()
-                {
-                    request_close_settings(app);
-                }
-            });
+            // Draggable titlebar spacer + transient "Saved" indicator.
+            ui.row()
+                .w(Sizing::FILL)
+                .h(30)
+                .pr(2)
+                .gap(3)
+                .justify_end()
+                .items_center()
+                .drag_window()
+                .children(|ui| {
+                    if saved_visible {
+                        ui.icon(IconName::Check).size(13).text_color(palette.accent);
+                        ui.text(i18n::t("已保存", "Saved"))
+                            .text_size(11.5)
+                            .text_color(palette.muted);
+                    }
+                });
 
-        ui.row()
-            .w_fill()
-            .h(palette.hairline)
-            .bg(palette.subtle_stroke);
-    });
+            let close = i18n::t("关闭", "Close");
+            if ui_helpers::chrome_icon_button(
+                ui,
+                palette,
+                IconName::Close,
+                close,
+                false,
+                true,
+                true,
+            )
+            .clicked()
+            {
+                request_close_settings(app);
+            }
+        });
+
+    if next_page != current_page {
+        if next_page != 3
+            && (app.settings_state.checking_update || !app.settings_state.update_version.is_empty())
+        {
+            logic::dismiss_update_notice(app, true);
+        }
+        logic::stop_recording(app);
+        if next_page == 0 {
+            logic::refresh_autostart_warning(app);
+        } else if next_page == 3 {
+            logic::refresh_error_log_flag(app);
+        }
+        app.settings_state.page = next_page;
+    }
 }
 
 // =============================================================================
@@ -404,6 +508,193 @@ fn setting_row(
     });
 }
 
+fn setting_row_210(
+    ui: &mut Ui<'_>,
+    palette: &FluentPalette,
+    label: &str,
+    description: Option<&str>,
+    divider: bool,
+    control: impl FnOnce(&mut Ui<'_>),
+) {
+    let mut control = Some(control);
+    ui_helpers::setting_row_210(ui, palette, label, description, divider, &mut |ui| {
+        if let Some(control) = control.take() {
+            control(ui);
+        }
+    });
+}
+
+/// Compact `26x28` Fluent stepper button (`−` / `+`) matching `ui/chrome.slint`'s `StepperButton`.
+#[inline(never)]
+fn stepper_button(
+    ui: &mut Ui<'_>,
+    palette: &FluentPalette,
+    symbol: &str,
+    tooltip: &str,
+    enabled: bool,
+) -> bool {
+    let border_col = control_border(ui, palette);
+    ui.row().disabled(!enabled).children(|ui| {
+        let resp = ui.stack().w(26).h(28).children(|ui| {
+            let resp = ui
+                .canvas(26, 28)
+                .focusable()
+                .keys(&[Key::Enter, Key::Space])
+                .rounded(palette.radius_sm)
+                .aria_role(cpui::accesskit::Role::Button)
+                .aria_label(tooltip)
+                .paint(|_| {});
+            let hovered = enabled && resp.hovered();
+            let pressed = enabled && resp.pressed();
+            let bg = if !enabled {
+                palette.navigation
+            } else if pressed {
+                palette.selection
+            } else if hovered {
+                palette.navigation
+            } else {
+                palette.control_bg
+            };
+            let stroke = if enabled && resp.focused() {
+                palette.accent
+            } else if enabled {
+                border_col
+            } else {
+                palette.subtle_stroke
+            };
+            ui.row()
+                .fill()
+                .center()
+                .bg(bg)
+                .border(1, stroke)
+                .rounded(palette.radius_sm)
+                .children(|ui| {
+                    ui.text(symbol).text_size(13).text_color(if enabled {
+                        palette.foreground
+                    } else {
+                        palette.muted
+                    });
+                });
+            resp
+        });
+        if enabled && resp.hovered() {
+            ui.set_cursor(CursorIcon::Pointer);
+        }
+        if !tooltip.is_empty() {
+            ui.tooltip(&resp, tooltip);
+        }
+        enabled && resp.clicked()
+    })
+}
+
+/// `48x28` UI scale percentage box matching `ui/app.slint` (navigation bg + hairline/stroke border;
+/// accent semibold text and click-to-reset when `!= 100%`, never a solid blue primary button).
+#[inline(never)]
+fn scale_percent_box(
+    ui: &mut Ui<'_>,
+    palette: &FluentPalette,
+    shown_scale: u16,
+    applied_scale: u16,
+) -> bool {
+    let can_reset = applied_scale != DEFAULT_UI_SCALE_PERCENT;
+    let accent_text = shown_scale != DEFAULT_UI_SCALE_PERCENT;
+    let pct_text = format!("{shown_scale}%");
+    let tooltip = if can_reset {
+        i18n::t("点击重置为 100%", "Click to reset to 100%")
+    } else {
+        i18n::t("100% 默认 · Ctrl+0 重置", "100% Default · Ctrl+0 to reset")
+    };
+    let aria = i18n::t("重置界面大小为 100%", "Reset UI size to 100%");
+    let rest_border = if can_reset {
+        control_border(ui, palette)
+    } else {
+        palette.subtle_stroke
+    };
+    let resp = ui.stack().w(48).h(28).children(|ui| {
+        let mut canvas = ui
+            .canvas(48, 28)
+            .rounded(palette.radius_sm)
+            .aria_role(cpui::accesskit::Role::Button)
+            .aria_label(aria)
+            .aria_value(&pct_text);
+        if can_reset {
+            canvas = canvas.focusable().keys(&[Key::Enter, Key::Space]);
+        }
+        let resp = canvas.paint(|_| {});
+        let bg = if can_reset && resp.hovered() {
+            palette.hover
+        } else {
+            palette.navigation
+        };
+        let border = if can_reset && resp.focused() {
+            palette.accent
+        } else {
+            rest_border
+        };
+        ui.row()
+            .fill()
+            .center()
+            .bg(bg)
+            .border(1, border)
+            .rounded(palette.radius_sm)
+            .children(|ui| {
+                let mut txt = ui
+                    .text(&pct_text)
+                    .text_size(12)
+                    .tabular_nums(true)
+                    .text_color(if accent_text {
+                        palette.accent
+                    } else {
+                        palette.foreground
+                    });
+                if accent_text {
+                    txt = txt.font_semibold();
+                }
+                drop(txt);
+            });
+        resp
+    });
+    ui.tooltip(&resp, tooltip);
+    if can_reset && resp.hovered() {
+        ui.set_cursor(CursorIcon::Pointer);
+    }
+    can_reset && resp.clicked()
+}
+
+/// `48x28` integer value box for edge strip width (`1..=12`, no `"px"` suffix).
+#[inline(never)]
+fn strip_width_value_box(ui: &mut Ui<'_>, palette: &FluentPalette, value: u32, enabled: bool) {
+    let text = format!("{value}");
+    let border_col = if enabled {
+        control_border(ui, palette)
+    } else {
+        palette.subtle_stroke
+    };
+    let (_, resp) = ui
+        .row()
+        .w(48)
+        .h(28)
+        .center()
+        .bg(if enabled {
+            palette.control_bg
+        } else {
+            palette.navigation
+        })
+        .border(1, border_col)
+        .rounded(palette.radius_sm)
+        .children_with_response(|ui| {
+            ui.text(&text)
+                .text_size(12.5)
+                .tabular_nums(true)
+                .text_color(if enabled {
+                    palette.foreground
+                } else {
+                    palette.muted
+                });
+        });
+    ui.tooltip(&resp, i18n::t("1–12 个物理像素", "1–12 physical pixels"));
+}
+
 #[inline(never)]
 fn switch_row(
     ui: &mut Ui<'_>,
@@ -439,7 +730,7 @@ fn render_general_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalett
     settings_card(ui, palette, i18n::t("外观", "Appearance"), None, |ui| {
         // Theme mode
         let mut theme_mode = app.settings.theme_mode.min(2);
-        setting_row(
+        setting_row_210(
             ui,
             palette,
             i18n::t("外观主题", "Theme"),
@@ -448,7 +739,7 @@ fn render_general_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalett
             |ui| {
                 if ui
                     .segmented(&mut theme_mode)
-                    .small()
+                    .w_fill()
                     .aria_label(i18n::t("外观主题", "Theme"))
                     .children(|g| {
                         g.item(0, i18n::t("自动", "Auto"));
@@ -465,7 +756,7 @@ fn render_general_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalett
 
         // Language
         let mut lang = app.settings.language.min(2);
-        setting_row(
+        setting_row_210(
             ui,
             palette,
             i18n::t("界面语言", "Language"),
@@ -474,7 +765,7 @@ fn render_general_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalett
             |ui| {
                 if ui
                     .segmented(&mut lang)
-                    .small()
+                    .w_fill()
                     .aria_label(i18n::t("界面语言", "Language"))
                     .children(|g| {
                         g.item(0, i18n::t("自动", "Auto"));
@@ -497,7 +788,7 @@ fn render_general_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalett
             .unwrap_or(applied_scale)
             .clamp(UI_SCALE_UI_MIN_PERCENT, UI_SCALE_UI_MAX_PERCENT);
 
-        setting_row(
+        setting_row_210(
             ui,
             palette,
             i18n::t("界面大小", "UI Scale"),
@@ -510,7 +801,8 @@ fn render_general_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalett
                         UI_SCALE_UI_MIN_PERCENT..=UI_SCALE_UI_MAX_PERCENT,
                     )
                     .step(5)
-                    .w(88)
+                    .w(96)
+                    .min_h(28)
                     .response();
                 if slider_resp.pressed() {
                     app.settings_state.ui_scale_draft = Some(draft_scale);
@@ -524,59 +816,40 @@ fn render_general_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalett
                     }
                 }
 
-                if ui
-                    .button("−")
-                    .outline()
-                    .small()
-                    .w(26)
-                    .disabled(applied_scale <= UI_SCALE_UI_MIN_PERCENT)
-                    .tooltip(i18n::t("缩小界面大小", "Decrease UI scale"))
-                    .clicked()
-                {
-                    let next = step_ui_scale_percent(applied_scale, -1);
-                    let mut draft = app.settings.clone();
-                    draft.ui_scale_percent = next;
-                    commit(app, draft, SettingErrorTarget::Status, false);
-                }
-
                 let shown_scale = app.settings_state.ui_scale_draft.unwrap_or(applied_scale);
-                let pct_text = format!("{shown_scale}%");
-                let pct_tip = if applied_scale != DEFAULT_UI_SCALE_PERCENT {
-                    i18n::t("点击重置为 100%", "Click to reset to 100%")
-                } else {
-                    i18n::t("100% 默认 · Ctrl+0 重置", "100% Default · Ctrl+0 to reset")
-                };
-                let pct_btn = ui
-                    .button(&pct_text)
-                    .small()
-                    .w(50)
-                    .disabled(applied_scale == DEFAULT_UI_SCALE_PERCENT)
-                    .tooltip(pct_tip);
-                let pct_btn = if shown_scale != DEFAULT_UI_SCALE_PERCENT {
-                    pct_btn.primary()
-                } else {
-                    pct_btn.outline()
-                };
-                if pct_btn.clicked() {
-                    let mut draft = app.settings.clone();
-                    draft.ui_scale_percent = DEFAULT_UI_SCALE_PERCENT;
-                    commit(app, draft, SettingErrorTarget::Status, false);
-                }
+                ui.row().w(108).h(28).gap(4).items_center().children(|ui| {
+                    if stepper_button(
+                        ui,
+                        palette,
+                        "−",
+                        i18n::t("缩小界面大小", "Decrease UI scale"),
+                        applied_scale > UI_SCALE_UI_MIN_PERCENT,
+                    ) {
+                        let next = step_ui_scale_percent(applied_scale, -1);
+                        let mut draft = app.settings.clone();
+                        draft.ui_scale_percent = next;
+                        commit(app, draft, SettingErrorTarget::Status, false);
+                    }
 
-                if ui
-                    .button("+")
-                    .outline()
-                    .small()
-                    .w(26)
-                    .disabled(applied_scale >= UI_SCALE_UI_MAX_PERCENT)
-                    .tooltip(i18n::t("放大界面大小", "Increase UI scale"))
-                    .clicked()
-                {
-                    let next = step_ui_scale_percent(applied_scale, 1);
-                    let mut draft = app.settings.clone();
-                    draft.ui_scale_percent = next;
-                    commit(app, draft, SettingErrorTarget::Status, false);
-                }
+                    if scale_percent_box(ui, palette, shown_scale, applied_scale) {
+                        let mut draft = app.settings.clone();
+                        draft.ui_scale_percent = DEFAULT_UI_SCALE_PERCENT;
+                        commit(app, draft, SettingErrorTarget::Status, false);
+                    }
+
+                    if stepper_button(
+                        ui,
+                        palette,
+                        "+",
+                        i18n::t("放大界面大小", "Increase UI scale"),
+                        applied_scale < UI_SCALE_UI_MAX_PERCENT,
+                    ) {
+                        let next = step_ui_scale_percent(applied_scale, 1);
+                        let mut draft = app.settings.clone();
+                        draft.ui_scale_percent = next;
+                        commit(app, draft, SettingErrorTarget::Status, false);
+                    }
+                });
             },
         );
 
@@ -623,7 +896,7 @@ fn render_general_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalett
         |ui| {
             // Launch mode
             let mut dbl = app.settings.double_click;
-            setting_row(
+            setting_row_210(
                 ui,
                 palette,
                 i18n::t("启动方式", "Launch mode"),
@@ -632,7 +905,7 @@ fn render_general_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalett
                 |ui| {
                     if ui
                         .segmented(&mut dbl)
-                        .small()
+                        .w_fill()
                         .aria_label(i18n::t("启动方式", "Launch mode"))
                         .children(|g| {
                             g.item(false, i18n::t("单击", "Single click"));
@@ -830,7 +1103,7 @@ fn render_general_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalett
                     500.. => 600u32,
                     _ => 350u32,
                 };
-                setting_row(
+                setting_row_210(
                     ui,
                     palette,
                     i18n::t("悬停延迟", "Hover delay"),
@@ -839,7 +1112,7 @@ fn render_general_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalett
                     |ui| {
                         if ui
                             .segmented(&mut delay)
-                            .small()
+                            .w_fill()
                             .aria_label(i18n::t("悬停延迟", "Hover delay"))
                             .children(|g| {
                                 g.item(200u32, "200 ms");
@@ -887,14 +1160,14 @@ fn render_summon_window_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fluent
             } else {
                 app.settings.hotkey.clone()
             };
-            setting_row(
+            setting_row_210(
                 ui,
                 palette,
                 i18n::t("呼出热键", "Global hotkey"),
                 None,
                 true,
                 |ui| {
-                    let rec_btn = ui.button(&rec_label).small().w(128);
+                    let rec_btn = ui.button(&rec_label).w(128);
                     let rec_btn = if recording {
                         rec_btn.primary()
                     } else {
@@ -906,8 +1179,7 @@ fn render_summon_window_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fluent
                     if ui
                         .button(i18n::t("恢复默认", "Reset"))
                         .outline()
-                        .small()
-                        .w(74)
+                        .w(76)
                         .clicked()
                     {
                         logic::stop_recording(app);
@@ -946,7 +1218,7 @@ fn render_summon_window_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fluent
 
         if mid_on {
             let mut long_press = app.settings.middle_click_long_press;
-            setting_row(
+            setting_row_210(
                 ui,
                 palette,
                 i18n::t("触发方式", "Trigger mode"),
@@ -955,7 +1227,7 @@ fn render_summon_window_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fluent
                 |ui| {
                     if ui
                         .segmented(&mut long_press)
-                        .small()
+                        .w_fill()
                         .aria_label(i18n::t("触发方式", "Trigger mode"))
                         .children(|g| {
                             g.item(true, i18n::t("长按（推荐）", "Long press"));
@@ -970,7 +1242,7 @@ fn render_summon_window_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fluent
             );
 
             let mut scope = app.settings.middle_click_scope.min(1);
-            setting_row(
+            setting_row_210(
                 ui,
                 palette,
                 i18n::t("生效范围", "Scope"),
@@ -979,16 +1251,16 @@ fn render_summon_window_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fluent
                 |ui| {
                     if ui
                         .segmented(&mut scope)
-                        .small()
+                        .w_fill()
                         .aria_label(i18n::t("生效范围", "Scope"))
                         .children(|g| {
                             g.item(
                                 Settings::MIDDLE_CLICK_SCOPE_GLOBAL,
-                                i18n::t("全局", "Global"),
+                                i18n::t("全局", "Anywhere"),
                             );
                             g.item(
                                 Settings::MIDDLE_CLICK_SCOPE_DESKTOP_TASKBAR,
-                                i18n::t("桌面与任务栏", "Desktop & taskbar"),
+                                i18n::t("桌面与任务栏", "Desktop"),
                             );
                         })
                     {
@@ -1001,7 +1273,7 @@ fn render_summon_window_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fluent
         }
 
         let mut summon_pos = app.settings.effective_summon_position();
-        setting_row(
+        setting_row_210(
             ui,
             palette,
             i18n::t("呼出位置", "Summon position"),
@@ -1010,12 +1282,12 @@ fn render_summon_window_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fluent
             |ui| {
                 if ui
                     .segmented(&mut summon_pos)
-                    .small()
+                    .w_fill()
                     .aria_label(i18n::t("呼出位置", "Summon position"))
                     .children(|g| {
                         g.item(
                             Settings::SUMMON_POSITION_REMEMBER,
-                            i18n::t("上次位置", "Remember"),
+                            i18n::t("上次位置", "Last"),
                         );
                         g.item(
                             Settings::SUMMON_POSITION_CURSOR_SCREEN,
@@ -1023,7 +1295,7 @@ fn render_summon_window_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fluent
                         );
                         g.item(
                             Settings::SUMMON_POSITION_AT_CURSOR,
-                            i18n::t("跟随光标", "At cursor"),
+                            i18n::t("跟随光标", "Cursor"),
                         );
                     })
                 {
@@ -1077,8 +1349,8 @@ fn render_summon_window_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fluent
 
                 let strip_desc = if app.settings.edge_hover_reveal {
                     i18n::t(
-                        "物理像素；关闭露边后悬停边缘仍可展开",
-                        "Physical px; hover still expands when hidden",
+                        "物理像素；关闭后悬停边缘仍可展开",
+                        "Physical px; hover still expands when off",
                     )
                 } else {
                     i18n::t(
@@ -1092,7 +1364,7 @@ fn render_summon_window_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fluent
                     .strip_width_draft
                     .unwrap_or(applied_width)
                     .clamp(1, 12);
-                setting_row(
+                setting_row_210(
                     ui,
                     palette,
                     i18n::t("露边宽度", "Strip width"),
@@ -1102,7 +1374,8 @@ fn render_summon_window_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fluent
                         let resp = ui
                             .slider(&mut draft_width, 1u32..=12u32)
                             .step(1)
-                            .w(84)
+                            .w(96)
+                            .min_h(28)
                             .disabled(!strip_vis)
                             .response();
                         if resp.pressed() {
@@ -1116,46 +1389,35 @@ fn render_summon_window_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fluent
                                 commit(app, draft, SettingErrorTarget::Status, false);
                             }
                         }
-                        if ui
-                            .button("−")
-                            .outline()
-                            .small()
-                            .w(24)
-                            .disabled(!strip_vis || applied_width <= 1)
-                            .tooltip(i18n::t("减小露边宽度", "Decrease strip width"))
-                            .clicked()
-                        {
-                            let mut draft = app.settings.clone();
-                            draft.edge_strip_width_px = applied_width.saturating_sub(1).max(1);
-                            commit(app, draft, SettingErrorTarget::Status, false);
-                        }
                         let shown_w = app
                             .settings_state
                             .strip_width_draft
                             .unwrap_or(applied_width);
-                        ui.text(format!("{shown_w} px"))
-                            .text_size(12)
-                            .tabular_nums(true)
-                            .text_color(if strip_vis {
-                                palette.foreground
-                            } else {
-                                palette.muted
-                            })
-                            .w(36)
-                            .text_align(Align::Center);
-                        if ui
-                            .button("+")
-                            .outline()
-                            .small()
-                            .w(24)
-                            .disabled(!strip_vis || applied_width >= 12)
-                            .tooltip(i18n::t("增大露边宽度", "Increase strip width"))
-                            .clicked()
-                        {
-                            let mut draft = app.settings.clone();
-                            draft.edge_strip_width_px = (applied_width + 1).min(12);
-                            commit(app, draft, SettingErrorTarget::Status, false);
-                        }
+                        ui.row().w(108).h(28).gap(4).items_center().children(|ui| {
+                            if stepper_button(
+                                ui,
+                                palette,
+                                "−",
+                                i18n::t("减小露边宽度", "Decrease strip width"),
+                                strip_vis && applied_width > 1,
+                            ) {
+                                let mut draft = app.settings.clone();
+                                draft.edge_strip_width_px = applied_width.saturating_sub(1).max(1);
+                                commit(app, draft, SettingErrorTarget::Status, false);
+                            }
+                            strip_width_value_box(ui, palette, shown_w, strip_vis);
+                            if stepper_button(
+                                ui,
+                                palette,
+                                "+",
+                                i18n::t("增大露边宽度", "Increase strip width"),
+                                strip_vis && applied_width < 12,
+                            ) {
+                                let mut draft = app.settings.clone();
+                                draft.edge_strip_width_px = (applied_width + 1).min(12);
+                                commit(app, draft, SettingErrorTarget::Status, false);
+                            }
+                        });
                     },
                 );
 
@@ -1168,19 +1430,14 @@ fn render_summon_window_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fluent
                     (3usize, i18n::t("400 ms（保守）", "400 ms (Slow)")),
                     (4usize, i18n::t("关闭（仅主动呼出）", "Off (Manual only)")),
                 ];
-                setting_row(
+                setting_row_210(
                     ui,
                     palette,
                     i18n::t("悬停呼出", "Hover reveal"),
                     None,
                     true,
                     |ui| {
-                        if ui
-                            .select(&mut preset, &reveal_options)
-                            .small()
-                            .w(168)
-                            .changed()
-                        {
+                        if ui.select(&mut preset, &reveal_options).w(210).changed() {
                             let mut draft = app.settings.clone();
                             logic::apply_edge_reveal_preset(&mut draft, preset);
                             commit(app, draft, SettingErrorTarget::Status, false);
@@ -1194,7 +1451,7 @@ fn render_summon_window_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fluent
                     450.. => 450u32,
                     _ => 250u32,
                 };
-                setting_row(
+                setting_row_210(
                     ui,
                     palette,
                     i18n::t("收起延迟", "Collapse delay"),
@@ -1203,7 +1460,7 @@ fn render_summon_window_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fluent
                     |ui| {
                         if ui
                             .segmented(&mut collapse_ms)
-                            .small()
+                            .w_fill()
                             .aria_label(i18n::t("收起延迟", "Collapse delay"))
                             .children(|g| {
                                 g.item(150u32, "150 ms");
@@ -1278,14 +1535,14 @@ fn render_summon_window_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fluent
                 } else {
                     app.settings.pin_shortcut.clone()
                 };
-                setting_row(
+                setting_row_210(
                     ui,
                     palette,
                     i18n::t("固定快捷键", "Pin shortcut"),
                     None,
                     true,
                     |ui| {
-                        let rec_btn = ui.button(&rec_label).small().w(128);
+                        let rec_btn = ui.button(&rec_label).w(128);
                         let rec_btn = if recording {
                             rec_btn.primary()
                         } else {
@@ -1297,8 +1554,7 @@ fn render_summon_window_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fluent
                         if ui
                             .button(i18n::t("恢复默认", "Reset"))
                             .outline()
-                            .small()
-                            .w(74)
+                            .w(76)
                             .clicked()
                         {
                             logic::stop_recording(app);
@@ -1321,7 +1577,7 @@ fn render_summon_window_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fluent
                 card_divider(ui, palette);
             }
 
-            setting_row(
+            setting_row_210(
                 ui,
                 palette,
                 i18n::t("主窗口位置", "Main window position"),
@@ -1331,7 +1587,7 @@ fn render_summon_window_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fluent
                     if ui
                         .button(i18n::t("恢复窗口位置", "Restore window position"))
                         .outline()
-                        .small()
+                        .w(210)
                         .clicked()
                     {
                         app.events
@@ -1432,7 +1688,7 @@ fn render_dnd_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
                 .text_size(11.5)
                 .text_color(palette.muted);
 
-                ui.row().w_fill().gap(6).items_center().children(|ui| {
+                ui.row().w_fill().h(28).gap(6).items_center().children(|ui| {
                     let composing = !ui.input().preedit.is_empty();
                     let input_resp = ui
                         .text_input(&mut app.settings_state.protected_input)
@@ -1440,7 +1696,6 @@ fn render_dnd_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
                             "输入程序完整路径或相对路径",
                             "Enter full or relative executable path",
                         ))
-                        .small()
                         .w_fill()
                         .response();
                     if input_resp.submitted() && !composing {
@@ -1449,20 +1704,22 @@ fn render_dnd_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
                     if ui
                         .button(i18n::t("添加", "Add"))
                         .outline()
-                        .small()
+                        .w(60)
                         .clicked()
                     {
                         add_submitted = true;
                     }
                     let browse_tip = i18n::t("浏览程序文件…", "Browse executable…");
-                    if ui
-                        .button(browse_tip)
-                        .icon(IconName::Folder)
-                        .icon_only()
-                        .outline()
-                        .small()
-                        .tooltip(browse_tip)
-                        .clicked()
+                    if ui_helpers::chrome_icon_button(
+                        ui,
+                        palette,
+                        IconName::Folder,
+                        browse_tip,
+                        false,
+                        false,
+                        true,
+                    )
+                    .clicked()
                     {
                         browse_clicked = true;
                     }
@@ -1496,43 +1753,54 @@ fn render_dnd_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
                 });
             } else {
                 let mut remove_idx = None;
-                ui.column().w_fill().px(8).py(6).gap(2).children(|ui| {
-                    for (idx, path) in app.settings.protected_apps.iter().enumerate() {
-                        ui.key(("protected_app", idx), |ui| {
-                            ui.row()
-                                .w_fill()
-                                .px(6)
-                                .py(3)
-                                .gap(6)
-                                .items_center()
-                                .rounded(palette.radius_sm)
-                                .hover(|s| s.bg(palette.hover))
-                                .children(|ui| {
-                                    let text_resp = ui
-                                        .text(path)
-                                        .text_size(12)
-                                        .text_color(palette.foreground)
-                                        .w_fill()
-                                        .truncate()
-                                        .response();
-                                    ui.tooltip(&text_resp, path);
+                ui.column()
+                    .w_fill()
+                    .pl(8)
+                    .pr(14)
+                    .py(6)
+                    .gap(2)
+                    .children(|ui| {
+                        for (idx, path) in app.settings.protected_apps.iter().enumerate() {
+                            ui.key(("protected_app", idx), |ui| {
+                                ui.row()
+                                    .w_fill()
+                                    .h(28)
+                                    .pl(6)
+                                    .pr(0)
+                                    .gap(6)
+                                    .items_center()
+                                    .rounded(palette.radius_sm)
+                                    .bg(ui_helpers::transparent())
+                                    .hover(|s| s.bg(palette.hover))
+                                    .children(|ui| {
+                                        let text_resp = ui
+                                            .text(path)
+                                            .text_size(12)
+                                            .text_color(palette.foreground)
+                                            .w_fill()
+                                            .truncate()
+                                            .response();
+                                        ui.tooltip(&text_resp, path);
 
-                                    let rm_tip = format!("{}{path}", i18n::t("移除 ", "Remove "));
-                                    if ui
-                                        .button(&rm_tip)
-                                        .icon(IconName::Close)
-                                        .icon_only()
-                                        .ghost()
-                                        .small()
-                                        .tooltip(&rm_tip)
+                                        let rm_tip =
+                                            format!("{}{path}", i18n::t("移除 ", "Remove "));
+                                        if ui_helpers::chrome_icon_button(
+                                            ui,
+                                            palette,
+                                            IconName::Close,
+                                            &rm_tip,
+                                            false,
+                                            false,
+                                            true,
+                                        )
                                         .clicked()
-                                    {
-                                        remove_idx = Some(idx);
-                                    }
-                                });
-                        });
-                    }
-                });
+                                        {
+                                            remove_idx = Some(idx);
+                                        }
+                                    });
+                            });
+                        }
+                    });
                 if let Some(idx) = remove_idx {
                     logic::remove_protected_app(app, idx);
                 }
@@ -1557,7 +1825,7 @@ fn render_data_about_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPal
             let data_path = paths::normal_path(&app.data_dir)
                 .to_string_lossy()
                 .into_owned();
-            setting_row(
+            setting_row_210(
                 ui,
                 palette,
                 i18n::t("数据目录", "Data folder"),
@@ -1566,8 +1834,8 @@ fn render_data_about_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPal
                 |ui| {
                     let (_, pill_resp) = ui
                         .row()
-                        .w(180)
-                        .h(26)
+                        .w(176)
+                        .h(28)
                         .px(8)
                         .items_center()
                         .bg(palette.navigation)
@@ -1583,14 +1851,16 @@ fn render_data_about_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPal
                     ui.tooltip(&pill_resp, &data_path);
 
                     let open_tip = i18n::t("打开数据目录", "Open data folder");
-                    if ui
-                        .button(open_tip)
-                        .icon(IconName::FolderOpen)
-                        .icon_only()
-                        .outline()
-                        .small()
-                        .tooltip(open_tip)
-                        .clicked()
+                    if ui_helpers::chrome_icon_button(
+                        ui,
+                        palette,
+                        IconName::Folder,
+                        open_tip,
+                        false,
+                        false,
+                        true,
+                    )
+                    .clicked()
                     {
                         app.events.send(AppEvent::UiCommand(UiCommand::OpenDataDir));
                     }
@@ -1620,11 +1890,10 @@ fn render_data_about_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPal
             let has_error_log = app.settings_state.has_error_log;
             let dialog_busy = app.file_dialog_open();
 
-            ui.row().w_fill().px(14).py(9).gap(8).children(|ui| {
+            ui.row().w_fill().px(14).py(7).gap(8).children(|ui| {
                 if ui
                     .button(i18n::t("备份数据库", "Backup database"))
                     .outline()
-                    .small()
                     .w_fill()
                     .disabled(dialog_busy)
                     .clicked()
@@ -1634,7 +1903,6 @@ fn render_data_about_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPal
                 if ui
                     .button(i18n::t("恢复备份", "Restore backup"))
                     .outline()
-                    .small()
                     .w_fill()
                     .disabled(dialog_busy)
                     .clicked()
@@ -1645,7 +1913,6 @@ fn render_data_about_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPal
                     && ui
                         .button(i18n::t("查看错误日志", "View error log"))
                         .outline()
-                        .small()
                         .w_fill()
                         .clicked()
                 {
@@ -1685,14 +1952,23 @@ fn render_data_about_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPal
         let mut copy_env_clicked = false;
         let mut open_legal_tab: Option<i32> = None;
 
-        // App title + version badge + Check updates button
-        ui.column().w_fill().px(14).py(10).gap(8).children(|ui| {
-            ui.row()
-                .w_fill()
-                .gap(8)
-                .justify_between()
-                .items_center()
-                .children(|ui| {
+        // App logo + title + version badge + Check updates button
+        let logo = app_logo_bitmap();
+        ui.column()
+            .w_fill()
+            .px(14)
+            .pt(8)
+            .pb(7)
+            .gap(7)
+            .children(|ui| {
+                ui.row().w_fill().gap(10).items_center().children(|ui| {
+                    if let Some(bmp) = &logo {
+                        ui.image(bmp).size(32.0, 32.0);
+                    } else {
+                        ui.icon(IconName::Rocket)
+                            .size(24)
+                            .text_color(palette.accent);
+                    }
                     ui.column().w(Sizing::FILL).gap(2).children(|ui| {
                         ui.row().gap(6).items_center().children(|ui| {
                             ui.text("Raptim")
@@ -1700,11 +1976,12 @@ fn render_data_about_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPal
                                 .font_semibold()
                                 .text_color(palette.foreground);
                             ui.row()
+                                .h(19)
                                 .px(6)
-                                .py(1)
+                                .items_center()
                                 .bg(palette.navigation)
                                 .border(palette.hairline, palette.stroke)
-                                .rounded(palette.radius_sm)
+                                .rounded(4)
                                 .children(|ui| {
                                     ui.text(format!("v{}", env!("CARGO_PKG_VERSION")))
                                         .text_size(11)
@@ -1716,7 +1993,8 @@ fn render_data_about_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPal
                             "Lightweight local launcher for Windows",
                         ))
                         .text_size(11.5)
-                        .text_color(palette.muted);
+                        .text_color(palette.muted)
+                        .truncate();
                     });
 
                     let check_label = if app.settings_state.checking_update {
@@ -1727,7 +2005,6 @@ fn render_data_about_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPal
                     if ui
                         .button(check_label)
                         .outline()
-                        .small()
                         .loading(app.settings_state.checking_update)
                         .clicked()
                     {
@@ -1735,94 +2012,94 @@ fn render_data_about_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPal
                     }
                 });
 
-            // Transient dismissible update banner (auto-clears after 15s / tab-switch / close)
-            if !app.settings_state.update_version.is_empty() {
-                ui.row()
-                    .w_fill()
-                    .px(10)
-                    .py(6)
-                    .gap(6)
-                    .items_center()
-                    .bg(palette.selection)
-                    .border(palette.hairline, palette.accent)
-                    .rounded(palette.radius_md)
-                    .children(|ui| {
-                        let msg = format!(
-                            "{}{}",
-                            i18n::t("发现新版本：v", "New release: v"),
-                            app.settings_state.update_version
-                        );
-                        ui.text(&msg)
-                            .text_size(12)
-                            .font_semibold()
-                            .text_color(palette.foreground)
-                            .w_fill()
-                            .truncate();
-                        if ui
-                            .button(i18n::t("前往下载", "Download"))
-                            .primary()
-                            .small()
+                // Transient dismissible update banner (auto-clears after 15s / tab-switch / close)
+                if !app.settings_state.update_version.is_empty() {
+                    ui.row()
+                        .w_fill()
+                        .pl(10)
+                        .pr(4)
+                        .py(4)
+                        .gap(6)
+                        .items_center()
+                        .bg(palette.selection)
+                        .border(palette.hairline, palette.accent)
+                        .rounded(palette.radius_md)
+                        .children(|ui| {
+                            let msg = format!(
+                                "{}{}",
+                                i18n::t("发现新版本：v", "New release: v"),
+                                app.settings_state.update_version
+                            );
+                            ui.text(&msg)
+                                .text_size(12)
+                                .font_semibold()
+                                .text_color(palette.foreground)
+                                .w_fill()
+                                .truncate();
+                            if ui
+                                .button(i18n::t("前往下载", "Download"))
+                                .primary()
+                                .small()
+                                .clicked()
+                            {
+                                open_release_clicked = true;
+                            }
+                            let dismiss_tip = i18n::t("关闭提示", "Dismiss");
+                            if ui_helpers::chrome_icon_button(
+                                ui,
+                                palette,
+                                IconName::Close,
+                                dismiss_tip,
+                                false,
+                                false,
+                                true,
+                            )
                             .clicked()
-                        {
-                            open_release_clicked = true;
-                        }
-                        let dismiss_tip = i18n::t("关闭提示", "Dismiss");
-                        if ui
-                            .button(dismiss_tip)
-                            .icon(IconName::Close)
-                            .icon_only()
-                            .ghost()
-                            .small()
-                            .tooltip(dismiss_tip)
-                            .clicked()
-                        {
-                            dismiss_update_clicked = true;
-                        }
-                    });
-            }
+                            {
+                                dismiss_update_clicked = true;
+                            }
+                        });
+                }
 
-            // External links + Copy env info
-            ui.row().w_fill().gap(6).children(|ui| {
-                if ui.button("GitHub").outline().small().w_fill().clicked() {
-                    open_url = Some(URL_REPO);
-                }
-                if ui
-                    .button(i18n::t("反馈问题", "Issues"))
-                    .outline()
-                    .small()
-                    .w_fill()
-                    .clicked()
-                {
-                    open_url = Some(URL_ISSUES);
-                }
-                if ui
-                    .button(i18n::t("更新日志", "Changelog"))
-                    .outline()
-                    .small()
-                    .w_fill()
-                    .clicked()
-                {
-                    open_url = Some(URL_CHANGELOG);
-                }
-                if ui
-                    .button(i18n::t("复制环境", "Copy env"))
-                    .outline()
-                    .small()
-                    .w_fill()
-                    .clicked()
-                {
-                    copy_env_clicked = true;
-                }
+                // External links + Copy env info
+                ui.row().w_fill().gap(6).children(|ui| {
+                    if ui.button("GitHub").outline().w_fill().clicked() {
+                        open_url = Some(URL_REPO);
+                    }
+                    if ui
+                        .button(i18n::t("反馈问题", "Issues"))
+                        .outline()
+                        .w_fill()
+                        .clicked()
+                    {
+                        open_url = Some(URL_ISSUES);
+                    }
+                    if ui
+                        .button(i18n::t("更新日志", "Changelog"))
+                        .outline()
+                        .w_fill()
+                        .clicked()
+                    {
+                        open_url = Some(URL_CHANGELOG);
+                    }
+                    if ui
+                        .button(i18n::t("复制环境", "Copy env"))
+                        .outline()
+                        .w_fill()
+                        .clicked()
+                    {
+                        copy_env_clicked = true;
+                    }
+                });
             });
-        });
 
         card_divider(ui, palette);
 
-        // License & Third-Party modals row
+        // License & Third-Party modals row (`210px` right group matching setting rows)
         ui.row()
             .w_fill()
             .px(14)
-            .py(8)
+            .py(7)
             .gap(8)
             .justify_between()
             .items_center()
@@ -1834,14 +2111,14 @@ fn render_data_about_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPal
                         .text_color(palette.foreground);
                     ui.text("Copyright (C) 2026 KHWLGH")
                         .text_size(11)
-                        .text_color(palette.muted);
+                        .text_color(palette.muted)
+                        .truncate();
                 });
-                ui.row().gap(6).children(|ui| {
+                ui.row().w(210).gap(6).items_center().children(|ui| {
                     if ui
                         .button(i18n::t("许可证", "License"))
                         .outline()
-                        .small()
-                        .w(88)
+                        .w_fill()
                         .clicked()
                     {
                         open_legal_tab = Some(0);
@@ -1849,8 +2126,7 @@ fn render_data_about_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPal
                     if ui
                         .button(i18n::t("第三方组件", "Third-party"))
                         .outline()
-                        .small()
-                        .w(96)
+                        .w_fill()
                         .clicked()
                     {
                         open_legal_tab = Some(1);
@@ -1860,70 +2136,83 @@ fn render_data_about_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPal
 
         card_divider(ui, palette);
 
-        // Clean Rust + CPUI (Apache-2.0) technology attribution footer (NO AboutSlint).
-        ui.row().w_fill().px(10).py(8).gap(8).children(|ui| {
-            let (_, rust_resp) = ui
-                .column()
-                .w(Sizing::FILL)
-                .px(10)
-                .py(10)
-                .gap(3)
-                .center()
-                .rounded(palette.radius_md)
-                .bg(palette.navigation)
-                .border(palette.hairline, palette.subtle_stroke)
-                .hover(|s| s.bg(palette.hover))
-                .children_with_response(|ui| {
-                    ui.icon(IconName::Terminal)
-                        .size(18)
-                        .text_color(palette.foreground);
-                    ui.text(format!("Rust {}", logic::rust_version()))
-                        .text_size(12.5)
-                        .font_semibold()
-                        .text_color(palette.foreground);
-                    ui.text("rust-lang.org")
-                        .text_size(11)
-                        .text_color(palette.muted);
-                });
-            ui.tooltip(&rust_resp, URL_RUST);
-            if rust_resp.hovered() {
-                ui.set_cursor(CursorIcon::Pointer);
-            }
-            if rust_resp.clicked() {
-                open_url = Some(URL_RUST);
-            }
+        // Clean flat 2-column Rust + CPUI (Apache-2.0) attribution footer (transparent at rest,
+        // centered vertical hairline divider, hover -> `palette.hover`, NO nested bordered boxes).
+        ui.row()
+            .w_fill()
+            .h(88)
+            .px(6)
+            .py(4)
+            .gap(6)
+            .items_center()
+            .children(|ui| {
+                let (_, rust_resp) = ui
+                    .column()
+                    .w(Sizing::FILL)
+                    .h_fill()
+                    .p(8)
+                    .gap(4)
+                    .center()
+                    .rounded(palette.radius_md)
+                    .bg(ui_helpers::transparent())
+                    .hover(|s| s.bg(palette.hover))
+                    .children_with_response(|ui| {
+                        ui.icon(IconName::Terminal)
+                            .size(22)
+                            .text_color(palette.foreground);
+                        ui.text(format!("Rust {}", logic::rust_version()))
+                            .text_size(12)
+                            .font_semibold()
+                            .text_color(palette.foreground);
+                        ui.text("rust-lang.org")
+                            .text_size(11)
+                            .text_color(palette.muted)
+                            .truncate();
+                    });
+                ui.tooltip(&rust_resp, URL_RUST);
+                if rust_resp.hovered() {
+                    ui.set_cursor(CursorIcon::Pointer);
+                }
+                if rust_resp.clicked() {
+                    open_url = Some(URL_RUST);
+                }
 
-            let (_, cpui_resp) = ui
-                .column()
-                .w(Sizing::FILL)
-                .px(10)
-                .py(10)
-                .gap(3)
-                .center()
-                .rounded(palette.radius_md)
-                .bg(palette.navigation)
-                .border(palette.hairline, palette.subtle_stroke)
-                .hover(|s| s.bg(palette.hover))
-                .children_with_response(|ui| {
-                    ui.icon(IconName::Sparkle)
-                        .size(18)
-                        .text_color(palette.accent);
-                    ui.text("CPUI 0.4.0")
-                        .text_size(12.5)
-                        .font_semibold()
-                        .text_color(palette.foreground);
-                    ui.text("Apache-2.0 · CPU Renderer")
-                        .text_size(11)
-                        .text_color(palette.muted);
-                });
-            ui.tooltip(&cpui_resp, URL_CPUI);
-            if cpui_resp.hovered() {
-                ui.set_cursor(CursorIcon::Pointer);
-            }
-            if cpui_resp.clicked() {
-                open_url = Some(URL_CPUI);
-            }
-        });
+                ui.column()
+                    .w(palette.hairline)
+                    .h(60)
+                    .bg(palette.subtle_stroke);
+
+                let (_, cpui_resp) = ui
+                    .column()
+                    .w(Sizing::FILL)
+                    .h_fill()
+                    .p(8)
+                    .gap(4)
+                    .center()
+                    .rounded(palette.radius_md)
+                    .bg(ui_helpers::transparent())
+                    .hover(|s| s.bg(palette.hover))
+                    .children_with_response(|ui| {
+                        ui.icon(IconName::Sparkle)
+                            .size(22)
+                            .text_color(palette.accent);
+                        ui.text("CPUI 0.4.0")
+                            .text_size(12)
+                            .font_semibold()
+                            .text_color(palette.foreground);
+                        ui.text("Apache-2.0 · CPU Renderer")
+                            .text_size(11)
+                            .text_color(palette.muted)
+                            .truncate();
+                    });
+                ui.tooltip(&cpui_resp, URL_CPUI);
+                if cpui_resp.hovered() {
+                    ui.set_cursor(CursorIcon::Pointer);
+                }
+                if cpui_resp.clicked() {
+                    open_url = Some(URL_CPUI);
+                }
+            });
 
         if check_updates_clicked {
             logic::start_update_check(app);
@@ -2025,7 +2314,7 @@ fn render_restore_confirm_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fl
                         i18n::t("确认恢复", "Restore"),
                         false,
                         false,
-                        true,
+                        false,
                     );
                     cancel = c;
                     confirm = ok;
@@ -2071,9 +2360,8 @@ fn render_legal_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalett
                 .rounded(palette.radius_lg)
                 .children(|ui| {
                     // Header tabs + Copy + Close
-                    ui.row().w_fill().gap(6).items_center().children(|ui| {
+                    ui.row().w_fill().h(28).gap(6).items_center().children(|ui| {
                         ui.segmented(&mut next_tab)
-                            .small()
                             .aria_label(i18n::t("许可与声明", "License and notices"))
                             .children(|g| {
                                 g.item(0, i18n::t("GPL-3.0 许可证", "GPL-3.0"));
@@ -2081,11 +2369,7 @@ fn render_legal_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalett
                             });
                         ui.spacer();
                         if next_tab == 0
-                            && ui
-                                .button(i18n::t("复制全文", "Copy"))
-                                .outline()
-                                .small()
-                                .clicked()
+                            && ui.button(i18n::t("复制全文", "Copy")).outline().clicked()
                         {
                             copy_license = true;
                         } else if next_tab == 1 {
@@ -2094,20 +2378,22 @@ fn render_legal_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalett
                             } else {
                                 i18n::t("完整原文", "Full text")
                             };
-                            if ui.button(toggle_label).outline().small().clicked() {
+                            if ui.button(toggle_label).outline().clicked() {
                                 app.settings_state.legal_show_raw_notices =
                                     !app.settings_state.legal_show_raw_notices;
                             }
                         }
                         let close = i18n::t("关闭", "Close");
-                        if ui
-                            .button(close)
-                            .icon(IconName::Close)
-                            .icon_only()
-                            .ghost()
-                            .small()
-                            .tooltip(close)
-                            .clicked()
+                        if ui_helpers::chrome_icon_button(
+                            ui,
+                            palette,
+                            IconName::Close,
+                            close,
+                            false,
+                            true,
+                            true,
+                        )
+                        .clicked()
                         {
                             close_modal = true;
                         }
@@ -2243,32 +2529,135 @@ fn render_status_toast(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalet
         .left(14)
         .right(14)
         .bottom(10)
-        .px(10)
-        .py(7)
-        .gap(8)
+        .min_h(34)
+        .pl(9)
+        .pr(5)
+        .py(6)
+        .gap(6)
         .items_center()
         .bg(palette.elevated)
         .border(palette.hairline, palette.elevated_stroke)
-        .rounded(palette.radius_md)
+        .rounded(palette.radius_lg)
+        .shadow_md()
         .children(|ui| {
+            ui.row().w(3).h(14).rounded(1.5).bg(palette.accent);
             ui.text(&app.settings_state.status)
                 .text_size(12)
                 .text_color(palette.foreground)
-                .w_fill();
+                .w_fill()
+                .line_clamp(2);
             let close = i18n::t("关闭提示", "Dismiss");
-            if ui
-                .button(close)
-                .icon(IconName::Close)
-                .icon_only()
-                .ghost()
-                .small()
-                .tooltip(close)
-                .clicked()
+            if ui_helpers::chrome_icon_button(
+                ui,
+                palette,
+                IconName::Close,
+                close,
+                false,
+                false,
+                true,
+            )
+            .clicked()
             {
                 dismiss = true;
             }
         });
     if dismiss {
         app.settings_state.status.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cpui::{App, Context, Offscreen};
+
+    struct SettingsControlsHarness {
+        step_enabled: bool,
+        step_clicks: u32,
+        applied_scale: u16,
+        reset_clicks: u32,
+        active_tab: i32,
+        last_step: i32,
+    }
+
+    impl App for SettingsControlsHarness {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            let palette = FluentPalette::for_mode(false, 1.0);
+            ui.column().fill().gap(8).p(8).children(|ui| {
+                ui.row().gap(2).children(|ui| {
+                    let (act, step) =
+                        header_tab_pill(ui, &palette, "常规", "常规", 52.0, self.active_tab == 0);
+                    if act {
+                        self.active_tab = 0;
+                    }
+                    if step != 0 {
+                        self.last_step = step;
+                    }
+                });
+                ui.row().gap(4).children(|ui| {
+                    if stepper_button(ui, &palette, "+", "Increase", self.step_enabled) {
+                        self.step_clicks += 1;
+                    }
+                    if scale_percent_box(ui, &palette, self.applied_scale, self.applied_scale) {
+                        self.reset_clicks += 1;
+                    }
+                });
+            });
+        }
+    }
+
+    #[test]
+    fn settings_app_logo_decodes_and_custom_controls_support_keyboard_activation() {
+        let bmp = app_logo_bitmap().expect("embedded app_logo.png should decode");
+        assert!(bmp.size().0 > 0 && bmp.size().1 > 0);
+
+        let (light, _) = crate::theme::themes();
+        let mut renderer = Offscreen::new(260.0, 120.0, 1.0).unwrap();
+        let mut ctx = Context::new(light);
+        let mut app = SettingsControlsHarness {
+            step_enabled: true,
+            step_clicks: 0,
+            applied_scale: 100,
+            reset_clicks: 0,
+            active_tab: 1,
+            last_step: 0,
+        };
+
+        ctx.frame(&mut renderer, &mut app);
+
+        // Tab 1: focuses header tab pill; Enter selects tab 0, Right steps +1.
+        ctx.input.keys.push(Key::Tab);
+        ctx.frame(&mut renderer, &mut app);
+        ctx.input.keys.push(Key::Enter);
+        ctx.frame(&mut renderer, &mut app);
+        assert_eq!(app.active_tab, 0);
+        ctx.input.keys.push(Key::Right);
+        ctx.frame(&mut renderer, &mut app);
+        assert_eq!(app.last_step, 1);
+
+        // Tab 2: focuses enabled stepper button; Enter & Space activate.
+        ctx.input.keys.push(Key::Tab);
+        ctx.frame(&mut renderer, &mut app);
+        ctx.input.keys.push(Key::Space);
+        ctx.frame(&mut renderer, &mut app);
+        assert_eq!(app.step_clicks, 1);
+
+        // At 100%, scale_percent_box is NOT focusable; Tab wraps back to header pill.
+        ctx.input.keys.push(Key::Tab);
+        ctx.frame(&mut renderer, &mut app);
+        ctx.input.keys.push(Key::Enter);
+        ctx.frame(&mut renderer, &mut app);
+        assert_eq!(app.reset_clicks, 0);
+
+        // At 115%, scale_percent_box becomes focusable and Enter resets it.
+        app.applied_scale = 115;
+        app.step_enabled = false;
+        ctx.frame(&mut renderer, &mut app);
+        ctx.input.keys.push(Key::Tab);
+        ctx.frame(&mut renderer, &mut app);
+        ctx.input.keys.push(Key::Enter);
+        ctx.frame(&mut renderer, &mut app);
+        assert_eq!(app.reset_clicks, 1);
+        assert_eq!(app.step_clicks, 1, "disabled stepper must not activate");
     }
 }
