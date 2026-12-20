@@ -58,9 +58,6 @@ opt-level = 3
 [profile.release.package.serde_json]
 opt-level = 3
 
-[profile.release.package.pinyin]
-opt-level = 3
-
 [profile.release.build-override]
 debug = false
 strip = "debuginfo"
