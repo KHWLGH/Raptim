@@ -9,7 +9,7 @@ mod logic;
 use crate::state::{AppEvent, CpuiApp, UiCommand};
 use crate::theme::FluentPalette;
 use crate::ui_helpers;
-use cpui::{Align, Color, CursorIcon, IconName, Key, Scrollbar, Sizing, Ui};
+use cpui::{Align, CursorIcon, IconName, Key, Scrollbar, Sizing, Ui};
 use logic::TriState;
 use raptim_core::{commands::ConversionPreview, i18n, platform::DiscoveredApp};
 use std::{
@@ -68,6 +68,86 @@ impl ToolsState {
 
 pub(crate) fn close_all_and_cleanup(app: &mut CpuiApp) {
     logic::close_all_and_cleanup(app);
+}
+
+/// Full-window scrim + elevated Fluent tools modal positioned below the titlebar at
+/// `top(38).left(12).right(12).bottom(12)` matching `ui/app.slint`. Returns `true` if the outer
+/// scrim backdrop was clicked.
+#[inline(never)]
+fn tools_modal_card(
+    ui: &mut Ui<'_>,
+    palette: &FluentPalette,
+    body: &mut dyn FnMut(&mut Ui<'_>),
+) -> bool {
+    let (_, scrim_resp) = ui
+        .stack()
+        .absolute()
+        .inset(0)
+        .bg(palette.scrim)
+        .children_with_response(|ui| {
+            let _ = ui
+                .column()
+                .absolute()
+                .top(38)
+                .left(12)
+                .right(12)
+                .bottom(12)
+                .p(12)
+                .gap(8)
+                .bg(palette.elevated)
+                .border(palette.hairline, palette.elevated_stroke)
+                .rounded(palette.radius_lg)
+                .shadow_md()
+                .children_with_response(|ui| {
+                    body(ui);
+                });
+        });
+    scrim_resp.clicked()
+}
+
+/// Compact `h(24)` Fluent outline button (`Relocate` / `Edit` / `Remove` in broken-item cards).
+#[inline(never)]
+fn compact_outline_button(ui: &mut Ui<'_>, palette: &FluentPalette, label: &str) -> bool {
+    let t = ui.theme();
+    let resp = ui.stack().h(24).children(|ui| {
+        let resp = ui
+            .canvas(Sizing::FILL, 24)
+            .focusable()
+            .keys(&[Key::Enter, Key::Space])
+            .rounded(palette.radius_sm)
+            .aria_role(cpui::accesskit::Role::Button)
+            .aria_label(label)
+            .paint(|_| {});
+        let bg = if resp.pressed() {
+            palette.active
+        } else if resp.hovered() {
+            palette.navigation
+        } else {
+            palette.control_bg
+        };
+        let border = if resp.focused() {
+            palette.accent
+        } else if resp.hovered() {
+            t.border_strong
+        } else {
+            t.border
+        };
+        ui.row()
+            .h(24)
+            .px(8)
+            .center()
+            .bg(bg)
+            .border(1, border)
+            .rounded(palette.radius_sm)
+            .children(|ui| {
+                ui.text(label).text_size(12).text_color(palette.foreground);
+            });
+        resp
+    });
+    if resp.hovered() {
+        ui.set_cursor(CursorIcon::Pointer);
+    }
+    resp.clicked()
 }
 
 #[inline(never)]
@@ -154,45 +234,55 @@ fn render_discover_overlay(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentP
     let mut do_import = false;
     let mut toggle_index: Option<usize> = None;
 
-    ui_helpers::overlay_card(ui, palette, Some(460.0), &mut |ui| {
+    let backdrop_clicked = tools_modal_card(ui, palette, &mut |ui| {
         // Header
-        ui.row().w_fill().gap(6).items_center().children(|ui| {
-            ui_helpers::text_truncate(
-                ui,
-                i18n::t("扫描导入已安装软件", "Scan & Import Installed Apps"),
-                14.0,
-                true,
-                palette.foreground,
-            );
+        ui.row()
+            .w_fill()
+            .h(28)
+            .gap(6)
+            .items_center()
+            .children(|ui| {
+                ui_helpers::text_truncate(
+                    ui,
+                    i18n::t("扫描导入已安装软件", "Scan & Import Installed Apps"),
+                    14.0,
+                    true,
+                    palette.foreground,
+                );
 
-            if ui_helpers::icon_button(
-                ui,
-                IconName::Refresh,
-                i18n::t("重新扫描", "Rescan"),
-                true,
-                true,
-                loading,
-            ) {
-                do_rescan = true;
-            }
+                if ui_helpers::chrome_icon_button(
+                    ui,
+                    palette,
+                    IconName::Refresh,
+                    i18n::t("重新扫描", "Rescan"),
+                    false,
+                    false,
+                    !loading,
+                )
+                .clicked()
+                {
+                    do_rescan = true;
+                }
 
-            if ui_helpers::icon_button(
-                ui,
-                IconName::Close,
-                i18n::t("关闭", "Close"),
-                true,
-                true,
-                false,
-            ) {
-                do_close = true;
-            }
-        });
+                if ui_helpers::chrome_icon_button(
+                    ui,
+                    palette,
+                    IconName::Close,
+                    i18n::t("关闭", "Close"),
+                    false,
+                    true,
+                    true,
+                )
+                .clicked()
+                {
+                    do_close = true;
+                }
+            });
 
-        // Keyword filter box
+        // Keyword filter box (`h(28)`)
         let filter_resp = ui
             .text_input(&mut app.tools_state.discover_filter)
             .placeholder(i18n::t("按名称或路径筛选…", "Filter by name or path…"))
-            .small()
             .clearable()
             .w_fill()
             .response();
@@ -200,40 +290,45 @@ fn render_discover_overlay(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentP
             ui.focus(&filter_resp);
         }
 
-        // Select All / Clear + counter
-        ui.row().w_fill().gap(6).items_center().children(|ui| {
-            if ui
-                .button(i18n::t("全选", "Select All"))
-                .outline()
-                .small()
-                .disabled(loading || visible.is_empty())
-                .clicked()
-            {
-                do_select_all = Some(true);
-            }
-            if ui
-                .button(i18n::t("清空", "Clear"))
-                .outline()
-                .small()
-                .disabled(loading || visible.is_empty())
-                .clicked()
-            {
-                do_select_all = Some(false);
-            }
-            let counter = if loading {
-                i18n::t("正在扫描系统已安装软件…", "Scanning installed apps…").to_string()
-            } else if i18n::is_en() {
-                format!("{selected_count} / {} selected", visible.len())
-            } else {
-                format!("已选 {selected_count} / {} 项", visible.len())
-            };
-            ui.text(&counter)
-                .text_size(12)
-                .text_color(palette.muted)
-                .w_fill()
-                .text_align(Align::End)
-                .truncate();
-        });
+        // Select All / Select None (`h(26)` outline) + counter
+        ui.row()
+            .w_fill()
+            .h(26)
+            .gap(6)
+            .items_center()
+            .children(|ui| {
+                if ui
+                    .button(i18n::t("全选", "All"))
+                    .outline()
+                    .small()
+                    .disabled(loading || visible.is_empty())
+                    .clicked()
+                {
+                    do_select_all = Some(true);
+                }
+                if ui
+                    .button(i18n::t("全不选", "None"))
+                    .outline()
+                    .small()
+                    .disabled(loading || visible.is_empty())
+                    .clicked()
+                {
+                    do_select_all = Some(false);
+                }
+                let counter = if loading {
+                    i18n::t("正在扫描系统已安装软件…", "Scanning installed apps…").to_string()
+                } else if i18n::is_en() {
+                    format!("{selected_count} / {} selected", visible.len())
+                } else {
+                    format!("已选 {selected_count} / {} 项", visible.len())
+                };
+                ui.text(&counter)
+                    .text_size(12)
+                    .text_color(palette.muted)
+                    .w_fill()
+                    .text_align(Align::End)
+                    .truncate();
+            });
 
         // Scrollable checkbox list
         ui.column()
@@ -270,7 +365,7 @@ fn render_discover_overlay(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentP
                     });
                 } else {
                     ui.list(visible.len())
-                        .row_height(44)
+                        .row_height(42)
                         .fill()
                         .scrollbar(Scrollbar::Auto)
                         .show(|ui, row| {
@@ -294,7 +389,7 @@ fn render_discover_overlay(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentP
                                 .bg(if checked {
                                     palette.selection
                                 } else {
-                                    Color::hex(0x000000).alpha(0.0)
+                                    ui_helpers::transparent()
                                 })
                                 .hover(|s| if checked { s } else { s.bg(palette.hover) })
                                 .children_with_response(|ui| {
@@ -323,37 +418,49 @@ fn render_discover_overlay(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentP
                 }
             });
 
-        // Footer: target category + Cancel + Import Selected
-        ui.row().w_fill().gap(8).items_center().children(|ui| {
-            let dest_text = format!("{}{target_name}", i18n::t("导入至：", "To: "));
-            let dest_resp = ui
-                .text(&dest_text)
-                .text_size(11.5)
-                .text_color(palette.muted)
-                .w_fill()
-                .truncate()
-                .response();
-            ui.tooltip(&dest_resp, &target_name);
+        // Footer: target category + `outline` Cancel + `primary` Import
+        ui.row()
+            .w_fill()
+            .h(28)
+            .gap(8)
+            .items_center()
+            .children(|ui| {
+                let dest_text = format!("{}{target_name}", i18n::t("导入至：", "To: "));
+                let dest_resp = ui
+                    .text(&dest_text)
+                    .text_size(11.5)
+                    .text_color(palette.muted)
+                    .w_fill()
+                    .truncate()
+                    .response();
+                ui.tooltip(&dest_resp, &target_name);
 
-            if ui
-                .button(i18n::t("取消", "Cancel"))
-                .outline()
-                .small()
-                .clicked()
-            {
-                do_close = true;
-            }
-            if ui
-                .button(i18n::t("导入所选", "Import Selected"))
-                .primary()
-                .small()
-                .disabled(loading || selected_count == 0)
-                .clicked()
-            {
-                do_import = true;
-            }
-        });
+                ui.column().min_w(68).children(|ui| {
+                    if ui
+                        .button(i18n::t("取消", "Cancel"))
+                        .outline()
+                        .w_fill()
+                        .clicked()
+                    {
+                        do_close = true;
+                    }
+                });
+                ui.column().min_w(76).children(|ui| {
+                    if ui
+                        .button(i18n::t("导入所选", "Import"))
+                        .primary()
+                        .w_fill()
+                        .disabled(loading || selected_count == 0)
+                        .clicked()
+                    {
+                        do_import = true;
+                    }
+                });
+            });
     });
+    if backdrop_clicked {
+        do_close = true;
+    }
 
     if let Some(idx) = toggle_index
         && let Some(slot) = app.tools_state.discovered_checked.get_mut(idx)
@@ -409,38 +516,46 @@ fn render_broken_overlay(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPal
     let mut do_undo = false;
     let mut do_dismiss_undo = false;
 
-    ui_helpers::overlay_card(ui, palette, Some(480.0), &mut |ui| {
+    let backdrop_clicked = tools_modal_card(ui, palette, &mut |ui| {
         // Header
-        ui.row().w_fill().gap(6).items_center().children(|ui| {
-            ui_helpers::text_truncate(
-                ui,
-                i18n::t("检查失效项目", "Check Broken Items"),
-                14.0,
-                true,
-                palette.foreground,
-            );
+        ui.row()
+            .w_fill()
+            .h(28)
+            .gap(6)
+            .items_center()
+            .children(|ui| {
+                ui_helpers::text_truncate(
+                    ui,
+                    i18n::t("检查失效项目", "Check Broken Items"),
+                    14.0,
+                    true,
+                    palette.foreground,
+                );
 
-            if ui
-                .button(i18n::t("重新检查", "Re-check"))
-                .outline()
-                .small()
-                .loading(loading)
+                if ui
+                    .button(i18n::t("重新检查", "Re-check"))
+                    .outline()
+                    .small()
+                    .loading(loading)
+                    .clicked()
+                {
+                    do_recheck = true;
+                }
+
+                if ui_helpers::chrome_icon_button(
+                    ui,
+                    palette,
+                    IconName::Close,
+                    i18n::t("关闭", "Close"),
+                    false,
+                    true,
+                    true,
+                )
                 .clicked()
-            {
-                do_recheck = true;
-            }
-
-            if ui_helpers::icon_button(
-                ui,
-                IconName::Close,
-                i18n::t("关闭", "Close"),
-                true,
-                true,
-                false,
-            ) {
-                do_close = true;
-            }
-        });
+                {
+                    do_close = true;
+                }
+            });
 
         // Summary description
         let summary = if loading {
@@ -465,7 +580,7 @@ fn render_broken_overlay(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPal
         };
         ui.text(&summary).text_size(12).text_color(palette.muted);
 
-        // Scrollable broken item list
+        // Scrollable broken item list (`h(72)` elevated item cards on `bg(navigation)`)
         ui.column()
             .fill()
             .p(6)
@@ -488,68 +603,69 @@ fn render_broken_overlay(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPal
                     });
                 } else {
                     ui.list(count)
-                        .row_height(80)
+                        .row_height(78)
                         .fill()
                         .scrollbar(Scrollbar::Auto)
                         .show(|ui, row| {
                             let item = &app.tools_state.broken_items[row];
-                            let (_, card_resp) = ui
-                                .column()
-                                .w_fill()
-                                .h(74)
-                                .px(10)
-                                .py(6)
-                                .gap(3)
-                                .bg(palette.elevated)
-                                .border(palette.hairline, palette.subtle_stroke)
-                                .rounded(palette.radius_md)
-                                .children_with_response(|ui| {
-                                    ui.row().w_fill().gap(4).items_center().children(|ui| {
-                                        ui.text(&item.name)
-                                            .text_size(12.5)
-                                            .font_semibold()
-                                            .text_color(palette.foreground)
+                            let (_, card_resp) =
+                                ui.column()
+                                    .w_fill()
+                                    .h(72)
+                                    .pl(10)
+                                    .pr(8)
+                                    .py(6)
+                                    .gap(3)
+                                    .bg(palette.elevated)
+                                    .border(palette.hairline, palette.subtle_stroke)
+                                    .rounded(palette.radius_md)
+                                    .children_with_response(|ui| {
+                                        ui.row().w_fill().h(24).gap(6).items_center().children(
+                                            |ui| {
+                                                ui.text(&item.name)
+                                                    .text_size(13)
+                                                    .font_semibold()
+                                                    .text_color(palette.foreground)
+                                                    .w_fill()
+                                                    .truncate();
+                                                if item.relocatable
+                                                    && compact_outline_button(
+                                                        ui,
+                                                        palette,
+                                                        i18n::t("重定位", "Relocate"),
+                                                    )
+                                                {
+                                                    relocate_id = Some(item.id);
+                                                }
+                                                if compact_outline_button(
+                                                    ui,
+                                                    palette,
+                                                    i18n::t("编辑", "Edit"),
+                                                ) {
+                                                    edit_id = Some(item.id);
+                                                }
+                                                if compact_outline_button(
+                                                    ui,
+                                                    palette,
+                                                    i18n::t("移除", "Remove"),
+                                                ) {
+                                                    remove_id = Some(item.id);
+                                                }
+                                            },
+                                        );
+
+                                        ui.text(&item.target)
+                                            .text_size(11)
+                                            .text_color(palette.muted)
                                             .w_fill()
                                             .truncate();
-                                        if item.relocatable
-                                            && ui
-                                                .button(i18n::t("重定位…", "Relocate…"))
-                                                .outline()
-                                                .small()
-                                                .clicked()
-                                        {
-                                            relocate_id = Some(item.id);
-                                        }
-                                        if ui
-                                            .button(i18n::t("编辑…", "Edit…"))
-                                            .outline()
-                                            .small()
-                                            .clicked()
-                                        {
-                                            edit_id = Some(item.id);
-                                        }
-                                        if ui
-                                            .button(i18n::t("移除", "Remove"))
-                                            .ghost()
-                                            .small()
-                                            .clicked()
-                                        {
-                                            remove_id = Some(item.id);
-                                        }
+
+                                        ui.text(&item.reason)
+                                            .text_size(11)
+                                            .text_color(palette.danger)
+                                            .w_fill()
+                                            .truncate();
                                     });
-
-                                    ui.text(&item.target)
-                                        .text_size(11)
-                                        .text_color(palette.muted)
-                                        .w_fill()
-                                        .truncate();
-
-                                    ui.text(&item.reason)
-                                        .text_size(11)
-                                        .text_color(palette.danger)
-                                        .w_fill()
-                                        .truncate();
-                                });
                             ui.tooltip(
                                 &card_resp,
                                 format!("{}\n{}\n{}", item.name, item.target, item.reason),
@@ -600,19 +716,25 @@ fn render_broken_overlay(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPal
                     {
                         do_undo = true;
                     }
-                    if ui_helpers::icon_button(
+                    if ui_helpers::chrome_icon_button(
                         ui,
+                        palette,
                         IconName::Close,
                         i18n::t("关闭提示", "Dismiss"),
-                        true,
-                        true,
                         false,
-                    ) {
+                        false,
+                        true,
+                    )
+                    .clicked()
+                    {
                         do_dismiss_undo = true;
                     }
                 });
         }
     });
+    if backdrop_clicked {
+        do_close = true;
+    }
 
     if let Some(id) = relocate_id {
         logic::relocate_broken_item(app, id);
@@ -690,7 +812,7 @@ fn render_conversion_overlay(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fluen
         && !app.main_view.busy
         && !app.importing;
 
-    ui_helpers::overlay_card(ui, palette, Some(480.0), &mut |ui| {
+    let backdrop_clicked = tools_modal_card(ui, palette, &mut |ui| {
         if ui_helpers::modal_header(
             ui,
             palette,
@@ -699,37 +821,41 @@ fn render_conversion_overlay(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fluen
             do_close = true;
         }
 
-        // Relative vs Absolute mode toggle + Select All / Clear
-        ui.row().w_fill().gap(6).items_center().children(|ui| {
-            if ui
-                .segmented(&mut relative)
-                .small()
-                .aria_label(i18n::t("路径转换模式", "Path conversion mode"))
-                .children(|g| {
-                    g.item(true, i18n::t("转为相对路径", "Relative"));
-                    g.item(false, i18n::t("转为绝对路径", "Absolute"));
-                })
-            {
-                mode_changed = true;
-            }
-            ui.spacer();
-            if ui
-                .button(i18n::t("全选", "All"))
-                .outline()
-                .small()
-                .clicked()
-            {
-                select_all = Some(true);
-            }
-            if ui
-                .button(i18n::t("清空", "Clear"))
-                .outline()
-                .small()
-                .clicked()
-            {
-                select_all = Some(false);
-            }
-        });
+        // Relative vs Absolute mode toggle (`h(28)`) + `h(26)` outline Select All / Clear
+        ui.row()
+            .w_fill()
+            .h(28)
+            .gap(6)
+            .items_center()
+            .children(|ui| {
+                if ui
+                    .segmented(&mut relative)
+                    .aria_label(i18n::t("路径转换模式", "Path conversion mode"))
+                    .children(|g| {
+                        g.item(true, i18n::t("转为相对路径", "Relative"));
+                        g.item(false, i18n::t("转为绝对路径", "Absolute"));
+                    })
+                {
+                    mode_changed = true;
+                }
+                ui.spacer();
+                if ui
+                    .button(i18n::t("全选", "All"))
+                    .outline()
+                    .small()
+                    .clicked()
+                {
+                    select_all = Some(true);
+                }
+                if ui
+                    .button(i18n::t("清空", "Clear"))
+                    .outline()
+                    .small()
+                    .clicked()
+                {
+                    select_all = Some(false);
+                }
+            });
 
         // Expandable Group/Category tri-state checkbox tree
         ui.scroll()
@@ -916,27 +1042,34 @@ fn render_conversion_overlay(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fluen
                             }
                         });
 
-        // Footer buttons
+        // Footer buttons (`outline` Cancel + `primary` Apply at `h(28)`)
         ui.row().w_fill().gap(8).justify_end().children(|ui| {
-            if ui
-                .button(i18n::t("取消", "Cancel"))
-                .outline()
-                .small()
-                .clicked()
-            {
-                do_close = true;
-            }
-            if ui
-                .button(i18n::t("应用转换", "Apply"))
-                .primary()
-                .small()
-                .disabled(!can_apply)
-                .clicked()
-            {
-                do_apply = true;
-            }
+            ui.column().min_w(72).children(|ui| {
+                if ui
+                    .button(i18n::t("取消", "Cancel"))
+                    .outline()
+                    .w_fill()
+                    .clicked()
+                {
+                    do_close = true;
+                }
+            });
+            ui.column().min_w(72).children(|ui| {
+                if ui
+                    .button(i18n::t("应用转换", "Apply"))
+                    .primary()
+                    .w_fill()
+                    .disabled(!can_apply)
+                    .clicked()
+                {
+                    do_apply = true;
+                }
+            });
         });
     });
+    if backdrop_clicked {
+        do_close = true;
+    }
 
     if let Some(group_id) = toggle_expand_group
         && !app.tools_state.conversion_expanded.remove(&group_id)
@@ -994,4 +1127,66 @@ pub fn render_fallback_window(_app: &mut CpuiApp, ui: &mut Ui<'_>) {
     ui.column().fill().center().p(16).children(|ui| {
         ui.text("Raptim");
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cpui::{App, Context, Offscreen};
+
+    struct ToolsControlsHarness {
+        backdrop_clicks: u32,
+        btn_clicks: u32,
+        btn_rect: cpui::Rect,
+    }
+
+    impl App for ToolsControlsHarness {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            let palette = FluentPalette::for_mode(false, 1.0);
+            ui.stack().fill().bg(palette.canvas).children(|ui| {
+                let clicked_bg = tools_modal_card(ui, &palette, &mut |ui| {
+                    let (_, r) = ui.row().children_with_response(|ui| {
+                        if compact_outline_button(ui, &palette, "重定位") {
+                            self.btn_clicks += 1;
+                        }
+                    });
+                    self.btn_rect = r.rect();
+                });
+                if clicked_bg {
+                    self.backdrop_clicks += 1;
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn tools_modal_and_compact_outline_button_support_keyboard_and_bounds() {
+        let (light, _) = crate::theme::themes();
+        let mut renderer = Offscreen::new(396.0, 540.0, 1.0).unwrap();
+        let mut ctx = Context::new(light);
+        let mut app = ToolsControlsHarness {
+            backdrop_clicks: 0,
+            btn_clicks: 0,
+            btn_rect: cpui::Rect::default(),
+        };
+
+        ctx.frame(&mut renderer, &mut app);
+        ctx.frame(&mut renderer, &mut app);
+        assert!(
+            app.btn_rect.w > 24.0 && (app.btn_rect.h - 24.0).abs() < 0.5,
+            "compact_outline_button should size to text width and 24px height, got {:?}",
+            app.btn_rect
+        );
+
+        // Tab focuses compact_outline_button and Enter/Space activates it.
+        ctx.input.keys.push(Key::Tab);
+        ctx.frame(&mut renderer, &mut app);
+        ctx.input.keys.push(Key::Enter);
+        ctx.frame(&mut renderer, &mut app);
+        assert_eq!(app.btn_clicks, 1);
+
+        ctx.input.keys.push(Key::Space);
+        ctx.frame(&mut renderer, &mut app);
+        assert_eq!(app.btn_clicks, 2);
+    }
 }
