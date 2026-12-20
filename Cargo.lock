@@ -3710,7 +3710,6 @@ name = "raptim-core"
 version = "0.2.3"
 dependencies = [
  "base64",
- "image",
  "pinyin",
  "rusqlite",
  "serde",

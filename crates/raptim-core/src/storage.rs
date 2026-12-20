@@ -2611,7 +2611,7 @@ mod tests {
         };
         item.id = store.save_entry(&item).unwrap();
         assert!(store.icon_bytes(item.id).unwrap().is_empty());
-        item.icon = crate::icons::encode(image::RgbaImage::new(2, 2)).unwrap();
+        item.icon = crate::icons::encode(crate::icons::RgbaBuffer::new(2, 2)).unwrap();
         store.save_entry(&item).unwrap();
         drop(store);
         let mut store = Store::open(&path).unwrap();

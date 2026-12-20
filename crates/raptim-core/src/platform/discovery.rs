@@ -193,7 +193,7 @@ fn lnk_icon_candidates(path: &Path) -> Vec<(std::path::PathBuf, i32)> {
     candidates
 }
 
-fn extract_direct_resource_icon(path: &Path, icon_index: i32) -> Option<image::RgbaImage> {
+fn extract_direct_resource_icon(path: &Path, icon_index: i32) -> Option<crate::icons::RgbaBuffer> {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())?
@@ -237,7 +237,7 @@ impl Drop for OwnedDc {
     }
 }
 
-unsafe fn hbitmap_to_rgba(bitmap: HBITMAP) -> Option<image::RgbaImage> {
+unsafe fn hbitmap_to_rgba(bitmap: HBITMAP) -> Option<crate::icons::RgbaBuffer> {
     if bitmap.is_invalid() {
         return None;
     }
@@ -304,7 +304,7 @@ unsafe fn hbitmap_to_rgba(bitmap: HBITMAP) -> Option<image::RgbaImage> {
             }
         }
     }
-    let image = image::RgbaImage::from_raw(width, height, bytes)?;
+    let image = crate::icons::RgbaBuffer::from_raw(width, height, bytes)?;
     let trimmed = crate::icons::trim_jumbo_corner_padding(image);
     trimmed.pixels().any(|p| p[3] > 0).then_some(trimmed)
 }
@@ -312,7 +312,7 @@ unsafe fn hbitmap_to_rgba(bitmap: HBITMAP) -> Option<image::RgbaImage> {
 unsafe fn shell_item_image(
     parsing_name: &str,
     allow_thumbnail_fallback: bool,
-) -> Option<image::RgbaImage> {
+) -> Option<crate::icons::RgbaBuffer> {
     let wide_name = wide(parsing_name);
     let factory: IShellItemImageFactory =
         unsafe { SHCreateItemFromParsingName(PCWSTR(wide_name.as_ptr()), None) }.ok()?;
@@ -549,7 +549,7 @@ unsafe fn icon_by_index(index: i32) -> Vec<u8> {
                 }
             }
         }
-        image::RgbaImage::from_raw(size as u32, size as u32, bytes)
+        crate::icons::RgbaBuffer::from_raw(size as u32, size as u32, bytes)
             .map(crate::icons::trim_jumbo_corner_padding)
             .map(|i| match crate::icons::legacy_shell_frame_core_side(&i) {
                 Some(side) => crate::icons::crop_centered_shell_core(&i, side),
@@ -731,12 +731,12 @@ mod tests {
         }
         let png = shell_icon(notepad);
         assert!(!png.is_empty());
-        let decoded = image::load_from_memory(&png).unwrap();
+        let decoded = crate::icons::decode_rgba(&png).unwrap();
         assert!(
-            decoded.width().min(decoded.height()) >= 48,
+            decoded.width.min(decoded.height) >= 48,
             "expected >=48px icon, got {}x{}",
-            decoded.width(),
-            decoded.height()
+            decoded.width,
+            decoded.height
         );
     }
 
@@ -750,7 +750,7 @@ mod tests {
         let png = shell_icon(&temp);
         let _ = std::fs::remove_file(&temp);
         assert!(!png.is_empty(), "vbs icon should not be empty");
-        let rgba = image::load_from_memory(&png).unwrap().to_rgba8();
+        let rgba = crate::icons::decode_source_bytes(&png, 256, 1024 * 1024).unwrap();
         assert!(
             !crate::icons::has_translucent_shell_frame(&rgba),
             "vbs icon should not carry Explorer's translucent thumbnail frame"

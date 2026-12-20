@@ -140,7 +140,7 @@ fn make_dataset(count: usize) -> Result<Dataset, Box<dyn Error>> {
 }
 
 fn make_icon() -> Result<Vec<u8>, Box<dyn Error>> {
-    let mut image = image::RgbaImage::new(128, 128);
+    let mut image = icons::RgbaBuffer::new(128, 128);
     for y in 0u32..128 {
         for x in 0u32..128 {
             let cell_x = x / 16;
@@ -156,7 +156,7 @@ fn make_icon() -> Result<Vec<u8>, Box<dyn Error>> {
                 .wrapping_mul(2)
                 .wrapping_add(y.wrapping_mul(3))
                 .wrapping_add(255u32.wrapping_sub(texture));
-            image.put_pixel(x, y, image::Rgba([r as u8, g as u8, b as u8, 255]));
+            image.put_pixel(x, y, [r as u8, g as u8, b as u8, 255]);
         }
     }
     Ok(icons::encode(image)?)

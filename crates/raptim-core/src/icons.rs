@@ -1,12 +1,182 @@
 use crate::model::{Error, Result};
+mod resample;
 pub mod system;
+#[cfg(windows)]
+mod wic;
+#[cfg(not(windows))]
+mod wic {
+    use super::RgbaBuffer;
+
+    #[derive(Clone, Copy, Debug)]
+    pub(super) struct DecodeLimits {
+        pub max_bytes: usize,
+        pub max_edge: u32,
+        pub max_alloc: u64,
+    }
+
+    pub(super) struct WicSession;
+
+    impl WicSession {
+        pub(super) fn new() -> Result<Self, &'static str> {
+            Err("WIC is only available on Windows")
+        }
+
+        pub(super) fn decode_bytes(
+            &self,
+            _bytes: &[u8],
+            _limits: DecodeLimits,
+        ) -> Result<RgbaBuffer, &'static str> {
+            Err("WIC is only available on Windows")
+        }
+    }
+
+    pub(super) fn decode_bytes(
+        _bytes: &[u8],
+        _limits: DecodeLimits,
+    ) -> Result<RgbaBuffer, &'static str> {
+        Err("WIC is only available on Windows")
+    }
+
+    pub(super) fn encode_png(_image: &RgbaBuffer) -> Result<Vec<u8>, &'static str> {
+        Err("WIC is only available on Windows")
+    }
+}
 use std::{
     collections::VecDeque,
-    io::{Cursor, Read, Seek, SeekFrom},
+    io::{Read, Seek, SeekFrom},
     path::Path,
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
     sync::{Arc, Condvar, Mutex},
 };
+
+/// Owned straight-alpha 8-bit RGBA pixel buffer (`width * height * 4` bytes).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RgbaBuffer {
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+}
+
+impl RgbaBuffer {
+    pub fn new(width: u32, height: u32) -> Self {
+        let len = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|px| px.checked_mul(4))
+            .expect("RGBA buffer dimensions overflow");
+        Self {
+            width,
+            height,
+            rgba: vec![0; len],
+        }
+    }
+
+    pub fn from_pixel(width: u32, height: u32, pixel: [u8; 4]) -> Self {
+        let count = (width as usize)
+            .checked_mul(height as usize)
+            .expect("RGBA buffer dimensions overflow");
+        let len = count.checked_mul(4).expect("RGBA buffer byte len overflow");
+        let mut rgba = Vec::with_capacity(len);
+        for _ in 0..count {
+            rgba.extend_from_slice(&pixel);
+        }
+        Self {
+            width,
+            height,
+            rgba,
+        }
+    }
+
+    pub fn from_raw(width: u32, height: u32, rgba: Vec<u8>) -> Option<Self> {
+        let expected = usize::try_from(width)
+            .ok()?
+            .checked_mul(usize::try_from(height).ok()?)?
+            .checked_mul(4)?;
+        (rgba.len() == expected).then_some(Self {
+            width,
+            height,
+            rgba,
+        })
+    }
+
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+
+    pub fn height(&self) -> u32 {
+        self.height
+    }
+
+    pub fn dimensions(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
+    pub fn as_raw(&self) -> &[u8] {
+        &self.rgba
+    }
+
+    pub fn into_raw(self) -> Vec<u8> {
+        self.rgba
+    }
+
+    #[inline]
+    pub fn get_pixel(&self, x: u32, y: u32) -> [u8; 4] {
+        let off = (y as usize * self.width as usize + x as usize) * 4;
+        [
+            self.rgba[off],
+            self.rgba[off + 1],
+            self.rgba[off + 2],
+            self.rgba[off + 3],
+        ]
+    }
+
+    #[inline]
+    pub fn put_pixel(&mut self, x: u32, y: u32, pixel: [u8; 4]) {
+        let off = (y as usize * self.width as usize + x as usize) * 4;
+        self.rgba[off..off + 4].copy_from_slice(&pixel);
+    }
+
+    pub fn pixels(&self) -> std::iter::Copied<std::slice::Iter<'_, [u8; 4]>> {
+        self.rgba.as_chunks::<4>().0.iter().copied()
+    }
+
+    pub fn enumerate_pixels(&self) -> impl Iterator<Item = (u32, u32, [u8; 4])> + '_ {
+        let width = self.width;
+        self.rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .enumerate()
+            .map(move |(idx, &px)| {
+                let idx = idx as u32;
+                (idx % width, idx / width, px)
+            })
+    }
+
+    pub fn crop(&self, x0: u32, y0: u32, width: u32, height: u32) -> Self {
+        let w = width.min(self.width.saturating_sub(x0));
+        let h = height.min(self.height.saturating_sub(y0));
+        if w == 0 || h == 0 {
+            return Self::new(0, 0);
+        }
+        let mut out = Vec::with_capacity(w as usize * h as usize * 4);
+        let src_stride = self.width as usize * 4;
+        let row_bytes = w as usize * 4;
+        let x_off = x0 as usize * 4;
+        for y in y0..(y0 + h) {
+            let start = y as usize * src_stride + x_off;
+            out.extend_from_slice(&self.rgba[start..start + row_bytes]);
+        }
+        Self {
+            width: w,
+            height: h,
+            rgba: out,
+        }
+    }
+
+    pub fn into_decoded(self) -> DecodedRgba {
+        DecodedRgba::from_rgba_vec(self.width, self.height, self.rgba)
+    }
+}
 
 /// Tiles render at most 48 logical pixels, so 128 covers 200%+ DPI without carrying a
 /// full-size bitmap per entry in memory. Older databases still hold 256px blobs.
@@ -38,44 +208,60 @@ const MAX_SOURCE_EDGE: u32 = 4096;
 const MAX_SOURCE_ALLOC: u64 = 64 * 1024 * 1024;
 const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1A, b'\n'];
 
-fn decode_limits() -> image::Limits {
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(MAX_SOURCE_EDGE);
-    limits.max_image_height = Some(MAX_SOURCE_EDGE);
-    limits.max_alloc = Some(MAX_SOURCE_ALLOC);
-    limits
+const SOURCE_LIMITS: wic::DecodeLimits = wic::DecodeLimits {
+    max_bytes: MAX_SOURCE_BYTES as usize,
+    max_edge: MAX_SOURCE_EDGE,
+    max_alloc: MAX_SOURCE_ALLOC,
+};
+
+const STORED_LIMITS: wic::DecodeLimits = wic::DecodeLimits {
+    max_bytes: MAX_SOURCE_BYTES as usize,
+    max_edge: 256,
+    max_alloc: 1024 * 1024,
+};
+
+pub(crate) fn decode_source_bytes(
+    bytes: &[u8],
+    max_edge: u32,
+    max_alloc: u64,
+) -> Option<RgbaBuffer> {
+    wic::decode_bytes(
+        bytes,
+        wic::DecodeLimits {
+            max_bytes: MAX_SOURCE_BYTES as usize,
+            max_edge,
+            max_alloc,
+        },
+    )
+    .ok()
 }
 
-fn downscale_rgba(image: image::RgbaImage, max_edge: u32) -> image::RgbaImage {
-    let (width, height) = (image.width(), image.height());
+fn downscale_rgba(image: RgbaBuffer, max_edge: u32) -> RgbaBuffer {
+    let (width, height) = image.dimensions();
     if width <= max_edge && height <= max_edge {
         return image;
     }
     let scale = max_edge as f64 / width.max(height) as f64;
     let new_width = ((width as f64 * scale).round() as u32).clamp(1, max_edge);
     let new_height = ((height as f64 * scale).round() as u32).clamp(1, max_edge);
-    image::imageops::resize(
+    resample::resample_premultiplied_rgba(
         &image,
         new_width,
         new_height,
-        image::imageops::FilterType::Lanczos3,
+        resample::ResampleFilter::Lanczos3,
     )
 }
 
-pub fn encode(image: image::RgbaImage) -> Result<Vec<u8>> {
+pub fn encode(image: RgbaBuffer) -> Result<Vec<u8>> {
     let image = downscale_rgba(image, STORE_MAX);
-    let mut data = Cursor::new(Vec::new());
-    image
-        .write_to(&mut data, image::ImageFormat::Png)
-        .map_err(|e| Error::Invalid(e.to_string()))?;
-    Ok(data.into_inner())
+    wic::encode_png(&image).map_err(|e| Error::Invalid(e.to_string()))
 }
 
 /// Windows `SHIL_JUMBO` often draws legacy 32/48px icons (or DPI-scaled 72/96px icons)
 /// in the top-left corner of a 256px canvas. Trim that corner box back to its natural standard
 /// bucket so downscaling keeps the icon crisp.
-pub fn trim_jumbo_corner_padding(image: image::RgbaImage) -> image::RgbaImage {
-    let (width, height) = (image.width(), image.height());
+pub fn trim_jumbo_corner_padding(image: RgbaBuffer) -> RgbaBuffer {
+    let (width, height) = image.dimensions();
     if width < 128 || height < 128 {
         return image;
     }
@@ -98,12 +284,12 @@ pub fn trim_jumbo_corner_padding(image: image::RgbaImage) -> image::RgbaImage {
             .find(|&bucket| extent <= bucket)
             .unwrap_or(corner_limit)
             .min(width.min(height));
-        return image::imageops::crop_imm(&image, 0, 0, side, side).to_image();
+        return image.crop(0, 0, side, side);
     }
     image
 }
 
-fn shell_ring_stats(image: &image::RgbaImage, d: u32) -> (u32, u32, u32, u32) {
+fn shell_ring_stats(image: &RgbaBuffer, d: u32) -> (u32, u32, u32, u32) {
     let (width, height) = (image.width(), image.height());
     let mut total = 0u32;
     let mut opaque = 0u32;
@@ -147,7 +333,7 @@ fn shell_ring_stats(image: &image::RgbaImage, d: u32) -> (u32, u32, u32, u32) {
 /// Returns `Some((inset, has_translucent_frame))` when the border is either completely empty
 /// (`inset == 0, has_translucent_frame == false`) or consists solely of a translucent frame
 /// bounded on the inside by a transparent moat (`inset > 0, has_translucent_frame == true`).
-fn shell_frame_inset(image: &image::RgbaImage) -> Option<(u32, bool)> {
+fn shell_frame_inset(image: &RgbaBuffer) -> Option<(u32, bool)> {
     let min_dim = image.width().min(image.height());
     if min_dim < 16 {
         return None;
@@ -174,7 +360,7 @@ fn shell_frame_inset(image: &image::RgbaImage) -> Option<(u32, bool)> {
 
 /// Returns true when a re-queried Shell bitmap (e.g. 64px) still carries Explorer's translucent
 /// thumbnail frame separated from the icon body by a transparent moat.
-pub fn has_translucent_shell_frame(image: &image::RgbaImage) -> bool {
+pub fn has_translucent_shell_frame(image: &RgbaBuffer) -> bool {
     let Some((inset, true)) = shell_frame_inset(image) else {
         return false;
     };
@@ -194,7 +380,7 @@ pub fn has_translucent_shell_frame(image: &image::RgbaImage) -> bool {
 /// translucent thumbnail frame around the outer perimeter.
 ///
 /// Returns the recommended standard icon side (32..=96) to re-request or crop.
-pub fn legacy_shell_frame_core_side(image: &image::RgbaImage) -> Option<u32> {
+pub fn legacy_shell_frame_core_side(image: &RgbaBuffer) -> Option<u32> {
     let (width, height) = (image.width(), image.height());
     let min_dim = width.min(height);
     if min_dim < 128 {
@@ -243,8 +429,8 @@ pub fn legacy_shell_frame_core_side(image: &image::RgbaImage) -> Option<u32> {
 
 /// Crops the centered legacy icon out of a framed 256px Shell bitmap as a fallback when re-querying
 /// at native icon size is unavailable.
-pub fn crop_centered_shell_core(image: &image::RgbaImage, side: u32) -> image::RgbaImage {
-    let (width, height) = (image.width(), image.height());
+pub fn crop_centered_shell_core(image: &RgbaBuffer, side: u32) -> RgbaBuffer {
+    let (width, height) = image.dimensions();
     let side = side.min(width.min(height)).max(1);
     let inset = shell_frame_inset(image)
         .map(|(d, _)| d)
@@ -274,7 +460,7 @@ pub fn crop_centered_shell_core(image: &image::RgbaImage, side: u32) -> image::R
     };
     let x0 = cx.saturating_sub(side / 2).min(width - side);
     let y0 = cy.saturating_sub(side / 2).min(height - side);
-    image::imageops::crop_imm(image, x0, y0, side, side).to_image()
+    image.crop(x0, y0, side, side)
 }
 
 fn icon_rank(
@@ -297,21 +483,20 @@ fn icon_rank(
 }
 
 fn decode_icon_frame(
+    session: &wic::WicSession,
     raw: &[u8],
     width: u8,
     height: u8,
     color_count: u8,
     planes: u16,
     bit_count: u16,
-) -> Option<image::RgbaImage> {
+) -> Option<RgbaBuffer> {
     let res_len = u32::try_from(raw.len()).ok()?;
     if res_len < 8 || u64::from(res_len) > MAX_SOURCE_BYTES {
         return None;
     }
     if raw.starts_with(&PNG_SIGNATURE) {
-        let mut reader = image::ImageReader::with_format(Cursor::new(raw), image::ImageFormat::Png);
-        reader.limits(decode_limits());
-        return reader.decode().ok().map(|img| img.into_rgba8());
+        return session.decode_bytes(raw, SOURCE_LIMITS).ok();
     }
     let mut wrapped = Vec::with_capacity(22 + raw.len());
     wrapped.extend_from_slice(&[0, 0, 1, 0, 1, 0]);
@@ -324,12 +509,10 @@ fn decode_icon_frame(
     wrapped.extend_from_slice(&res_len.to_le_bytes());
     wrapped.extend_from_slice(&22u32.to_le_bytes());
     wrapped.extend_from_slice(raw);
-    let mut reader = image::ImageReader::with_format(Cursor::new(wrapped), image::ImageFormat::Ico);
-    reader.limits(decode_limits());
-    reader.decode().ok().map(|img| img.into_rgba8())
+    session.decode_bytes(&wrapped, SOURCE_LIMITS).ok()
 }
 
-pub fn decode_best_ico(bytes: &[u8]) -> Option<image::RgbaImage> {
+pub fn decode_best_ico(bytes: &[u8]) -> Option<RgbaBuffer> {
     if bytes.len() < 6 {
         return None;
     }
@@ -372,8 +555,9 @@ pub fn decode_best_ico(bytes: &[u8]) -> Option<image::RgbaImage> {
         ));
     }
     candidates.sort_by_key(|c| std::cmp::Reverse(c.0));
+    let session = wic::WicSession::new().ok()?;
     candidates.into_iter().find_map(|c| {
-        decode_icon_frame(&bytes[c.6..c.7], c.1, c.2, c.3, c.4, c.5)
+        decode_icon_frame(&session, &bytes[c.6..c.7], c.1, c.2, c.3, c.4, c.5)
             .filter(|img| img.pixels().any(|p| p[3] > 0))
     })
 }
@@ -633,9 +817,10 @@ impl<R: Read + Seek> PeIconTable<R> {
 
     fn extract_group(
         &mut self,
+        session: &wic::WicSession,
         chosen_group: ResourceEntry,
         prefer_edge: Option<u32>,
-    ) -> Option<image::RgbaImage> {
+    ) -> Option<RgbaBuffer> {
         let (grp_rva, grp_size) = first_resource_data(
             &mut self.reader,
             &self.sections,
@@ -733,7 +918,7 @@ impl<R: Read + Seek> PeIconTable<R> {
                 continue;
             };
             if let Some(decoded) =
-                decode_icon_frame(&raw, frame.1, frame.2, frame.3, frame.4, frame.5)
+                decode_icon_frame(session, &raw, frame.1, frame.2, frame.3, frame.4, frame.5)
                     .filter(|img| img.pixels().any(|p| p[3] > 0))
             {
                 return Some(decoded);
@@ -742,7 +927,7 @@ impl<R: Read + Seek> PeIconTable<R> {
         None
     }
 
-    fn extract_by_index(&mut self, icon_index: i32) -> Option<image::RgbaImage> {
+    fn extract_by_index(&mut self, icon_index: i32) -> Option<RgbaBuffer> {
         let chosen_group = if icon_index < 0 {
             let target_id = icon_index.unsigned_abs();
             *self
@@ -752,7 +937,8 @@ impl<R: Read + Seek> PeIconTable<R> {
         } else {
             *self.groups.get(usize::try_from(icon_index).ok()?)?
         };
-        self.extract_group(chosen_group, None)
+        let session = wic::WicSession::new().ok()?;
+        self.extract_group(&session, chosen_group, None)
     }
 }
 
@@ -767,7 +953,7 @@ fn open_pe_icon_table(path: &Path) -> Option<PeIconTable<std::fs::File>> {
     PeIconTable::open(file)
 }
 
-pub fn extract_pe_icon(path: &Path, icon_index: i32) -> Option<image::RgbaImage> {
+pub fn extract_pe_icon(path: &Path, icon_index: i32) -> Option<RgbaBuffer> {
     let mut table = open_pe_icon_table(path)?;
     table.extract_by_index(icon_index)
 }
@@ -844,12 +1030,15 @@ pub fn list_pe_icon_previews(
     let Some(mut table) = open_pe_icon_table(path) else {
         return Ok(Vec::new());
     };
+    let Ok(session) = wic::WicSession::new() else {
+        return Ok(Vec::new());
+    };
     let edge = preview_edge.clamp(24, STORE_MAX);
     let count = table.groups.len().min(max_icons);
     let mut previews = Vec::with_capacity(count);
     for idx in 0..count {
         let group = table.groups[idx];
-        let Some(img) = table.extract_group(group, Some(edge)) else {
+        let Some(img) = table.extract_group(&session, group, Some(edge)) else {
             continue;
         };
         let resized = downscale_for_display(img, edge);
@@ -865,7 +1054,7 @@ pub fn list_pe_icon_previews(
 fn extract_pe_icon_from_reader<R: Read + Seek>(
     reader: &mut R,
     icon_index: i32,
-) -> Option<image::RgbaImage> {
+) -> Option<RgbaBuffer> {
     let mut table = PeIconTable::open(reader)?;
     table.extract_by_index(icon_index)
 }
@@ -876,41 +1065,34 @@ pub fn from_file(path: &Path) -> Result<Vec<u8>> {
             crate::i18n::t("图标文件不能超过 16 MB", "Icon file must not exceed 16 MB.").into(),
         ));
     }
+    let bytes = std::fs::read(path)?;
+    if bytes.len() as u64 > MAX_SOURCE_BYTES {
+        return Err(Error::Invalid(
+            crate::i18n::t("图标文件不能超过 16 MB", "Icon file must not exceed 16 MB.").into(),
+        ));
+    }
     if path
         .extension()
         .and_then(|e| e.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case("ico"))
-        && let Ok(bytes) = std::fs::read(path)
         && let Some(image) = decode_best_ico(&bytes)
     {
         return encode(image);
     }
-    let mut reader = image::ImageReader::open(path)?.with_guessed_format()?;
-    reader.limits(decode_limits());
-    let image = reader.decode().map_err(|e| {
+    let image = wic::decode_bytes(&bytes, SOURCE_LIMITS).map_err(|e| {
         Error::Invalid(format!(
             "{}{e}",
             crate::i18n::t("无法读取图标：", "Failed to read icon: ")
         ))
     })?;
-    encode(image.into_rgba8())
+    encode(image)
 }
-fn decode(bytes: &[u8]) -> Option<image::RgbaImage> {
+
+fn decode(bytes: &[u8]) -> Option<RgbaBuffer> {
     if bytes.is_empty() {
         return None;
     }
-    let cursor = Cursor::new(bytes);
-    let mut reader = if bytes.starts_with(&PNG_SIGNATURE) {
-        image::ImageReader::with_format(cursor, image::ImageFormat::Png)
-    } else {
-        image::ImageReader::new(cursor).with_guessed_format().ok()?
-    };
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(256);
-    limits.max_image_height = Some(256);
-    limits.max_alloc = Some(1024 * 1024);
-    reader.limits(limits);
-    reader.decode().ok().map(|image| image.into_rgba8())
+    wic::decode_bytes(bytes, STORED_LIMITS).ok()
 }
 
 pub fn fingerprint(bytes: &[u8]) -> u64 {
@@ -945,9 +1127,8 @@ struct JobQueue {
 
 type SharedQueue = Arc<(Mutex<JobQueue>, Condvar)>;
 
-fn to_decoded_rgba(img: image::RgbaImage) -> DecodedRgba {
-    let (width, height) = img.dimensions();
-    DecodedRgba::from_rgba_vec(width, height, img.into_raw())
+fn to_decoded_rgba(img: RgbaBuffer) -> DecodedRgba {
+    img.into_decoded()
 }
 
 struct Decoded {
@@ -975,7 +1156,7 @@ fn target_dimensions(source_width: u32, source_height: u32, target_edge: u32) ->
 }
 
 fn resample_premultiplied(
-    image: &image::RgbaImage,
+    image: &RgbaBuffer,
     target_width: u32,
     target_height: u32,
 ) -> DecodedRgba {
@@ -983,44 +1164,16 @@ fn resample_premultiplied(
     if source_width == 0 || source_height == 0 || target_width == 0 || target_height == 0 {
         return DecodedRgba::empty();
     }
-    let mut premul =
-        image::ImageBuffer::<image::Rgba<u16>, Vec<u16>>::new(source_width, source_height);
-    for (dst, src) in premul.pixels_mut().zip(image.pixels()) {
-        let [r, g, b, a] = src.0;
-        let a16 = u16::from(a) * 257;
-        let premul_channel =
-            |c: u8| -> u16 { ((u32::from(c) * u32::from(a) * 257 + 127) / 255) as u16 };
-        *dst = image::Rgba([premul_channel(r), premul_channel(g), premul_channel(b), a16]);
-    }
     let filter =
         if source_width.max(source_height) > target_width.max(target_height).saturating_mul(2) {
-            image::imageops::FilterType::Lanczos3
+            resample::ResampleFilter::Lanczos3
         } else {
-            image::imageops::FilterType::CatmullRom
+            resample::ResampleFilter::CatmullRom
         };
-    let resized = image::imageops::resize(&premul, target_width, target_height, filter);
-    let mut output = vec![0u8; target_width as usize * target_height as usize * 4];
-    for (dst, src) in output
-        .as_chunks_mut::<4>()
-        .0
-        .iter_mut()
-        .zip(resized.pixels())
-    {
-        let [r16, g16, b16, a16] = src.0;
-        let a8 = ((u32::from(a16) + 128) / 257).min(255) as u8;
-        *dst = if a8 == 0 {
-            [0, 0, 0, 0]
-        } else {
-            let unpremul = |c16: u16| -> u8 {
-                ((u32::from(c16) * 255 + u32::from(a16) / 2) / u32::from(a16)).min(255) as u8
-            };
-            [unpremul(r16), unpremul(g16), unpremul(b16), a8]
-        };
-    }
-    DecodedRgba::from_rgba_vec(target_width, target_height, output)
+    resample::resample_premultiplied_rgba(image, target_width, target_height, filter).into_decoded()
 }
 
-pub fn downscale_for_display(image: image::RgbaImage, target_edge: u32) -> DecodedRgba {
+pub fn downscale_for_display(image: RgbaBuffer, target_edge: u32) -> DecodedRgba {
     let target_edge = target_edge.clamp(1, STORE_MAX);
     let (source_width, source_height) = image.dimensions();
     if source_width == 0 || source_height == 0 {
@@ -1267,6 +1420,7 @@ fn icon_worker(
     notified: Arc<AtomicBool>,
     notify: Arc<Mutex<Box<dyn Fn() + Send>>>,
 ) {
+    let session = wic::WicSession::new().ok();
     loop {
         let job = {
             let (lock, condition) = &*queue;
@@ -1284,7 +1438,14 @@ fn icon_worker(
         if active_generation.load(Ordering::Acquire) != job.generation {
             continue;
         }
-        let decoded = if let Some(image) = decode(&job.data) {
+        let decoded_image = if job.data.is_empty() {
+            None
+        } else {
+            session
+                .as_ref()
+                .and_then(|s| s.decode_bytes(&job.data, STORED_LIMITS).ok())
+        };
+        let decoded = if let Some(image) = decoded_image {
             if active_generation.load(Ordering::Acquire) != job.generation {
                 continue;
             }
@@ -1450,7 +1611,7 @@ mod cache_tests {
 
     #[test]
     fn display_downscale_preserves_dimensions_aspect_alpha_and_solid_pixels() {
-        let solid = image::RgbaImage::from_pixel(128, 128, image::Rgba([31, 72, 119, 143]));
+        let solid = RgbaBuffer::from_pixel(128, 128, [31, 72, 119, 143]);
         let square = downscale_for_display(solid, 48);
         assert_eq!(square.dimensions(), (48, 48));
         assert!(
@@ -1462,7 +1623,7 @@ mod cache_tests {
                 .all(|pixel| *pixel == [31, 72, 119, 143])
         );
 
-        let wide = image::RgbaImage::from_pixel(256, 64, image::Rgba([10, 20, 30, 80]));
+        let wide = RgbaBuffer::from_pixel(256, 64, [10, 20, 30, 80]);
         let clamped = downscale_for_display(wide, 48);
         assert_eq!(clamped.dimensions(), (48, 12));
         assert!(
@@ -1474,7 +1635,7 @@ mod cache_tests {
                 .all(|pixel| pixel[3] == 80)
         );
 
-        let small = image::RgbaImage::from_pixel(32, 32, image::Rgba([50, 100, 150, 200]));
+        let small = RgbaBuffer::from_pixel(32, 32, [50, 100, 150, 200]);
         let upscaled = downscale_for_display(small, 43);
         assert_eq!(upscaled.dimensions(), (43, 43));
         assert!(
@@ -1490,13 +1651,12 @@ mod cache_tests {
     #[test]
     fn premultiplied_resampling_preserves_white_edges_without_dark_fringe() {
         for (src_edge, dst_edge) in [(128u32, 43u32), (64, 43), (32, 43)] {
-            let mut img =
-                image::RgbaImage::from_pixel(src_edge, src_edge, image::Rgba([0, 0, 0, 0]));
+            let mut img = RgbaBuffer::from_pixel(src_edge, src_edge, [0, 0, 0, 0]);
             let lo = src_edge / 4;
             let hi = src_edge - lo;
             for y in lo..hi {
                 for x in lo..hi {
-                    img.put_pixel(x, y, image::Rgba([255, 255, 255, 255]));
+                    img.put_pixel(x, y, [255, 255, 255, 255]);
                 }
             }
             let out = downscale_for_display(img, dst_edge);
@@ -1722,17 +1882,25 @@ mod cache_tests {
     }
 
     fn encode_png_rgba(width: u32, height: u32) -> Vec<u8> {
-        let img = image::RgbaImage::from_pixel(width, height, image::Rgba([0, 120, 212, 255]));
-        let mut out = Cursor::new(Vec::new());
-        img.write_to(&mut out, image::ImageFormat::Png).unwrap();
-        out.into_inner()
+        let img = RgbaBuffer::from_pixel(width, height, [0, 120, 212, 255]);
+        wic::encode_png(&img).unwrap()
     }
 
     fn encode_png_rgb(width: u32, height: u32) -> Vec<u8> {
-        let img = image::RgbImage::from_pixel(width, height, image::Rgb([16, 124, 16]));
-        let mut out = Cursor::new(Vec::new());
-        img.write_to(&mut out, image::ImageFormat::Png).unwrap();
-        out.into_inner()
+        #[cfg(windows)]
+        {
+            wic::encode_24bpp_test_image(
+                width,
+                height,
+                [16, 124, 16],
+                windows::Win32::Graphics::Imaging::GUID_ContainerFormatPng,
+            )
+            .unwrap()
+        }
+        #[cfg(not(windows))]
+        {
+            encode_png_rgba(width, height)
+        }
     }
 
     fn write_dir_entry(buf: &mut [u8], is_named: bool, id: u32, offset_to_data: u32) {
@@ -1754,10 +1922,11 @@ mod cache_tests {
 
     #[test]
     fn encode_downscales_with_lanczos3_preserving_aspect_ratio() {
-        let wide = image::RgbaImage::from_pixel(256, 128, image::Rgba([10, 20, 30, 255]));
+        let wide = RgbaBuffer::from_pixel(256, 128, [10, 20, 30, 255]);
         let png = encode(wide).unwrap();
         let decoded = decode(&png).unwrap();
         assert_eq!((decoded.width(), decoded.height()), (128, 64));
+        assert_eq!(decoded.get_pixel(0, 0), [10, 20, 30, 255]);
     }
 
     #[test]
@@ -1787,10 +1956,13 @@ mod cache_tests {
 
         let decoded = decode_best_ico(&ico).unwrap();
         assert_eq!((decoded.width(), decoded.height()), (256, 256));
+        assert_eq!(decoded.get_pixel(0, 0), [16, 124, 16, 255]);
     }
 
     #[test]
     fn extract_pe_icon_selects_highest_resolution_by_index_and_negative_id() {
+        use std::io::Cursor;
+
         let png16 = encode_png_rgba(16, 16);
         let png256 = encode_png_rgba(256, 256);
         let png48 = encode_png_rgba(48, 48);
@@ -1895,29 +2067,29 @@ mod cache_tests {
 
     #[test]
     fn trim_jumbo_corner_padding_crops_small_corner_icon_but_preserves_full_canvas() {
-        let mut corner = image::RgbaImage::from_pixel(256, 256, image::Rgba([0, 0, 0, 0]));
+        let mut corner = RgbaBuffer::from_pixel(256, 256, [0, 0, 0, 0]);
         for y in 0..32 {
             for x in 0..32 {
-                corner.put_pixel(x, y, image::Rgba([255, 0, 0, 255]));
+                corner.put_pixel(x, y, [255, 0, 0, 255]);
             }
         }
         let cropped = trim_jumbo_corner_padding(corner);
         assert_eq!((cropped.width(), cropped.height()), (32, 32));
 
-        let mut full = image::RgbaImage::from_pixel(256, 256, image::Rgba([0, 0, 0, 0]));
+        let mut full = RgbaBuffer::from_pixel(256, 256, [0, 0, 0, 0]);
         for y in 16..240 {
             for x in 16..240 {
-                full.put_pixel(x, y, image::Rgba([0, 255, 0, 255]));
+                full.put_pixel(x, y, [0, 255, 0, 255]);
             }
         }
         let kept = trim_jumbo_corner_padding(full);
         assert_eq!((kept.width(), kept.height()), (256, 256));
 
         // High-DPI SHIL_JUMBO corner (e.g. 72/96px at 150-200% scaling) trims to 96px.
-        let mut dpi_corner = image::RgbaImage::from_pixel(256, 256, image::Rgba([0, 0, 0, 0]));
+        let mut dpi_corner = RgbaBuffer::from_pixel(256, 256, [0, 0, 0, 0]);
         for y in 0..84 {
             for x in 0..84 {
-                dpi_corner.put_pixel(x, y, image::Rgba([0, 128, 255, 255]));
+                dpi_corner.put_pixel(x, y, [0, 128, 255, 255]);
             }
         }
         let cropped_dpi = trim_jumbo_corner_padding(dpi_corner);
@@ -1926,22 +2098,22 @@ mod cache_tests {
 
     #[test]
     fn legacy_shell_frame_detector_identifies_framed_centered_icon_and_ignores_full_art() {
-        let mut framed = image::RgbaImage::from_pixel(256, 256, image::Rgba([0, 0, 0, 0]));
+        let mut framed = RgbaBuffer::from_pixel(256, 256, [0, 0, 0, 0]);
         // Real Windows 10/11 Explorer 5px translucent outer border around legacy 48px icons (.vbs).
         for (d, alpha) in [38u8, 38, 77, 51, 26].into_iter().enumerate() {
             let d = d as u32;
             for x in d..256 - d {
-                framed.put_pixel(x, d, image::Rgba([0, 0, 0, alpha]));
-                framed.put_pixel(x, 255 - d, image::Rgba([0, 0, 0, alpha]));
+                framed.put_pixel(x, d, [0, 0, 0, alpha]);
+                framed.put_pixel(x, 255 - d, [0, 0, 0, alpha]);
             }
             for y in d..256 - d {
-                framed.put_pixel(d, y, image::Rgba([0, 0, 0, alpha]));
-                framed.put_pixel(255 - d, y, image::Rgba([0, 0, 0, alpha]));
+                framed.put_pixel(d, y, [0, 0, 0, alpha]);
+                framed.put_pixel(255 - d, y, [0, 0, 0, alpha]);
             }
         }
         for y in 104..152 {
             for x in 108..149 {
-                framed.put_pixel(x, y, image::Rgba([0, 128, 128, 255]));
+                framed.put_pixel(x, y, [0, 128, 128, 255]);
             }
         }
         assert_eq!(legacy_shell_frame_core_side(&framed), Some(48));
@@ -1951,62 +2123,246 @@ mod cache_tests {
         assert!(cropped.pixels().any(|p| p[3] == 255));
 
         // 64px re-query that still wraps a 48px icon in a translucent Explorer border is rejected.
-        let mut framed_64 = image::RgbaImage::from_pixel(64, 64, image::Rgba([0, 0, 0, 0]));
+        let mut framed_64 = RgbaBuffer::from_pixel(64, 64, [0, 0, 0, 0]);
         for (d, alpha) in [51u8, 40, 24].into_iter().enumerate() {
             let d = d as u32;
             for x in d..64 - d {
-                framed_64.put_pixel(x, d, image::Rgba([0, 0, 0, alpha]));
-                framed_64.put_pixel(x, 63 - d, image::Rgba([0, 0, 0, alpha]));
+                framed_64.put_pixel(x, d, [0, 0, 0, alpha]);
+                framed_64.put_pixel(x, 63 - d, [0, 0, 0, alpha]);
             }
             for y in d..64 - d {
-                framed_64.put_pixel(d, y, image::Rgba([0, 0, 0, alpha]));
-                framed_64.put_pixel(63 - d, y, image::Rgba([0, 0, 0, alpha]));
+                framed_64.put_pixel(d, y, [0, 0, 0, alpha]);
+                framed_64.put_pixel(63 - d, y, [0, 0, 0, alpha]);
             }
         }
         for y in 8..56 {
             for x in 12..52 {
-                framed_64.put_pixel(x, y, image::Rgba([0, 128, 128, 255]));
+                framed_64.put_pixel(x, y, [0, 128, 128, 255]);
             }
         }
         assert!(has_translucent_shell_frame(&framed_64));
 
         // Native unframed 48px icon touching top/bottom edges is accepted.
-        let mut native_48 = image::RgbaImage::from_pixel(48, 48, image::Rgba([0, 0, 0, 0]));
+        let mut native_48 = RgbaBuffer::from_pixel(48, 48, [0, 0, 0, 0]);
         for y in 0..48 {
             for x in 4..44 {
-                native_48.put_pixel(x, y, image::Rgba([0, 128, 128, 255]));
+                native_48.put_pixel(x, y, [0, 128, 128, 255]);
             }
         }
         assert!(!has_translucent_shell_frame(&native_48));
 
         // High-DPI (e.g. 200%) 10px outer frame around a 72px centered core still detects cleanly.
-        let mut hidpi_framed = image::RgbaImage::from_pixel(256, 256, image::Rgba([0, 0, 0, 0]));
+        let mut hidpi_framed = RgbaBuffer::from_pixel(256, 256, [0, 0, 0, 0]);
         for d in 0..10u32 {
             let alpha = 72u8.saturating_sub((d as u8) * 5);
             for x in d..256 - d {
-                hidpi_framed.put_pixel(x, d, image::Rgba([0, 0, 0, alpha]));
-                hidpi_framed.put_pixel(x, 255 - d, image::Rgba([0, 0, 0, alpha]));
+                hidpi_framed.put_pixel(x, d, [0, 0, 0, alpha]);
+                hidpi_framed.put_pixel(x, 255 - d, [0, 0, 0, alpha]);
             }
             for y in d..256 - d {
-                hidpi_framed.put_pixel(d, y, image::Rgba([0, 0, 0, alpha]));
-                hidpi_framed.put_pixel(255 - d, y, image::Rgba([0, 0, 0, alpha]));
+                hidpi_framed.put_pixel(d, y, [0, 0, 0, alpha]);
+                hidpi_framed.put_pixel(255 - d, y, [0, 0, 0, alpha]);
             }
         }
         for y in 92..164 {
             for x in 92..164 {
-                hidpi_framed.put_pixel(x, y, image::Rgba([40, 140, 220, 255]));
+                hidpi_framed.put_pixel(x, y, [40, 140, 220, 255]);
             }
         }
         assert_eq!(legacy_shell_frame_core_side(&hidpi_framed), Some(72));
 
-        let mut full = image::RgbaImage::from_pixel(256, 256, image::Rgba([0, 0, 0, 0]));
+        let mut full = RgbaBuffer::from_pixel(256, 256, [0, 0, 0, 0]);
         for y in 16..240 {
             for x in 45..212 {
-                full.put_pixel(x, y, image::Rgba([240, 240, 240, 255]));
+                full.put_pixel(x, y, [240, 240, 240, 255]);
             }
         }
         assert_eq!(legacy_shell_frame_core_side(&full), None);
         assert!(!has_translucent_shell_frame(&full));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wic_png_roundtrip_preserves_exact_straight_rgba_and_alpha() {
+        let mut src = RgbaBuffer::new(4, 2);
+        let samples = [
+            [0, 0, 0, 0],
+            [255, 10, 200, 1],
+            [12, 34, 56, 128],
+            [255, 0, 0, 255],
+            [0, 255, 0, 255],
+            [0, 0, 255, 255],
+            [200, 100, 50, 17],
+            [255, 255, 255, 255],
+        ];
+        for (i, px) in samples.into_iter().enumerate() {
+            src.put_pixel((i % 4) as u32, (i / 4) as u32, px);
+        }
+        let png = encode(src.clone()).unwrap();
+        assert!(png.starts_with(&PNG_SIGNATURE));
+        let decoded = decode(&png).unwrap();
+        assert_eq!(decoded, src);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wic_decodes_jpeg_and_enforces_pre_decode_limits() {
+        use windows::Win32::Graphics::Imaging::GUID_ContainerFormatJpeg;
+
+        let jpeg =
+            wic::encode_24bpp_test_image(64, 48, [220, 40, 30], GUID_ContainerFormatJpeg).unwrap();
+        let decoded = decode_source_bytes(&jpeg, MAX_SOURCE_EDGE, MAX_SOURCE_ALLOC).unwrap();
+        assert_eq!(decoded.dimensions(), (64, 48));
+        let px = decoded.get_pixel(32, 24);
+        assert!(px[0] > 200 && px[1] < 60 && px[2] < 60 && px[3] == 255);
+
+        // Exceeding `max_edge` or `max_alloc` fails before pixel allocation.
+        assert!(decode_source_bytes(&jpeg, 32, MAX_SOURCE_ALLOC).is_none());
+        assert!(decode_source_bytes(&jpeg, MAX_SOURCE_EDGE, 1024).is_none());
+
+        // A crafted PNG IHDR claiming 5000x5000 (> MAX_SOURCE_EDGE) is rejected via GetSize()
+        // before CopyPixels allocates pixel memory.
+        let mut bomb = encode_png_rgba(1, 1);
+        bomb[16..20].copy_from_slice(&5000u32.to_be_bytes());
+        bomb[20..24].copy_from_slice(&5000u32.to_be_bytes());
+        let crc = crc32_ieee(&bomb[12..29]);
+        bomb[29..33].copy_from_slice(&crc.to_be_bytes());
+        assert!(decode_source_bytes(&bomb, MAX_SOURCE_EDGE, MAX_SOURCE_ALLOC).is_none());
+
+        // Stored icon decode caps dimensions at 256x256.
+        let png300 = encode_png_rgba(300, 300);
+        assert!(decode(&png300).is_none());
+        assert_eq!(
+            decode_source_bytes(&png300, MAX_SOURCE_EDGE, MAX_SOURCE_ALLOC)
+                .unwrap()
+                .dimensions(),
+            (300, 300)
+        );
+
+        // Extreme aspect ratios and 1x1 resampling stay clean.
+        let tiny = RgbaBuffer::from_pixel(1, 1, [42, 84, 126, 200]);
+        let up = downscale_for_display(tiny, 32);
+        assert_eq!(up.dimensions(), (32, 32));
+        assert!(
+            up.rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|p| *p == [42, 84, 126, 200])
+        );
+    }
+
+    #[cfg(windows)]
+    fn crc32_ieee(bytes: &[u8]) -> u32 {
+        let mut crc = 0xFFFF_FFFFu32;
+        for &b in bytes {
+            crc ^= u32::from(b);
+            for _ in 0..8 {
+                crc = if crc & 1 != 0 {
+                    (crc >> 1) ^ 0xEDB8_8320
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        !crc
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wic_handles_dib_ico_and_sta_com_apartment() {
+        use windows::Win32::System::Com::{
+            COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize,
+        };
+
+        // Build a 1-frame 2x2 32bpp DIB ICO (bottom-up BGRA + 1-bit AND mask).
+        let mut dib = Vec::new();
+        dib.extend_from_slice(&40u32.to_le_bytes()); // biSize
+        dib.extend_from_slice(&2i32.to_le_bytes()); // biWidth
+        dib.extend_from_slice(&4i32.to_le_bytes()); // biHeight (2 * height for XOR + AND)
+        dib.extend_from_slice(&1u16.to_le_bytes()); // biPlanes
+        dib.extend_from_slice(&32u16.to_le_bytes()); // biBitCount
+        dib.extend_from_slice(&0u32.to_le_bytes()); // BI_RGB
+        dib.extend_from_slice(&0u32.to_le_bytes()); // biSizeImage
+        dib.extend_from_slice(&[0u8; 16]); // XPels, YPels, ClrUsed, ClrImportant
+        // Bottom row (y=1): two pixels BGRA -> RGBA [10, 20, 30, 255] and [40, 50, 60, 128]
+        dib.extend_from_slice(&[30, 20, 10, 255, 60, 50, 40, 128]);
+        // Top row (y=0): two pixels BGRA -> RGBA [200, 100, 50, 255] and [0, 0, 0, 0]
+        dib.extend_from_slice(&[50, 100, 200, 255, 0, 0, 0, 0]);
+        // 1-bit AND mask: 2 rows, each padded to 4 bytes
+        dib.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0]);
+
+        let mut ico = Vec::new();
+        ico.extend_from_slice(&[0, 0, 1, 0, 1, 0]);
+        ico.extend_from_slice(&[2, 2, 0, 0]);
+        ico.extend_from_slice(&1u16.to_le_bytes());
+        ico.extend_from_slice(&32u16.to_le_bytes());
+        ico.extend_from_slice(&(dib.len() as u32).to_le_bytes());
+        ico.extend_from_slice(&22u32.to_le_bytes());
+        ico.extend_from_slice(&dib);
+
+        let decoded = decode_best_ico(&ico).unwrap();
+        assert_eq!(decoded.dimensions(), (2, 2));
+        assert_eq!(decoded.get_pixel(0, 0), [200, 100, 50, 255]);
+        assert_eq!(decoded.get_pixel(1, 0), [0, 0, 0, 0]);
+        assert_eq!(decoded.get_pixel(0, 1), [10, 20, 30, 255]);
+        assert_eq!(decoded.get_pixel(1, 1), [40, 50, 60, 128]);
+
+        // Verify WIC works safely on a thread already initialized as STA (RPC_E_CHANGED_MODE).
+        let sta_result = std::thread::spawn(move || {
+            let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+            assert!(hr.is_ok(), "STA init failed: {hr:?}");
+            let img = decode_best_ico(&ico).expect("decode ICO on STA thread");
+            let png = encode(img).expect("encode PNG on STA thread");
+            let roundtrip = decode(&png).expect("decode PNG on STA thread");
+            unsafe { CoUninitialize() };
+            roundtrip.dimensions()
+        })
+        .join()
+        .unwrap();
+        assert_eq!(sta_result, (2, 2));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn from_file_handles_png_jpeg_ico_and_rejects_oversized_files() {
+        use windows::Win32::Graphics::Imaging::GUID_ContainerFormatJpeg;
+
+        let dir = tempfile::tempdir().unwrap();
+        let png_path = dir.path().join("sample.png");
+        let jpg_path = dir.path().join("sample.jpg");
+        let ico_path = dir.path().join("sample.ico");
+
+        std::fs::write(&png_path, encode_png_rgba(200, 100)).unwrap();
+        std::fs::write(
+            &jpg_path,
+            wic::encode_24bpp_test_image(200, 100, [10, 80, 190], GUID_ContainerFormatJpeg)
+                .unwrap(),
+        )
+        .unwrap();
+        std::fs::write(&ico_path, include_bytes!("../../../ui/icons/raptim.ico")).unwrap();
+
+        let from_png = decode(&from_file(&png_path).unwrap()).unwrap();
+        assert_eq!(from_png.dimensions(), (128, 64));
+
+        let from_jpg = decode(&from_file(&jpg_path).unwrap()).unwrap();
+        assert_eq!(from_jpg.dimensions(), (128, 64));
+
+        let from_ico = decode(&from_file(&ico_path).unwrap()).unwrap();
+        assert_eq!(from_ico.dimensions(), (128, 128));
+
+        // Multi-frame ICO without `.ico` extension still selects largest frame via WIC decoder.
+        let renamed_ico = dir.path().join("sample.dat");
+        std::fs::write(&renamed_ico, include_bytes!("../../../ui/icons/raptim.ico")).unwrap();
+        let from_renamed = decode(&from_file(&renamed_ico).unwrap()).unwrap();
+        assert_eq!(from_renamed.dimensions(), (128, 128));
+
+        // Files larger than MAX_SOURCE_BYTES (16 MiB) are rejected before reading pixels.
+        let huge_path = dir.path().join("huge.png");
+        let huge_file = std::fs::File::create(&huge_path).unwrap();
+        huge_file.set_len(MAX_SOURCE_BYTES + 1).unwrap();
+        drop(huge_file);
+        assert!(matches!(from_file(&huge_path), Err(Error::Invalid(_))));
     }
 
     #[cfg(windows)]

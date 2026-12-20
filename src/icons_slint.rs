@@ -1,8 +1,8 @@
 //! Thin Slint `Image` adapter over `raptim_core::icons`.
 
 pub use raptim_core::icons::{
-    DecodedRgba, IconKey, PeIconPreview, STORE_MAX, crop_centered_shell_core, decode_best_ico,
-    decode_bucket, decode_rgba, downscale_for_display, encode, extract_pe_icon,
+    DecodedRgba, IconKey, PeIconPreview, RgbaBuffer, STORE_MAX, crop_centered_shell_core,
+    decode_best_ico, decode_bucket, decode_rgba, downscale_for_display, encode, extract_pe_icon,
     extract_pe_icon_encoded, fingerprint, from_file, has_translucent_shell_frame,
     is_pe_icon_container, legacy_shell_frame_core_side, list_pe_icon_previews,
     resolve_pe_mun_fallback, system, target_physical_edge, trim_jumbo_corner_padding,

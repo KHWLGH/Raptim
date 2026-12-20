@@ -184,20 +184,9 @@ fn declared_edge(lower: &str) -> u32 {
 /// its own size, so checking the dimensions after decoding means the pixels were already allocated
 /// by the time the answer was "too big".
 fn to_png(bytes: &[u8]) -> Option<Vec<u8>> {
-    let image = if let Some(ico) = crate::icons::decode_best_ico(bytes) {
-        ico
-    } else {
-        let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
-            .with_guessed_format()
-            .ok()?;
-        let mut limits = image::Limits::default();
-        limits.max_image_width = Some(MAX_EDGE);
-        limits.max_image_height = Some(MAX_EDGE);
-        limits.max_alloc = Some(64 * 1024 * 1024);
-        reader.limits(limits);
-        reader.decode().ok()?.into_rgba8()
-    };
-    let (width, height) = (image.width(), image.height());
+    let image = crate::icons::decode_best_ico(bytes)
+        .or_else(|| crate::icons::decode_source_bytes(bytes, MAX_EDGE, 64 * 1024 * 1024))?;
+    let (width, height) = image.dimensions();
     if width.min(height) < SHORTEST_EDGE || width.max(height) > MAX_EDGE {
         return None;
     }
@@ -553,7 +542,7 @@ mod tests {
     use super::*;
 
     fn png(edge: u32) -> Vec<u8> {
-        let image = image::RgbaImage::from_pixel(edge, edge, image::Rgba([0, 120, 212, 255]));
+        let image = crate::icons::RgbaBuffer::from_pixel(edge, edge, [0, 120, 212, 255]);
         crate::icons::encode(image).unwrap()
     }
 
@@ -619,7 +608,7 @@ mod tests {
         });
         let image = fetch(&format!("{origin}/start"));
         server.join().unwrap();
-        assert_eq!(image::load_from_memory(&image).unwrap().width(), 32);
+        assert_eq!(crate::icons::decode_rgba(&image).unwrap().width, 32);
     }
 
     #[test]
@@ -640,9 +629,9 @@ mod tests {
             ]
         );
         assert_eq!(
-            image::load_from_memory(&to_png(&png(600)).unwrap())
+            crate::icons::decode_rgba(&to_png(&png(600)).unwrap())
                 .unwrap()
-                .width(),
+                .width,
             128
         );
         assert!(to_png(&png(8)).is_none());
