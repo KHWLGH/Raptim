@@ -77,6 +77,24 @@ pub struct SettingsState {
 }
 
 impl SettingsState {
+    /// Seeds preview locale so `settings_view::render` skips registry autostart probing offscreen.
+    #[inline(never)]
+    pub fn set_preview_locale(&mut self, en: bool) {
+        self.last_locale_en = Some(en);
+    }
+
+    /// Displays the transient "Saved" header badge for headless offscreen previews.
+    #[inline(never)]
+    pub fn show_preview_saved(&mut self) {
+        self.mark_saved();
+    }
+
+    /// Opens the in-window GPL-3.0 / Third-party legal modal (`0 = License`, `1 = Notices`).
+    #[inline(never)]
+    pub fn open_preview_legal(&mut self, tab: i32) {
+        self.open_legal(tab);
+    }
+
     pub(crate) fn mark_saved(&mut self) {
         self.saved_until = Some(Instant::now() + SAVED_INDICATOR_DURATION);
     }

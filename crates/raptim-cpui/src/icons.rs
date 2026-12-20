@@ -36,6 +36,7 @@ pub fn display_bitmap(bytes: &[u8]) -> Option<Bitmap> {
 pub struct IconStore {
     core: CoreCache,
     bitmaps: HashMap<(i64, u32), (u64, Bitmap)>,
+    preview_bitmaps: HashMap<i64, Bitmap>,
     system_bitmaps: RefCell<HashMap<(usize, u32), Bitmap>>,
 }
 
@@ -44,8 +45,15 @@ impl IconStore {
         Self {
             core: CoreCache::new(notify),
             bitmaps: HashMap::new(),
+            preview_bitmaps: HashMap::new(),
             system_bitmaps: RefCell::new(HashMap::new()),
         }
+    }
+
+    /// Inserts a pre-decoded `Bitmap` directly for headless offscreen previews (bypasses async
+    /// disk/worker decoding and serves any requested physical icon edge).
+    pub fn insert_preview_bitmap(&mut self, id: i64, bitmap: Bitmap) {
+        self.preview_bitmaps.insert(id, bitmap);
     }
 
     pub fn available_slots(&self) -> usize {
@@ -91,7 +99,10 @@ impl IconStore {
     /// Returns a cheap cloned `cpui::Bitmap` handle (shared `Arc<[u8]>` + stable key).
     pub fn get_bitmap(&self, id: i64, edge: u32) -> Option<Bitmap> {
         let edge = edge.clamp(16, STORE_MAX);
-        self.bitmaps.get(&(id, edge)).map(|(_, bmp)| bmp.clone())
+        self.bitmaps
+            .get(&(id, edge))
+            .map(|(_, bmp)| bmp.clone())
+            .or_else(|| self.preview_bitmaps.get(&id).cloned())
     }
 
     /// Returns a memoized rasterized `cpui::Bitmap` for a built-in [`SystemAction`] vector icon.

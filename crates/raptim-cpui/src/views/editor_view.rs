@@ -104,6 +104,98 @@ pub struct EditorState {
 }
 
 impl EditorState {
+    /// Marks editor state hydrated for headless offscreen previews so `editor_view::render`
+    /// renders the populated fields directly without spawning async icon extraction threads.
+    #[inline(never)]
+    pub fn mark_preview_hydrated(&mut self) {
+        self.hydrated_generation = self.generation;
+        self.focus_name_next = false;
+        self.focus_key_input_next = false;
+        self.focus_action_filter_next = false;
+        self.focus_picker_filter_next = false;
+    }
+
+    /// Populates program/shortcut launch fields for headless offscreen previews.
+    #[inline(never)]
+    pub fn set_preview_program_fields(
+        &mut self,
+        arguments: String,
+        working_dir: String,
+        elevated: bool,
+        show_mode: i32,
+    ) {
+        self.arguments = arguments;
+        self.working_dir = working_dir;
+        self.elevated = elevated;
+        self.show_mode = show_mode;
+    }
+
+    /// Populates system action fields for headless offscreen previews.
+    #[inline(never)]
+    pub fn set_preview_system_action(&mut self, action: SystemAction) {
+        self.kind = 6;
+        self.target = action.code().to_string();
+        self.system_action_index = action.index() as i32;
+    }
+
+    /// Populates keystroke fields for headless offscreen previews.
+    #[inline(never)]
+    pub fn set_preview_keystroke(
+        &mut self,
+        win: bool,
+        ctrl: bool,
+        alt: bool,
+        shift: bool,
+        key: String,
+    ) {
+        self.kind = 7;
+        self.key_win = win;
+        self.key_ctrl = ctrl;
+        self.key_alt = alt;
+        self.key_shift = shift;
+        self.key_input = key;
+    }
+
+    /// Opens the expandable category tree overlay for headless offscreen previews.
+    #[inline(never)]
+    pub fn open_preview_collection_tree(&mut self, expanded: HashSet<i64>, cursor: usize) {
+        self.collection_expanded = expanded;
+        self.collection_cursor = cursor;
+        self.collection_open = true;
+    }
+
+    /// Opens the installed-app AUMID picker overlay for headless offscreen previews.
+    #[inline(never)]
+    pub fn open_preview_app_picker(&mut self, apps: Vec<(String, String)>, selected_index: usize) {
+        self.installed_apps = apps;
+        if let Some((aumid, name)) = self.installed_apps.get(selected_index) {
+            self.picker_selected_aumid = aumid.clone();
+            self.picker_selected_name = name.clone();
+        }
+        self.picker_loading = false;
+        self.picker_filter.clear();
+        self.picker_open = true;
+    }
+
+    /// Opens the EXE/DLL icon library gallery overlay for headless offscreen previews.
+    #[inline(never)]
+    pub fn open_preview_icon_picker(
+        &mut self,
+        source: PathBuf,
+        icons: Vec<(i32, Bitmap)>,
+        selected_index: i32,
+    ) {
+        self.icon_picker_source = Some(source);
+        self.icon_picker_items = icons
+            .into_iter()
+            .map(|(index, bitmap)| PeIconItem { index, bitmap })
+            .collect();
+        self.icon_picker_selected = selected_index;
+        self.icon_picker_loading = false;
+        self.icon_picker_error.clear();
+        self.icon_picker_open = true;
+    }
+
     fn any_overlay_open(&self) -> bool {
         self.discard_confirm
             || self.collection_open

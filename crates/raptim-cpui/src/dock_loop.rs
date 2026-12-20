@@ -263,7 +263,11 @@ impl CpuiApp {
                         self.show_main(ShowSource::SecondaryInstance, app)
                     }
                     NativeSignal::FrameClockTick(generation) => {
-                        if self.frame_clock.acknowledge(generation) {
+                        if self
+                            .frame_clock
+                            .as_ref()
+                            .is_some_and(|fc| fc.acknowledge(generation))
+                        {
                             self.tick_window(true, app);
                             self.schedule_interaction(app);
                         }
@@ -1589,8 +1593,9 @@ impl CpuiApp {
     }
 
     pub fn sync_tray_states(&self) {
-        self.tray
-            .set_states(self.main_view.pinned, self.policy.bypass());
+        if let Some(tray) = &self.tray {
+            tray.set_states(self.main_view.pinned, self.policy.bypass());
+        }
     }
 
     pub fn toggle_protection_bypass(&mut self, app: &mut AppControl<'_>) {
@@ -2138,9 +2143,13 @@ impl CpuiApp {
     pub fn schedule_interaction(&self, app: &AppControl<'_>) {
         let visible = self.is_main_visible(app);
         let animating = visible && self.edge_motion.is_some();
-        self.frame_clock.set_active(animating);
+        if let Some(fc) = &self.frame_clock {
+            fc.set_active(animating);
+        }
         if animating {
-            self.scheduler.set_interaction(None);
+            if let Some(sched) = &self.scheduler {
+                sched.set_interaction(None);
+            }
             return;
         }
         let docked = self.phase.dock_anchor().is_some();
@@ -2156,8 +2165,9 @@ impl CpuiApp {
             edge_watch || self.drag.is_engaged() || self.was_sizing || platform::is_sizing(hwnd),
             self.collapsed_far,
         );
-        self.scheduler
-            .set_interaction(interval.map(Duration::from_millis));
+        if let Some(sched) = &self.scheduler {
+            sched.set_interaction(interval.map(Duration::from_millis));
+        }
     }
 
     pub fn should_poll_tick(&self, app: &AppControl<'_>) -> bool {
@@ -2176,15 +2186,19 @@ impl CpuiApp {
     }
 
     pub fn sync_poll_timer(&self, app: &AppControl<'_>) {
-        if self.needs_poll_timer(app) {
-            self.scheduler.set_poll(Some(POLL_INTERVAL));
-        } else {
-            self.scheduler.set_poll(None);
+        if let Some(sched) = &self.scheduler {
+            if self.needs_poll_timer(app) {
+                sched.set_poll(Some(POLL_INTERVAL));
+            } else {
+                sched.set_poll(None);
+            }
         }
     }
 
     pub fn evaluate(&mut self, app: &mut AppControl<'_>) {
-        self.scheduler.cancel_eval_debounce();
+        if let Some(sched) = &self.scheduler {
+            sched.cancel_eval_debounce();
+        }
         let mut signals = platform::collect_signals(&self.settings, &mut self.protection_cache);
         signals.auxiliary_open = self.auto_hide_guard(app).auxiliary_open();
         signals.bypass = self.policy.bypass();
@@ -2197,7 +2211,9 @@ impl CpuiApp {
         if let Some(remaining) =
             eval_throttle_remaining(self.last_evaluated.elapsed(), EVAL_COOLDOWN)
         {
-            self.scheduler.arm_eval_debounce(remaining);
+            if let Some(sched) = &self.scheduler {
+                sched.arm_eval_debounce(remaining);
+            }
             return;
         }
         self.evaluate(app);
@@ -2206,17 +2222,21 @@ impl CpuiApp {
     pub fn sync_summon_inputs(&mut self) {
         let recording =
             self.settings_state.recording_hotkey || self.settings_state.recording_pin_shortcut;
-        self.hotkey.set_enabled(
-            &self.settings.hotkey,
-            self.settings.hotkey_enabled && self.policy.hotkey_enabled() && !recording,
-        );
+        if let Some(hotkey) = &mut self.hotkey {
+            hotkey.set_enabled(
+                &self.settings.hotkey,
+                self.settings.hotkey_enabled && self.policy.hotkey_enabled() && !recording,
+            );
+        }
         let hook_allowed = self.policy.hotkey_enabled() && !recording;
-        self.mouse_hook.configure(HookConfig {
-            enabled: self.settings.middle_click_summon && hook_allowed,
-            long_press: self.settings.middle_click_long_press,
-            desktop_taskbar_only: self.settings.middle_click_scope
-                == Settings::MIDDLE_CLICK_SCOPE_DESKTOP_TASKBAR,
-        });
+        if let Some(mouse_hook) = &mut self.mouse_hook {
+            mouse_hook.configure(HookConfig {
+                enabled: self.settings.middle_click_summon && hook_allowed,
+                long_press: self.settings.middle_click_long_press,
+                desktop_taskbar_only: self.settings.middle_click_scope
+                    == Settings::MIDDLE_CLICK_SCOPE_DESKTOP_TASKBAR,
+            });
+        }
     }
 
     fn apply_protection(
@@ -2343,8 +2363,12 @@ impl CpuiApp {
         self.sync_summon_inputs();
         let was_visible = self.is_main_visible(app);
         self.edge_hold.clear();
-        self.scheduler.set_interaction(None);
-        self.frame_clock.set_active(false);
+        if let Some(sched) = &self.scheduler {
+            sched.set_interaction(None);
+        }
+        if let Some(fc) = &self.frame_clock {
+            fc.set_active(false);
+        }
         if was_visible && self.visible_icons.is_empty() {
             self.update_visible_icons(app);
         }

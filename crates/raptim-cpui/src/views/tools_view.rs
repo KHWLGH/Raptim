@@ -64,6 +64,53 @@ impl ToolsState {
     pub fn any_open(&self) -> bool {
         self.discover_open || self.broken_open || self.conversion_open
     }
+
+    /// Opens the Scan & Import overlay with pre-populated rows without spawning a system scan.
+    #[inline(never)]
+    pub fn open_preview_discover(
+        &mut self,
+        collection_id: i64,
+        apps: Vec<DiscoveredApp>,
+        checked: Vec<bool>,
+    ) {
+        self.discover_generation = self.discover_generation.wrapping_add(1).max(1);
+        self.discover_init_gen = self.discover_generation;
+        self.discover_filtered_gen = self.discover_generation;
+        self.discover_collection = collection_id;
+        self.discover_loading = false;
+        self.discover_filter.clear();
+        self.discover_focus_filter = false;
+        self.discovered = apps;
+        self.discovered_checked = checked;
+        self.discover_open = true;
+    }
+
+    /// Opens the Broken Items overlay with pre-populated items without spawning a disk probe.
+    #[inline(never)]
+    pub fn open_preview_broken(&mut self, items: Vec<BrokenItem>) {
+        self.broken_started = true;
+        self.broken_loading = false;
+        self.broken_items = items;
+        self.broken_open = true;
+    }
+
+    /// Opens the Batch Path Conversion overlay with pre-computed scope and preview.
+    #[inline(never)]
+    pub fn open_preview_conversion(
+        &mut self,
+        relative: bool,
+        scope: HashSet<i64>,
+        expanded: HashSet<i64>,
+        preview: ConversionPreview,
+    ) {
+        self.conversion_initialized = true;
+        self.conversion_relative = relative;
+        self.conversion_scope = scope;
+        self.conversion_expanded = expanded;
+        self.conversion_preview = Some(preview);
+        self.conversion_status.clear();
+        self.conversion_open = true;
+    }
 }
 
 pub(crate) fn close_all_and_cleanup(app: &mut CpuiApp) {
@@ -867,6 +914,7 @@ fn render_conversion_overlay(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fluen
             .border(palette.hairline, palette.subtle_stroke)
             .rounded(palette.radius_md)
             .scrollbar(Scrollbar::Auto)
+            .scrollbar_gutter()
             .children(|ui| {
                 if tree.is_empty() {
                     ui.text(i18n::t(
@@ -980,6 +1028,7 @@ fn render_conversion_overlay(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fluen
                                     .fill()
                                     .gap(4)
                                     .scrollbar(Scrollbar::Auto)
+                                    .scrollbar_gutter()
                                     .children(|ui| {
                                         if preview.entries.is_empty() && preview.skipped.is_empty()
                                         {

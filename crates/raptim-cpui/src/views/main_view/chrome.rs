@@ -485,6 +485,7 @@ pub(super) fn render_group_tabs(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fl
                                     .stack()
                                     .min_w(52)
                                     .h(28)
+                                    .center()
                                     .rounded(palette.radius_md)
                                     .bg(bg_color)
                                     .border(border_w, border_color)
@@ -498,6 +499,7 @@ pub(super) fn render_group_tabs(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fl
                                     .active(|s| s.bg(palette.active))
                                     .children_with_response(|ui| {
                                         ui.row()
+                                            .min_w(52)
                                             .h(28)
                                             .px(8)
                                             .items_center()

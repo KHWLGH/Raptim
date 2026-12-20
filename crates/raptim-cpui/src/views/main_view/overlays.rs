@@ -359,27 +359,20 @@ pub(super) fn render_search_overlay(app: &mut CpuiApp, ui: &mut Ui<'_>, palette:
                                                     &query,
                                                     palette,
                                                 );
-                                                ui.row().w_fill().gap(6).items_center().children(
-                                                    |ui| {
-                                                        if let Some(h) = &hint {
-                                                            ui.row()
-                                                                .px(5)
-                                                                .py(1)
-                                                                .rounded(palette.radius_sm)
-                                                                .bg(palette.selection)
-                                                                .children(|ui| {
-                                                                    ui.text(h)
-                                                                        .text_size(10)
-                                                                        .text_color(palette.accent)
-                                                                        .truncate();
-                                                                });
-                                                        }
-                                                        ui.text(&col_name)
-                                                            .text_size(12)
-                                                            .text_color(palette.muted)
-                                                            .truncate();
-                                                    },
-                                                );
+                                                let detail_line = if let Some(h) = &hint {
+                                                    if col_name.is_empty() {
+                                                        h.clone()
+                                                    } else {
+                                                        format!("{h} · {col_name}")
+                                                    }
+                                                } else {
+                                                    col_name.clone()
+                                                };
+                                                ui.text(&detail_line)
+                                                    .text_size(12)
+                                                    .text_color(palette.muted)
+                                                    .w_fill()
+                                                    .truncate();
                                             });
                                         });
                                     if selected {

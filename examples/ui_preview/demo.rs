@@ -11,8 +11,6 @@ use std::{path::Path, sync::Arc};
 pub struct NavItem {
     pub id: i32,
     pub name: String,
-    pub linked: bool,
-    pub linked_path: String,
 }
 
 #[derive(Clone)]
@@ -24,13 +22,6 @@ pub struct PreviewItem {
     pub tooltip_notes: String,
     pub kind: i32,
     pub icon: Option<Bitmap>,
-}
-
-#[derive(Clone)]
-pub struct DestinationNode {
-    pub parent: i32,
-    pub name: String,
-    pub expanded: bool,
 }
 
 #[derive(Clone)]
@@ -49,24 +40,9 @@ pub struct BrokenOption {
 }
 
 #[derive(Clone)]
-pub struct ScopeNode {
-    pub label: String,
-    pub depth: i32,
-    pub state: i32,
-}
-
-#[derive(Clone)]
 pub struct AppOption {
     pub name: String,
     pub aumid: String,
-}
-
-#[derive(Clone)]
-pub struct NoticeItem {
-    pub name: String,
-    pub version: String,
-    pub license: String,
-    pub detail: String,
 }
 
 #[derive(Clone)]
@@ -79,14 +55,11 @@ pub struct PreviewData {
     pub list_items: Vec<PreviewItem>,
     pub search_query: String,
     pub search_results: Vec<PreviewItem>,
-    pub batch_nodes: Vec<DestinationNode>,
     pub discover_items: Vec<DiscoverOption>,
     pub broken_items: Vec<BrokenOption>,
-    pub conversion_scopes: Vec<ScopeNode>,
     pub picker_apps: Vec<AppOption>,
     pub protected_apps: Vec<String>,
     pub data_path: String,
-    pub notice_items: Vec<NoticeItem>,
     pub editor_program_icon: Option<Bitmap>,
     pub editor_url_icon: Option<Bitmap>,
 }
@@ -285,8 +258,6 @@ fn nav(id: i32, name: &str) -> NavItem {
     NavItem {
         id,
         name: name.into(),
-        linked: false,
-        linked_path: String::new(),
     }
 }
 
@@ -309,95 +280,6 @@ fn make_item(
         kind,
         icon,
     }
-}
-
-fn default_notice_items(en: bool) -> Vec<NoticeItem> {
-    let t = |zh, en_s| if en { en_s } else { zh };
-    [
-        (
-            "cpui / cpui-render / cpui-icons",
-            "0.4.0",
-            "Apache-2.0",
-            t(
-                "即时模式 CPU 界面框架与软件渲染引擎",
-                "Immediate-mode CPU UI framework and software renderer",
-            ),
-        ),
-        (
-            "rusqlite",
-            "0.37.0",
-            "MIT",
-            t(
-                "SQLite 存储封装，内置 SQLite 源码编译",
-                "SQLite wrapper with bundled SQLite source",
-            ),
-        ),
-        (
-            "windows / windows-core",
-            "0.62.2",
-            "MIT OR Apache-2.0",
-            t(
-                "Win32 窗口、Shell、WIC 图像、拖放、热键与网络接口",
-                "Win32 windowing, Shell, WIC imaging, drag-and-drop, hotkeys, and HTTP bindings",
-            ),
-        ),
-        (
-            "Lucide",
-            "0.468.0",
-            "ISC",
-            t("系统功能矢量图标", "System Action vector icons"),
-        ),
-        (
-            "pinyin",
-            "0.10.0",
-            "MIT",
-            t(
-                "离线中文全拼与首字母搜索",
-                "Offline Chinese Pinyin and initial-letter search",
-            ),
-        ),
-        (
-            "base64",
-            "0.23.1",
-            "MIT OR Apache-2.0",
-            t(
-                "旧 JSON 备份的图标 Base64 兼容",
-                "Base64 icons in legacy JSON backups",
-            ),
-        ),
-        (
-            "serde / serde_json",
-            "1.0.229 / 1.0.151",
-            "MIT OR Apache-2.0",
-            t(
-                "配置、本机窗口状态与旧 JSON 备份的序列化",
-                "Serialization for settings, window state, and legacy JSON backups",
-            ),
-        ),
-        (
-            "url",
-            "2.5.8",
-            "MIT OR Apache-2.0",
-            t(
-                "网址解析与网页图标地址拼接",
-                "URL parsing and favicon URL resolution",
-            ),
-        ),
-        (
-            "thiserror",
-            "2.0.20",
-            "MIT OR Apache-2.0",
-            t("错误类型定义", "Error type derivation"),
-        ),
-    ]
-    .into_iter()
-    .map(|(name, version, license, detail)| NoticeItem {
-        name: name.into(),
-        version: version.into(),
-        license: license.into(),
-        detail: detail.into(),
-    })
-    .collect()
 }
 
 fn default_discover_items(en: bool) -> Vec<DiscoverOption> {
@@ -684,102 +566,7 @@ pub fn demo_data(en: bool) -> PreviewData {
         ),
     ];
 
-    let batch_nodes = vec![
-        DestinationNode {
-            parent: 0,
-            name: t("常用", "Common").into(),
-            expanded: true,
-        },
-        DestinationNode {
-            parent: 1,
-            name: t("日常应用", "Daily Apps").into(),
-            expanded: false,
-        },
-        DestinationNode {
-            parent: 1,
-            name: t("开发工具", "Dev Tools").into(),
-            expanded: false,
-        },
-        DestinationNode {
-            parent: 1,
-            name: t("常用目录", "Folders").into(),
-            expanded: false,
-        },
-        DestinationNode {
-            parent: 0,
-            name: t("开发", "Dev").into(),
-            expanded: true,
-        },
-        DestinationNode {
-            parent: 2,
-            name: t("编辑器与 IDE", "Editors & IDEs").into(),
-            expanded: false,
-        },
-        DestinationNode {
-            parent: 2,
-            name: t("命令行与调试", "CLI & Debug").into(),
-            expanded: false,
-        },
-        DestinationNode {
-            parent: 0,
-            name: t("效率", "Productivity").into(),
-            expanded: false,
-        },
-    ];
-
-    let conversion_scopes = vec![
-        ScopeNode {
-            label: t("常用", "Common").into(),
-            depth: 0,
-            state: 2,
-        },
-        ScopeNode {
-            label: t("日常应用", "Daily Apps").into(),
-            depth: 1,
-            state: 2,
-        },
-        ScopeNode {
-            label: t("开发工具", "Dev Tools").into(),
-            depth: 1,
-            state: 2,
-        },
-        ScopeNode {
-            label: t("常用目录", "Folders").into(),
-            depth: 1,
-            state: 2,
-        },
-        ScopeNode {
-            label: t("开发", "Dev").into(),
-            depth: 0,
-            state: 1,
-        },
-        ScopeNode {
-            label: t("编辑器与 IDE", "Editors & IDEs").into(),
-            depth: 1,
-            state: 2,
-        },
-        ScopeNode {
-            label: t("命令行与调试", "CLI & Debug").into(),
-            depth: 1,
-            state: 0,
-        },
-        ScopeNode {
-            label: t("效率", "Productivity").into(),
-            depth: 0,
-            state: 0,
-        },
-    ];
-
-    let list_items = grid_items
-        .iter()
-        .cloned()
-        .map(|mut item| {
-            if !item.tooltip_notes.is_empty() {
-                item.detail = item.tooltip_notes.clone();
-            }
-            item
-        })
-        .collect();
+    let list_items = grid_items.clone();
 
     PreviewData {
         groups: vec![
@@ -800,17 +587,14 @@ pub fn demo_data(en: bool) -> PreviewData {
         list_items,
         search_query: "code".into(),
         search_results,
-        batch_nodes,
         discover_items: default_discover_items(en),
         broken_items: default_broken_items(en),
-        conversion_scopes,
         picker_apps: default_picker_apps(en),
         protected_apps: vec![
             r"D:\Games\osu!\osu!.exe".into(),
             r"D:\SteamLibrary\steamapps\common\Cyberpunk 2077\bin\x64\Cyberpunk2077.exe".into(),
         ],
         data_path: r"D:\Tools\Raptim".into(),
-        notice_items: default_notice_items(en),
         editor_program_icon: code_icon,
         editor_url_icon: github_icon,
     }
@@ -905,40 +689,6 @@ fn preview_from_export(export: Export, base_dir: &Path, en: bool) -> PreviewData
         }
     }
 
-    let mut batch_nodes = Vec::new();
-    let mut conversion_scopes = Vec::new();
-    for (g_idx, grp) in collections
-        .iter()
-        .filter(|c| c.parent_id.is_none())
-        .enumerate()
-    {
-        let expanded = g_idx < 2;
-        batch_nodes.push(DestinationNode {
-            parent: 0,
-            name: grp.name.clone(),
-            expanded,
-        });
-        conversion_scopes.push(ScopeNode {
-            label: grp.name.clone(),
-            depth: 0,
-            state: if g_idx == 0 { 2 } else { 0 },
-        });
-        for child in collections.iter().filter(|c| c.parent_id == Some(grp.id)) {
-            if expanded {
-                batch_nodes.push(DestinationNode {
-                    parent: grp.id as i32,
-                    name: child.name.clone(),
-                    expanded: false,
-                });
-            }
-            conversion_scopes.push(ScopeNode {
-                label: child.name.clone(),
-                depth: 1,
-                state: if g_idx == 0 { 2 } else { 0 },
-            });
-        }
-    }
-
     if let Some(first_prog) = entries
         .iter()
         .find(|e| matches!(e.target, Target::Program { .. }) && !e.icon.is_empty())
@@ -961,12 +711,6 @@ fn preview_from_export(export: Export, base_dir: &Path, en: bool) -> PreviewData
     if !search_results.is_empty() {
         data.search_query = search_query;
         data.search_results = search_results;
-    }
-    if !batch_nodes.is_empty() {
-        data.batch_nodes = batch_nodes;
-    }
-    if !conversion_scopes.is_empty() {
-        data.conversion_scopes = conversion_scopes;
     }
     data.protected_apps = export.settings.protected_apps;
     data.data_path = raptim::paths::normal_path(base_dir)

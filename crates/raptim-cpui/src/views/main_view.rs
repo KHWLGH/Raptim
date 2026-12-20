@@ -334,7 +334,7 @@ pub struct MainViewState {
     pub(super) scroll_active_group_into_view: bool,
     pub(super) last_grid_layout: GridLayout,
     pub(super) last_grid_ids: Vec<i64>,
-    pub(super) last_grid_columns: usize,
+    pub(crate) last_grid_columns: usize,
     pub(super) last_grid_scroll_offset: f32,
     pub(super) last_grid_viewport_h: f32,
     pub(super) pending_grid_scroll: Option<f32>,
@@ -369,6 +369,46 @@ impl MainViewState {
             || self.confirm_link.is_some()
             || self.batch_target_open
             || self.batch_confirm
+    }
+
+    /// Configures the expandable batch destination picker modal for headless offscreen previews.
+    #[inline(never)]
+    pub fn open_preview_batch_target(
+        &mut self,
+        action: i32,
+        expanded: HashSet<i64>,
+        destination: i64,
+        cursor: usize,
+    ) {
+        self.batch_mode = true;
+        self.batch_popover_open = false;
+        self.batch_action = action;
+        self.batch_expanded = expanded;
+        self.batch_destination = destination;
+        self.batch_tree_cursor = cursor;
+        self.batch_error.clear();
+        self.batch_target_open = true;
+    }
+
+    /// Configures the delete/migrate collection modal for headless offscreen previews.
+    #[inline(never)]
+    pub fn open_preview_delete_collection(
+        &mut self,
+        id: i64,
+        name: String,
+        is_group: bool,
+        destinations: Vec<(i64, String)>,
+    ) {
+        self.delete_collection = Some(DeleteCollectionModal {
+            id,
+            name,
+            is_group,
+            has_content: true,
+            destinations,
+            selected_dest: 0,
+            discard: false,
+            error: String::new(),
+        });
     }
 
     pub(super) fn discard_undo_banner(&mut self, store: &Store) {

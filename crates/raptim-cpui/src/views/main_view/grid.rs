@@ -356,8 +356,24 @@ pub(super) fn render_entry_area(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fl
         section_entries.push((cat_id, name, linked, linked_path, ids));
     }
 
-    // Determine viewport width and adaptive column count
-    let avail_w = (ui.available_width() - 16.0).max(120.0);
+    // Determine viewport width and adaptive column count.
+    // `ui.available_width()` inside the horizontal body row reports the full row width before
+    // subtracting the 76px category rail + hairline divider, so account for the rail explicitly
+    // and prefer the settled `grid_area_rect.w` once measured.
+    let expected_area_w = ui.available_width()
+        - if waterfall {
+            0.0
+        } else {
+            76.0 + palette.hairline
+        };
+    let area_w = if app.main_view.grid_area_rect.w > 1.0
+        && (app.main_view.grid_area_rect.w - expected_area_w).abs() < 24.0
+    {
+        app.main_view.grid_area_rect.w
+    } else {
+        expected_area_w
+    };
+    let avail_w = (area_w - 16.0).max(120.0);
     let (columns, row_height) = grid_metrics(
         avail_w,
         list_view,

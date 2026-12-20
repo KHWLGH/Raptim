@@ -2,6 +2,7 @@
 
 mod dock_loop;
 pub mod icons;
+pub mod offscreen;
 pub mod shell;
 pub mod state;
 pub mod theme;
@@ -40,88 +41,6 @@ use std::{
     },
     time::Instant,
 };
-
-/// Offscreen headless rendering helpers for `examples/ui_preview` and headless UI tests.
-///
-/// Renders CPUI views directly in memory with Raptim's Fluent light/dark themes and font stack
-/// without creating any Win32 HWND or stealing focus.
-pub mod offscreen {
-    use crate::theme;
-    use cpui::{App, Context, Locale, Offscreen, Theme, Ui};
-
-    struct ClosureApp<F>(F);
-
-    impl<F: FnMut(&mut Ui<'_>) + 'static> App for ClosureApp<F> {
-        fn ui(&mut self, ui: &mut Ui<'_>) {
-            (self.0)(ui);
-        }
-    }
-
-    /// Creates a `cpui::Context` configured with Raptim's Fluent theme (with motion disabled for
-    /// deterministic snapshots) and locale.
-    pub fn context(dark: bool, en: bool) -> Context {
-        let (light, dark_theme) = theme::themes();
-        let mut t: Theme = if dark { dark_theme } else { light };
-        t.motion = 0.0;
-        let mut ctx = Context::new(t);
-        ctx.set_locale(if en { Locale::en() } else { Locale::zh_cn() });
-        ctx
-    }
-
-    /// Renders an offscreen `Offscreen` surface with Raptim's Fluent font stack for two settle
-    /// frames and returns `(width_px, height_px, pixels_argb)` (`0xAARRGGBB` per pixel).
-    pub fn render_argb(
-        width: f32,
-        height: f32,
-        scale: f32,
-        dark: bool,
-        en: bool,
-        draw: impl FnMut(&mut Ui<'_>) + 'static,
-    ) -> Result<(u32, u32, Vec<u8>), cpui::Error> {
-        let fonts = theme::font_set(en);
-        let mut target = Offscreen::with_fonts(width, height, scale, &fonts)?;
-        let mut ctx = context(dark, en);
-        let mut app = ClosureApp(draw);
-        ctx.frame(&mut target, &mut app);
-        target.invalidate();
-        ctx.frame(&mut target, &mut app);
-        let snap = target.snapshot();
-        let mut rgba = Vec::with_capacity(snap.pixels.len() * 4);
-        for &px in &snap.pixels {
-            rgba.push(((px >> 16) & 0xff) as u8);
-            rgba.push(((px >> 8) & 0xff) as u8);
-            rgba.push((px & 0xff) as u8);
-            rgba.push(((px >> 24) & 0xff) as u8);
-        }
-        Ok((snap.width, snap.height, rgba))
-    }
-
-    /// Renders `draw` offscreen for two settle frames and returns `(width_px, height_px, rgb8)`.
-    pub fn render_rgb(
-        width: f32,
-        height: f32,
-        scale: f32,
-        dark: bool,
-        en: bool,
-        draw: impl FnMut(&mut Ui<'_>) + 'static,
-    ) -> Result<(u32, u32, Vec<u8>), cpui::Error> {
-        let fonts = theme::font_set(en);
-        let mut target = Offscreen::with_fonts(width, height, scale, &fonts)?;
-        let mut ctx = context(dark, en);
-        let mut app = ClosureApp(draw);
-        ctx.frame(&mut target, &mut app);
-        target.invalidate();
-        ctx.frame(&mut target, &mut app);
-        let snap = target.snapshot();
-        let mut rgb = Vec::with_capacity(snap.pixels.len() * 3);
-        for &px in &snap.pixels {
-            rgb.push(((px >> 16) & 0xff) as u8);
-            rgb.push(((px >> 8) & 0xff) as u8);
-            rgb.push((px & 0xff) as u8);
-        }
-        Ok((snap.width, snap.height, rgb))
-    }
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct CliArgs {
@@ -349,7 +268,7 @@ pub fn run_at_with_mode(
         quitting: false,
         events,
         events_rx,
-        scheduler,
+        scheduler: Some(scheduler),
         store,
         data_dir,
         initial: Some(initial),
@@ -379,12 +298,12 @@ pub fn run_at_with_mode(
         policy,
         protection_cache: ProtectionCache::default(),
         native_epoch,
-        hotkey,
-        mouse_hook,
-        _foreground: foreground,
-        frame_clock,
-        tray,
-        _instance: instance,
+        hotkey: Some(hotkey),
+        mouse_hook: Some(mouse_hook),
+        _foreground: Some(foreground),
+        frame_clock: Some(frame_clock),
+        tray: Some(tray),
+        _instance: Some(instance),
         external_drop: None,
         last_evaluated: Instant::now(),
         notices: Default::default(),

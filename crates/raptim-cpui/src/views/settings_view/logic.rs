@@ -369,7 +369,9 @@ pub fn sync_tray_tooltip(app: &CpuiApp) {
     } else {
         "Raptim".to_string()
     };
-    app.tray.set_tooltip(&tooltip);
+    if let Some(tray) = &app.tray {
+        tray.set_tooltip(&tooltip);
+    }
 }
 
 pub fn refresh_autostart_warning(app: &mut CpuiApp) {
@@ -426,7 +428,9 @@ pub fn commit_settings(
     let hotkey_changed = force_hotkey_retry
         || draft.hotkey_enabled != app.settings.hotkey_enabled
         || draft.hotkey != app.settings.hotkey
-        || (draft.hotkey_enabled && app.policy.hotkey_enabled() && !app.hotkey.is_registered());
+        || (draft.hotkey_enabled
+            && app.policy.hotkey_enabled()
+            && app.hotkey.as_ref().is_some_and(|hk| !hk.is_registered()));
     let hook_changed = draft.middle_click_summon != app.settings.middle_click_summon
         || draft.middle_click_long_press != app.settings.middle_click_long_press
         || draft.middle_click_scope != app.settings.middle_click_scope;
@@ -438,24 +442,27 @@ pub fn commit_settings(
 
     if hotkey_changed {
         if draft.hotkey_enabled {
-            if let Err(error) = app
-                .hotkey
-                .configure(&draft.hotkey, app.policy.hotkey_enabled())
+            if let Some(hotkey) = &mut app.hotkey
+                && let Err(error) = hotkey.configure(&draft.hotkey, app.policy.hotkey_enabled())
             {
                 app.settings_state.hotkey_error = error;
                 return;
             }
         } else {
-            app.hotkey.set_enabled(&draft.hotkey, false);
+            if let Some(hotkey) = &mut app.hotkey {
+                hotkey.set_enabled(&draft.hotkey, false);
+            }
             app.settings_state.recording_hotkey = false;
         }
     }
 
     if hook_changed {
         let next_hook = hook_config_for(app, &draft);
-        if let Err(error) = app.mouse_hook.configure_checked(next_hook) {
-            if hotkey_changed {
-                let _ = app.hotkey.configure(
+        if let Some(mouse_hook) = &mut app.mouse_hook
+            && let Err(error) = mouse_hook.configure_checked(next_hook)
+        {
+            if hotkey_changed && let Some(hotkey) = &mut app.hotkey {
+                let _ = hotkey.configure(
                     &app.settings.hotkey,
                     app.settings.hotkey_enabled && app.policy.hotkey_enabled(),
                 );
@@ -468,16 +475,17 @@ pub fn commit_settings(
     let autostart_changed = draft.autostart != app.settings.autostart;
     if autostart_changed && let Err(error) = platform::set_autostart(draft.autostart, &app.data_dir)
     {
-        if hotkey_changed {
-            let _ = app.hotkey.configure(
+        if hotkey_changed && let Some(hotkey) = &mut app.hotkey {
+            let _ = hotkey.configure(
                 &app.settings.hotkey,
                 app.settings.hotkey_enabled && app.policy.hotkey_enabled(),
             );
         }
         if hook_changed {
-            let _ = app
-                .mouse_hook
-                .configure_checked(hook_config_for(app, &app.settings));
+            let prev_hook = hook_config_for(app, &app.settings);
+            if let Some(mouse_hook) = &mut app.mouse_hook {
+                let _ = mouse_hook.configure_checked(prev_hook);
+            }
         }
         app.settings_state.status = error;
         refresh_autostart_warning(app);
@@ -498,16 +506,17 @@ pub fn commit_settings(
             app.settings_state.mark_saved();
         }
         Err(e) => {
-            if hotkey_changed {
-                let _ = app.hotkey.configure(
+            if hotkey_changed && let Some(hotkey) = &mut app.hotkey {
+                let _ = hotkey.configure(
                     &app.settings.hotkey,
                     app.settings.hotkey_enabled && app.policy.hotkey_enabled(),
                 );
             }
             if hook_changed {
-                let _ = app
-                    .mouse_hook
-                    .configure_checked(hook_config_for(app, &app.settings));
+                let prev_hook = hook_config_for(app, &app.settings);
+                if let Some(mouse_hook) = &mut app.mouse_hook {
+                    let _ = mouse_hook.configure_checked(prev_hook);
+                }
             }
             if autostart_changed {
                 let _ = platform::set_autostart(app.settings.autostart, &app.data_dir);
@@ -566,17 +575,21 @@ pub fn apply_restore(app: &mut CpuiApp, ctrl: &mut AppControl<'_>) -> Result<(),
     };
     let old_hotkey = app.settings.hotkey.clone();
     let old_hotkey_enabled = app.settings.hotkey_enabled;
-    app.hotkey
-        .configure(
-            &data.settings().hotkey,
-            data.settings().hotkey_enabled && app.policy.hotkey_enabled(),
-        )
-        .map_err(|e| e.to_string())?;
+    if let Some(hotkey) = &mut app.hotkey {
+        hotkey
+            .configure(
+                &data.settings().hotkey,
+                data.settings().hotkey_enabled && app.policy.hotkey_enabled(),
+            )
+            .map_err(|e| e.to_string())?;
+    }
     if let Err(error) = data.apply(&mut app.store) {
-        let _ = app.hotkey.configure(
-            &old_hotkey,
-            old_hotkey_enabled && app.policy.hotkey_enabled(),
-        );
+        if let Some(hotkey) = &mut app.hotkey {
+            let _ = hotkey.configure(
+                &old_hotkey,
+                old_hotkey_enabled && app.policy.hotkey_enabled(),
+            );
+        }
         return Err(error.to_string());
     }
 
