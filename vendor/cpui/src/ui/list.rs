@@ -334,10 +334,10 @@ impl<'a> Ui<'a> {
         style: Style,
         setup: ScrollSetup,
         hit: bool,
-        row: impl FnMut(&mut Ui<'a>, usize),
+        mut row: impl FnMut(&mut Ui<'a>, usize),
     ) -> (Id, usize) {
         let plan = self.plan_rows(rows, setup);
-        self.build_rows(plan, style, setup, hit, row)
+        self.build_rows(plan, style, setup, hit, &mut row)
     }
 
     /// Settles which rows of the next list to build, and reads their keys, so that what `key`
@@ -506,7 +506,7 @@ impl<'a> Ui<'a> {
         style: Style,
         setup: ScrollSetup,
         hit: bool,
-        mut row: impl FnMut(&mut Ui<'a>, usize),
+        row: &mut dyn FnMut(&mut Ui<'a>, usize),
     ) -> (Id, usize) {
         let Planned {
             id,
@@ -553,7 +553,7 @@ impl<'a> Ui<'a> {
                 Some(first) => self.ctx.row_scopes[first + n],
                 None => id.with(index),
             };
-            self.nested(scope, |ui| row(ui, index));
+            self.nested_dyn(scope, &mut |ui| row(ui, index));
             self.ctx.tree.close();
         }
         self.single_line = single_line;
@@ -999,7 +999,11 @@ impl<'a> KeyedList<'_, 'a> {
     /// });
     /// # });
     /// ```
-    pub fn show(self, row: impl FnMut(&mut Ui<'a>, usize)) -> Response {
+    pub fn show(self, mut row: impl FnMut(&mut Ui<'a>, usize)) -> Response {
+        self.show_dyn(&mut row)
+    }
+
+    fn show_dyn(self, row: &mut dyn FnMut(&mut Ui<'a>, usize)) -> Response {
         let ui = self.ui;
         let live = !ui.disabled;
         let (id, widgets) = ui.build_rows(self.plan, self.style, self.setup, live, row);

@@ -167,6 +167,20 @@ enum Kind {
 /// How many kinds there are: one past the last.
 const KINDS: usize = Kind::Pagination as usize + 1;
 
+#[cold]
+#[inline(never)]
+fn callback_did_not_run() -> ! {
+    panic!("ui callback always runs")
+}
+
+#[inline]
+pub(super) fn unwrap_callback<T>(out: Option<T>) -> T {
+    match out {
+        Some(v) => v,
+        None => callback_did_not_run(),
+    }
+}
+
 /// The animation slot of the focus ring, apart from those widgets use for themselves.
 const RING_SLOT: u8 = u8::MAX;
 
@@ -377,6 +391,17 @@ impl<'a> Ui<'a> {
     /// # });
     /// ```
     pub fn with_theme<R>(&mut self, theme: Theme, f: impl FnOnce(&mut Ui<'a>) -> R) -> R {
+        let mut f = Some(f);
+        let mut out = None;
+        self.with_theme_dyn(theme, &mut |ui| {
+            if let Some(f) = f.take() {
+                out = Some(f(ui));
+            }
+        });
+        unwrap_callback(out)
+    }
+
+    pub(crate) fn with_theme_dyn(&mut self, theme: Theme, f: &mut dyn FnMut(&mut Ui<'a>)) {
         let ctx = &mut *self.ctx;
         let theme = theme.with_text_scale(ctx.text_scale_now());
         let start = ctx.tree.nodes.len() as u32;
@@ -391,7 +416,7 @@ impl<'a> Ui<'a> {
         if outermost {
             ctx.app_theme = Some(outer);
         }
-        let result = f(self);
+        f(self);
         let ctx = &mut *self.ctx;
         ctx.theme_scopes[scope].nodes.end = ctx.tree.nodes.len() as u32;
         // The app's theme may have been set within.
@@ -399,7 +424,6 @@ impl<'a> Ui<'a> {
             true => ctx.app_theme.take().unwrap_or(outer),
             false => outer,
         };
-        result
     }
 
     /// Sets both light and dark themes to `theme`, effective immediately.
@@ -1332,8 +1356,25 @@ impl<'a> Ui<'a> {
         interactive: bool,
         f: impl FnOnce(&mut Ui<'a>) -> R,
     ) -> (R, Id, u32) {
+        let mut f = Some(f);
+        let mut out = None;
+        let (id, node) = self.float_layer_dyn(place.into(), style, interactive, &mut |ui| {
+            if let Some(f) = f.take() {
+                out = Some(f(ui));
+            }
+        });
+        (unwrap_callback(out), id, node)
+    }
+
+    pub(crate) fn float_layer_dyn(
+        &mut self,
+        place: OverlayPlace,
+        style: Style,
+        interactive: bool,
+        f: &mut dyn FnMut(&mut Ui<'a>),
+    ) -> (Id, u32) {
         let id = self.next_id(Kind::Overlay);
-        let OverlayPlace(place, widget) = place.into();
+        let OverlayPlace(place, widget) = place;
         self.ctx.track_overlay_anchor(place, widget);
         let node = self.ctx.tree.open_float(style, place);
         self.ctx.elements.push(Content::Box);
@@ -1349,7 +1390,7 @@ impl<'a> Ui<'a> {
             std::mem::take(&mut self.single_line),
             std::mem::replace(&mut self.subtree_scale, 1.0),
         );
-        let result = self.nested(id, f);
+        self.nested_dyn(id, f);
         (
             self.text_color,
             self.text_size,
@@ -1360,7 +1401,7 @@ impl<'a> Ui<'a> {
             self.subtree_scale,
         ) = inherited;
         self.ctx.tree.close();
-        (result, id, node)
+        (id, node)
     }
 
     /// A floating panel with a scrolling body, at least `margin` from the window's edges and the
@@ -1373,8 +1414,24 @@ impl<'a> Ui<'a> {
         margin: f32,
         f: impl FnOnce(&mut Ui<'a>) -> R,
     ) -> (R, Id, u32) {
+        let mut f = Some(f);
+        let mut out = None;
+        let (id, node) = self.panel_layer_dyn(place.into(), style, margin, &mut |ui| {
+            if let Some(f) = f.take() {
+                out = Some(f(ui));
+            }
+        });
+        (unwrap_callback(out), id, node)
+    }
+
+    pub(crate) fn panel_layer_dyn(
+        &mut self,
+        place: OverlayPlace,
+        style: Style,
+        margin: f32,
+        f: &mut dyn FnMut(&mut Ui<'a>),
+    ) -> (Id, u32) {
         let (width, height) = self.renderer.logical_size();
-        let place = place.into();
         let window = Rect::new(0.0, 0.0, width, height);
         let room = float_room(place.0, window);
         let border = style.border.map_or(0.0, |(width, _)| width);
@@ -1388,8 +1445,8 @@ impl<'a> Ui<'a> {
             padding: Default::default(),
             ..style
         };
-        self.float_layer(place, panel, true, |ui| {
-            ui.scroll_area(body, false, ScrollSetup::default(), f)
+        self.float_layer_dyn(place, panel, true, &mut |ui| {
+            ui.scroll_area_dyn(body, false, ScrollSetup::default(), f);
         })
     }
 
@@ -1638,11 +1695,21 @@ impl<'a> Ui<'a> {
     }
 
     fn nested<R>(&mut self, id: Id, f: impl FnOnce(&mut Ui<'a>) -> R) -> R {
+        let mut f = Some(f);
+        let mut out = None;
+        self.nested_dyn(id, &mut |ui| {
+            if let Some(f) = f.take() {
+                out = Some(f(ui));
+            }
+        });
+        unwrap_callback(out)
+    }
+
+    pub(crate) fn nested_dyn(&mut self, id: Id, f: &mut dyn FnMut(&mut Ui<'a>)) {
         let saved = (self.parent, self.counts);
         (self.parent, self.counts) = (id, [0; KINDS]);
-        let result = f(self);
+        f(self);
         (self.parent, self.counts) = saved;
-        result
     }
 
     /// Focuses on press (without a ring) and claims `keys` while focused. Returns whether it is

@@ -11,7 +11,8 @@ use super::{
 };
 use crate::state::{CpuiApp, UiCommand};
 use crate::theme::FluentPalette;
-use cpui::{Align, Color, CursorIcon, FontWeight, IconName, Place, Sizing, Ui};
+use crate::ui_helpers::{self, transparent};
+use cpui::{Align, CursorIcon, FontWeight, IconName, Place, Sizing, Ui};
 use raptim_core::{
     i18n,
     icons::target_physical_edge,
@@ -25,10 +26,6 @@ use std::time::{Duration, Instant};
 
 pub(super) const UNDO_DURATION: Duration = Duration::from_secs(8);
 pub(super) const STATUS_DURATION: Duration = Duration::from_millis(4200);
-
-fn transparent() -> Color {
-    Color::hex(0x000000).alpha(0.0)
-}
 
 /// Builds the flat expandable Group -> Category tree for batch Move/Copy, skipping read-only
 /// linked folder categories and groups with no writable categories.
@@ -186,6 +183,7 @@ pub(super) fn tick_toast_timers(app: &mut CpuiApp, ui: &mut Ui<'_>, now: Instant
 // 1. In-Window Search Overlay
 // -----------------------------------------------------------------------------
 
+#[inline(never)]
 pub(super) fn render_search_overlay(
     app: &mut CpuiApp,
     ui: &mut Ui<'_>,
@@ -669,6 +667,7 @@ fn render_small_checkbox(ui: &mut Ui<'_>, checked: bool, palette: &FluentPalette
 // 2. Batch Multi-Select Bottom Bar + Selected-Items Popover
 // -----------------------------------------------------------------------------
 
+#[inline(never)]
 pub(super) fn render_batch_bar(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
     let (count, hidden, all_selected) = batch_selection_summary(app);
     if count == 0 {
@@ -850,6 +849,7 @@ pub(super) fn render_batch_bar(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Flu
     }
 }
 
+#[inline(never)]
 fn render_batch_selection_popover(
     app: &mut CpuiApp,
     ui: &mut Ui<'_>,
@@ -1095,6 +1095,7 @@ pub(super) fn execute_batch_delete(app: &mut CpuiApp) {
 // 3. Modals (Scrim + Elevated Fluent Dialog Card)
 // -----------------------------------------------------------------------------
 
+#[inline(never)]
 pub(super) fn render_modals(
     app: &mut CpuiApp,
     ui: &mut Ui<'_>,
@@ -1127,6 +1128,7 @@ pub(super) fn render_modals(
     }
 }
 
+#[inline(never)]
 fn render_inline_name_modal(
     app: &mut CpuiApp,
     ui: &mut Ui<'_>,
@@ -1215,6 +1217,7 @@ fn render_inline_name_modal(
     }
 }
 
+#[inline(never)]
 fn render_batch_target_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
     let nodes = build_destination_nodes(app);
     let (_, hidden, _) = batch_selection_summary(app);
@@ -1433,6 +1436,7 @@ fn render_batch_target_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fluen
     }
 }
 
+#[inline(never)]
 fn render_batch_confirm_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
     let (count, hidden, _) = batch_selection_summary(app);
     let title = if i18n::is_en() {
@@ -1450,62 +1454,42 @@ fn render_batch_confirm_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Flue
     let mut cancel = false;
     let mut confirm = false;
 
-    ui.column()
-        .absolute()
-        .inset(0)
-        .center()
-        .p(16)
-        .bg(palette.scrim)
-        .children(|ui| {
-            ui.column()
-                .w_fill()
-                .max_w(340)
-                .p(16)
-                .gap(10)
-                .bg(palette.elevated)
-                .border(palette.hairline, palette.elevated_stroke)
-                .rounded(palette.radius_lg)
-                .shadow_md()
-                .children(|ui| {
-                    ui.text(&title)
-                        .text_size(14)
-                        .font_semibold()
-                        .text_color(palette.foreground);
-                    ui.text(i18n::t(
-                        "只删除启动器记录，原文件保留。删除后 8 秒内可撤销。",
-                        "Only launcher entries are removed; original files remain. Undo is available for 8 seconds.",
-                    ))
-                    .text_size(12)
-                    .text_color(palette.muted);
+    ui_helpers::centered_modal_card(ui, palette, 340.0, &mut |ui| {
+        ui_helpers::text_styled(ui, &title, 14.0, true, palette.foreground);
+        ui_helpers::text_styled(
+            ui,
+            i18n::t(
+                "只删除启动器记录，原文件保留。删除后 8 秒内可撤销。",
+                "Only launcher entries are removed; original files remain. Undo is available for 8 seconds.",
+            ),
+            12.0,
+            false,
+            palette.muted,
+        );
 
-                    if hidden > 0 {
-                        let warn = if i18n::is_en() {
-                            format!("{hidden} selected outside this view")
-                        } else {
-                            format!("含当前视图外的 {hidden} 个已选项目")
-                        };
-                        ui.text(&warn).text_size(12).text_color(palette.danger);
-                    }
-                    if !app.main_view.batch_error.is_empty() {
-                        ui.text(&app.main_view.batch_error)
-                            .text_size(12)
-                            .text_color(palette.danger);
-                    }
+        if hidden > 0 {
+            let warn = if i18n::is_en() {
+                format!("{hidden} selected outside this view")
+            } else {
+                format!("含当前视图外的 {hidden} 个已选项目")
+            };
+            ui_helpers::text_styled(ui, &warn, 12.0, false, palette.danger);
+        }
+        if !app.main_view.batch_error.is_empty() {
+            ui_helpers::text_styled(ui, &app.main_view.batch_error, 12.0, false, palette.danger);
+        }
 
-                    ui.row()
-                        .w_fill()
-                        .justify_end()
-                        .gap(8)
-                        .children(|ui| {
-                            if ui.button(i18n::t("取消", "Cancel")).ghost().small().clicked() {
-                                cancel = true;
-                            }
-                            if ui.button(i18n::t("删除", "Delete")).danger().small().clicked() {
-                                confirm = true;
-                            }
-                        });
-                });
-        });
+        let (c, ok) = ui_helpers::confirm_footer(
+            ui,
+            i18n::t("取消", "Cancel"),
+            i18n::t("删除", "Delete"),
+            true,
+            true,
+            true,
+        );
+        cancel = c;
+        confirm = ok;
+    });
 
     if cancel {
         app.main_view.batch_confirm = false;
@@ -1515,6 +1499,7 @@ fn render_batch_confirm_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Flue
     }
 }
 
+#[inline(never)]
 fn render_delete_collection_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
     let Some(mut modal) = app.main_view.delete_collection.clone() else {
         return;
@@ -1728,6 +1713,7 @@ pub(super) fn commit_delete_collection(app: &mut CpuiApp) {
     }
 }
 
+#[inline(never)]
 fn render_delete_item_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
     let Some((id, name)) = app.main_view.confirm_delete.clone() else {
         return;
@@ -1735,62 +1721,36 @@ fn render_delete_item_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fluent
     let mut cancel = false;
     let mut confirm = false;
 
-    ui.column()
-        .absolute()
-        .inset(0)
-        .center()
-        .p(16)
-        .bg(palette.scrim)
-        .children(|ui| {
-            ui.column()
-                .w_fill()
-                .max_w(330)
-                .p(16)
-                .gap(10)
-                .bg(palette.elevated)
-                .border(palette.hairline, palette.elevated_stroke)
-                .rounded(palette.radius_lg)
-                .shadow_md()
-                .children(|ui| {
-                    ui.text(i18n::t("删除项目？", "Delete item?"))
-                        .text_size(14)
-                        .font_semibold()
-                        .text_color(palette.foreground);
-                    ui.row()
-                        .w_fill()
-                        .px(10)
-                        .py(6)
-                        .bg(palette.navigation)
-                        .border(palette.hairline, palette.subtle_stroke)
-                        .rounded(palette.radius_sm)
-                        .children(|ui| {
-                            ui.text(&name)
-                                .text_size(13)
-                                .font_semibold()
-                                .text_color(palette.foreground)
-                                .truncate();
-                        });
-                    ui.text(i18n::t(
-                        "仅从 Raptim 移除，原文件不会被删除。移除后 8 秒内可撤销。",
-                        "Only removed from Raptim; original files remain. Undo is available for 8 seconds.",
-                    ))
-                    .text_size(12)
-                    .text_color(palette.muted);
-
-                    ui.row()
-                        .w_fill()
-                        .justify_end()
-                        .gap(8)
-                        .children(|ui| {
-                            if ui.button(i18n::t("取消", "Cancel")).ghost().small().clicked() {
-                                cancel = true;
-                            }
-                            if ui.button(i18n::t("删除", "Delete")).danger().small().clicked() {
-                                confirm = true;
-                            }
-                        });
-                });
-        });
+    ui_helpers::centered_modal_card(ui, palette, 330.0, &mut |ui| {
+        ui_helpers::text_styled(
+            ui,
+            i18n::t("删除项目？", "Delete item?"),
+            14.0,
+            true,
+            palette.foreground,
+        );
+        ui_helpers::callout_box(ui, palette, &name, 13.0, true, palette.foreground, true);
+        ui_helpers::text_styled(
+            ui,
+            i18n::t(
+                "仅从 Raptim 移除，原文件不会被删除。移除后 8 秒内可撤销。",
+                "Only removed from Raptim; original files remain. Undo is available for 8 seconds.",
+            ),
+            12.0,
+            false,
+            palette.muted,
+        );
+        let (c, ok) = ui_helpers::confirm_footer(
+            ui,
+            i18n::t("取消", "Cancel"),
+            i18n::t("删除", "Delete"),
+            true,
+            true,
+            true,
+        );
+        cancel = c;
+        confirm = ok;
+    });
 
     if cancel {
         app.main_view.confirm_delete = None;
@@ -1800,6 +1760,7 @@ fn render_delete_item_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fluent
     }
 }
 
+#[inline(never)]
 fn render_confirm_action_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
     let Some((_, label)) = app.main_view.confirm_action.clone() else {
         return;
@@ -1807,67 +1768,36 @@ fn render_confirm_action_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Flu
     let mut cancel = false;
     let mut confirm = false;
 
-    ui.column()
-        .absolute()
-        .inset(0)
-        .center()
-        .p(16)
-        .bg(palette.scrim)
-        .children(|ui| {
-            ui.column()
-                .w_fill()
-                .max_w(340)
-                .p(16)
-                .gap(10)
-                .bg(palette.elevated)
-                .border(palette.hairline, palette.elevated_stroke)
-                .rounded(palette.radius_lg)
-                .shadow_md()
-                .children(|ui| {
-                    ui.text(i18n::t("执行系统操作？", "Run system action?"))
-                        .text_size(14)
-                        .font_semibold()
-                        .text_color(palette.foreground);
-                    ui.row()
-                        .w_fill()
-                        .px(10)
-                        .py(6)
-                        .bg(palette.navigation)
-                        .border(palette.hairline, palette.subtle_stroke)
-                        .rounded(palette.radius_sm)
-                        .children(|ui| {
-                            ui.text(&label)
-                                .text_size(13)
-                                .font_semibold()
-                                .text_color(palette.danger)
-                                .truncate();
-                        });
-                    ui.text(i18n::t(
-                        "此操作会立即注销、重启或关闭计算机，请确认未保存的工作已妥善保存。",
-                        "This action will immediately sign out, restart, or shut down your computer.",
-                    ))
-                    .text_size(12)
-                    .text_color(palette.muted);
-
-                    ui.row()
-                        .w_fill()
-                        .justify_end()
-                        .gap(8)
-                        .children(|ui| {
-                            if ui.button(i18n::t("取消", "Cancel")).ghost().small().clicked() {
-                                cancel = true;
-                            }
-                            if ui
-                                .button(i18n::t("确认执行", "Confirm"))
-                                .danger()
-                                .small()
-                                .clicked()
-                            {
-                                confirm = true;
-                            }
-                        });
-                });
-        });
+    ui_helpers::centered_modal_card(ui, palette, 340.0, &mut |ui| {
+        ui_helpers::text_styled(
+            ui,
+            i18n::t("执行系统操作？", "Run system action?"),
+            14.0,
+            true,
+            palette.foreground,
+        );
+        ui_helpers::callout_box(ui, palette, &label, 13.0, true, palette.danger, true);
+        ui_helpers::text_styled(
+            ui,
+            i18n::t(
+                "此操作会立即注销、重启或关闭计算机，请确认未保存的工作已妥善保存。",
+                "This action will immediately sign out, restart, or shut down your computer.",
+            ),
+            12.0,
+            false,
+            palette.muted,
+        );
+        let (c, ok) = ui_helpers::confirm_footer(
+            ui,
+            i18n::t("取消", "Cancel"),
+            i18n::t("确认执行", "Confirm"),
+            true,
+            true,
+            true,
+        );
+        cancel = c;
+        confirm = ok;
+    });
 
     if cancel {
         emit(app, UiCommand::CancelDestructiveAction);
@@ -1876,6 +1806,7 @@ fn render_confirm_action_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Flu
     }
 }
 
+#[inline(never)]
 fn render_confirm_link_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
     let Some(modal) = app.main_view.confirm_link.clone() else {
         return;
@@ -1899,61 +1830,29 @@ fn render_confirm_link_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fluen
     let mut cancel = false;
     let mut confirm = false;
 
-    ui.column()
-        .absolute()
-        .inset(0)
-        .center()
-        .p(16)
-        .bg(palette.scrim)
-        .children(|ui| {
-            ui.column()
-                .w_fill()
-                .max_w(350)
-                .p(16)
-                .gap(10)
-                .bg(palette.elevated)
-                .border(palette.hairline, palette.elevated_stroke)
-                .rounded(palette.radius_lg)
-                .shadow_md()
-                .children(|ui| {
-                    ui.text(&heading)
-                        .text_size(14)
-                        .font_semibold()
-                        .text_color(palette.foreground);
-                    ui.row()
-                        .w_fill()
-                        .px(10)
-                        .py(6)
-                        .bg(palette.navigation)
-                        .border(palette.hairline, palette.subtle_stroke)
-                        .rounded(palette.radius_sm)
-                        .children(|ui| {
-                            ui.text(&modal.path)
-                                .text_size(12)
-                                .text_color(palette.foreground)
-                                .truncate();
-                        });
-                    ui.text(&body).text_size(12).text_color(palette.muted);
-                    ui.row().w_fill().justify_end().gap(8).children(|ui| {
-                        if ui
-                            .button(i18n::t("取消", "Cancel"))
-                            .ghost()
-                            .small()
-                            .clicked()
-                        {
-                            cancel = true;
-                        }
-                        if ui
-                            .button(i18n::t("确认关联", "Link Folder"))
-                            .primary()
-                            .small()
-                            .clicked()
-                        {
-                            confirm = true;
-                        }
-                    });
-                });
-        });
+    ui_helpers::centered_modal_card(ui, palette, 350.0, &mut |ui| {
+        ui_helpers::text_styled(ui, &heading, 14.0, true, palette.foreground);
+        ui_helpers::callout_box(
+            ui,
+            palette,
+            &modal.path,
+            12.0,
+            false,
+            palette.foreground,
+            true,
+        );
+        ui_helpers::text_styled(ui, &body, 12.0, false, palette.muted);
+        let (c, ok) = ui_helpers::confirm_footer(
+            ui,
+            i18n::t("取消", "Cancel"),
+            i18n::t("确认关联", "Link Folder"),
+            true,
+            false,
+            true,
+        );
+        cancel = c;
+        confirm = ok;
+    });
 
     if cancel {
         app.main_view.confirm_link = None;
@@ -1963,6 +1862,7 @@ fn render_confirm_link_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fluen
     }
 }
 
+#[inline(never)]
 fn render_relocate_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
     let Some((entry_id, message, relocatable)) = app.main_view.relocate_notice.clone() else {
         return;
@@ -2082,6 +1982,7 @@ fn render_relocate_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPal
 // 4. 8-Second Undo Toast & 4.2-Second Status Toast
 // -----------------------------------------------------------------------------
 
+#[inline(never)]
 pub(super) fn render_undo_toast(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
     let count = app.main_view.undo_toast.count;
     if count == 0
@@ -2183,6 +2084,7 @@ pub(super) fn render_undo_toast(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fl
     }
 }
 
+#[inline(never)]
 pub(super) fn render_status_toast(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
     if app.main_view.status.is_empty() {
         return;

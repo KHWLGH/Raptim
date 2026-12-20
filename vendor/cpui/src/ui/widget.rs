@@ -406,27 +406,8 @@ pub trait Widget {
     fn show(self, ui: &mut Ui<'_>) -> Response;
 }
 
-/// A widget being declared, returned by the widget methods of [`Ui`].
-///
-/// Chain settings; reading a result such as [`clicked`](Element::clicked), or ending the statement,
-/// places it.
-///
-/// # Examples
-///
-/// ```
-/// # use cpui::IconName;
-/// # let mut name = String::new();
-/// # cpui::doctest::show(move |ui| {
-/// ui.text("Placed when the statement ends").muted();
-/// if ui.button("Save").primary().disabled(name.is_empty()).clicked() {
-///     // Save.
-/// }
-/// ui.button("Refresh").icon(IconName::Refresh).icon_only().tooltip("Refresh");
-/// # });
-/// ```
-pub struct Element<'u, 'a, W: Widget> {
-    pub(crate) ui: &'u mut Ui<'a>,
-    widget: Option<W>,
+#[derive(Default)]
+pub(super) struct ElementMeta {
     disabled: bool,
     /// Tab passes over it.
     skip_tab: bool,
@@ -457,6 +438,30 @@ pub struct Element<'u, 'a, W: Widget> {
     inset: Inset,
 }
 
+/// A widget being declared, returned by the widget methods of [`Ui`].
+///
+/// Chain settings; reading a result such as [`clicked`](Element::clicked), or ending the statement,
+/// places it.
+///
+/// # Examples
+///
+/// ```
+/// # use cpui::IconName;
+/// # let mut name = String::new();
+/// # cpui::doctest::show(move |ui| {
+/// ui.text("Placed when the statement ends").muted();
+/// if ui.button("Save").primary().disabled(name.is_empty()).clicked() {
+///     // Save.
+/// }
+/// ui.button("Refresh").icon(IconName::Refresh).icon_only().tooltip("Refresh");
+/// # });
+/// ```
+pub struct Element<'u, 'a, W: Widget> {
+    pub(crate) ui: &'u mut Ui<'a>,
+    widget: Option<W>,
+    pub(super) meta: ElementMeta,
+}
+
 /// Forwards margin and absolute position methods to [`Style`], kept for the widget's box.
 macro_rules! placed {
     ($($name:ident($($arg:ident: $ty:ty),*) => $example:literal;)*) => {
@@ -470,13 +475,14 @@ macro_rules! placed {
             /// ```
             pub fn $name(mut self, $($arg: $ty),*) -> Self {
                 let style = Style {
-                    margin: self.margin,
-                    absolute: self.absolute,
-                    inset: self.inset,
+                    margin: self.meta.margin,
+                    absolute: self.meta.absolute,
+                    inset: self.meta.inset,
                     ..Style::default()
                 }
                 .$name($($arg),*);
-                (self.margin, self.absolute, self.inset) = (style.margin, style.absolute, style.inset);
+                (self.meta.margin, self.meta.absolute, self.meta.inset) =
+                    (style.margin, style.absolute, style.inset);
                 self
             }
         )*
@@ -488,31 +494,13 @@ impl<'u, 'a, W: Widget> Element<'u, 'a, W> {
         Element {
             ui,
             widget: Some(widget),
-            disabled: false,
-            skip_tab: false,
-            maximize: false,
-            tooltip: None,
-            tooltip_key: None,
-            label: None,
-            aria_description: None,
-            role: None,
-            value: None,
-            range: None,
-            scoped: false,
-            align_self: None,
-            justify_self: None,
-            layout_priority: None,
-            col_span: None,
-            offset: None,
-            margin: Edges::default(),
-            absolute: false,
-            inset: Inset::default(),
+            meta: ElementMeta::default(),
         }
     }
 
     pub(crate) fn scoped(ui: &'u mut Ui<'a>, widget: W) -> Element<'u, 'a, W> {
         let mut element = Element::new(ui, widget);
-        element.scoped = true;
+        element.meta.scoped = true;
         element
     }
 
@@ -571,7 +559,7 @@ impl<'u, 'a, W: Widget> Element<'u, 'a, W> {
     /// # });
     /// ```
     pub fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled |= disabled;
+        self.meta.disabled |= disabled;
         self
     }
 
@@ -592,7 +580,7 @@ impl<'u, 'a, W: Widget> Element<'u, 'a, W> {
     /// # });
     /// ```
     pub fn tab_stop(mut self, tab_stop: bool) -> Self {
-        self.skip_tab = !tab_stop;
+        self.meta.skip_tab = !tab_stop;
         self
     }
 
@@ -614,7 +602,7 @@ impl<'u, 'a, W: Widget> Element<'u, 'a, W> {
     /// # });
     /// ```
     pub fn maximize_button(mut self) -> Self {
-        self.maximize = true;
+        self.meta.maximize = true;
         self
     }
 
@@ -632,8 +620,8 @@ impl<'u, 'a, W: Widget> Element<'u, 'a, W> {
     /// # });
     /// ```
     pub fn tooltip(mut self, text: impl Display) -> Self {
-        self.tooltip = Some(self.ui.push_text(text));
-        self.tooltip_key = None;
+        self.meta.tooltip = Some(self.ui.push_text(text));
+        self.meta.tooltip_key = None;
         self
     }
 
@@ -653,7 +641,7 @@ impl<'u, 'a, W: Widget> Element<'u, 'a, W> {
     /// # });
     /// ```
     pub fn aria_label(mut self, text: impl Display) -> Self {
-        self.label = Some(self.ui.push_text(text));
+        self.meta.label = Some(self.ui.push_text(text));
         self
     }
 
@@ -670,7 +658,7 @@ impl<'u, 'a, W: Widget> Element<'u, 'a, W> {
     /// # });
     /// ```
     pub fn aria_description(mut self, text: impl Display) -> Self {
-        self.aria_description = Some(self.ui.push_text(text));
+        self.meta.aria_description = Some(self.ui.push_text(text));
         self
     }
 
@@ -691,7 +679,7 @@ impl<'u, 'a, W: Widget> Element<'u, 'a, W> {
     /// # });
     /// ```
     pub fn aria_role(mut self, role: accesskit::Role) -> Self {
-        self.role = Some(role);
+        self.meta.role = Some(role);
         self
     }
 
@@ -711,7 +699,7 @@ impl<'u, 'a, W: Widget> Element<'u, 'a, W> {
     /// # });
     /// ```
     pub fn aria_value(mut self, text: impl Display) -> Self {
-        self.value = Some(self.ui.push_text(text));
+        self.meta.value = Some(self.ui.push_text(text));
         self
     }
 
@@ -731,7 +719,7 @@ impl<'u, 'a, W: Widget> Element<'u, 'a, W> {
     /// # });
     /// ```
     pub fn aria_range(mut self, value: f64, min: f64, max: f64) -> Self {
-        self.range = Some((value, min, max, None));
+        self.meta.range = Some((value, min, max, None));
         self
     }
 
@@ -748,7 +736,7 @@ impl<'u, 'a, W: Widget> Element<'u, 'a, W> {
     /// # });
     /// ```
     pub fn self_start(mut self) -> Self {
-        self.align_self = Some(Align::Start);
+        self.meta.align_self = Some(Align::Start);
         self
     }
 
@@ -765,7 +753,7 @@ impl<'u, 'a, W: Widget> Element<'u, 'a, W> {
     /// # });
     /// ```
     pub fn self_center(mut self) -> Self {
-        self.align_self = Some(Align::Center);
+        self.meta.align_self = Some(Align::Center);
         self
     }
 
@@ -782,7 +770,7 @@ impl<'u, 'a, W: Widget> Element<'u, 'a, W> {
     /// # });
     /// ```
     pub fn self_end(mut self) -> Self {
-        self.align_self = Some(Align::End);
+        self.meta.align_self = Some(Align::End);
         self
     }
 
@@ -799,7 +787,7 @@ impl<'u, 'a, W: Widget> Element<'u, 'a, W> {
     /// # });
     /// ```
     pub fn self_stretch(mut self) -> Self {
-        self.align_self = Some(Align::Stretch);
+        self.meta.align_self = Some(Align::Stretch);
         self
     }
 
@@ -819,7 +807,7 @@ impl<'u, 'a, W: Widget> Element<'u, 'a, W> {
     /// # });
     /// ```
     pub fn layout_priority(mut self, priority: f32) -> Self {
-        self.layout_priority = Some(priority);
+        self.meta.layout_priority = Some(priority);
         self
     }
 
@@ -838,7 +826,7 @@ impl<'u, 'a, W: Widget> Element<'u, 'a, W> {
     /// # });
     /// ```
     pub fn col_span(mut self, columns: u32) -> Self {
-        self.col_span = Some(columns.max(1));
+        self.meta.col_span = Some(columns.max(1));
         self
     }
 
@@ -856,7 +844,7 @@ impl<'u, 'a, W: Widget> Element<'u, 'a, W> {
     /// # });
     /// ```
     pub fn offset(mut self, x: impl Length, y: impl Length) -> Self {
-        self.offset = Some((x.px(), y.px()));
+        self.meta.offset = Some((x.px(), y.px()));
         self
     }
 
@@ -891,7 +879,7 @@ impl<'u, 'a, W: Widget> Element<'u, 'a, W> {
     /// # });
     /// ```
     pub fn justify_self_start(mut self) -> Self {
-        self.justify_self = Some(Align::Start);
+        self.meta.justify_self = Some(Align::Start);
         self
     }
 
@@ -907,7 +895,7 @@ impl<'u, 'a, W: Widget> Element<'u, 'a, W> {
     /// # });
     /// ```
     pub fn justify_self_center(mut self) -> Self {
-        self.justify_self = Some(Align::Center);
+        self.meta.justify_self = Some(Align::Center);
         self
     }
 
@@ -924,7 +912,7 @@ impl<'u, 'a, W: Widget> Element<'u, 'a, W> {
     /// # });
     /// ```
     pub fn justify_self_end(mut self) -> Self {
-        self.justify_self = Some(Align::End);
+        self.meta.justify_self = Some(Align::End);
         self
     }
 
@@ -973,7 +961,12 @@ impl<'u, 'a, W: Widget> Element<'u, 'a, W> {
     /// # });
     /// ```
     pub fn response(mut self) -> Response {
-        self.place()
+        const {
+            assert!(!std::mem::needs_drop::<ElementMeta>());
+        }
+        let response = self.place();
+        std::mem::forget(self);
+        response
     }
 
     /// Places the widget and returns whether it was clicked this frame.
@@ -1136,44 +1129,50 @@ impl<'u, 'a, W: Widget> Element<'u, 'a, W> {
     }
 
     fn place(&mut self) -> Response {
-        let widget = self.widget.take().expect("an element is placed once");
-        let outer = (
-            self.ui.disabled,
-            self.ui.disabled_by_parent,
-            self.ui.tooltip_pending,
-        );
-        self.ui.disabled_by_parent = self.ui.disabled;
-        self.ui.disabled |= self.disabled;
+        let mut widget = Some(self.widget.take().expect("an element is placed once"));
+        self.meta.place(self.ui, &mut |ui| {
+            super::unwrap_callback(widget.take()).show(ui)
+        })
+    }
+}
+
+impl ElementMeta {
+    fn place(
+        &mut self,
+        ui: &mut Ui<'_>,
+        show: &mut dyn FnMut(&mut Ui<'_>) -> Response,
+    ) -> Response {
+        let outer = (ui.disabled, ui.disabled_by_parent, ui.tooltip_pending);
+        ui.disabled_by_parent = ui.disabled;
+        ui.disabled |= self.disabled;
         // A widget's inner elements may carry its tooltip, as an icon-only button in a custom
         // widget does.
-        self.ui.tooltip_pending |= self.tooltip.is_some();
-        let described = self.ui.ctx.access.len();
-        let first = self.ui.ctx.tree.nodes.len();
-        let focusables = self.ui.ctx.focusables.len();
-        let parts = self.ui.ctx.widgets.len();
-        let around = std::mem::take(&mut self.ui.ctx.composite);
+        ui.tooltip_pending |= self.tooltip.is_some();
+        let described = ui.ctx.access.len();
+        let first = ui.ctx.tree.nodes.len();
+        let focusables = ui.ctx.focusables.len();
+        let parts = ui.ctx.widgets.len();
+        let around = std::mem::take(&mut ui.ctx.composite);
         let mut response = if self.scoped {
-            let id = self.ui.next_id(Kind::Widget);
-            self.ui.nested(id, |ui| widget.show(ui))
+            let id = ui.next_id(Kind::Widget);
+            let mut out = None;
+            ui.nested_dyn(id, &mut |ui| out = Some(show(ui)));
+            super::unwrap_callback(out)
         } else {
-            widget.show(self.ui)
+            show(ui)
         };
-        (
-            self.ui.disabled,
-            self.ui.disabled_by_parent,
-            self.ui.tooltip_pending,
-        ) = outer;
-        if std::mem::replace(&mut self.ui.ctx.composite, around) {
+        (ui.disabled, ui.disabled_by_parent, ui.tooltip_pending) = outer;
+        if std::mem::replace(&mut ui.ctx.composite, around) {
             let from = (parts, focusables);
-            self.ui.take_from_parts(&mut response, from, self.disabled);
+            ui.take_from_parts(&mut response, from, self.disabled);
         }
         if self.skip_tab {
-            let ctx = &mut *self.ui.ctx;
+            let ctx = &mut *ui.ctx;
             let skipped = ctx.focusables[focusables..].iter().map(|&(id, _)| id);
             ctx.tab_skipped.extend(skipped);
         }
         // The first node is the widget's box in the container, so layout settings go there.
-        if let Some(node) = self.ui.ctx.tree.nodes.get_mut(first) {
+        if let Some(node) = ui.ctx.tree.nodes.get_mut(first) {
             if self.align_self.is_some() {
                 node.style.align_self = self.align_self;
             }
@@ -1200,28 +1199,26 @@ impl<'u, 'a, W: Widget> Element<'u, 'a, W> {
             }
         }
         if self.maximize {
-            self.ui.ctx.maximize_button = Some(response.id);
+            ui.ctx.maximize_button = Some(response.id);
         }
-        self.describe(response.id, described, first);
+        self.describe(ui, response.id, described, first);
         // What only shows something, as plain text does, is not under the pointer by itself. It
         // goes under its own parts, as the links of a paragraph.
         let hit = |&(id, _): &(Id, u32)| id == response.id;
-        if self.tooltip.is_some() && !self.ui.ctx.widgets[parts..].iter().any(hit) {
-            let ctx = &mut *self.ui.ctx;
+        if self.tooltip.is_some() && !ui.ctx.widgets[parts..].iter().any(hit) {
+            let ctx = &mut *ui.ctx;
             ctx.widgets.insert(parts, (response.id, first as u32));
             ctx.decorations.push((response.id, first as u32));
         }
         if let Some(text) = self.tooltip.take() {
-            self.ui.tooltip_range(&response, text, self.tooltip_key);
+            ui.tooltip_range(&response, text, self.tooltip_key);
         }
         response
     }
-}
 
-impl<W: Widget> Element<'_, '_, W> {
     /// Applies the accessibility settings to the widget's description, from index `described`
     /// of this frame's. A widget without one, such as a canvas, gets one for its first node.
-    fn describe(&mut self, id: Id, described: usize, first: usize) {
+    fn describe(&mut self, ui: &mut Ui<'_>, id: Id, described: usize, first: usize) {
         let asked = self.label.is_some()
             || self.aria_description.is_some()
             || self.role.is_some()
@@ -1230,14 +1227,14 @@ impl<W: Widget> Element<'_, '_, W> {
         if !asked {
             return;
         }
-        let ctx = &mut *self.ui.ctx;
+        let ctx = &mut *ui.ctx;
         let found = ctx.access[described..].iter().rposition(|a| a.is_of(id));
         let at = match found {
             Some(at) => described + at,
             None if first < ctx.tree.nodes.len() => {
                 let role = self.role.unwrap_or(accesskit::Role::Image);
                 let mut access = crate::access::Access::new(id, first as u32, role);
-                access.disabled = self.disabled || self.ui.disabled;
+                access.disabled = self.disabled || ui.disabled;
                 ctx.access.push(access);
                 ctx.access.len() - 1
             }

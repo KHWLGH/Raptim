@@ -454,6 +454,23 @@ impl<'a> Ui<'a> {
         setup: ScrollSetup,
         f: impl FnOnce(&mut Ui<'a>) -> R,
     ) -> R {
+        let mut f = Some(f);
+        let mut out = None;
+        self.scroll_area_dyn(style, both_axes, setup, &mut |ui| {
+            if let Some(f) = f.take() {
+                out = Some(f(ui));
+            }
+        });
+        super::unwrap_callback(out)
+    }
+
+    pub(crate) fn scroll_area_dyn(
+        &mut self,
+        style: Style,
+        both_axes: bool,
+        setup: ScrollSetup,
+        f: &mut dyn FnMut(&mut Ui<'a>),
+    ) {
         let id = self.next_id(Kind::Scroll);
         // A row that wraps runs out of room downward.
         let horizontal = !both_axes && style.direction == Direction::Row && !style.wrap;
@@ -488,13 +505,12 @@ impl<'a> Ui<'a> {
         if let Some(snap) = setup.snap.filter(|_| !both_axes) {
             self.ctx.snaps.push((id, snap));
         }
-        let result = self.nested(id, f);
+        self.nested_dyn(id, f);
         self.scrollbar(id, state, corner, setup.show);
         if let Some(x_state) = x_state {
             self.scrollbar(x_id, x_state, corner, setup.show);
         }
         self.ctx.tree.close();
-        result
     }
 
     /// Makes the open `node` one that scrolls content across. It narrows below that content

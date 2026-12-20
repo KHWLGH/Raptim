@@ -155,7 +155,6 @@ impl<V: PartialEq + Clone, T: Display> Element<'_, '_, Select<'_, V, T>> {
 
 impl<V: PartialEq + Clone, T: Display> Widget for Select<'_, V, T> {
     fn show(self, ui: &mut Ui<'_>) -> Response {
-        ui.ctx.composite = true;
         let Select {
             value,
             options,
@@ -163,54 +162,96 @@ impl<V: PartialEq + Clone, T: Display> Widget for Select<'_, V, T> {
             size,
             off,
         } = self;
+        let current = options.iter().position(|(v, _)| v == value);
+        let (response, picked) = ui.select_show(
+            current,
+            options.len(),
+            width,
+            size,
+            off,
+            &mut |ui, i| ui.push_text(&options[i].1),
+            &mut |hash| {
+                for (_, label) in options {
+                    let _ = write!(Hashing(hash), "{label}");
+                    hash.write_u8(0xff);
+                }
+            },
+        );
+        if let Some(i) = picked {
+            *value = options[i].0.clone();
+        }
+        response
+    }
+}
+
+struct Hashing<'h>(&'h mut FxHasher);
+impl fmt::Write for Hashing<'_> {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        self.0.write(s.as_bytes());
+        Ok(())
+    }
+}
+
+impl Ui<'_> {
+    #[allow(clippy::too_many_arguments)]
+    fn select_show(
+        &mut self,
+        mut current: Option<usize>,
+        len: usize,
+        width: Option<Sizing>,
+        size: Size,
+        off: (u32, u32),
+        label: &mut dyn FnMut(&mut Ui<'_>, usize) -> std::ops::Range<u32>,
+        hash_labels: &mut dyn FnMut(&mut FxHasher),
+    ) -> (Response, Option<usize>) {
+        self.ctx.composite = true;
         let arrows = KeySet::of(&[Key::Up, Key::Down]);
-        let mut button = ui.popup_button(KeySet::ACTIVATE.union(arrows), true);
-        let t = ui.ctx.theme;
-        let mut current = options.iter().position(|(v, _)| v == value);
+        let mut button = self.popup_button(KeySet::ACTIVATE.union(arrows), true);
+        let t = self.ctx.theme;
+        let mut picked = None;
         // Closed, the arrows step through the options.
-        if button.focused && !button.open && !options.is_empty() {
+        if button.focused && !button.open && len > 0 {
             let changed;
             let keys = (Key::Up, Key::Down);
-            (current, changed) = ui.arrow_choice(keys, None, current, options.len(), off);
+            (current, changed) = self.arrow_choice(keys, None, current, len, off);
             button.response.changed |= changed;
             if let Some(i) = current
                 && changed
             {
-                *value = options[i].0.clone();
+                picked = Some(i);
             }
         }
 
         let (px, gap, font) = (size.padding(&t) * 12.0 / 14.0, 8.0, size.font(&t));
         let width = width.unwrap_or_else(|| {
-            let widest = widest(ui, button.response.id, options.iter().map(|(_, l)| l), font);
+            let widest = widest_dyn(self, button.response.id, len, font, hash_labels, label);
             // Two gaps around the flexible space, plus 1 px of border per side.
             Sizing::Fixed(widest + 2.0 * px + 2.0 * gap + CHEVRON.0 + 2.0)
         });
-        let (node, shown) = ui.popup_button_box(&button, (width, size.height(&t), px, gap), |ui| {
-            let shown = match current {
-                Some(i) => {
-                    let text = ui
-                        .widget_text(&options[i].1)
-                        .text_px(font)
-                        .text_color(t.foreground);
-                    text.truncate().node()
-                }
-                None => ui.widget_text("").text_px(font).truncate().node(),
-            };
-            ui.spacer();
-            chevron(ui);
-            shown
-        });
-        let shown = ui.text_of(shown);
+        let (node, shown) =
+            self.popup_button_box(&button, (width, size.height(&t), px, gap), |ui| {
+                let shown = match current {
+                    Some(i) => {
+                        let range = label(ui, i);
+                        let text = ui.text_from(range).text_px(font).text_color(t.foreground);
+                        text.truncate().node()
+                    }
+                    None => ui.widget_text("").text_px(font).truncate().node(),
+                };
+                ui.spacer();
+                chevron(ui);
+                shown
+            });
+        let shown = self.text_of(shown);
 
         if button.open {
-            ui.ctx.claim_keys(arrows);
+            self.ctx.claim_keys(arrows);
         }
         // The arrows move focus into the list, so Escape brings it back.
-        ui.popup_dismiss(&mut button, true);
+        self.popup_dismiss(&mut button, true);
         let list = button.response.id.with("options");
         let open = button.open;
-        let shown_by = ui.float_shown(list, open);
+        let shown_by = self.float_shown(list, open);
         if shown_by > 0.0 {
             let anchor = button.response.last_rect;
             let mut chosen = None;
@@ -218,15 +259,14 @@ impl<V: PartialEq + Clone, T: Display> Widget for Select<'_, V, T> {
             let style = |s: Style| s.w(anchor.w).opacity(shown_by);
             // The arrows move focus among the options built, wrapping from the first to the
             // last: those, the chosen one, and the focused one with its neighbours are kept.
-            let near = ui.local((list, "focused"), || None::<usize>);
+            let near = self.local((list, "focused"), || None::<usize>);
             let mut focused = None;
             // An option is a row tall, or its text's line if taller.
-            let height = t.row_height.max(ui.glyph_height(t.font_size));
-            ui.inert_unless(open, |ui| {
+            let height = t.row_height.max(self.glyph_height(t.font_size));
+            self.inert_unless(open, |ui| {
                 ui.menu_panel(place, style, accesskit::Role::ListBox, |ui| {
                     let mut rows = ui.begin_culled(list, height);
                     let on = |&i: &usize| !ui.is_off(off, i);
-                    let len = options.len();
                     // The first and last the arrows reach, and the ones beside the focused one.
                     let kept = [
                         (0..len).find(on),
@@ -235,12 +275,12 @@ impl<V: PartialEq + Clone, T: Display> Widget for Select<'_, V, T> {
                         near.and_then(|f| (0..f).rfind(on)),
                         near.and_then(|f| (f + 1..len).find(on)),
                     ];
-                    for (i, (_, label)) in options.iter().enumerate() {
+                    for i in 0..len {
                         let needed = kept.contains(&Some(i)) || Some(i) == current;
                         if !ui.culled_row(&mut rows, needed) {
                             continue;
                         }
-                        let text = ui.push_text(label);
+                        let text = label(ui, i);
                         let row = MenuRow {
                             text,
                             checked: Some(Some(i) == current),
@@ -262,17 +302,44 @@ impl<V: PartialEq + Clone, T: Display> Widget for Select<'_, V, T> {
                 })
             });
             if open {
-                ui.set_size(options.len());
-                ui.local_mut((list, "focused"), || None, |kept| *kept = focused);
+                self.set_size(len);
+                self.local_mut((list, "focused"), || None, |kept| *kept = focused);
             }
             if let Some(i) = chosen.filter(|_| open) {
                 button.response.changed = Some(i) != current;
-                *value = options[i].0.clone();
-                ui.popup_close(&button);
+                picked = Some(i);
+                self.popup_close(&button);
             }
         }
-        ui.popup_describe(&button, node, shown, None);
-        button.response
+        self.popup_describe(&button, node, shown, None);
+        (button.response, picked)
+    }
+}
+
+fn widest_dyn(
+    ui: &mut Ui<'_>,
+    id: Id,
+    len: usize,
+    font: f32,
+    hash_labels: &mut dyn FnMut(&mut FxHasher),
+    label: &mut dyn FnMut(&mut Ui<'_>, usize) -> std::ops::Range<u32>,
+) -> f32 {
+    let mut hash = FxHasher::default();
+    hash.write_u32(font.to_bits());
+    hash_labels(&mut hash);
+    hash.write_u64(ui.renderer.font_system().revision());
+    let key = hash.finish();
+    match ui.local((id, "widest"), || None::<(u64, f32)>) {
+        Some((kept, width)) if kept == key => width,
+        _ => {
+            let mut width = 0.0f32;
+            for i in 0..len {
+                let range = label(ui, i);
+                width = width.max(ui.measure(range, font));
+            }
+            ui.local_mut((id, "widest"), || None, |kept| *kept = Some((key, width)));
+            width
+        }
     }
 }
 
@@ -285,13 +352,6 @@ pub(super) fn widest<'l, T: Display + 'l>(
     labels: impl Iterator<Item = &'l T> + Clone,
     font: f32,
 ) -> f32 {
-    struct Hashing<'h>(&'h mut FxHasher);
-    impl fmt::Write for Hashing<'_> {
-        fn write_str(&mut self, s: &str) -> fmt::Result {
-            self.0.write(s.as_bytes());
-            Ok(())
-        }
-    }
     let mut hash = FxHasher::default();
     hash.write_u32(font.to_bits());
     for label in labels.clone() {

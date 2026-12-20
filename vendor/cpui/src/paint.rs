@@ -66,7 +66,7 @@ impl Hash for Ink {
     }
 }
 
-pub(crate) fn paint<A: App>(ctx: &Context, frame: &mut Frame<'_>, app: &mut A) {
+pub(crate) fn paint(ctx: &Context, frame: &mut Frame<'_>, app: &mut dyn App) {
     // Base rects go first; the renderer skips them when filling the background.
     if !ctx.base.is_empty() {
         frame.base(&ctx.base);
@@ -77,14 +77,14 @@ pub(crate) fn paint<A: App>(ctx: &Context, frame: &mut Frame<'_>, app: &mut A) {
     }
 }
 
-fn paint_layer<A: App>(ctx: &Context, frame: &mut Frame<'_>, app: &mut A, layer: u16) {
+fn paint_layer(ctx: &Context, frame: &mut Frame<'_>, app: &mut dyn App, layer: u16) {
     paint_range(ctx, frame, app, layer, 0, ctx.tree.nodes.len());
 }
 
-fn paint_range<A: App>(
+fn paint_range(
     ctx: &Context,
     frame: &mut Frame<'_>,
-    app: &mut A,
+    app: &mut dyn App,
     layer: u16,
     mut i: usize,
     end: usize,
@@ -189,10 +189,10 @@ fn in_place(
 /// Paints a clipping container with rounded corners and its subtree on `layer`: its shadow and
 /// ring around it, then its background square and its children clipped to the corners, then its
 /// border over them.
-fn paint_rounded_clip<A: App>(
+fn paint_rounded_clip(
     ctx: &Context,
     frame: &mut Frame<'_>,
-    app: &mut A,
+    app: &mut dyn App,
     layer: u16,
     i: usize,
 ) {
@@ -250,10 +250,10 @@ fn paint_rounded_clip<A: App>(
 
 /// Paints node `i` in `rect` within `clip`, with its background, border and shadow when
 /// `decorated`.
-fn paint_node<A: App>(
+fn paint_node(
     ctx: &Context,
     frame: &mut Frame<'_>,
-    app: &mut A,
+    app: &mut dyn App,
     i: usize,
     rect: Rect,
     clip: Rect,

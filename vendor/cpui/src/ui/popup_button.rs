@@ -60,9 +60,25 @@ impl Ui<'_> {
     pub(super) fn popup_button_box<R>(
         &mut self,
         button: &PopupButton,
-        (width, height, px, gap): ButtonBox,
+        box_spec: ButtonBox,
         content: impl FnOnce(&mut Ui<'_>) -> R,
     ) -> (u32, R) {
+        let mut content = Some(content);
+        let mut out = None;
+        let node = self.popup_button_box_dyn(button, box_spec, &mut |ui| {
+            if let Some(content) = content.take() {
+                out = Some(content(ui));
+            }
+        });
+        (node, super::unwrap_callback(out))
+    }
+
+    fn popup_button_box_dyn(
+        &mut self,
+        button: &PopupButton,
+        (width, height, px, gap): ButtonBox,
+        content: &mut dyn FnMut(&mut Ui<'_>),
+    ) -> u32 {
         let t = self.ctx.theme;
         let hovered = if button.response.hovered { 1.0 } else { 0.0 };
         let hover = self.ctx.animate(button.id, 0, hovered);
@@ -79,9 +95,9 @@ impl Ui<'_> {
             .dimmed(&t, button.disabled);
         let node = self.open(style, Content::Box);
         self.interactive(button.id, node);
-        let shown = self.nested(button.id, content);
+        self.nested_dyn(button.id, &mut |ui| content(ui));
         self.ctx.tree.close();
-        (node, shown)
+        node
     }
 
     /// Closes the popup when it is dismissed: Escape or a press outside it and the button.

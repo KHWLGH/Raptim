@@ -6,6 +6,7 @@ mod logic;
 use crate::shell;
 use crate::state::{AppEvent, CpuiApp, UiCommand};
 use crate::theme::FluentPalette;
+use crate::ui_helpers;
 use cpui::{Align, CursorIcon, IconName, Key, Scrollbar, Shortcut, Sizing, Ui};
 use logic::{
     CaptureAction, SAVED_INDICATOR_DURATION, SettingErrorTarget, URL_CHANGELOG, URL_CPUI,
@@ -221,6 +222,7 @@ fn handle_keyboard(app: &mut CpuiApp, ui: &mut Ui<'_>) -> bool {
     false
 }
 
+#[inline(never)]
 pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
     sync_window_session(app, ui);
 
@@ -274,6 +276,7 @@ pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
         });
 }
 
+#[inline(never)]
 fn render_header(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
     let mut page = app.settings_state.page.clamp(0, 3);
     let saved_visible =
@@ -373,38 +376,16 @@ fn settings_card(
     meta: Option<&str>,
     body: impl FnOnce(&mut Ui<'_>),
 ) {
-    ui.column().w_fill().gap(6).children(|ui| {
-        ui.row()
-            .w_fill()
-            .px(2)
-            .justify_between()
-            .items_center()
-            .children(|ui| {
-                ui.text(title)
-                    .text_size(12)
-                    .font_semibold()
-                    .text_color(palette.muted);
-                if let Some(meta) = meta {
-                    ui.text(meta).text_size(11).text_color(palette.muted);
-                }
-            });
-
-        ui.column()
-            .w_fill()
-            .bg(palette.elevated)
-            .border(palette.hairline, palette.subtle_stroke)
-            .rounded(palette.radius_lg)
-            .children(body);
+    let mut body = Some(body);
+    ui_helpers::section_card(ui, palette, title, meta, 0.0, 0.0, &mut |ui| {
+        if let Some(body) = body.take() {
+            body(ui);
+        }
     });
 }
 
 fn card_divider(ui: &mut Ui<'_>, palette: &FluentPalette) {
-    ui.row().w_fill().px(14).children(|ui| {
-        ui.row()
-            .w_fill()
-            .h(palette.hairline)
-            .bg(palette.subtle_stroke);
-    });
+    ui_helpers::card_divider(ui, palette);
 }
 
 fn setting_row(
@@ -415,29 +396,15 @@ fn setting_row(
     divider: bool,
     control: impl FnOnce(&mut Ui<'_>),
 ) {
-    ui.row()
-        .w_fill()
-        .px(14)
-        .py(9)
-        .gap(10)
-        .justify_between()
-        .items_center()
-        .children(|ui| {
-            ui.column().w(Sizing::FILL).gap(2).children(|ui| {
-                ui.text(label).text_size(13).text_color(palette.foreground);
-                if let Some(desc) = description
-                    && !desc.is_empty()
-                {
-                    ui.text(desc).text_size(11.5).text_color(palette.muted);
-                }
-            });
-            ui.row().gap(6).items_center().children(control);
-        });
-    if divider {
-        card_divider(ui, palette);
-    }
+    let mut control = Some(control);
+    ui_helpers::setting_row(ui, palette, label, description, divider, &mut |ui| {
+        if let Some(control) = control.take() {
+            control(ui);
+        }
+    });
 }
 
+#[inline(never)]
 fn switch_row(
     ui: &mut Ui<'_>,
     palette: &FluentPalette,
@@ -466,6 +433,7 @@ fn switch_row(
 // Tab 0 — General
 // =============================================================================
 
+#[inline(never)]
 fn render_general_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
     // Card 1: Appearance
     settings_card(ui, palette, i18n::t("外观", "Appearance"), None, |ui| {
@@ -894,6 +862,7 @@ fn render_general_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalett
 // Tab 1 — Summon & Window
 // =============================================================================
 
+#[inline(never)]
 fn render_summon_window_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
     // Card 1: Summon
     settings_card(ui, palette, i18n::t("呼出方式", "Summon"), None, |ui| {
@@ -1378,6 +1347,7 @@ fn render_summon_window_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fluent
 // Tab 2 — Do Not Disturb
 // =============================================================================
 
+#[inline(never)]
 fn render_dnd_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
     // Card 1: Protection policy
     settings_card(
@@ -1575,6 +1545,7 @@ fn render_dnd_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
 // Tab 3 — Data & About
 // =============================================================================
 
+#[inline(never)]
 fn render_data_about_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
     // Card 1: Data & Backup
     settings_card(
@@ -1989,6 +1960,7 @@ fn render_data_about_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPal
 // Modals & Status Bar
 // =============================================================================
 
+#[inline(never)]
 fn render_restore_confirm_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
     let counts = app.pending_import.as_ref().map(|p| p.counts());
     let mut confirm = false;
@@ -2009,10 +1981,13 @@ fn render_restore_confirm_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fl
                 .border(palette.hairline, palette.elevated_stroke)
                 .rounded(palette.radius_lg)
                 .children(|ui| {
-                    ui.text(i18n::t("确认恢复备份？", "Restore backup?"))
-                        .text_size(14)
-                        .font_semibold()
-                        .text_color(palette.foreground);
+                    ui_helpers::text_styled(
+                        ui,
+                        i18n::t("确认恢复备份？", "Restore backup?"),
+                        14.0,
+                        true,
+                        palette.foreground,
+                    );
 
                     if let Some((collections, entries)) = counts {
                         let summary = if i18n::is_en() {
@@ -2022,41 +1997,38 @@ fn render_restore_confirm_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fl
                         } else {
                             format!("将恢复 {collections} 个分组/分类、{entries} 个项目。")
                         };
-                        ui.row()
-                            .w_fill()
-                            .px(10)
-                            .py(7)
-                            .bg(palette.navigation)
-                            .border(palette.hairline, palette.subtle_stroke)
-                            .rounded(palette.radius_sm)
-                            .children(|ui| {
-                                ui.text(&summary)
-                                    .text_size(12.5)
-                                    .font_semibold()
-                                    .text_color(palette.foreground);
-                            });
+                        ui_helpers::callout_box(
+                            ui,
+                            palette,
+                            &summary,
+                            12.5,
+                            true,
+                            palette.foreground,
+                            false,
+                        );
                     }
 
-                    ui.text(i18n::t(
-                        "当前分组、项目、图标与设置将被替换，本机窗口位置、停靠与置顶状态保持不变。建议先备份当前数据。",
-                        "Current groups, items, icons, and settings will be replaced atomically while preserving local window position, docking, and always-on-top state.",
-                    ))
-                    .text_size(12)
-                    .text_color(palette.muted);
+                    ui_helpers::text_styled(
+                        ui,
+                        i18n::t(
+                            "当前分组、项目、图标与设置将被替换，本机窗口位置、停靠与置顶状态保持不变。建议先备份当前数据。",
+                            "Current groups, items, icons, and settings will be replaced atomically while preserving local window position, docking, and always-on-top state.",
+                        ),
+                        12.0,
+                        false,
+                        palette.muted,
+                    );
 
-                    ui.row().w_fill().gap(8).justify_end().children(|ui| {
-                        if ui.button(i18n::t("取消", "Cancel")).outline().small().clicked() {
-                            cancel = true;
-                        }
-                        if ui
-                            .button(i18n::t("确认恢复", "Restore"))
-                            .primary()
-                            .small()
-                            .clicked()
-                        {
-                            confirm = true;
-                        }
-                    });
+                    let (c, ok) = ui_helpers::confirm_footer(
+                        ui,
+                        i18n::t("取消", "Cancel"),
+                        i18n::t("确认恢复", "Restore"),
+                        false,
+                        false,
+                        true,
+                    );
+                    cancel = c;
+                    confirm = ok;
                 });
         });
 
@@ -2071,6 +2043,7 @@ fn render_restore_confirm_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fl
     }
 }
 
+#[inline(never)]
 fn render_legal_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
     let mut next_tab = app.settings_state.legal_tab.clamp(0, 1);
     let mut copy_license = false;
@@ -2262,6 +2235,7 @@ fn render_legal_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalett
     }
 }
 
+#[inline(never)]
 fn render_status_toast(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
     let mut dismiss = false;
     ui.row()
