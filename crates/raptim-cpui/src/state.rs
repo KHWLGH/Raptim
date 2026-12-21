@@ -5,6 +5,7 @@ use crate::icons::IconStore;
 #[allow(unused_imports)]
 pub use crate::views::{
     editor_view::EditorState,
+    import_view::ImportState,
     main_view::MainViewState,
     settings_view::SettingsState,
     tools_view::{BrokenItem, ToolsState},
@@ -41,6 +42,8 @@ pub const SETTINGS_MIN_LOGICAL: (f32, f32) = (420.0, 380.0);
 pub const SETTINGS_DEFAULT_LOGICAL: (f32, f32) = (472.0, 492.0);
 pub const EDITOR_MIN_LOGICAL: (f32, f32) = (420.0, 440.0);
 pub const EDITOR_DEFAULT_LOGICAL: (f32, f32) = (480.0, 560.0);
+pub const IMPORT_MIN_LOGICAL: (f32, f32) = SETTINGS_MIN_LOGICAL;
+pub const IMPORT_DEFAULT_LOGICAL: (f32, f32) = SETTINGS_DEFAULT_LOGICAL;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(dead_code)]
@@ -85,6 +88,8 @@ pub enum UiCommand {
     SaveEditor,
     OpenSettings(Option<i32>),
     CloseSettings,
+    OpenImport,
+    CloseImport,
     SaveSettings(Box<Settings>),
     StepUiScale(i32),
     SetViewMode(i32),
@@ -163,6 +168,9 @@ pub enum AppEvent {
     BatchIconsReady {
         epoch: u64,
         icons: Vec<(i64, String, Vec<u8>)>,
+        /// Number of wanted entries processed in this batch (including entries that yielded no
+        /// icon), used to drive the background-task progress ring.
+        processed: usize,
     },
     RefreshIconReady {
         epoch: u64,
@@ -182,6 +190,20 @@ pub enum AppEvent {
         result: Result<Box<PreparedRestore>, String>,
     },
     BackupFinished(Result<(), String>),
+    ImportParsed {
+        generation: u64,
+        source_id: String,
+        path: PathBuf,
+        result: Result<raptim_core::data_import::ImportedData, String>,
+    },
+    ImportApplied {
+        task_id: u64,
+        result: Result<ImportApplyPayload, String>,
+    },
+    ImportResult {
+        message: String,
+        is_error: bool,
+    },
     LaunchFinished(i64, Option<Failure>),
     LinkedFolderScanned {
         epoch: u64,
@@ -458,16 +480,20 @@ pub struct CpuiApp {
     pub main_hwnd_initialized: bool,
     pub settings_hwnd_initialized: bool,
     pub editor_hwnd_initialized: bool,
+    pub import_hwnd_initialized: bool,
     pub settings_open_pending: bool,
     pub editor_open_pending: bool,
+    pub import_open_pending: bool,
     pub saved_window: WindowState,
     pub window_candidate: Option<(WindowState, Instant)>,
     pub main_base_logical: Option<(f32, f32)>,
     pub settings_base_logical: (f32, f32),
     pub editor_base_logical: (f32, f32),
+    pub import_base_logical: (f32, f32),
     pub main_effective_scale: f32,
     pub main_target_zoom: f32,
     pub settings_target_zoom: f32,
+    pub import_target_zoom: f32,
     pub theme_sync_dirty: bool,
     pub locale_sync_dirty: bool,
     pub phase: MainWindowPhase,
@@ -511,6 +537,50 @@ pub struct CpuiApp {
     pub editor_state: EditorState,
     pub settings_state: SettingsState,
     pub tools_state: ToolsState,
+    pub import_state: ImportState,
+    /// One-shot CPUI toast declared by MainWindow on the next frame, then cleared.
+    pub pending_toast: Option<ToastNotice>,
+    /// Background icon extraction progress shown as a circular ring in the main titlebar.
+    pub icon_task_total: usize,
+    pub icon_task_done: usize,
+    /// Monotonic id of the latest background import apply task (stale completions are ignored).
+    pub import_task_seq: u64,
+}
+
+/// Background import apply result handed back to the UI thread: a ready-to-swap library snapshot
+/// plus the metadata needed to build the result toast.
+pub struct ImportApplyPayload {
+    pub snapshot: raptim_core::data_import::ImportSnapshot,
+    pub source_id: String,
+    pub path: PathBuf,
+    pub group_count: usize,
+    pub warnings: usize,
+}
+
+/// A queued CPUI toast (`ui.toast`) shown by MainWindow after a background action completes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToastNotice {
+    pub title: String,
+    pub description: String,
+    pub is_error: bool,
+}
+
+impl ToastNotice {
+    pub fn success(title: impl Into<String>, description: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            description: description.into(),
+            is_error: false,
+        }
+    }
+
+    pub fn error(title: impl Into<String>, description: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            description: description.into(),
+            is_error: true,
+        }
+    }
 }
 
 impl CpuiApp {

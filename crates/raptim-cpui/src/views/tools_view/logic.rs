@@ -229,45 +229,11 @@ pub fn import_selected_discovered(app: &mut CpuiApp) {
                         (e.id, e.target.clone(), icon_sources.get(&key).cloned())
                     })
                     .collect();
-                fill_icons_with_sources(app, wanted);
+                app.fill_icons_with_sources(wanted);
             });
         }
         Err(e) => app.status(e),
     }
-}
-
-fn fill_icons_with_sources(app: &CpuiApp, wanted: Vec<(i64, Target, Option<PathBuf>)>) {
-    if wanted.is_empty() {
-        return;
-    }
-    let base = app.data_dir.clone();
-    let epoch = app.data_epoch;
-    let sink = app.events.clone();
-    std::thread::spawn(move || {
-        let mut batch = Vec::new();
-        for (id, target, source) in wanted {
-            let icon = source
-                .as_deref()
-                .map(platform::shell_icon)
-                .filter(|bytes| !bytes.is_empty())
-                .unwrap_or_else(|| platform::icon_for(&target, &base));
-            if !icon.is_empty() {
-                batch.push((id, target.duplicate_key(), icon));
-            }
-            if batch.len() >= 16 {
-                sink.send(AppEvent::BatchIconsReady {
-                    epoch,
-                    icons: std::mem::take(&mut batch),
-                });
-            }
-        }
-        if !batch.is_empty() {
-            sink.send(AppEvent::BatchIconsReady {
-                epoch,
-                icons: batch,
-            });
-        }
-    });
 }
 
 // =============================================================================

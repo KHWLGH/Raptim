@@ -7,7 +7,9 @@
 //! mutex instance, scheduler thread, or network call.
 
 use crate::icons::IconStore;
-use crate::state::{CpuiApp, EDITOR_DEFAULT_LOGICAL, EventSink, SETTINGS_DEFAULT_LOGICAL};
+use crate::state::{
+    CpuiApp, EDITOR_DEFAULT_LOGICAL, EventSink, IMPORT_DEFAULT_LOGICAL, SETTINGS_DEFAULT_LOGICAL,
+};
 use crate::theme;
 use cpui::{App, Context, Locale, Offscreen, Theme, Ui};
 use raptim_core::{
@@ -206,16 +208,20 @@ impl CpuiApp {
             main_hwnd_initialized: false,
             settings_hwnd_initialized: false,
             editor_hwnd_initialized: false,
+            import_hwnd_initialized: false,
             settings_open_pending: false,
             editor_open_pending: false,
+            import_open_pending: false,
             saved_window: WindowState::default(),
             window_candidate: None,
             main_base_logical: None,
             settings_base_logical: SETTINGS_DEFAULT_LOGICAL,
             editor_base_logical: EDITOR_DEFAULT_LOGICAL,
+            import_base_logical: IMPORT_DEFAULT_LOGICAL,
             main_effective_scale: 1.0,
             main_target_zoom: 1.0,
             settings_target_zoom: 1.0,
+            import_target_zoom: 1.0,
             theme_sync_dirty: false,
             locale_sync_dirty: false,
             phase: MainWindowPhase::hidden(None),
@@ -251,6 +257,11 @@ impl CpuiApp {
             editor_state: Default::default(),
             settings_state: Default::default(),
             tools_state: Default::default(),
+            import_state: Default::default(),
+            pending_toast: None,
+            icon_task_total: 0,
+            icon_task_done: 0,
+            import_task_seq: 0,
         };
         app.settings_state.set_preview_locale(en);
         Ok(app)
@@ -300,7 +311,7 @@ impl CpuiApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::views::{editor_view, main_view, settings_view};
+    use crate::views::{editor_view, import_view, main_view, settings_view};
     use raptim_core::model::{Collection, Entry, Target};
 
     #[test]
@@ -414,5 +425,88 @@ mod tests {
         .expect("render real settings_view");
         assert_eq!((sw, sh), (472, 492));
         assert_eq!(srgb.len(), 472 * 492 * 3);
+
+        let import_app =
+            CpuiApp::new_headless_for_preview(PathBuf::from(r"D:\Tools\Raptim"), false, false)
+                .expect("headless import app");
+        let (iw, ih, irgb) =
+            render_app_rgb(import_app, 472.0, 492.0, 1.0, false, false, |app, ui| {
+                import_view::render(app, ui);
+            })
+            .expect("render real import_view");
+        assert_eq!((iw, ih), (472, 492));
+        assert_eq!(irgb.len(), 472 * 492 * 3);
+
+        // A queued CPUI toast is declared by MainWindow and cleared after that frame.
+        let mut toast_app =
+            CpuiApp::new_headless_for_preview(PathBuf::from(r"D:\Tools\Raptim"), false, false)
+                .expect("headless toast app");
+        toast_app.collections = toast_app_collections();
+        toast_app.group = 1;
+        toast_app.collection = 2;
+        toast_app.sync_preview_indices();
+        toast_app.pending_toast = Some(crate::state::ToastNotice::success(
+            "已导入 186 个项目",
+            "已从 Rolan（Rolan.cfg）导入 186 项到 5 个分组",
+        ));
+        let (tw, th, trgb) =
+            render_app_rgb(toast_app, 396.0, 540.0, 1.0, false, false, |app, ui| {
+                main_view::render(app, ui);
+            })
+            .expect("render main_view with toast");
+        assert_eq!((tw, th), (396, 540));
+        assert_eq!(trgb.len(), 396 * 540 * 3);
+
+        // The toast must actually paint: its frame differs from a toast-less frame.
+        let mut plain_app =
+            CpuiApp::new_headless_for_preview(PathBuf::from(r"D:\Tools\Raptim"), false, false)
+                .expect("headless plain app");
+        plain_app.collections = toast_app_collections();
+        plain_app.group = 1;
+        plain_app.collection = 2;
+        plain_app.sync_preview_indices();
+        let (_, _, plain) =
+            render_app_rgb(plain_app, 396.0, 540.0, 1.0, false, false, |app, ui| {
+                main_view::render(app, ui);
+            })
+            .expect("render plain main_view");
+        assert_ne!(trgb, plain, "queued toast should change the rendered frame");
+
+        // The circular background-task progress ring paints in the titlebar while icon work runs.
+        let mut progress_app =
+            CpuiApp::new_headless_for_preview(PathBuf::from(r"D:\Tools\Raptim"), false, false)
+                .expect("headless progress app");
+        progress_app.collections = toast_app_collections();
+        progress_app.group = 1;
+        progress_app.collection = 2;
+        progress_app.sync_preview_indices();
+        progress_app.icon_task_total = 12;
+        progress_app.icon_task_done = 3;
+        let (_, _, progress_rgb) =
+            render_app_rgb(progress_app, 396.0, 540.0, 1.0, false, false, |app, ui| {
+                main_view::render(app, ui);
+            })
+            .expect("render main_view with icon task progress");
+        assert_ne!(
+            progress_rgb, plain,
+            "icon task progress ring should change the rendered frame"
+        );
+    }
+
+    fn toast_app_collections() -> Vec<Collection> {
+        vec![
+            Collection {
+                id: 1,
+                parent_id: None,
+                name: "常用".into(),
+                position: 0,
+            },
+            Collection {
+                id: 2,
+                parent_id: Some(1),
+                name: "默认分类".into(),
+                position: 0,
+            },
+        ]
     }
 }

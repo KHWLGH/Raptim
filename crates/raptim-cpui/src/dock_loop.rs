@@ -1,10 +1,10 @@
 //! Complete M2 Windows shell lifecycle, docking state machine, protection policy enforcement,
 //! scaling/zoom orchestration, native Fluent menus, external OLE drops, and background workers.
 
-use crate::shell::{self, WINDOW_MAIN, window_editor, window_settings};
+use crate::shell::{self, WINDOW_MAIN, window_editor, window_import, window_settings};
 use crate::state::{
-    AppEvent, CpuiApp, DialogKind, EDITOR_MIN_LOGICAL, EventSink, MAIN_DEFAULT_LOGICAL,
-    MAIN_MIN_LOGICAL, SETTINGS_MIN_LOGICAL, UiCommand,
+    AppEvent, CpuiApp, DialogKind, EDITOR_MIN_LOGICAL, EventSink, IMPORT_MIN_LOGICAL,
+    MAIN_DEFAULT_LOGICAL, MAIN_MIN_LOGICAL, SETTINGS_MIN_LOGICAL, UiCommand,
 };
 use cpui::AppControl;
 use raptim_core::{
@@ -20,7 +20,7 @@ use raptim_core::{
     platform::{self, HookConfig, NativeSignal, NativeWindow, drop_target::DropEvent},
     policy::{AutoHideGuard, Protection, ShowSource, decide},
     session::{self, DragState, MainWindowPhase, SearchScope, WindowState},
-    storage::PreparedRestore,
+    storage::{PreparedRestore, Store},
     windowing::{self, Rect, ScaleMode},
 };
 use std::{
@@ -91,6 +91,7 @@ pub(crate) fn can_toggle_summon_off(
     native_visible: bool,
     editor_open: bool,
     settings_open: bool,
+    import_open: bool,
     file_dialog_open: bool,
     modal_open: bool,
     tools_open: bool,
@@ -107,6 +108,7 @@ pub(crate) fn can_toggle_summon_off(
         && native_visible
         && !editor_open
         && !settings_open
+        && !import_open
         && !file_dialog_open
         && !modal_open
         && !tools_open
@@ -121,6 +123,55 @@ fn movement(ids: &[i64], id: i64) -> (bool, bool) {
         Some(index) => (index > 0, index + 1 < ids.len()),
         None => (false, false),
     }
+}
+
+/// Commits one extracted-icon batch on the background thread through its own SQLite writer
+/// connection, then hands the saved icons to the UI thread. The UI thread never touches SQLite
+/// for background icon work.
+fn flush_icon_batch(
+    writer: &mut Option<Store>,
+    db_path: &std::path::Path,
+    sink: &EventSink,
+    epoch: u64,
+    batch: &mut Vec<(i64, String, Vec<u8>)>,
+    processed: usize,
+) {
+    if processed == 0 && batch.is_empty() {
+        return;
+    }
+    if batch.is_empty() {
+        sink.send(AppEvent::BatchIconsReady {
+            epoch,
+            icons: Vec::new(),
+            processed,
+        });
+        return;
+    }
+    let mut icons = Vec::new();
+    if writer.is_none()
+        && let Ok(store) = Store::open_background_writer(db_path)
+    {
+        *writer = Some(store);
+    }
+    if let Some(store) = writer.as_mut() {
+        let pairs: Vec<(i64, Vec<u8>)> = batch
+            .iter()
+            .map(|(id, _, bytes)| (*id, bytes.clone()))
+            .collect();
+        if store.save_icons_batch(&pairs).is_ok() {
+            icons = std::mem::take(batch);
+        } else {
+            *writer = None;
+            batch.clear();
+        }
+    } else {
+        batch.clear();
+    }
+    sink.send(AppEvent::BatchIconsReady {
+        epoch,
+        icons,
+        processed,
+    });
 }
 
 /// Resolves the best writable target category for importing discovered software,
@@ -155,6 +206,10 @@ impl CpuiApp {
         shell::hwnd_from_control(app, window_editor())
     }
 
+    pub fn import_hwnd(&self, app: &AppControl<'_>) -> NativeWindow {
+        shell::hwnd_from_control(app, window_import())
+    }
+
     pub fn is_main_visible(&self, app: &AppControl<'_>) -> bool {
         app.is_window_visible(WINDOW_MAIN)
     }
@@ -165,6 +220,10 @@ impl CpuiApp {
 
     pub fn is_editor_visible(&self, app: &AppControl<'_>) -> bool {
         app.is_window_visible(window_editor())
+    }
+
+    pub fn is_import_visible(&self, app: &AppControl<'_>) -> bool {
+        app.is_window_visible(window_import())
     }
 
     /// Queues an event strictly for the next `App::update` turn (after `Runner::apply` completes
@@ -349,6 +408,7 @@ impl CpuiApp {
             || (!self.pending_main_ready.is_empty() && self.main_opened)
             || self.settings_open_pending
             || self.editor_open_pending
+            || self.import_open_pending
         {
             self.events.wake_now();
         }
@@ -459,13 +519,70 @@ impl CpuiApp {
             self.editor_hwnd_initialized = false;
             self.editor_state.open = false;
         }
+
+        let import_win = window_import();
+        if app.windows().contains(&import_win) {
+            let was_pending = std::mem::take(&mut self.import_open_pending);
+            let hwnd = self.import_hwnd(app);
+            if !self.import_hwnd_initialized {
+                if hwnd != 0 {
+                    self.import_hwnd_initialized = true;
+                    shell::decorate(hwnd);
+                    shell::install_shell_subclass(hwnd, false, self.events.clone());
+                    if main_hwnd != 0 {
+                        shell::set_owner(hwnd, main_hwnd);
+                        shell::center_child(hwnd, main_hwnd);
+                    }
+                    let os_scale = shell::os_scale_factor(hwnd);
+                    let work = platform::geometry(hwnd).map(|(_, w)| w);
+                    let eff = shell::effective_scale_for(
+                        os_scale,
+                        self.settings.ui_scale_percent,
+                        work,
+                        ScaleMode::Damped,
+                    );
+                    self.import_target_zoom = (eff / os_scale.max(0.5)).clamp(0.5, 3.0);
+                    let (min_w, min_h) = windowing::scaled_min_physical_size(
+                        IMPORT_MIN_LOGICAL.0,
+                        IMPORT_MIN_LOGICAL.1,
+                        eff,
+                        work,
+                    );
+                    shell::set_min_physical_size(hwnd, min_w, min_h);
+                    shell::topmost(hwnd, self.child_topmost(app));
+                    shell::apply_native_dark_mode(hwnd, self.settings.theme_mode);
+                }
+                if (self.import_hwnd_initialized || was_pending)
+                    && self.import_state.open
+                    && self.is_main_visible(app)
+                    && self.policy.protection() == Protection::Normal
+                {
+                    if self.file_dialog_open() {
+                        app.show_window_unfocused(import_win);
+                    } else {
+                        app.show_window(import_win);
+                        app.focus_window(import_win);
+                    }
+                }
+            }
+        } else if after_apply || !self.import_open_pending {
+            self.import_open_pending = false;
+            self.import_hwnd_initialized = false;
+            if self.import_state.open {
+                self.import_state.open = false;
+                self.import_state.busy_source = None;
+                self.import_state.generation = self.import_state.generation.wrapping_add(1);
+            }
+        }
     }
 
     pub(crate) fn should_focus_main_on_post_show(&self) -> bool {
         !self.settings_state.open
             && !self.editor_state.open
+            && !self.import_state.open
             && !self.settings_open_pending
             && !self.editor_open_pending
+            && !self.import_open_pending
     }
 
     fn sync_all_min_physical_sizes(&self, app: &AppControl<'_>) {
@@ -734,11 +851,19 @@ impl CpuiApp {
             AppEvent::EditorDrop(paths) => {
                 self.handle_editor_drop(paths, app);
             }
-            AppEvent::BatchIconsReady { epoch, icons } => {
+            AppEvent::BatchIconsReady {
+                epoch,
+                icons,
+                processed,
+            } => {
                 if epoch != self.data_epoch {
                     return;
                 }
-                let mut applied = false;
+                self.advance_icon_task(processed);
+                if icons.is_empty() {
+                    return;
+                }
+                let mut prefetched: HashMap<i64, Vec<u8>> = HashMap::new();
                 for (id, key, icon) in icons {
                     let stale = self
                         .icon_index
@@ -750,11 +875,18 @@ impl CpuiApp {
                     if stale {
                         continue;
                     }
-                    applied |= self.replace_icon(id, icon);
+                    self.has_icon.insert(id);
+                    let revision = self.bump_icon_rev(id);
+                    if let Some(slot) = self.icon_index.get_mut(&id) {
+                        slot.fingerprint = revision;
+                    }
+                    self.icon_store.remove_all(&id);
+                    prefetched.insert(id, icon);
                 }
-                if applied {
-                    self.update_visible_icons(app);
+                if prefetched.is_empty() {
+                    return;
                 }
+                self.update_visible_icons_with_prefetched(app, &prefetched);
             }
             AppEvent::RefreshIconReady {
                 epoch,
@@ -862,6 +994,84 @@ impl CpuiApp {
                     Ok(()) => i18n::t("已备份", "Backup saved").into(),
                     Err(error) => error,
                 };
+            }
+            AppEvent::ImportParsed {
+                generation,
+                source_id,
+                path,
+                result,
+            } => {
+                if !self.import_state.open || generation != self.import_state.generation {
+                    return;
+                }
+                match result {
+                    Ok(data) => {
+                        // Keep the busy state; database apply and snapshot scan run off-thread.
+                        crate::views::import_view::logic::begin_import_apply(
+                            self, source_id, path, data,
+                        );
+                    }
+                    Err(error) => {
+                        self.import_state.busy_source = None;
+                        if self.import_state.open {
+                            self.close_import(app);
+                        }
+                        self.post_apply(AppEvent::ImportResult {
+                            message: error,
+                            is_error: true,
+                        });
+                    }
+                }
+                self.sync_poll_timer(app);
+            }
+            AppEvent::ImportApplied { task_id, result } => {
+                if task_id != self.import_task_seq {
+                    return;
+                }
+                self.import_state.busy_source = None;
+                match result {
+                    Ok(payload) => {
+                        let message = crate::views::import_view::logic::apply_import_completion(
+                            self, payload,
+                        );
+                        if self.import_state.open {
+                            self.close_import(app);
+                        }
+                        self.update_visible_icons(app);
+                        self.post_apply(AppEvent::ImportResult {
+                            message,
+                            is_error: false,
+                        });
+                    }
+                    Err(error) => {
+                        if self.import_state.open {
+                            self.close_import(app);
+                        }
+                        self.post_apply(AppEvent::ImportResult {
+                            message: error,
+                            is_error: true,
+                        });
+                    }
+                }
+                self.sync_poll_timer(app);
+            }
+            AppEvent::ImportResult { message, is_error } => {
+                let (title, description) = match message.split_once('\n') {
+                    Some((title, description)) => (title.to_string(), description.to_string()),
+                    None => (
+                        if is_error {
+                            i18n::t("导入失败", "Import failed").to_string()
+                        } else {
+                            i18n::t("导入完成", "Import Complete").to_string()
+                        },
+                        message,
+                    ),
+                };
+                self.pending_toast = Some(if is_error {
+                    crate::state::ToastNotice::error(title, description)
+                } else {
+                    crate::state::ToastNotice::success(title, description)
+                });
             }
             AppEvent::LaunchFinished(id, failure) => {
                 let restore_anchor = self.restore_dock_after_launch.take();
@@ -1046,6 +1256,12 @@ impl CpuiApp {
             }
             UiCommand::CloseSettings => {
                 self.close_settings(app);
+            }
+            UiCommand::OpenImport => {
+                self.open_import_dialog(app);
+            }
+            UiCommand::CloseImport => {
+                self.close_import(app);
             }
             UiCommand::SaveSettings(next) => {
                 let previous = self.settings.clone();
@@ -1332,6 +1548,13 @@ impl CpuiApp {
                 shell::set_owner(editor_hwnd, main_hwnd);
             }
         }
+        let import_hwnd = self.import_hwnd(app);
+        if import_hwnd != 0 && self.is_import_visible(app) {
+            shell::topmost(import_hwnd, main_topmost);
+            if main_hwnd != 0 {
+                shell::set_owner(import_hwnd, main_hwnd);
+            }
+        }
     }
 
     pub fn auto_hide_guard(&self, app: &AppControl<'_>) -> AutoHideGuard {
@@ -1339,6 +1562,7 @@ impl CpuiApp {
         AutoHideGuard {
             editor: self.is_editor_visible(app) || self.editor_open_pending,
             settings: self.is_settings_visible(app) || self.settings_open_pending,
+            import: self.is_import_visible(app) || self.import_open_pending,
             name: self.main_view.inline_kind != 0,
             file_dialog: self.file_dialog_open(),
             pinned: self.main_view.pinned,
@@ -1437,6 +1661,19 @@ impl CpuiApp {
             settings_os,
             self.settings.ui_scale_percent,
             settings_work,
+            ScaleMode::Damped,
+        );
+        let import_hwnd = self.import_hwnd(app);
+        let import_os = if import_hwnd != 0 {
+            shell::os_scale_factor(import_hwnd)
+        } else {
+            os_scale
+        };
+        let import_work = platform::geometry(import_hwnd).map(|(_, w)| w).or(work);
+        self.import_target_zoom = shell::window_zoom_for(
+            import_os,
+            self.settings.ui_scale_percent,
+            import_work,
             ScaleMode::Damped,
         );
     }
@@ -2642,8 +2879,10 @@ impl CpuiApp {
         self.is_main_visible(app)
             || self.is_settings_visible(app)
             || self.is_editor_visible(app)
+            || self.is_import_visible(app)
             || self.settings_open_pending
             || self.editor_open_pending
+            || self.import_open_pending
             || self.policy.protection() != Protection::Normal
             || self.phase.is_waiting_hover_after_protection()
             || self.phase.has_protection_resume()
@@ -2875,6 +3114,13 @@ impl CpuiApp {
             app.hide_window(window_editor());
             if editor_hwnd != 0 {
                 shell::topmost(editor_hwnd, false);
+            }
+        }
+        let import_hwnd = self.import_hwnd(app);
+        if app.windows().contains(&window_import()) {
+            app.hide_window(window_import());
+            if import_hwnd != 0 {
+                shell::topmost(import_hwnd, false);
             }
         }
         self.icon_store.retain_pairs(&self.visible_icons);
@@ -3365,6 +3611,9 @@ impl CpuiApp {
         if self.editor_state.open && app.windows().contains(&window_editor()) {
             app.show_window(window_editor());
         }
+        if self.import_state.open && app.windows().contains(&window_import()) {
+            app.show_window(window_import());
+        }
         self.sync_child_layering(app);
         self.sync_poll_timer(app);
     }
@@ -3380,6 +3629,7 @@ impl CpuiApp {
             platform::is_native_visible(hwnd),
             self.editor_state.open,
             self.settings_state.open,
+            self.import_state.open || self.import_open_pending,
             self.file_dialog_open(),
             self.main_view.modal_open(),
             self.tools_state.any_open(),
@@ -3833,9 +4083,115 @@ impl CpuiApp {
             && !self.phase.is_collapsed()
             && !self.editor_state.open
             && !self.editor_open_pending
+            && !self.import_state.open
+            && !self.import_open_pending
         {
             app.focus_window(WINDOW_MAIN);
             self.post_apply(AppEvent::PostShowSync { focus_main: true });
+        }
+        self.evaluate(app);
+        self.schedule_interaction(app);
+        self.sync_poll_timer(app);
+    }
+
+    pub fn open_import_dialog(&mut self, app: &mut AppControl<'_>) {
+        if self.file_dialog_open() {
+            let msg = i18n::t("请先关闭文件选择窗口", "Please close the file dialog first");
+            self.status(msg);
+            return;
+        }
+        if !self.allowed(ShowSource::Settings, app) {
+            return;
+        }
+        if !self.ensure_main_window_open(app) {
+            self.pending_main_ready.push(Box::new(|this, ctrl| {
+                this.open_import_dialog(ctrl);
+            }));
+            return;
+        }
+        self.import_state.open = true;
+        self.import_state.busy_source = None;
+        self.import_state.detected_paths.clear();
+        self.import_state.generation = self.import_state.generation.wrapping_add(1);
+        self.user_summon_edge(app);
+        self.request_open_import_window(app);
+        self.sync_poll_timer(app);
+    }
+
+    fn request_open_import_window(&mut self, app: &mut AppControl<'_>) {
+        self.import_state.open = true;
+        let win = window_import();
+        if app.windows().contains(&win) {
+            self.import_open_pending = false;
+            let hwnd = self.import_hwnd(app);
+            if hwnd != 0 {
+                shell::topmost(hwnd, self.child_topmost(app));
+                shell::apply_native_dark_mode(hwnd, self.settings.theme_mode);
+            }
+            if self.file_dialog_open() {
+                app.show_window_unfocused(win);
+            } else {
+                app.show_window(win);
+                app.focus_window(win);
+            }
+        } else if !self.import_open_pending {
+            let main_hwnd = self.main_hwnd(app);
+            let os_scale = if main_hwnd != 0 {
+                shell::os_scale_factor(main_hwnd)
+            } else {
+                1.0
+            };
+            let work = if main_hwnd != 0 {
+                platform::geometry(main_hwnd).map(|(_, w)| w)
+            } else {
+                None
+            };
+            let damped_zoom = shell::window_zoom_for(
+                os_scale,
+                self.settings.ui_scale_percent,
+                work,
+                ScaleMode::Damped,
+            );
+            self.import_target_zoom = damped_zoom;
+            let (init_w, init_h) = windowing::initial_child_logical_size_for_work(
+                self.import_base_logical,
+                os_scale,
+                self.settings.ui_scale_percent,
+                work,
+                ScaleMode::Damped,
+            );
+            let title = i18n::t("导入数据", "Import Data");
+            app.open_window(
+                win,
+                shell::import_window_options(title, (init_w, init_h), damped_zoom),
+            );
+            self.import_open_pending = true;
+        }
+    }
+
+    pub fn close_import(&mut self, app: &mut AppControl<'_>) {
+        if self.file_dialog_open() {
+            let msg = i18n::t("请先关闭文件选择窗口", "Please close the file dialog first");
+            self.status(msg);
+            return;
+        }
+        self.import_state.open = false;
+        self.import_open_pending = false;
+        self.import_state.busy_source = None;
+        self.import_state.generation = self.import_state.generation.wrapping_add(1);
+        self.import_hwnd_initialized = false;
+        self.focus_hide.reset();
+        self.edge_since = Instant::now();
+        app.close_window(window_import());
+        if self.is_main_visible(app) && !self.phase.is_collapsed() {
+            if self.settings_state.open && app.windows().contains(&window_settings()) {
+                app.focus_window(window_settings());
+            } else if self.editor_state.open && app.windows().contains(&window_editor()) {
+                app.focus_window(window_editor());
+            } else if !self.editor_open_pending && !self.settings_open_pending {
+                app.focus_window(WINDOW_MAIN);
+                self.post_apply(AppEvent::PostShowSync { focus_main: true });
+            }
         }
         self.evaluate(app);
         self.schedule_interaction(app);
@@ -3988,6 +4344,8 @@ impl CpuiApp {
             && !self.phase.is_collapsed()
             && !self.settings_state.open
             && !self.settings_open_pending
+            && !self.import_state.open
+            && !self.import_open_pending
         {
             app.focus_window(WINDOW_MAIN);
             self.post_apply(AppEvent::PostShowSync { focus_main: true });
@@ -4076,34 +4434,55 @@ impl CpuiApp {
             self.has_icon = initial.has_icon;
             self.icon_revs
                 .extend(self.has_icon.iter().map(|&id| (id, 1)));
+            self.rebuild_derived_library_state();
         } else {
+            // Background import/icon writers commit through a second connection; use the
+            // trusted read so routine refreshes never fall into the slow validation scan.
             let collections = self.store.collections()?;
-            let (entries, has_icon, dirty_icons, all_dirty) = self.store.entries_meta()?;
-            self.collections = collections;
-            self.entries = entries;
-            self.has_icon = has_icon;
-            if all_dirty {
-                self.icon_store.retain_pairs(&HashSet::new());
-                self.icon_revs.clear();
-                self.icon_rev_counter = self.icon_rev_counter.wrapping_add(1).max(1);
-                self.icon_revs
-                    .extend(self.has_icon.iter().map(|&id| (id, self.icon_rev_counter)));
-            } else {
-                for id in dirty_icons {
-                    self.icon_store.remove_all(&id);
-                    if self.has_icon.contains(&id) {
-                        self.bump_icon_rev(id);
-                    }
-                }
-                self.icon_revs.retain(|id, _| self.has_icon.contains(id));
-                for &id in &self.has_icon {
-                    self.icon_revs.entry(id).or_insert_with(|| {
-                        self.icon_rev_counter = self.icon_rev_counter.wrapping_add(1).max(1);
-                        self.icon_rev_counter
-                    });
+            let (entries, has_icon, dirty_icons, all_dirty) = self.store.entries_meta_trusted()?;
+            self.apply_library_snapshot(collections, entries, has_icon, dirty_icons, all_dirty);
+        }
+        Ok(())
+    }
+
+    /// Swaps a library snapshot prepared off the UI thread into memory and rebuilds derived
+    /// indices/navigation. Never touches SQLite.
+    pub(crate) fn apply_library_snapshot(
+        &mut self,
+        collections: Vec<Collection>,
+        entries: Vec<Entry>,
+        has_icon: HashSet<i64>,
+        dirty_icons: HashSet<i64>,
+        all_dirty: bool,
+    ) {
+        self.collections = collections;
+        self.entries = entries;
+        self.has_icon = has_icon;
+        if all_dirty {
+            self.icon_store.retain_pairs(&HashSet::new());
+            self.icon_revs.clear();
+            self.icon_rev_counter = self.icon_rev_counter.wrapping_add(1).max(1);
+            self.icon_revs
+                .extend(self.has_icon.iter().map(|&id| (id, self.icon_rev_counter)));
+        } else {
+            for id in dirty_icons {
+                self.icon_store.remove_all(&id);
+                if self.has_icon.contains(&id) {
+                    self.bump_icon_rev(id);
                 }
             }
+            self.icon_revs.retain(|id, _| self.has_icon.contains(id));
+            for &id in &self.has_icon {
+                self.icon_revs.entry(id).or_insert_with(|| {
+                    self.icon_rev_counter = self.icon_rev_counter.wrapping_add(1).max(1);
+                    self.icon_rev_counter
+                });
+            }
         }
+        self.rebuild_derived_library_state();
+    }
+
+    fn rebuild_derived_library_state(&mut self) {
         self.search_dirty = true;
         let ids: HashSet<_> = self.entries.iter().map(|e| e.id).collect();
         self.icon_store.retain(&ids);
@@ -4146,7 +4525,6 @@ impl CpuiApp {
         if self.main_view.search_open {
             self.refresh_search_results();
         }
-        Ok(())
     }
 
     pub fn report_refresh(&mut self, app: &AppControl<'_>) {
@@ -4254,6 +4632,14 @@ impl CpuiApp {
     }
 
     pub fn update_visible_icons(&mut self, app: &AppControl<'_>) -> bool {
+        self.update_visible_icons_with_prefetched(app, &HashMap::new())
+    }
+
+    fn update_visible_icons_with_prefetched(
+        &mut self,
+        app: &AppControl<'_>,
+        prefetched: &HashMap<i64, Vec<u8>>,
+    ) -> bool {
         if !self.is_main_visible(app) && self.visible_icons.is_empty() {
             return false;
         }
@@ -4274,17 +4660,30 @@ impl CpuiApp {
             .drain_pairs(&self.icon_index, &visible_pairs);
         let mut missing_pairs = Vec::new();
         let mut missing_ids_set = HashSet::new();
+        let mut ready_pairs = Vec::new();
         for &(id, edge) in &visible_pairs {
             if !self.has_icon.contains(&id) {
                 self.icon_store.remove_all(&id);
                 continue;
             }
             if let Some(&IconKey { fingerprint, .. }) = self.icon_index.get(&id)
-                && missing_pairs.len() < self.icon_store.available_slots()
+                && missing_pairs.len() + ready_pairs.len() < self.icon_store.available_slots()
                 && !self.icon_store.touch_or_pending_for(id, fingerprint, edge)
             {
-                missing_pairs.push((id, edge));
-                missing_ids_set.insert(id);
+                if prefetched.contains_key(&id) {
+                    ready_pairs.push((id, edge));
+                } else {
+                    missing_pairs.push((id, edge));
+                    missing_ids_set.insert(id);
+                }
+            }
+        }
+        for (id, edge) in ready_pairs {
+            if let Some(bytes) = prefetched.get(&id)
+                && let Some(&IconKey { fingerprint, .. }) = self.icon_index.get(&id)
+            {
+                self.icon_store
+                    .request_owned_for(id, fingerprint, edge, bytes.clone());
             }
         }
         if !missing_ids_set.is_empty() {
@@ -4337,7 +4736,7 @@ impl CpuiApp {
     }
 
     /// Startup icon backfill: strictly offline-first (NEVER fetches `Target::Url` favicons).
-    pub fn start_initial_icon_backfill(&self) {
+    pub fn start_initial_icon_backfill(&mut self) {
         let wanted: Vec<_> = self
             .entries
             .iter()
@@ -4353,34 +4752,63 @@ impl CpuiApp {
         self.fill_icons(wanted);
     }
 
-    pub fn fill_icons(&self, wanted: Vec<(i64, Target)>) {
+    pub fn fill_icons(&mut self, wanted: Vec<(i64, Target)>) {
+        let wanted = wanted
+            .into_iter()
+            .map(|(id, target)| (id, target, None))
+            .collect();
+        self.fill_icons_with_sources(wanted);
+    }
+
+    /// Queues icon extraction on a background thread. Saved icons are committed in batches; the
+    /// titlebar progress ring tracks `processed / total` until every queued entry is handled.
+    pub fn fill_icons_with_sources(&mut self, wanted: Vec<(i64, Target, Option<PathBuf>)>) {
         if wanted.is_empty() {
             return;
         }
+        if self.icon_task_done >= self.icon_task_total {
+            self.icon_task_done = 0;
+            self.icon_task_total = 0;
+        }
+        self.icon_task_total += wanted.len();
         let base = self.data_dir.clone();
+        let db_path = self.data_dir.join("raptim.db");
         let epoch = self.data_epoch;
         let sink = self.events.clone();
         std::thread::spawn(move || {
+            let mut writer: Option<Store> = None;
             let mut batch = Vec::new();
-            for (id, target) in wanted {
-                let icon = platform::icon_for(&target, &base);
+            let mut processed = 0usize;
+            for (id, target, source) in wanted {
+                let icon = source
+                    .as_deref()
+                    .map(platform::shell_icon)
+                    .filter(|bytes| !bytes.is_empty())
+                    .unwrap_or_else(|| platform::icon_for(&target, &base));
                 if !icon.is_empty() {
                     batch.push((id, target.duplicate_key(), icon));
                 }
-                if batch.len() >= 16 {
-                    sink.send(AppEvent::BatchIconsReady {
-                        epoch,
-                        icons: std::mem::take(&mut batch),
-                    });
+                processed += 1;
+                if processed >= 16 {
+                    flush_icon_batch(&mut writer, &db_path, &sink, epoch, &mut batch, processed);
+                    processed = 0;
                 }
             }
-            if !batch.is_empty() {
-                sink.send(AppEvent::BatchIconsReady {
-                    epoch,
-                    icons: batch,
-                });
+            if processed > 0 || !batch.is_empty() {
+                flush_icon_batch(&mut writer, &db_path, &sink, epoch, &mut batch, processed);
             }
         });
+    }
+
+    fn advance_icon_task(&mut self, processed: usize) {
+        if self.icon_task_total == 0 || processed == 0 {
+            return;
+        }
+        self.icon_task_done = (self.icon_task_done + processed).min(self.icon_task_total);
+        if self.icon_task_done >= self.icon_task_total {
+            self.icon_task_done = 0;
+            self.icon_task_total = 0;
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -4564,6 +4992,7 @@ impl CpuiApp {
                 6 | 7 => self.handle_ui_command(UiCommand::OpenConversion(command == 6), app),
                 8 => self.open_settings(None, app),
                 9 => self.request_quit(app),
+                10 => self.handle_ui_command(UiCommand::OpenImport, app),
                 _ => {}
             },
             Some(Region::Item) => {
@@ -5728,20 +6157,24 @@ mod tests {
     #[test]
     fn can_toggle_summon_off_respects_interacting_states() {
         assert!(can_toggle_summon_off(
-            true, false, 0.0, false, true, true, false, false, false, false, false, 0, false,
+            true, false, 0.0, false, true, true, false, false, false, false, false, false, 0,
+            false, false, false
+        ));
+        assert!(!can_toggle_summon_off(
+            true, false, 0.0, false, true, true, false, false, false, false, false, false, 0, true,
             false, false
         ));
         assert!(!can_toggle_summon_off(
-            true, false, 0.0, false, true, true, false, false, false, false, false, 0, true, false,
-            false
+            true, false, 0.0, false, true, true, false, false, false, false, false, false, 0,
+            false, true, false
         ));
         assert!(!can_toggle_summon_off(
-            true, false, 0.0, false, true, true, false, false, false, false, false, 0, false, true,
-            false
+            true, false, 0.0, false, true, true, false, false, false, false, false, false, 0,
+            false, false, true
         ));
         assert!(!can_toggle_summon_off(
-            true, false, 0.0, false, true, true, false, false, false, false, false, 0, false,
-            false, true
+            true, false, 0.0, false, true, true, false, false, true, false, false, false, 0, false,
+            false, false
         ));
     }
 

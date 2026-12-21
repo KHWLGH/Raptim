@@ -63,6 +63,7 @@ pub fn decide(signals: Signals) -> Protection {
 pub struct AutoHideGuard {
     pub editor: bool,
     pub settings: bool,
+    pub import: bool,
     pub name: bool,
     pub file_dialog: bool,
     pub pinned: bool,
@@ -77,7 +78,7 @@ impl AutoHideGuard {
     /// Auxiliary windows or inline/file prompts that keep ordinary fullscreen protection from hiding
     /// the app while the user is actively configuring it.
     pub fn auxiliary_open(self) -> bool {
-        self.editor || self.settings || self.name || self.file_dialog
+        self.editor || self.settings || self.import || self.name || self.file_dialog
     }
 
     /// Blocks automatic pointer-leave collapse of a docked window.
@@ -109,7 +110,7 @@ impl AutoHideGuard {
     /// Explicitly excludes `search_open`, `batch_mode`, and stale `drop_hover` so launching from
     /// search/recent items always honors `hide_after_launch`.
     pub fn blocks_launch_hide(self) -> bool {
-        self.editor || self.settings || self.file_dialog || self.pinned
+        self.editor || self.settings || self.import || self.file_dialog || self.pinned
     }
 
     pub fn paused(self) -> bool {

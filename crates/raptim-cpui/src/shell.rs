@@ -33,6 +33,10 @@ pub fn window_editor() -> Window {
     Window::named("editor")
 }
 
+pub fn window_import() -> Window {
+    Window::named("import")
+}
+
 /// Extracts a raw Win32 `HWND` (`NativeWindow = isize`) from a `raw-window-handle` result.
 pub fn hwnd_from_handle(handle: Result<WindowHandle<'_>, HandleError>) -> NativeWindow {
     match handle.map(|h| h.as_raw()) {
@@ -167,6 +171,21 @@ pub fn editor_window_options(title: &str, size: (f32, f32)) -> Options {
         .focused(true)
         .native_drop_target(false)
         .native_frame_hooks(false)
+}
+
+/// `Options` for `ImportWindow`: borderless tool window matching SettingsWindow's dimensions and
+/// per-window damped zoom override (`window_zoom: Some(damped_zoom)`).
+pub fn import_window_options(title: &str, size: (f32, f32), damped_zoom: f32) -> Options {
+    Options::new(title)
+        .size(size.0.max(420.0), size.1.max(380.0))
+        .resizable(true)
+        .decorations(false)
+        .skip_taskbar(false)
+        .visible(false)
+        .focused(true)
+        .native_drop_target(false)
+        .native_frame_hooks(false)
+        .window_zoom(damped_zoom)
 }
 
 /// Returns whether `WM_DPICHANGED` with `msg_dpi` should be swallowed while the main launcher is

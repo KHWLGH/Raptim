@@ -21,7 +21,7 @@ Raptim 是面向 Windows 的本地快速启动器，基于 **Rust（Edition 2024
 | `crates/raptim-icons-vec/` | 编译期纯 `std` 将 42 项 `ui/icons/system/*.svg` 转为静态矢量路径表（约 22.1 KiB `.rodata`，零 `resvg`）并经 `cpui-render` 光栅化 |
 | `crates/raptim-cpui/` | CPUI 桌面前端与离屏渲染（`shell` Win32 桥接与 `0xD1A6` 子类、`dock_loop` 主状态机、`state`、`theme` Fluent 令牌、`icons` 位图缓存、`ui_helpers` 非泛型 UI 构件、`views/{main,editor,settings,tools}_view` 与 `offscreen` 模块） |
 | `vendor/cpui/` · `vendor/cpui-render/` | 随仓 vendored 的 CPUI 0.4.0 与 `cpui-render 0.4.0`（Apache-2.0，保留各自 `LICENSE` 与 `NOTICE`），经根 `Cargo.toml` `[patch.crates-io]` 接管，包含 Windows 集成补丁、零扫描字体直连、空闲 DIB 释放与 `&mut dyn` 去单态化优化 |
-| `ui/icons/` | 应用图标 `raptim.ico`、42 项 `ui/icons/system/*.svg` 矢量源及辅助图标资源 |
+| `ui/icons/` | 应用图标 `raptim.ico`、42 项 `ui/icons/system/*.svg` 矢量源、`ui/icons/importers/` 第三方启动器识别图标及辅助图标资源 |
 | `tests/compat_v023.rs` · `tests/fixtures/` | v0.2.3 磁盘格式（SQLite v2 / 旧 JSON v2 / 严格 `deny_unknown_fields` / 路径与单实例契约）向后兼容回归测试套件 |
 | `scripts/verify.ps1` · `scripts/preview.ps1` · `scripts/perf-baseline.ps1` · `examples/{ui_preview,perf_bench}` | 无头工作区门禁脚本（`fmt` + `clippy` + `test` + `release build`）、离屏双语界面预览生成器与性能基线采集脚本 |
 | `.cargo/config.toml` · `build.rs` | SQLite 编译裁剪 `CFLAGS`、manifest/图标嵌入与编译期 `RAPTIM_RUST_VERSION` 注入 |

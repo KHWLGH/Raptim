@@ -1,4 +1,5 @@
 pub mod commands;
+pub mod data_import;
 pub mod diagnostics;
 pub mod docking;
 pub mod gestures;

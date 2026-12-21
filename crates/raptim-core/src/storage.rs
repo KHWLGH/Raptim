@@ -158,6 +158,39 @@ impl Store {
         store.initial_state = Some(validated);
         Ok(store)
     }
+
+    /// Opens a lightweight second connection for trusted background writes (import application
+    /// and icon batches) without the startup validation scan. The connection shares the same
+    /// WAL database and duplicate-key base path as the UI-owned store.
+    pub fn open_background_writer(path: &Path) -> Result<Self> {
+        let conn = Connection::open(path)?;
+        conn.busy_timeout(Duration::from_secs(2))?;
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+        conn.pragma_update(None, "synchronous", "FULL")?;
+        let version: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if version != SCHEMA_VERSION {
+            return Err(Error::Invalid(
+                crate::i18n::t(
+                    "无法识别该数据库；未修改数据",
+                    "Unrecognized database file; data left untouched.",
+                )
+                .into(),
+            ));
+        }
+        let base = crate::paths::normal_path(std::path::absolute(path)?.parent().unwrap());
+        let last_data_version = Self::data_version_in(&conn)?;
+        let count: i64 = conn.query_row("SELECT count(*) FROM entries", [], |row| row.get(0))?;
+        Ok(Self {
+            conn,
+            base,
+            last_data_version,
+            last_entry_count: count as usize,
+            initial_state: None,
+            dirty_icons: HashSet::new(),
+            all_icons_dirty: false,
+        })
+    }
+
     pub fn take_initial(&mut self) -> Result<Export> {
         let export = self.export()?;
         self.initial_state = None;
@@ -727,6 +760,24 @@ impl Store {
     /// Returns entry metadata, IDs with stored icons, changed icon IDs, and the full-reset flag.
     #[allow(clippy::type_complexity)]
     pub fn entries_meta(&mut self) -> Result<(Vec<Entry>, HashSet<i64>, HashSet<i64>, bool)> {
+        self.entries_meta_inner(false)
+    }
+
+    /// Reads metadata and ignores `PRAGMA data_version` changes made by Raptim's own trusted
+    /// background writer connections (import job, icon batches), avoiding the full duplicate-key
+    /// validation scan and all-icons reset. Used by the UI store for routine refreshes.
+    #[allow(clippy::type_complexity)]
+    pub fn entries_meta_trusted(
+        &mut self,
+    ) -> Result<(Vec<Entry>, HashSet<i64>, HashSet<i64>, bool)> {
+        self.entries_meta_inner(true)
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn entries_meta_inner(
+        &mut self,
+        trust_external: bool,
+    ) -> Result<(Vec<Entry>, HashSet<i64>, HashSet<i64>, bool)> {
         let fast_result = {
             let tx = self.conn.unchecked_transaction()?;
             let mut statement = tx.prepare_cached(
@@ -737,7 +788,7 @@ impl Store {
             // Now the DEFERRED transaction holds a read snapshot; check whether any other
             // connection modified the database since our last validated snapshot.
             let snapshot_version = Self::data_version_in(&tx)?;
-            if snapshot_version == self.last_data_version {
+            if snapshot_version == self.last_data_version || trust_external {
                 let mut entries = Vec::with_capacity(self.last_entry_count);
                 let mut has_icon = HashSet::with_capacity(self.last_entry_count);
                 let mut current = first;
@@ -757,6 +808,7 @@ impl Store {
                 drop(rows);
                 drop(statement);
                 tx.commit()?;
+                self.last_data_version = snapshot_version;
                 ensure_entries_sorted(&mut entries);
                 Some((entries, has_icon))
             } else {
@@ -1462,6 +1514,33 @@ impl Store {
     }
     pub fn clear_dirty_icon(&mut self, id: i64) {
         self.dirty_icons.remove(&id);
+    }
+
+    /// Writes a batch of extracted icons in one transaction so background icon fills do not
+    /// pay a WAL commit/fsync per icon on the UI thread.
+    pub fn save_icons_batch(&mut self, icons: &[(i64, Vec<u8>)]) -> Result<()> {
+        if icons.is_empty() {
+            return Ok(());
+        }
+        for (_, icon) in icons {
+            if icon.len() > 256 * 1024 {
+                return Err(Error::Invalid(
+                    crate::i18n::t("图标数据过大", "Icon data is too large.").into(),
+                ));
+            }
+        }
+        let tx = self.conn.transaction()?;
+        {
+            let mut statement = tx.prepare_cached("UPDATE entries SET icon=?2 WHERE id=?1")?;
+            for (id, icon) in icons {
+                statement.execute(params![id, icon.as_slice()])?;
+            }
+        }
+        tx.commit()?;
+        for (id, _) in icons {
+            self.dirty_icons.insert(*id);
+        }
+        Ok(())
     }
     pub fn delete_entry(&mut self, id: i64) -> Result<()> {
         let linked = Self::linked_set_in(&self.conn)?;
@@ -2940,6 +3019,66 @@ mod tests {
             Store::open(&path).unwrap().collections().unwrap().len(),
             MAX_COLLECTIONS
         );
+    }
+
+    #[test]
+    fn save_icons_batch_commits_all_icons_and_marks_dirty() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("raptim.db")).unwrap();
+        let first_id = store.save_entry(&entry()).unwrap();
+        let mut second = entry();
+        second.target = Target::File {
+            path: r".\Second.txt".into(),
+        };
+        let second_id = store.save_entry(&second).unwrap();
+
+        store
+            .save_icons_batch(&[(first_id, vec![1, 2]), (second_id, vec![3, 4])])
+            .unwrap();
+        assert_eq!(store.icon_bytes(first_id).unwrap(), [1, 2]);
+        assert_eq!(store.icon_bytes(second_id).unwrap(), [3, 4]);
+        let (_, has_icon, dirty_icons, _) = store.entries_meta().unwrap();
+        assert_eq!(has_icon, HashSet::from([first_id, second_id]));
+        assert_eq!(dirty_icons, HashSet::from([first_id, second_id]));
+
+        assert!(store.save_icons_batch(&[]).is_ok());
+        assert!(
+            store
+                .save_icons_batch(&[(first_id, vec![0u8; 256 * 1024 + 1])])
+                .is_err()
+        );
+        assert_eq!(store.icon_bytes(first_id).unwrap(), [1, 2]);
+    }
+
+    #[test]
+    fn background_writer_commits_are_acknowledged_without_full_validation_scan() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("raptim.db");
+        let mut main = Store::open(&path).unwrap();
+        let id = main.save_entry(&entry()).unwrap();
+        let _ = main.entries_meta().unwrap();
+
+        let mut writer = Store::open_background_writer(&path).unwrap();
+        writer.save_icons_batch(&[(id, vec![5, 6, 7])]).unwrap();
+        drop(writer);
+
+        // The UI store's trusted read keeps the fast path (no all-icons reset).
+        let (entries, has_icon, dirty_icons, all_dirty) = main.entries_meta_trusted().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].id, id);
+        assert!(has_icon.contains(&id));
+        assert!(!all_dirty);
+        assert!(dirty_icons.is_empty());
+        assert_eq!(main.icon_bytes(id).unwrap(), [5, 6, 7]);
+
+        // Another external commit after the trusted read is still detected by the normal
+        // validated read used outside the UI refresh path.
+        let mut writer = Store::open_background_writer(&path).unwrap();
+        writer.save_icons_batch(&[(id, vec![8, 9])]).unwrap();
+        drop(writer);
+        let (_, _, _, all_dirty) = main.entries_meta().unwrap();
+        assert!(all_dirty);
+        assert_eq!(main.icon_bytes(id).unwrap(), [8, 9]);
     }
 
     #[test]

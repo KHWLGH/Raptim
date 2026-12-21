@@ -473,7 +473,7 @@ pub(super) fn render_entry_area(
     };
 
     // Main entry stack (scroll area + sticky waterfall header overlay + drag hint bar)
-    let ((scroll_resp, empty_clicked_add, empty_clicked_scan, empty_linked_act), area_resp) = ui
+    let ((scroll_resp, empty_clicked_add, empty_clicked_scan, empty_clicked_import, empty_linked_act), area_resp) = ui
         .stack()
         .fill()
         .overflow_hidden()
@@ -481,6 +481,7 @@ pub(super) fn render_entry_area(
         .children_with_response(|ui| {
             let mut empty_add = false;
             let mut empty_scan = false;
+            let mut empty_import = false;
             let mut empty_linked: Option<i32> = None;
 
             // Empty single-category prompt (standard mode or 1-category waterfall)
@@ -564,6 +565,14 @@ pub(super) fn render_entry_area(
                                 {
                                     empty_scan = true;
                                 }
+                                if ui
+                                    .button(i18n::t("从…导入", "Import from…"))
+                                    .outline()
+                                    .small()
+                                    .clicked()
+                                {
+                                    empty_import = true;
+                                }
                             });
                         }
                     });
@@ -602,7 +611,13 @@ pub(super) fn render_entry_area(
                 {
                     pending_add_in_cat = Some(target_cat);
                 }
-                return (empty_resp, empty_add, empty_scan, empty_linked);
+                return (
+                    empty_resp,
+                    empty_add,
+                    empty_scan,
+                    empty_import,
+                    empty_linked,
+                );
             }
 
             // Virtualized scrollable content
@@ -1248,7 +1263,13 @@ pub(super) fn render_entry_area(
                 });
             }
 
-            (scroll_resp, empty_add, empty_scan, empty_linked)
+            (
+                scroll_resp,
+                empty_add,
+                empty_scan,
+                empty_import,
+                empty_linked,
+            )
         });
 
     app.main_view.grid_area_rect = area_resp.rect();
@@ -1426,6 +1447,9 @@ pub(super) fn render_entry_area(
     }
     if empty_clicked_scan {
         emit(app, UiCommand::OpenDiscover);
+    }
+    if empty_clicked_import {
+        emit(app, UiCommand::OpenImport);
     }
     if let Some(act) = empty_linked_act {
         emit(

@@ -5,11 +5,12 @@
 //! - `tools_view`: discovery, broken-item check, and path-conversion overlays
 
 pub mod editor_view;
+pub mod import_view;
 pub mod main_view;
 pub mod settings_view;
 pub mod tools_view;
 
-use crate::shell::{self, WINDOW_MAIN, window_editor, window_settings};
+use crate::shell::{self, WINDOW_MAIN, window_editor, window_import, window_settings};
 use crate::state::CpuiApp;
 use crate::theme;
 use cpui::{Locale, Ui};
@@ -57,6 +58,15 @@ pub fn render_window(app: &mut CpuiApp, ui: &mut Ui<'_>) {
             ui.set_window_zoom(None);
         }
         editor_view::render(app, ui);
+    } else if window == window_import() {
+        // ImportWindow matches SettingsWindow's per-window damped zoom override.
+        if ui
+            .window_zoom()
+            .is_none_or(|z| (z - app.import_target_zoom).abs() > 0.001)
+        {
+            ui.set_window_zoom(Some(app.import_target_zoom));
+        }
+        import_view::render(app, ui);
     } else {
         tools_view::render_fallback_window(app, ui);
     }

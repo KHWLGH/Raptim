@@ -84,6 +84,7 @@ SOFTWARE.
 - `ui/icons/rust.svg` 与 `crates/raptim-icons-vec` Rust 官方标志渲染：Rust 项目官方标志，来源 `https://github.com/rust-lang/rust-artwork/blob/main/logo/rust-logo.svg`，采用 **CC BY 4.0**（`https://creativecommons.org/licenses/by/4.0/`），原文件未修改并保留于源码仓库，并在「设置 → 数据与关于」中作为 Rust 技术归属标志展示。Rust 名称与标志属于 Rust Foundation。
 - CPUI 官方标志（`crates/raptim-icons-vec`）：源自 `DEEIX-AI/cpui` 仓库 `docs/images/logo.svg` 与 `docs/images/logo-dark.svg`，在「设置 → 数据与关于」中仅作指称性「Built with CPUI」技术归属展示，不代表官方背书；CPUI 名称与标志受上游 `TRADEMARKS.md`（`https://github.com/DEEIX-AI/cpui/blob/main/TRADEMARKS.md`）保护，版权归 Chenyme 与 DEEIX AI 所有。
 - 其余 `ui/icons/` 通用 SVG 与应用图标 `raptim.ico` / `raptim.svg` 均为本项目自建资产；托盘与可执行文件资源使用 `raptim.ico`，界面徽标由 `crates/raptim-cpui/build.rs` 在编译期提取 `raptim.ico` 中的 64×64 PNG 帧。界面运行期使用本机系统字体（`Segoe UI` / `Microsoft YaHei UI`）。
+- `ui/icons/importers/`：第三方启动器识别用图标（当前为 `rolan.png`，Rolan 图标），由开发者在开发阶段从 Rolan 官方程序资源中提取后作为静态资源随源码分发，仅用于「导入数据」窗口中标注数据来源；该图标版权归 Rolan 及其作者所有，本项目仅作指称性识别展示，不代表官方背书。 / `ui/icons/importers/` holds third-party launcher identification icons (currently `rolan.png`, the Rolan icon), extracted from Rolan's official program resources during development and shipped as static assets solely to label the data source in the **Import Data** window. The icon remains the property of Rolan and its authors; it is used nominatively for source identification only and implies no endorsement.
 - Windows Shell 图标、已安装应用图标及网页站点图标均于运行期从用户本机或用户指定网址提取，经 Windows 原生 WIC 编码后仅保存在用户本地 `raptim.db` 中，不会随本项目源码或安装包分发。
 
 ### Lucide 0.468.0

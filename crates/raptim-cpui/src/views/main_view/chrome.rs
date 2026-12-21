@@ -11,7 +11,7 @@ use crate::shell;
 use crate::state::{AppEvent, CpuiApp, DialogKind, UiCommand};
 use crate::theme::FluentPalette;
 use crate::ui_helpers::{self, transparent};
-use cpui::{CursorIcon, FontWeight, IconName, Sizing, Ui};
+use cpui::{CursorIcon, FontWeight, IconName, LineCap, Path, Sizing, StrokeStyle, Ui};
 use raptim_core::{
     diagnostics, i18n,
     menus::{self, MenuContext, MenuDestination, MenuEntry, MenuNode, Region},
@@ -310,6 +310,10 @@ pub(super) fn render_titlebar(
             }
 
             ui.row().gap(2).items_center().children(|ui| {
+                // Background icon-task progress ring (shown while icons are extracted/saved).
+                if app.icon_task_total > 0 && app.icon_task_done < app.icon_task_total {
+                    render_icon_task_progress(ui, palette, app.icon_task_done, app.icon_task_total);
+                }
                 if show_add_pin {
                     // Add (+) button
                     let add_tip = i18n::t("添加项目 · Ctrl+N", "Add Item · Ctrl+N");
@@ -464,6 +468,53 @@ pub(super) fn render_titlebar(
     if close_window_clicked {
         emit(app, UiCommand::RequestHideMain);
     }
+}
+
+/// Circular progress ring for background icon-loading tasks, drawn in the titlebar just before
+/// the add button. Shows a determinate accent arc over a muted track.
+#[inline(never)]
+fn render_icon_task_progress(ui: &mut Ui<'_>, palette: &FluentPalette, done: usize, total: usize) {
+    let fraction = if total == 0 {
+        0.0
+    } else {
+        (done as f32 / total as f32).clamp(0.0, 1.0)
+    };
+    let tip = format!(
+        "{} {done}/{total}",
+        i18n::t("正在加载图标", "Loading icons")
+    );
+    let resp = ui
+        .canvas(22, 22)
+        .aria_role(cpui::accesskit::Role::ProgressIndicator)
+        .aria_label(&tip)
+        .aria_range(fraction as f64, 0.0, 1.0)
+        .paint(|p| {
+            let center = (11.0, 11.0);
+            let radius = 6.5;
+            let width = 2.0;
+            p.circle(center, radius, width, palette.subtle_stroke);
+            // Keep a small visible arc even at 0% so the ring reads as an active task.
+            let sweep = fraction.max(0.06) * std::f32::consts::TAU;
+            let start = -std::f32::consts::FRAC_PI_2;
+            let steps = ((sweep / 0.18).ceil() as usize).max(2);
+            let mut path = Path::new();
+            for step in 0..=steps {
+                let angle = start + sweep * (step as f32 / steps as f32);
+                let x = center.0 + radius * angle.cos();
+                let y = center.1 + radius * angle.sin();
+                if step == 0 {
+                    path.move_to(x, y);
+                } else {
+                    path.line_to(x, y);
+                }
+            }
+            p.stroke_path(
+                &path,
+                StrokeStyle::new(width).cap(LineCap::Round),
+                palette.accent,
+            );
+        });
+    ui.tooltip(&resp, &tip);
 }
 
 /// Renders the horizontal scrollable Group Tab Bar + `+` new group button.
@@ -1537,6 +1588,7 @@ pub(super) fn open_context_menu(app: &mut CpuiApp, kind: i32, id: i64) {
                 6 | 7 => app.handle_ui_command(UiCommand::OpenConversion(command == 6), ctrl),
                 8 => app.open_settings(None, ctrl),
                 9 => app.request_quit(ctrl),
+                10 => app.handle_ui_command(UiCommand::OpenImport, ctrl),
                 _ => {}
             },
             Some(Region::Item) => {

@@ -683,6 +683,22 @@ pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
                     // Floating drag preview rendered topmost and offset away from pointer
                     overlays::render_drag_preview(app, ui, &palette);
                 });
+
+                // CPUI native toast (`ui.toast`) for one-shot background results such as imports.
+                // Declared last so it paints above the window content; the framework animates,
+                // stacks, and times it out on its own.
+                if let Some(notice) = app.pending_toast.take() {
+                    let mut toast = ui
+                        .toast(&notice.title)
+                        .description(&notice.description)
+                        .key("raptim-toast");
+                    toast = if notice.is_error {
+                        toast.danger()
+                    } else {
+                        toast.success()
+                    };
+                    drop(toast);
+                }
             });
 
         // Smooth fading collapsed strip/corner indicator while sliding into dock (`0.65..1.0`).

@@ -201,6 +201,7 @@ pub(super) fn render_search_overlay(app: &mut CpuiApp, ui: &mut Ui<'_>, palette:
     let mut pending_menu: Option<i64> = None;
     let mut empty_add = false;
     let mut empty_scan = false;
+    let mut empty_import = false;
 
     let overlay_w = (ui.available_width() - 2.0 * palette.hairline).max(0.0);
     let wide_card_w = super::chrome::wide_search_bar_layout(overlay_w)
@@ -304,6 +305,14 @@ pub(super) fn render_search_overlay(app: &mut CpuiApp, ui: &mut Ui<'_>, palette:
                                 .clicked()
                             {
                                 empty_scan = true;
+                            }
+                            if ui
+                                .button(i18n::t("从…导入", "Import from…"))
+                                .outline()
+                                .small()
+                                .clicked()
+                            {
+                                empty_import = true;
                             }
                         });
                     }
@@ -479,6 +488,11 @@ pub(super) fn render_search_overlay(app: &mut CpuiApp, ui: &mut Ui<'_>, palette:
     if empty_scan {
         close_search_and_restore(app);
         emit(app, UiCommand::OpenDiscover);
+        return;
+    }
+    if empty_import {
+        close_search_and_restore(app);
+        emit(app, UiCommand::OpenImport);
         return;
     }
     if let Some((id, is_double, ctrl, shift)) = pending_entry_click {

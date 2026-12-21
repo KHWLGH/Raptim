@@ -13,7 +13,7 @@ pub use cpui;
 pub use raptim_core;
 
 use crate::icons::IconStore;
-use crate::shell::{WINDOW_MAIN, window_editor, window_settings};
+use crate::shell::{WINDOW_MAIN, window_editor, window_import, window_settings};
 use crate::state::{
     AppEvent, CpuiApp, EDITOR_DEFAULT_LOGICAL, EventSink, SETTINGS_DEFAULT_LOGICAL, Scheduler,
     UiCommand,
@@ -148,6 +148,18 @@ impl App for CpuiApp {
                 .send(AppEvent::UiCommand(UiCommand::CloseEditor));
             return false;
         }
+        if window == window_import() {
+            if self.file_dialog_open() {
+                self.status(i18n::t(
+                    "请先关闭文件选择窗口",
+                    "Please close the file dialog first",
+                ));
+                return false;
+            }
+            self.events
+                .send(AppEvent::UiCommand(UiCommand::CloseImport));
+            return false;
+        }
         true
     }
 }
@@ -273,6 +285,8 @@ pub fn run_at_with_mode(
         shell::window_zoom_for(1.0, settings.ui_scale_percent, None, ScaleMode::Full);
     let initial_settings_zoom =
         shell::window_zoom_for(1.0, settings.ui_scale_percent, None, ScaleMode::Damped);
+    let initial_import_zoom =
+        shell::window_zoom_for(1.0, settings.ui_scale_percent, None, ScaleMode::Damped);
 
     let bg_options = shell::background_options(
         settings.theme_mode,
@@ -333,18 +347,22 @@ pub fn run_at_with_mode(
         main_hwnd_initialized: false,
         settings_hwnd_initialized: false,
         editor_hwnd_initialized: false,
+        import_hwnd_initialized: false,
         settings_open_pending: false,
         editor_open_pending: false,
+        import_open_pending: false,
         main_base_logical: saved_window
             .valid_geometry()
             .then_some((saved_window.width, saved_window.height)),
         settings_base_logical: SETTINGS_DEFAULT_LOGICAL,
         editor_base_logical: EDITOR_DEFAULT_LOGICAL,
+        import_base_logical: crate::state::IMPORT_DEFAULT_LOGICAL,
         saved_window,
         window_candidate: None,
         main_effective_scale: initial_zoom,
         main_target_zoom: initial_zoom,
         settings_target_zoom: initial_settings_zoom,
+        import_target_zoom: initial_import_zoom,
         theme_sync_dirty: false,
         locale_sync_dirty: false,
         phase: MainWindowPhase::hidden(initial_dock),
@@ -380,6 +398,11 @@ pub fn run_at_with_mode(
         editor_state: Default::default(),
         settings_state: Default::default(),
         tools_state: Default::default(),
+        import_state: Default::default(),
+        pending_toast: None,
+        icon_task_total: 0,
+        icon_task_done: 0,
+        import_task_seq: 0,
     };
     cpui_app.refresh()?;
 

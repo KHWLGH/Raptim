@@ -607,6 +607,8 @@ pub fn apply_restore(app: &mut CpuiApp, ctrl: &mut AppControl<'_>) -> Result<(),
     }
 
     app.data_epoch += 1;
+    app.icon_task_total = 0;
+    app.icon_task_done = 0;
     let _ = app.store.discard_undo();
     app.recent.clear();
     app.browsing.collapsed.clear();
