@@ -181,12 +181,32 @@ Raptim 可以集中管理常用的程序、文件、文件夹、网址和系统�
       </picture>
     </td>
   </tr>
+  <tr>
+    <td width="50%" align="center">
+      <strong>平铺卡片 · 多列视图</strong><br />
+      <sub>左图右文自适应多列卡片，宽窗下展示更多名称与更大点击热区</sub><br /><br />
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/previews/dark/main-tiles.png" />
+        <source media="(prefers-color-scheme: light)" srcset="docs/previews/light/main-tiles.png" />
+        <img src="docs/previews/light/main-tiles.png" alt="平铺卡片视图" width="420" />
+      </picture>
+    </td>
+    <td width="50%" align="center">
+      <strong>宽窗居中搜索</strong><br />
+      <sub>宽窗下居中弹出限宽搜索框与结果卡片，保留添加与临时固定按钮</sub><br /><br />
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/previews/dark/main-search-wide.png" />
+        <source media="(prefers-color-scheme: light)" srcset="docs/previews/light/main-search-wide.png" />
+        <img src="docs/previews/light/main-search-wide.png" alt="宽窗居中搜索" width="420" />
+      </picture>
+    </td>
+  </tr>
 </table>
 
 </details>
 
 > [!TIP]
-> 运行 `powershell -File scripts/preview.ps1 -Preset all` 可在本地生成全部 29 个离屏预览场景（含纯图标网格、列表视图、扫描导入、失效检查与全部设置页）。详见[界面预览生成工具](docs/DEVELOPMENT.md#界面预览生成工具)。
+> 运行 `powershell -File scripts/preview.ps1 -Preset all` 可在本地生成全部 31 个离屏预览场景（含平铺卡片、宽窗搜索、纯图标网格、列表视图、扫描导入、失效检查与全部设置页）。详见[界面预览生成工具](docs/DEVELOPMENT.md#界面预览生成工具)。
 
 ## 性能与轻量化实测
 
@@ -270,7 +290,7 @@ flowchart LR
 
 ### 下载使用
 
-前往 [GitHub Releases](https://github.com/KHWLGH/Raptim/releases) 下载 `Raptim-0.3.0-windows-x64.zip` 和同版本的 `SHA256SUMS.txt`。在下载目录运行 `Get-FileHash .\Raptim-0.3.0-windows-x64.zip -Algorithm SHA256`，将结果与清单中同名文件的哈希对照（忽略大小写）。一致后解压并运行 `raptim.exe`。数据默认保存在同级目录的 `raptim.db` 中。
+前往 [GitHub Releases](https://github.com/KHWLGH/Raptim/releases) 下载 `Raptim-0.3.1-windows-x64.zip` 和同版本的 `SHA256SUMS.txt`。在下载目录运行 `Get-FileHash .\Raptim-0.3.1-windows-x64.zip -Algorithm SHA256`，将结果与清单中同名文件的哈希对照（忽略大小写）。一致后解压并运行 `raptim.exe`。数据默认保存在同级目录的 `raptim.db` 中。
 
 从 0.1.6 升级前，请先备份数据库，退出程序后再替换 `raptim.exe`。旧版不识别新增的项目类型和设置字段，回退时请使用升级前的备份。
 
@@ -306,7 +326,7 @@ cargo run --release --locked
 | [技术架构](docs/ARCHITECTURE.md) | 模块划分、事件模型、SQLite 存储结构、防打扰状态机与窗口边界 |
 | [开发与构建](docs/DEVELOPMENT.md) | 环境要求、编译配置、无头验证脚本、测试边界与更新日志流程 |
 | [性能基准与边界](docs/PERFORMANCE.md) | 存储与启动实测数据、图标缓存策略及 DWM 合成器已知边界 |
-| [更新日志](CHANGELOG.md) | 版本发布索引与各版本变更记录（最新 [0.3.0](changelog/0.3.0/zh-CN.md) · [English](changelog/0.3.0/en-US.md)） |
+| [更新日志](CHANGELOG.md) | 版本发布索引与各版本变更记录（最新 [0.3.1](changelog/0.3.1/zh-CN.md) · [English](changelog/0.3.1/en-US.md)） |
 | [许可证 (Apache-2.0)](LICENSE) · [第三方组件](THIRD_PARTY_NOTICES.md) | Apache License 2.0 协议全文、直接依赖许可核查与内置资产归属 |
 
 <details>

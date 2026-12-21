@@ -181,12 +181,32 @@ Built natively with **Rust**, vendored **CPUI 0.4.0** (CPU software renderer), a
       </picture>
     </td>
   </tr>
+  <tr>
+    <td width="50%" align="center">
+      <strong>Tile Cards · Multi-Column View</strong><br />
+      <sub>Adaptive horizontal cards with left icon, clearer labels, and larger click targets</sub><br /><br />
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/previews/en/dark/main-tiles.png" />
+        <source media="(prefers-color-scheme: light)" srcset="docs/previews/en/light/main-tiles.png" />
+        <img src="docs/previews/en/light/main-tiles.png" alt="Tile cards view" width="420" />
+      </picture>
+    </td>
+    <td width="50%" align="center">
+      <strong>Centered Wide-Window Search</strong><br />
+      <sub>Centered width-bounded search bar and results card keeping Add and Pin visible</sub><br /><br />
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/previews/en/dark/main-search-wide.png" />
+        <source media="(prefers-color-scheme: light)" srcset="docs/previews/en/light/main-search-wide.png" />
+        <img src="docs/previews/en/light/main-search-wide.png" alt="Centered wide-window search" width="420" />
+      </picture>
+    </td>
+  </tr>
 </table>
 
 </details>
 
 > [!TIP]
-> To render all 29 UI scenes locally (including icon-only grid, list views, installed-app scan, broken-item audit, and all settings tabs), run `powershell -File scripts/preview.ps1 -Preset all -Lang en`. See [Headless UI Preview Generator](docs/en/DEVELOPMENT.md#headless-ui-preview-generator).
+> To render all 31 UI scenes locally (including tile cards, wide search, icon-only grid, list views, installed-app scan, broken-item audit, and all settings tabs), run `powershell -File scripts/preview.ps1 -Preset all -Lang en`. See [Headless UI Preview Generator](docs/en/DEVELOPMENT.md#headless-ui-preview-generator).
 
 ## Performance & Lightweight Benchmarks
 
@@ -270,7 +290,7 @@ For module layout, threading model, and Win32/DWM boundaries, see [Architecture]
 
 ### Download Pre-built Binary
 
-Download `Raptim-0.3.0-windows-x64.zip` and `SHA256SUMS.txt` from the same [GitHub release](https://github.com/KHWLGH/Raptim/releases). Run `Get-FileHash .\Raptim-0.3.0-windows-x64.zip -Algorithm SHA256` in the download folder. Compare the hash with the entry for that filename, ignoring case. If they match, extract the ZIP and run `raptim.exe`. By default, Raptim stores its data in `raptim.db` next to the executable.
+Download `Raptim-0.3.1-windows-x64.zip` and `SHA256SUMS.txt` from the same [GitHub release](https://github.com/KHWLGH/Raptim/releases). Run `Get-FileHash .\Raptim-0.3.1-windows-x64.zip -Algorithm SHA256` in the download folder. Compare the hash with the entry for that filename, ignoring case. If they match, extract the ZIP and run `raptim.exe`. By default, Raptim stores its data in `raptim.db` next to the executable.
 
 Before upgrading from 0.1.6, back up your database and exit Raptim before replacing `raptim.exe`. Older builds do not recognize the new item types and settings fields. Use the pre-upgrade backup to roll back.
 
@@ -306,7 +326,7 @@ The compiled executable is placed at `target/release/raptim.exe`. Supported laun
 | [Architecture](docs/en/ARCHITECTURE.md) | Module layout, threading & events, SQLite schema, `dup_key` deduplication, policy state machine, and Win32/DWM boundaries |
 | [Development & Build](docs/en/DEVELOPMENT.md) | Environment setup, Cargo/SQLite build config, headless verification gate, preview generator, tests, and changelog workflow |
 | [Performance & Boundaries](docs/en/PERFORMANCE.md) | Storage and startup benchmarks, icon cache budget, edge frame-write findings, and rejected optimizations |
-| [Changelog](CHANGELOG.md) | Release index (`zh-CN` & `en-US`; latest [0.3.0](changelog/0.3.0/en-US.md)) |
+| [Changelog](CHANGELOG.md) | Release index (`zh-CN` & `en-US`; latest [0.3.1](changelog/0.3.1/en-US.md)) |
 | [License (Apache-2.0)](LICENSE) · [Third-Party Notices](THIRD_PARTY_NOTICES.md) | Full Apache License 2.0 text, direct dependency license review, and asset attribution |
 
 <details>
