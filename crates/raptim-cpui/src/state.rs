@@ -144,6 +144,7 @@ pub enum AppEvent {
     PostShowSync {
         focus_main: bool,
     },
+    PostHideMain,
     HideToTray,
     UiCommand(UiCommand),
     Native(NativeSignal, u64),
