@@ -1281,7 +1281,6 @@ fn render_import_overlay(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPal
             .fill()
             .gap(8)
             .scrollbar(Scrollbar::Auto)
-            .scrollbar_gutter()
             .children(|ui| {
                 for importer in importers {
                     let desc = importer.descriptor();

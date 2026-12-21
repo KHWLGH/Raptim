@@ -1679,7 +1679,7 @@ fn render_summon_window_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fluent
                 let strip_desc = if app.settings.edge_hover_reveal {
                     i18n::t(
                         "物理像素；关闭后悬停边缘仍可展开",
-                        "Physical px; hover still expands when off",
+                        "Physical px; hover expands when off",
                     )
                 } else {
                     i18n::t(

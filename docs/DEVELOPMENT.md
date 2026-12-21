@@ -92,7 +92,7 @@ powershell -File scripts/verify.ps1 -Prune
 在仓库根目录执行。`-TargetDir` 指定 Cargo 构建目录，`-OutDir` 指定预览输出目录。两种语言分开生成，避免相互覆盖。
 
 ```powershell
-$build = 'target/verify-0.3.2'
+$build = 'target/verify-0.3.3'
 if (Test-Path -LiteralPath $build) { throw '请选择尚不存在的构建目录' }
 powershell -NoProfile -File scripts/verify.ps1 -Release -TargetDir $build
 if ($LASTEXITCODE) { throw 'Release 验证失败' }
@@ -102,9 +102,11 @@ foreach ($lang in 'zh', 'en') {
 }
 ```
 
-1. 对照 `docs/previews/` 和 `docs/previews/en/` 检查截图。每种语言生成 31 个场景的浅色、深色图和两张总览，共 64 张；仓库只收录 README 引用的子集（共 44 张）。检查文档链接、版本号和 `git diff --check`。
+1. 对照 `docs/previews/` 和 `docs/previews/en/` 检查截图。每种语言生成 32 个场景的浅色、深色图和两张总览，共 66 张；仓库只收录 README 引用的子集（共 52 张）。检查文档链接、版本号和 `git diff --check`。
 2. 在构建目录之外的 `target/dist/<version>/` 准备发布包。Windows x64 ZIP 根目录只放本次生成的 `$build/release/raptim.exe`、`LICENSE` 和 `THIRD_PARTY_NOTICES.md`。源码 ZIP 使用 `Raptim-<version>/` 前缀，包含本次构建对应的源码、资源、`Cargo.lock`、`.cargo/config.toml` 和双语文档。排除构建目录、运行数据和日志。
 3. 重新打开两份 ZIP，比对文件清单和各项内容，尤其是程序哈希。将两份 ZIP 的 SHA-256 写入 `SHA256SUMS.txt` 并复核。确认发布包和需保留的程序已放在 `$build` 之外，检查 `$build` 的绝对路径及内容后，才可用 `cargo clean --locked --target-dir $build` 回收该次构建。验证脚本不会自动打包、提交或发布。
+
+**0.3.3 发布构建核对（2026-12-22，`Apache-2.0`，GNU/Zig）**：`x86_64-pc-windows-gnu`（Zig CC，Rust 1.100.1）下 `scripts/verify.ps1 -Release -TargetDir target/verify-0.3.3` 全套无头门禁通过——`rustfmt`、`clippy --workspace --release --all-targets --locked -- -D warnings`（0 告警）、`test --workspace --release --all-targets --locked` 共 **319 项测试全部通过**（`raptim-core` 205、`raptim-cpui` 87、`examples/ui_preview` 11、`raptim-icons-vec` 9、`tests/compat_v023` 7），`raptim.exe` 体积 **4,983,808 B（4.75 MiB）**，`Cargo.lock` 仅更新 4 个工作区包版本（仍为 **300** 个包）。已无头重新生成双语 66+66 张全场景预览并刷新 README 引用的 52 张双语预览截图（新增 `main-import` 与 `settings-edge`）；[真机回归项目](#测试与回归边界)尚需人工实机验收。
 
 **0.3.2 发布构建核对（2026-12-21，`Apache-2.0`，GNU/Zig）**：`x86_64-pc-windows-gnu`（Zig CC，Rust 1.100.1）下 `scripts/verify.ps1 -Release -TargetDir target/verify-0.3.2` 全套无头门禁通过——`rustfmt`、`clippy --workspace --release --all-targets --locked -- -D warnings`（0 告警）、`test --workspace --release --all-targets --locked` 共 **310 项测试全部通过**（`raptim-core` 197、`raptim-cpui` 86、`examples/ui_preview` 11、`raptim-icons-vec` 9、`tests/compat_v023` 7），`raptim.exe` 体积 **4,933,632 B（4.71 MiB）**，`Cargo.lock` 仅更新 4 个工作区包版本（仍为 **300** 个包）。本次为交互与稳定性修复，README 引用的 44 张双语预览截图无视觉变化故未重新刷新；[真机回归项目](#测试与回归边界)尚需人工实机验收。
 
@@ -169,7 +171,7 @@ powershell -File scripts/verify.ps1 -TargetDir C:\Temp\raptim-target -Jobs 1
 # 生成默认精选场景（浅色 + 深色，2x DPI，带 Windows 11 圆角与阴影）及本地图库
 powershell -File scripts/preview.ps1
 
-# 生成全部 31 个场景（含平铺卡片、宽窗居中搜索、纯图标网格、关联文件夹、EXE / DLL 图标库、瀑布流、系统功能、快捷键添加与编辑及精简设置页）。加 -Lang en 可渲染英文界面
+# 生成全部 32 个场景（含平铺卡片、宽窗居中搜索、纯图标网格、外部数据导入、关联文件夹、EXE / DLL 图标库、瀑布流、系统功能、快捷键添加与编辑及精简设置页）。加 -Lang en 可渲染英文界面
 powershell -File scripts/preview.ps1 -Preset all -Theme both
 powershell -File scripts/preview.ps1 -Preset all -Lang en -Theme both
 

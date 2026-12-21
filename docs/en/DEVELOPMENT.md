@@ -92,7 +92,7 @@ The gate prints Cargo output as it arrives and stops at the first failure, keepi
 Run from the repository root. `-TargetDir` selects the Cargo build directory. `-OutDir` selects the preview output directory. Use separate outputs so one language does not overwrite the other.
 
 ```powershell
-$build = 'target/verify-0.3.2'
+$build = 'target/verify-0.3.3'
 if (Test-Path -LiteralPath $build) { throw 'Choose a new build directory' }
 powershell -NoProfile -File scripts/verify.ps1 -Release -TargetDir $build
 if ($LASTEXITCODE) { throw 'Release verification failed' }
@@ -102,9 +102,11 @@ foreach ($lang in 'zh', 'en') {
 }
 ```
 
-1. Compare screenshots against `docs/previews/` and `docs/previews/en/`. Each language produces 31 scenes in two themes plus two overviews, or 64 images. Keep only the subset used by the READMEs (44 images total). Check documentation links, version numbers and `git diff --check`.
+1. Compare screenshots against `docs/previews/` and `docs/previews/en/`. Each language produces 32 scenes in two themes plus two overviews, or 66 images. Keep only the subset used by the READMEs (52 images total). Check documentation links, version numbers and `git diff --check`.
 2. Prepare packages outside the build directory in `target/dist/<version>/`. The Windows x64 ZIP contains only the freshly built `$build/release/raptim.exe`, `LICENSE` and `THIRD_PARTY_NOTICES.md` at the root. The source ZIP uses a `Raptim-<version>/` prefix and includes the matching source, assets, `Cargo.lock`, `.cargo/config.toml` and bilingual docs. Exclude build outputs, runtime data and logs.
 3. Reopen both ZIPs and compare their file lists and contents, especially the executable hash. Generate `SHA256SUMS.txt` for the two ZIPs and verify it. Keep the packages and any executable you need outside `$build`. Check its absolute path and contents before reclaiming that build with `cargo clean --locked --target-dir $build`. The verification script does not package, commit or publish anything.
+
+**0.3.3 release verification (2026-12-22, `Apache-2.0`, GNU/Zig)**: On `x86_64-pc-windows-gnu` (Zig CC, Rust 1.100.1), `scripts/verify.ps1 -Release -TargetDir target/verify-0.3.3` passed completely — `rustfmt`, `clippy --workspace --release --all-targets --locked -- -D warnings` (0 warnings), `test --workspace --release --all-targets --locked` with **319 passed, 0 failed** (`raptim-core` 205, `raptim-cpui` 87, `examples/ui_preview` 11, `raptim-icons-vec` 9, `tests/compat_v023` 7), and release build producing `raptim.exe` at **4,983,808 B (4.75 MiB)**, with `Cargo.lock` updated only for the 4 workspace packages (**300** packages total). Re-rendered all 66+66 bilingual scenes headlessly and refreshed the 52 README-referenced preview images (including new `main-import` and `settings-edge`); [manual regression checks](#testing--regression-boundaries) require real-machine acceptance.
 
 **0.3.2 release verification (2026-12-21, `Apache-2.0`, GNU/Zig)**: On `x86_64-pc-windows-gnu` (Zig CC, Rust 1.100.1), `scripts/verify.ps1 -Release -TargetDir target/verify-0.3.2` passed completely — `rustfmt`, `clippy --workspace --release --all-targets --locked -- -D warnings` (0 warnings), `test --workspace --release --all-targets --locked` with **310 passed, 0 failed** (`raptim-core` 197, `raptim-cpui` 86, `examples/ui_preview` 11, `raptim-icons-vec` 9, `tests/compat_v023` 7), and release build producing `raptim.exe` at **4,933,632 B (4.71 MiB)**, with `Cargo.lock` updated only for the 4 workspace packages (**300** packages total). Because this release focuses on interaction and stability fixes with no visual changes to the 44 README-referenced preview scenes, the screenshots were not re-rendered; [manual regression checks](#testing--regression-boundaries) require real-machine acceptance.
 
@@ -166,7 +168,7 @@ powershell -File scripts/verify.ps1 -TargetDir C:\Temp\raptim-target -Jobs 1
 # Render showcase scenes (zh default, Light + Dark, 2x DPI, Windows corners + shadows) + HTML gallery
 powershell -File scripts/preview.ps1
 
-# Render all 31 scenes in English across both themes, including tile cards, wide search, icon-only grid, linked folders, the EXE/DLL icon picker, and Keystroke items
+# Render all 32 scenes in English across both themes, including tile cards, wide search, icon-only grid, external data import, linked folders, the EXE/DLL icon picker, and Keystroke items
 powershell -File scripts/preview.ps1 -Preset all -Lang en -Theme both
 
 # Use backdrop card framing or select specific scenes

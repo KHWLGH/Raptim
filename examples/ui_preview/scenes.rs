@@ -216,6 +216,18 @@ pub const SCENES: &[SceneSpec] = &[
         height: 540.0,
     },
     SceneSpec {
+        id: "main-import",
+        group: "主窗口",
+        group_en: "Main Window",
+        title: "主窗口 · 导入外部数据",
+        title_en: "Main Window · Import External Data",
+        description: "纯文字卡片式外部启动器导入浮层，支持 Rolan 1.x 配置解析、同名分组落库与后台图标回填。",
+        description_en: "Pure-text external launcher importer overlay supporting Rolan 1.x configs, source-group mapping, and background icon backfill.",
+        in_showcase: true,
+        width: 396.0,
+        height: 540.0,
+    },
+    SceneSpec {
         id: "main-empty",
         group: "主窗口",
         group_en: "Main Window",
@@ -381,7 +393,7 @@ pub const SCENES: &[SceneSpec] = &[
         description_en: "Configure edge strip width, reveal/collapse delays, and window behavior with auto-hide enabled.",
         in_showcase: false,
         width: 472.0,
-        height: 492.0,
+        height: 536.0,
     },
     SceneSpec {
         id: "settings-protection",
@@ -873,6 +885,10 @@ fn build_main_app(
             app.tools_state
                 .open_preview_conversion(true, scope, expanded, preview);
         }
+        "main-import" => {
+            push_preview_entries(&mut app, &data.grid_items, active_category, 0);
+            app.tools_state.open_preview_import();
+        }
         "main-empty" => {
             // Keep active category empty so real empty-category onboarding renders.
         }
@@ -1084,7 +1100,7 @@ fn build_settings_app(
     app.settings.edge_strip_width_px = 1;
     app.settings.edge_hover_reveal = true;
     app.settings.edge_reveal_delay_ms = Settings::DEFAULT_EDGE_REVEAL_DELAY_MS;
-    app.settings.edge_collapse_delay_ms = 250;
+    app.settings.edge_collapse_delay_ms = Settings::DEFAULT_EDGE_COLLAPSE_DELAY_MS;
     app.settings.fullscreen_protection = true;
     app.settings.protection_log = false;
     app.settings.protected_apps = data.protected_apps.clone();
@@ -1106,7 +1122,7 @@ fn build_settings_app(
             app.settings.edge_strip_width_px = 3;
             app.settings.edge_hover_reveal = true;
             app.settings.edge_reveal_delay_ms = 120;
-            app.settings.edge_collapse_delay_ms = 250;
+            app.settings.edge_collapse_delay_ms = Settings::DEFAULT_EDGE_COLLAPSE_DELAY_MS;
         }
         "settings-protection" => {
             app.settings_state.page = 2;
