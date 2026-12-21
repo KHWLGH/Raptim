@@ -4424,6 +4424,7 @@ impl CpuiApp {
             target,
             list_view: self.settings.list_view,
             compact_list: self.settings.compact_list,
+            tile_view: self.settings.tile_view,
             show_icon_labels: self.settings.show_icon_labels,
             hide_category_rail: self.settings.hide_category_rail,
             icon_size: i32::from(self.settings.icon_size),
@@ -4513,6 +4514,7 @@ impl CpuiApp {
                 50 => self.handle_collection_action(0, 1, 0, app),
                 51 | 52 => self.apply_view_mode(command as i32 - 45, app),
                 55 => self.apply_view_mode(8, app),
+                56 => self.apply_view_mode(9, app),
                 _ => {}
             },
             Some(Region::App) => match command {
@@ -4625,13 +4627,19 @@ impl CpuiApp {
             3 | 4 => {
                 settings.list_view = true;
                 settings.compact_list = mode == 4;
+                settings.tile_view = false;
             }
             0..=2 => {
                 settings.icon_size = mode as u8;
                 settings.list_view = false;
+                settings.tile_view = false;
             }
             5 => settings.hide_category_rail = !settings.hide_category_rail,
             8 => settings.show_icon_labels = !settings.show_icon_labels,
+            9 => {
+                settings.list_view = false;
+                settings.tile_view = true;
+            }
             _ => return,
         }
         match self.store.save_settings(&settings) {

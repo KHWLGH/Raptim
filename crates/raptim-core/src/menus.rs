@@ -94,6 +94,7 @@ pub struct MenuContext {
     pub target: Option<MenuEntry>,
     pub list_view: bool,
     pub compact_list: bool,
+    pub tile_view: bool,
     pub show_icon_labels: bool,
     pub hide_category_rail: bool,
     pub icon_size: i32,
@@ -138,6 +139,7 @@ pub fn region(kind: i32, command: u32) -> Option<Region> {
             if command == BATCH_BASE
                 || (VIEW_BASE..VIEW_BASE + 13).contains(&command)
                 || command == VIEW_BASE + 15
+                || command == VIEW_BASE + 16
             {
                 Some(Region::Manage)
             } else if (1..=9).contains(&command) {
@@ -146,7 +148,7 @@ pub fn region(kind: i32, command: u32) -> Option<Region> {
                 None
             }
         }
-        4 => (command == BATCH_BASE || (VIEW_BASE..VIEW_BASE + 16).contains(&command))
+        4 => (command == BATCH_BASE || (VIEW_BASE..VIEW_BASE + 17).contains(&command))
             .then_some(Region::Manage),
         1 => ((1..=4).contains(&command) || (6..=15).contains(&command) || command >= MOVE_BASE)
             .then_some(Region::Item),
@@ -165,7 +167,7 @@ pub fn tree(kind: i32, ctx: &MenuContext) -> Vec<MenuItem> {
 fn view_submenu(ctx: &MenuContext, locale: crate::i18n::Locale) -> MenuItem {
     let s = |zh, en| crate::i18n::t_for(locale, zh, en);
     let check = |active: bool, fallback: char| if active { '\u{e73e}' } else { fallback };
-    let grid = !ctx.list_view;
+    let grid = !ctx.list_view && !ctx.tile_view;
     let mut options = vec![
         MenuItem::action(s("小图标", "Small Icons"), VIEW_BASE + 2)
             .icon(check(grid && ctx.icon_size == 0, '\u{e80a}')),
@@ -175,8 +177,10 @@ fn view_submenu(ctx: &MenuContext, locale: crate::i18n::Locale) -> MenuItem {
             .icon(check(grid && ctx.icon_size == 2, '\u{e80a}')),
         MenuItem::action(s("显示图标名称", "Show Icon Labels"), VIEW_BASE + 15)
             .icon(check(ctx.show_icon_labels, '\u{e8d2}'))
-            .disabled(ctx.list_view),
+            .disabled(ctx.list_view || ctx.tile_view),
         MenuItem::separator(),
+        MenuItem::action(s("平铺卡片 · 多列", "Tile Cards · Grid"), VIEW_BASE + 16)
+            .icon(check(!ctx.list_view && ctx.tile_view, '\u{eca5}')),
         MenuItem::action(
             s("常规列表 · 双行", "Standard List · 2 Lines"),
             VIEW_BASE + 5,
@@ -614,16 +618,19 @@ mod tests {
                 }
             );
             assert_eq!(region(kind, VIEW_BASE + 15), Some(Region::Manage));
-            assert_eq!(region(kind, VIEW_BASE + 16), None);
-            for (list_view, compact_list, show_icon_labels, checked) in [
-                (false, false, true, None),
-                (false, true, false, None),
-                (true, false, true, Some(VIEW_BASE + 5)),
-                (true, true, false, Some(VIEW_BASE + 8)),
+            assert_eq!(region(kind, VIEW_BASE + 16), Some(Region::Manage));
+            assert_eq!(region(kind, VIEW_BASE + 17), None);
+            for (list_view, compact_list, tile_view, show_icon_labels, checked) in [
+                (false, false, false, true, None),
+                (false, true, false, false, None),
+                (false, false, true, true, Some(VIEW_BASE + 16)),
+                (true, false, false, true, Some(VIEW_BASE + 5)),
+                (true, true, true, false, Some(VIEW_BASE + 8)),
             ] {
                 let ctx = MenuContext {
                     list_view,
                     compact_list,
+                    tile_view,
                     show_icon_labels,
                     ..Default::default()
                 };
@@ -641,13 +648,25 @@ mod tests {
                     .iter()
                     .find(|child| child.command == VIEW_BASE + 15)
                     .unwrap();
-                assert_eq!(labels_item.enabled, !list_view);
+                assert_eq!(labels_item.enabled, !list_view && !tile_view);
                 assert_eq!(
                     labels_item.icon,
                     if show_icon_labels {
                         '\u{e73e}'
                     } else {
                         '\u{e8d2}'
+                    }
+                );
+                let tile_item = view_children
+                    .iter()
+                    .find(|child| child.command == VIEW_BASE + 16)
+                    .unwrap();
+                assert_eq!(
+                    tile_item.icon,
+                    if Some(VIEW_BASE + 16) == checked {
+                        '\u{e73e}'
+                    } else {
+                        '\u{eca5}'
                     }
                 );
                 let list_modes: Vec<_> = view_children
@@ -664,6 +683,15 @@ mod tests {
                         '\u{e8fd}'
                     };
                     assert_eq!(mode.icon, expected);
+                }
+                for size_cmd in [VIEW_BASE + 2, VIEW_BASE + 3, VIEW_BASE + 4] {
+                    let size_item = view_children
+                        .iter()
+                        .find(|child| child.command == size_cmd)
+                        .unwrap();
+                    if tile_view || list_view {
+                        assert_eq!(size_item.icon, '\u{e80a}');
+                    }
                 }
             }
         }

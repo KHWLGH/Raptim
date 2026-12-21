@@ -29,19 +29,32 @@ pub(super) const HEADER_HEIGHT_PX: i32 = 30;
 const AUTO_SCROLL_ZONE_DIP: f32 = 30.0;
 const AUTO_SCROLL_STEP_DIP: f32 = 10.0;
 const GRID_COL_GAP: f32 = 4.0;
+const TILE_COL_GAP: f32 = 6.0;
+const TILE_MIN_CARD_W: f32 = 136.0;
+const TILE_ROW_H: i32 = 48;
 
-/// Computes adaptive column count (`>= 2` in grid mode, `1` in list mode) and row height in DIP,
-/// matching `ui/app.slint` and `raptim_core::session::GridLayout`.
+/// Computes adaptive column count (`>= 2` in grid mode, `>= 1` in tile cards mode, `1` in list mode)
+/// and row height in DIP, matching `raptim_core::session::GridLayout`.
 pub(super) fn grid_metrics(
     viewport_w: f32,
     list_view: bool,
     compact_list: bool,
+    tile_view: bool,
     icon_size: u8,
     show_icon_labels: bool,
 ) -> (usize, i32) {
     if list_view {
         let row_h = if compact_list { 30 } else { 48 };
         return (1, row_h);
+    }
+    if tile_view {
+        let cols = if viewport_w.is_finite() && viewport_w > 0.0 {
+            (((viewport_w + TILE_COL_GAP) / (TILE_MIN_CARD_W + TILE_COL_GAP)).floor() as usize)
+                .max(1)
+        } else {
+            2
+        };
+        return (cols, TILE_ROW_H);
     }
     let min_cell_w: f32 = if show_icon_labels {
         match icon_size {
@@ -291,6 +304,7 @@ pub(super) fn render_entry_area(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fl
     let search_edge = target_physical_edge(24, scale);
     let list_view = app.settings.list_view;
     let compact_list = app.settings.compact_list;
+    let tile_view = !list_view && app.settings.tile_view;
     let show_icon_labels = app.settings.show_icon_labels;
     let waterfall = app.settings.hide_category_rail;
     let grid_scope = (app.group, app.collection, waterfall);
@@ -390,6 +404,7 @@ pub(super) fn render_entry_area(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fl
         avail_w,
         list_view,
         compact_list,
+        tile_view,
         app.settings.icon_size,
         show_icon_labels,
     );
@@ -815,19 +830,35 @@ pub(super) fn render_entry_area(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fl
                                 .row()
                                 .w_fill()
                                 .h(row_h)
-                                .gap(if list_view { 0.0 } else { GRID_COL_GAP })
+                                .gap(if list_view {
+                                    0.0
+                                } else if tile_view {
+                                    TILE_COL_GAP
+                                } else {
+                                    GRID_COL_GAP
+                                })
                                 .items_start()
                                 .children_with_response(|ui| {
-                                    let cell_w = if list_view {
+                                    let cell_w = if list_view || columns <= 1 {
                                         Sizing::FILL
                                     } else {
-                                        let total_gap =
-                                            GRID_COL_GAP * (columns.saturating_sub(1) as f32);
+                                        let col_gap = if tile_view {
+                                            TILE_COL_GAP
+                                        } else {
+                                            GRID_COL_GAP
+                                        };
+                                        let total_gap = col_gap * (columns.saturating_sub(1) as f32);
                                         let w = ((avail_w - total_gap) / columns as f32).max(40.0);
                                         Sizing::Fixed(w)
                                     };
-                                    let item_h =
-                                        row_h - if list_view && compact_list { 2.0 } else { 4.0 };
+                                    let item_h = row_h
+                                        - if list_view && compact_list {
+                                            2.0
+                                        } else if tile_view {
+                                            6.0
+                                        } else {
+                                            4.0
+                                        };
 
                                     for col in 0..row.item_count {
                                         let idx = row.item_start + col;
@@ -875,7 +906,7 @@ pub(super) fn render_entry_area(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fl
                                                 app.main_view.drag.drop_hint = hint;
                                                 if valid && (src_id != entry.id || copy) {
                                                     let after = if let Some((px, py)) = pointer {
-                                                        if list_view {
+                                                        if list_view || columns <= 1 {
                                                             py > prev_rect.y + prev_rect.h * 0.5
                                                         } else {
                                                             px > prev_rect.x + prev_rect.w * 0.5
@@ -909,6 +940,25 @@ pub(super) fn render_entry_area(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fl
                                                     item_linked,
                                                     is_drag_source,
                                                     insert_side,
+                                                    palette,
+                                                )
+                                            } else if tile_view {
+                                                render_tile_item(
+                                                    app,
+                                                    ui,
+                                                    &entry,
+                                                    cell_w,
+                                                    item_h,
+                                                    icon_logical as f32,
+                                                    grid_edge,
+                                                    selected,
+                                                    app.main_view.keyboard_focus,
+                                                    batch_mode,
+                                                    checked,
+                                                    item_linked,
+                                                    is_drag_source,
+                                                    insert_side,
+                                                    columns <= 1,
                                                     palette,
                                                 )
                                             } else {
@@ -1293,6 +1343,7 @@ pub(super) fn render_entry_area(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fl
 
     // Ctrl+Wheel / trackpad pinch over grid steps Small / Medium / Large icons cleanly
     if !list_view
+        && !tile_view
         && !interacting
         && !app.main_view.search_open
         && let Some(pinch) = ui.pinch_on(&area_resp)
@@ -1734,6 +1785,103 @@ fn render_list_item(
                     bar.bottom(0);
                 } else {
                     bar.top(0);
+                }
+            }
+        });
+    resp
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+fn render_tile_item(
+    app: &CpuiApp,
+    ui: &mut Ui<'_>,
+    entry: &Entry,
+    cell_w: Sizing,
+    item_h: f32,
+    icon_px: f32,
+    edge: u32,
+    selected: bool,
+    keyboard_focus: bool,
+    batch_mode: bool,
+    checked: bool,
+    linked: bool,
+    is_drag_source: bool,
+    insert_side: Option<bool>,
+    single_column: bool,
+    palette: &FluentPalette,
+) -> cpui::Response {
+    let show_sel_bg = batch_mode && checked;
+    let show_ring = (keyboard_focus && selected) || (batch_mode && checked);
+    let border_color = if keyboard_focus && selected {
+        palette.accent
+    } else if batch_mode && checked {
+        palette.accent.alpha(0.5)
+    } else {
+        palette.subtle_stroke
+    };
+    let hover_bg = if palette.dark {
+        palette.elevated.mix(palette.foreground, 0.07)
+    } else {
+        palette.canvas.mix(palette.foreground, 0.06)
+    };
+
+    let (_, resp) = ui
+        .stack()
+        .w(cell_w)
+        .h(item_h)
+        .rounded(palette.radius_md)
+        .bg(if show_sel_bg {
+            palette.selection
+        } else {
+            palette.elevated
+        })
+        .border(if show_ring { 1.5 } else { palette.hairline }, border_color)
+        .opacity(if is_drag_source { 0.4 } else { 1.0 })
+        .hover(|s| if show_sel_bg { s } else { s.bg(hover_bg) })
+        .active(|s| s.bg(palette.active))
+        .children_with_response(|ui| {
+            ui.row().fill().px(10).gap(8).items_center().children(|ui| {
+                if batch_mode && !linked {
+                    render_batch_checkbox_badge(ui, checked, false, None, palette);
+                }
+                render_entry_icon(app, ui, entry, icon_px, edge, palette);
+                ui.text(&entry.name)
+                    .text_size(13)
+                    .text_color(palette.foreground)
+                    .w_fill()
+                    .truncate();
+            });
+
+            if let Some(after) = insert_side {
+                if single_column {
+                    let bar = ui
+                        .row()
+                        .absolute()
+                        .left(6)
+                        .right(6)
+                        .h(2.0)
+                        .rounded(1)
+                        .bg(palette.accent);
+                    if after {
+                        bar.bottom(0);
+                    } else {
+                        bar.top(0);
+                    }
+                } else {
+                    let bar = ui
+                        .column()
+                        .absolute()
+                        .top(6)
+                        .bottom(6)
+                        .w(2.0)
+                        .rounded(1)
+                        .bg(palette.accent);
+                    if after {
+                        bar.right(0);
+                    } else {
+                        bar.left(0);
+                    }
                 }
             }
         });

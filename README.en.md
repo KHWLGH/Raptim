@@ -58,7 +58,7 @@ Built natively with **Rust**, vendored **CPUI 0.4.0** (CPU software renderer), a
     <td width="50%" valign="top">
       <strong>🗂️ Groups, Linked Folders &amp; Flexible Views</strong><br />
       <sub><code>GRID · LIST · LINKED FOLDER</code></sub><br /><br />
-      Organize items in groups and categories with drag-and-drop reordering, cross-group moves, and read-only folder-linked subcategories (event-driven sync loading subfolders and files). Choose three grid sizes (with optional hidden icon labels), standard/compact list, or collapsible waterfall view.
+      Organize items in groups and categories with drag-and-drop reordering, cross-group moves, and read-only folder-linked subcategories (event-driven sync loading subfolders and files). Choose three grid sizes (with optional hidden icon labels), multi-column tile cards, standard/compact list, or collapsible waterfall view.
     </td>
     <td width="50%" valign="top">
       <strong>🔍 Instant Search &amp; Full Keyboard Flow</strong><br />

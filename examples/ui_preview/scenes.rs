@@ -96,6 +96,18 @@ pub const SCENES: &[SceneSpec] = &[
         height: 540.0,
     },
     SceneSpec {
+        id: "main-tiles",
+        group: "主窗口",
+        group_en: "Main Window",
+        title: "主窗口 · 平铺卡片",
+        title_en: "Main Window · Tile Cards",
+        description: "左图右文多列卡片视图，宽窗下展示更多应用名称与更大点击热区。",
+        description_en: "Multi-column icon-plus-label tile cards with wider click targets and clearer names.",
+        in_showcase: false,
+        width: 720.0,
+        height: 540.0,
+    },
+    SceneSpec {
         id: "main-list",
         group: "主窗口",
         group_en: "Main Window",
@@ -129,6 +141,18 @@ pub const SCENES: &[SceneSpec] = &[
         description_en: "Scoped filtering across All/Group/Category with instant matching over names, aliases, Pinyin, and notes.",
         in_showcase: true,
         width: 396.0,
+        height: 540.0,
+    },
+    SceneSpec {
+        id: "main-search-wide",
+        group: "主窗口",
+        group_en: "Main Window",
+        title: "主窗口 · 宽窗搜索",
+        title_en: "Main Window · Wide Search",
+        description: "宽窗口下搜索框与结果浮层限宽居中，保留添加与临时固定按钮。",
+        description_en: "Centered width-bounded search bar and results card on wide windows while keeping Add and Pin visible.",
+        in_showcase: false,
+        width: 820.0,
         height: 540.0,
     },
     SceneSpec {
@@ -533,6 +557,7 @@ fn build_main_app(
     seed_base_library(&mut app, data, en);
     app.settings.list_view = false;
     app.settings.compact_list = false;
+    app.settings.tile_view = false;
     app.settings.show_icon_labels = true;
     app.settings.hide_category_rail = false;
     app.settings.icon_size = 1;
@@ -555,6 +580,12 @@ fn build_main_app(
         "main-icon-only" => {
             push_preview_entries(&mut app, &data.grid_items, active_category, 0);
             app.settings.show_icon_labels = false;
+            app.main_view.selected_id = data.grid_items.first().map_or(0, |i| i64::from(i.id));
+            app.main_view.keyboard_focus = true;
+        }
+        "main-tiles" => {
+            push_preview_entries(&mut app, &data.grid_items, active_category, 0);
+            app.settings.tile_view = true;
             app.main_view.selected_id = data.grid_items.first().map_or(0, |i| i64::from(i.id));
             app.main_view.keyboard_focus = true;
         }
@@ -696,7 +727,7 @@ fn build_main_app(
             ];
             push_preview_entries(&mut app, &mirrored, second_category, 0);
         }
-        "main-search" => {
+        "main-search" | "main-search-wide" => {
             push_preview_entries(&mut app, &data.grid_items, active_category, 0);
             let cat_ids: Vec<i64> = app
                 .collections

@@ -632,6 +632,8 @@ impl CpuiApp {
     pub fn grid_icon_logical_px(&self) -> u32 {
         if self.settings.list_view {
             if self.settings.compact_list { 18 } else { 24 }
+        } else if self.settings.tile_view {
+            24
         } else {
             match self.settings.icon_size {
                 0 => 26,

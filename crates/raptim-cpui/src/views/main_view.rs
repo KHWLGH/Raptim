@@ -1680,17 +1680,46 @@ mod tests {
     #[test]
     fn grid_metrics_and_tooltip_notes_clamp_match_spec() {
         // List modes always return 1 column with exact row heights
-        assert_eq!(grid::grid_metrics(400.0, true, false, 1, true), (1, 48));
-        assert_eq!(grid::grid_metrics(400.0, true, true, 1, true), (1, 30));
+        assert_eq!(
+            grid::grid_metrics(400.0, true, false, false, 1, true),
+            (1, 48)
+        );
+        assert_eq!(
+            grid::grid_metrics(400.0, true, true, false, 1, true),
+            (1, 30)
+        );
+        // List view takes precedence if both list_view and tile_view are set
+        assert_eq!(
+            grid::grid_metrics(600.0, true, false, true, 1, true),
+            (1, 48)
+        );
+
+        // Tile cards adapt columns from >= 1 up as width grows with fixed 48 DIP row height
+        assert_eq!(
+            grid::grid_metrics(200.0, false, false, true, 1, true),
+            (1, 48)
+        );
+        assert_eq!(
+            grid::grid_metrics(290.0, false, false, true, 1, true),
+            (2, 48)
+        );
+        assert_eq!(
+            grid::grid_metrics(434.0, false, false, true, 1, true),
+            (3, 48)
+        );
+        assert_eq!(
+            grid::grid_metrics(694.0, false, false, true, 1, true),
+            (4, 48)
+        );
 
         // Grid mode always enforces >= 2 columns even in narrow viewport
-        let (cols_narrow, row_h_med) = grid::grid_metrics(60.0, false, false, 1, true);
+        let (cols_narrow, row_h_med) = grid::grid_metrics(60.0, false, false, false, 1, true);
         assert_eq!(cols_narrow, 2);
         assert_eq!(row_h_med, 92);
 
         // Hiding labels reduces row height and increases column density
-        let (cols_labels, h_labels) = grid::grid_metrics(300.0, false, false, 1, true);
-        let (cols_compact, h_compact) = grid::grid_metrics(300.0, false, false, 1, false);
+        let (cols_labels, h_labels) = grid::grid_metrics(300.0, false, false, false, 1, true);
+        let (cols_compact, h_compact) = grid::grid_metrics(300.0, false, false, false, 1, false);
         assert!(cols_compact >= cols_labels);
         assert!(h_compact < h_labels);
 
@@ -1702,6 +1731,127 @@ mod tests {
             grid::format_tooltip_notes(eight_lines, 6),
             "1\n2\n3\n4\n5\n6…"
         );
+    }
+
+    #[test]
+    fn wide_search_bar_layout_hides_on_narrow_and_centers_proportionally_on_wide() {
+        assert_eq!(chrome::wide_search_bar_layout(f32::NAN), None);
+        assert_eq!(chrome::wide_search_bar_layout(320.0), None);
+        assert_eq!(chrome::wide_search_bar_layout(396.0), None);
+        assert_eq!(chrome::wide_search_bar_layout(519.0), None);
+
+        let (b520, l520, r520) = chrome::wide_search_bar_layout(520.0).expect("wide at 520");
+        assert!(b520 >= 260.0, "got {b520}");
+        assert!(l520 >= 40.0, "got left {l520}");
+        assert!(r520 >= 24.0, "got right {r520}");
+
+        for w in [680.0f32, 820.0] {
+            let (bar_w, left_drag, right_drag) =
+                chrome::wide_search_bar_layout(w).expect("wide layout");
+            let left_edge = 8.0 + left_drag;
+            let right_margin = w - left_edge - bar_w;
+            assert!(
+                (left_edge - right_margin).abs() < 1.0,
+                "expected centered at {w}: left={left_edge}, right={right_margin}, bar={bar_w}"
+            );
+            assert!(right_drag >= 24.0);
+            assert!((bar_w - (w * 0.52).clamp(260.0, 540.0)).abs() < 1.0);
+        }
+
+        let (b1200, l1200, r1200) = chrome::wide_search_bar_layout(1200.0).expect("wide at 1200");
+        assert_eq!(b1200, 540.0);
+        assert!(((8.0 + l1200) - (1200.0 - 8.0 - l1200 - b1200)).abs() < 1.0);
+        assert!(r1200 >= 24.0);
+    }
+
+    #[test]
+    fn clicking_titlebar_search_pill_opens_search_and_tiles_render_cleanly() {
+        use cpui::{App, Context, Offscreen};
+
+        struct MainHarness(CpuiApp);
+        impl App for MainHarness {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                render(&mut self.0, ui);
+            }
+        }
+
+        let dir = tempdir().unwrap();
+        let mut app = CpuiApp::new_headless_for_preview(dir.path().to_path_buf(), false, true)
+            .expect("headless app");
+        app.store.ensure_categories().unwrap();
+        app.refresh().unwrap();
+        let cat_id = app
+            .collections
+            .iter()
+            .find(|c| c.parent_id.is_some())
+            .unwrap()
+            .id;
+        app.collection = cat_id;
+        for i in 0..8 {
+            app.store
+                .save_entry(&Entry {
+                    id: 0,
+                    collection_id: cat_id,
+                    name: format!("Tile App {i}"),
+                    aliases: String::new(),
+                    notes: String::new(),
+                    target: Target::Url {
+                        url: format!("https://example.com/tile-{i}"),
+                    },
+                    position: i,
+                    icon: vec![],
+                })
+                .unwrap();
+        }
+        app.settings.tile_view = true;
+        app.refresh().unwrap();
+        assert_eq!(app.grid_icon_logical_px(), 24);
+
+        let (light, _) = crate::theme::themes();
+        let mut wide = Offscreen::new(720.0, 420.0, 1.0).unwrap();
+        let mut ctx = Context::new(light);
+        let mut harness = MainHarness(app);
+        ctx.frame(&mut wide, &mut harness);
+        ctx.frame(&mut wide, &mut harness);
+        assert!(harness.0.main_view.last_grid_columns >= 4);
+        assert!(!harness.0.main_view.search_open);
+
+        // Click inside the centered wide-window search bar.
+        let (bar_w, left_drag, _) = chrome::wide_search_bar_layout(720.0).unwrap();
+        let pill_cx = 8.0 + left_drag + bar_w * 0.5;
+        ctx.input.pointer = Some((pill_cx, 19.0));
+        ctx.input.pressed = true;
+        ctx.input.down = true;
+        ctx.frame(&mut wide, &mut harness);
+        ctx.input.pressed = false;
+        ctx.input.down = false;
+        ctx.input.released = true;
+        ctx.frame(&mut wide, &mut harness);
+        ctx.input.released = false;
+        ctx.frame(&mut wide, &mut harness);
+
+        assert!(harness.0.main_view.search_open);
+        assert!(harness.0.main_view.search_input_focused);
+
+        // Clicking the left blank titlebar drag area dismisses the search overlay cleanly.
+        ctx.input.pointer = Some((20.0, 19.0));
+        ctx.input.pressed = true;
+        ctx.input.down = true;
+        ctx.frame(&mut wide, &mut harness);
+        ctx.input.pressed = false;
+        ctx.input.down = false;
+        ctx.input.released = true;
+        ctx.frame(&mut wide, &mut harness);
+        ctx.input.released = false;
+        ctx.frame(&mut wide, &mut harness);
+        assert!(!harness.0.main_view.search_open);
+
+        // Narrow window renders compact magnifying-glass button without panic.
+        let mut narrow = Offscreen::new(396.0, 420.0, 1.0).unwrap();
+        let mut narrow_ctx = Context::new(light);
+        narrow_ctx.frame(&mut narrow, &mut harness);
+        narrow_ctx.frame(&mut narrow, &mut harness);
+        assert!(!harness.0.main_view.search_open);
     }
 
     #[test]

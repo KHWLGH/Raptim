@@ -136,6 +136,76 @@ pub fn chrome_icon_button(
     })
 }
 
+/// Width-capped Fluent titlebar search bar (`w x 28`), using the same
+/// `canvas + visual row` pattern as `settings_view::scale_percent_box` so keyboard focus rings
+/// appear only on `focus_visible()`.
+#[inline(never)]
+pub fn titlebar_search_pill(
+    ui: &mut Ui<'_>,
+    palette: &FluentPalette,
+    width: f32,
+    placeholder: &str,
+    tooltip: &str,
+) -> Response {
+    let resp = ui.stack().w(width).h(28).children(|ui| {
+        let resp = ui
+            .canvas(width, 28)
+            .focusable()
+            .keys(&[Key::Enter, Key::Space])
+            .rounded(palette.radius_md)
+            .aria_role(cpui::accesskit::Role::Button)
+            .aria_label(tooltip)
+            .paint(|_| {});
+        let hovered = resp.hovered();
+        let pressed = resp.pressed();
+        let bg = if pressed {
+            palette.active
+        } else if hovered {
+            if palette.dark {
+                palette.control_bg
+            } else {
+                palette.control_bg.mix(palette.foreground, 0.03)
+            }
+        } else if palette.dark {
+            palette.elevated
+        } else {
+            palette.control_bg
+        };
+        let border = if resp.focus_visible() {
+            palette.accent
+        } else if hovered {
+            palette.elevated_stroke
+        } else {
+            palette.stroke
+        };
+        let icon_color = if hovered {
+            palette.foreground
+        } else {
+            palette.muted
+        };
+        ui.row()
+            .fill()
+            .px(10)
+            .gap(7)
+            .items_center()
+            .bg(bg)
+            .border(palette.hairline, border)
+            .rounded(palette.radius_md)
+            .children(|ui| {
+                ui.icon(IconName::Search).size(13.5).text_color(icon_color);
+                text_truncate(ui, placeholder, 12.5, false, palette.muted);
+            });
+        resp
+    });
+    if resp.hovered() {
+        ui.set_cursor(CursorIcon::Pointer);
+    }
+    if !tooltip.is_empty() {
+        ui.tooltip(&resp, tooltip);
+    }
+    resp
+}
+
 /// Standard Fluent modal header row (bold 14px title + `28x28` danger-hover close chrome button).
 ///
 /// Returns `true` if the close button was clicked.
@@ -680,5 +750,65 @@ mod tests {
             app.modal_btn_focused,
             "Tab must cycle within modal and never leak to disabled background"
         );
+    }
+
+    #[test]
+    fn titlebar_search_pill_supports_pointer_and_keyboard_activation() {
+        struct PillHarness {
+            rect: Rect,
+            focused: bool,
+            clicks: u32,
+        }
+
+        impl App for PillHarness {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                let palette = FluentPalette::for_mode(false, 1.0);
+                let resp = titlebar_search_pill(ui, &palette, 260.0, "Search", "Search · Ctrl+F");
+                self.rect = resp.rect();
+                self.focused = resp.focused();
+                if resp.clicked() {
+                    self.clicks += 1;
+                }
+            }
+        }
+
+        let (light, _) = crate::theme::themes();
+        let mut renderer = Offscreen::new(320.0, 60.0, 1.0).unwrap();
+        let mut ctx = Context::new(light);
+        let mut app = PillHarness {
+            rect: Rect::default(),
+            focused: false,
+            clicks: 0,
+        };
+
+        ctx.frame(&mut renderer, &mut app);
+        ctx.frame(&mut renderer, &mut app);
+        assert!((app.rect.w - 260.0).abs() < 0.5 && (app.rect.h - 28.0).abs() < 0.5);
+
+        let cx = app.rect.x + app.rect.w * 0.5;
+        let cy = app.rect.y + app.rect.h * 0.5;
+        ctx.input.pointer = Some((cx, cy));
+        ctx.input.pressed = true;
+        ctx.input.down = true;
+        ctx.frame(&mut renderer, &mut app);
+        ctx.input.pressed = false;
+        ctx.input.down = false;
+        ctx.input.released = true;
+        ctx.frame(&mut renderer, &mut app);
+        ctx.input.released = false;
+        ctx.input.pointer = None;
+        assert_eq!(app.clicks, 1);
+
+        ctx.input.keys.push(Key::Tab);
+        ctx.frame(&mut renderer, &mut app);
+        assert!(app.focused);
+
+        ctx.input.keys.push(Key::Enter);
+        ctx.frame(&mut renderer, &mut app);
+        assert_eq!(app.clicks, 2);
+
+        ctx.input.keys.push(Key::Space);
+        ctx.frame(&mut renderer, &mut app);
+        assert_eq!(app.clicks, 3);
     }
 }

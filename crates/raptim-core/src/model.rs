@@ -1170,6 +1170,8 @@ pub struct Settings {
     pub show_icon_labels: bool,
     pub list_view: bool,
     pub compact_list: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tile_view: bool,
     pub hide_category_rail: bool,
     pub edge_hide: bool,
     pub edge_hover_reveal: bool,
@@ -1254,6 +1256,7 @@ impl Default for Settings {
             show_icon_labels: true,
             list_view: false,
             compact_list: false,
+            tile_view: false,
             hide_category_rail: false,
             edge_hide: true,
             edge_hover_reveal: true,
@@ -1456,6 +1459,25 @@ mod tests {
         assert_eq!(step_ui_scale_percent(103, -1), 100);
         assert_eq!(step_ui_scale_percent(175, 1), 150);
         assert_eq!(step_ui_scale_percent(175, -1), 150);
+    }
+    #[test]
+    fn tile_view_defaults_false_omits_when_false_and_roundtrips_when_true() {
+        let defaults = Settings::default();
+        assert!(!defaults.tile_view);
+        let default_json = serde_json::to_string(&defaults).unwrap();
+        assert!(!default_json.contains("tile_view"));
+
+        let legacy: Settings = serde_json::from_str(r#"{"list_view":false}"#).unwrap();
+        assert!(!legacy.tile_view);
+
+        let enabled = Settings {
+            tile_view: true,
+            ..Settings::default()
+        };
+        let enabled_json = serde_json::to_string(&enabled).unwrap();
+        assert!(enabled_json.contains(r#""tile_view":true"#));
+        let parsed: Settings = serde_json::from_str(&enabled_json).unwrap();
+        assert!(parsed.tile_view);
     }
     /// What a person types in the address box, or drags in from a browser tab, has to be enough on
     /// its own; anything that is not a host must stay None so it is never launched.

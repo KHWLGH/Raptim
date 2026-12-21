@@ -30,9 +30,130 @@ fn movement(ids: &[i64], id: i64) -> (bool, bool) {
     }
 }
 
-/// Renders the seamless custom Fluent titlebar (34px, `palette.canvas`, no app logo/title text,
-/// no bottom divider). Swaps left controls to inline `[Scope Select] [Search Input] [Clear/Close]`
-/// when `search_open` is active.
+pub(super) const TITLEBAR_H: f32 = 38.0;
+pub(super) const WIDE_SEARCH_MIN_W: f32 = 520.0;
+
+/// Returns `(bar_width, left_drag_width, right_drag_width)` for the centered wide-window
+/// titlebar search bar (`titlebar_w >= 520 DIP`), or `None` on narrow windows (which keep
+/// the compact magnifying-glass button on the left).
+pub(super) fn wide_search_bar_layout(titlebar_w: f32) -> Option<(f32, f32, f32)> {
+    if !titlebar_w.is_finite() || titlebar_w < WIDE_SEARCH_MIN_W {
+        return None;
+    }
+    const LEFT_PAD_W: f32 = 8.0;
+    const RIGHT_CLUSTER_W: f32 = 124.0; // 4*28 + 3*2 + pr(6)
+    const MIN_LEFT_DRAG: f32 = 40.0;
+    const MIN_RIGHT_DRAG: f32 = 24.0;
+
+    let desired = (titlebar_w * 0.52).clamp(260.0, 540.0);
+    let inner_free = (titlebar_w - LEFT_PAD_W - RIGHT_CLUSTER_W).max(0.0);
+    let max_total = (inner_free - MIN_LEFT_DRAG - MIN_RIGHT_DRAG).max(0.0);
+    let bar_w = desired.min(max_total);
+    if bar_w < 240.0 {
+        return None;
+    }
+
+    let ideal_left_edge = (titlebar_w - bar_w) * 0.5;
+    let max_left_edge = titlebar_w - RIGHT_CLUSTER_W - MIN_RIGHT_DRAG - bar_w;
+    let left_edge = ideal_left_edge
+        .min(max_left_edge)
+        .max(LEFT_PAD_W + MIN_LEFT_DRAG);
+    let left_drag = (left_edge - LEFT_PAD_W).max(0.0);
+    let right_drag = (titlebar_w - RIGHT_CLUSTER_W - left_edge - bar_w).max(0.0);
+    Some((bar_w, left_drag, right_drag))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_active_search_controls(
+    app: &mut CpuiApp,
+    ui: &mut Ui<'_>,
+    palette: &FluentPalette,
+    composing_blocked: bool,
+    waterfall: bool,
+    next_scope: &mut Option<SearchScope>,
+    query_changed: &mut bool,
+    submitted: &mut bool,
+    clear_or_close_search: &mut bool,
+) {
+    let placeholder = i18n::t("搜索项目", "Search items");
+    let input_resp = ui
+        .text_input(&mut app.main_view.search_query)
+        .icon(IconName::Search)
+        .placeholder(placeholder)
+        .autofocus()
+        .w_fill()
+        .disabled(app.main_view.batch_confirm)
+        .aria_label(i18n::t("搜索已收录项目", "Search saved items"))
+        .response();
+
+    let input_ime_active = ui
+        .ime_on(&input_resp)
+        .is_some_and(|ime| !ime.preedit().is_empty());
+    if input_ime_active {
+        app.main_view.composing = true;
+    }
+    app.main_view.search_input_focused = input_resp.focused();
+
+    if std::mem::take(&mut app.main_view.focus_search_next) {
+        ui.focus(&input_resp);
+        let len = app.main_view.search_query.len();
+        if std::mem::take(&mut app.main_view.search_caret_end_next) {
+            ui.select_text(&input_resp, len..len);
+        } else if std::mem::take(&mut app.main_view.search_select_all_next) {
+            ui.select_text(&input_resp, 0..len);
+        }
+    }
+    if input_resp.changed() {
+        *query_changed = true;
+    }
+    if input_resp.submitted() && !composing_blocked && !input_ime_active {
+        *submitted = true;
+    }
+
+    let scope_options: Vec<(SearchScope, &str)> = if waterfall {
+        vec![
+            (SearchScope::All, i18n::t("全部", "All")),
+            (SearchScope::Group, i18n::t("当前分组", "Group")),
+        ]
+    } else {
+        vec![
+            (SearchScope::All, i18n::t("全部", "All")),
+            (SearchScope::Group, i18n::t("当前分组", "Group")),
+            (SearchScope::Category, i18n::t("当前分类", "Category")),
+        ]
+    };
+    let mut scope_val = app.main_view.search_scope;
+    let sel_resp = ui
+        .select(&mut scope_val, &scope_options)
+        .w(96)
+        .aria_label(i18n::t("搜索范围", "Search scope"))
+        .response();
+    if sel_resp.focused() {
+        app.main_view.non_grid_focused = true;
+    }
+    if sel_resp.changed() {
+        *next_scope = Some(scope_val);
+    }
+
+    let clear_tip = if app.main_view.search_query.is_empty() {
+        i18n::t("关闭搜索", "Close search")
+    } else {
+        i18n::t("清空搜索", "Clear search")
+    };
+    let clear_resp =
+        ui_helpers::chrome_icon_button(ui, palette, IconName::Close, clear_tip, false, false, true);
+    if clear_resp.focused() {
+        app.main_view.non_grid_focused = true;
+    }
+    if clear_resp.clicked() {
+        *clear_or_close_search = true;
+    }
+}
+
+/// Renders the seamless custom Fluent titlebar (38px, `palette.canvas`, no app logo/title text,
+/// no bottom divider). Uses a compact search icon button on narrow windows (`< 520 DIP`) and a
+/// centered crisp Fluent search bar on wide windows (`>= 520 DIP`), keeping `+` and `Pin` anchored
+/// on wide windows when search expands.
 #[inline(never)]
 pub(super) fn render_titlebar(
     app: &mut CpuiApp,
@@ -43,11 +164,15 @@ pub(super) fn render_titlebar(
     let search_open = app.main_view.search_open;
     let waterfall = app.settings.hide_category_rail;
     let batch_mode = app.main_view.batch_mode;
+    let titlebar_w = ui.available_width();
+    let wide_layout = wide_search_bar_layout(titlebar_w);
+    let show_add_pin = wide_layout.is_some() || !search_open;
 
     let mut next_scope: Option<SearchScope> = None;
     let mut query_changed = false;
     let mut submitted = false;
     let mut clear_or_close_search = false;
+    let mut dismiss_search_clicked = false;
     let mut open_search_clicked = false;
     let mut open_add_clicked = false;
     let mut toggle_pin_clicked = false;
@@ -56,16 +181,75 @@ pub(super) fn render_titlebar(
 
     ui.row()
         .w_fill()
-        .h(34)
+        .h(TITLEBAR_H)
         .pl(8)
         .pr(6)
-        .pt(4)
-        .pb(2)
-        .gap(2)
+        .pt(5)
+        .pb(5)
+        .gap(0)
         .items_center()
         .bg(palette.canvas)
         .children(|ui| {
-            if search_open {
+            let search_tip = i18n::t("搜索 · Ctrl+F", "Search · Ctrl+F");
+            if let Some((bar_w, left_drag, _)) = wide_layout {
+                let (_, left_resp) = ui.row().w(left_drag).h(28).children_with_response(|_| {});
+                if search_open {
+                    ui.row()
+                        .w(bar_w)
+                        .h(28)
+                        .gap(4)
+                        .items_center()
+                        .children(|ui| {
+                            render_active_search_controls(
+                                app,
+                                ui,
+                                palette,
+                                composing_blocked,
+                                waterfall,
+                                &mut next_scope,
+                                &mut query_changed,
+                                &mut submitted,
+                                &mut clear_or_close_search,
+                            );
+                        });
+                } else {
+                    let search_resp = ui_helpers::titlebar_search_pill(
+                        ui,
+                        palette,
+                        bar_w,
+                        i18n::t("搜索项目", "Search items"),
+                        search_tip,
+                    );
+                    if search_resp.focused() {
+                        app.main_view.non_grid_focused = true;
+                    }
+                    if search_resp.clicked() {
+                        open_search_clicked = true;
+                    }
+                }
+                let (_, right_resp) = ui
+                    .row()
+                    .w(Sizing::FILL)
+                    .h(28)
+                    .children_with_response(|_| {});
+                if search_open {
+                    app.main_view.titlebar_pressed = false;
+                    if left_resp.clicked() || right_resp.clicked() {
+                        dismiss_search_clicked = true;
+                    }
+                } else {
+                    let any_drag_pressed = left_resp.pressed() || right_resp.pressed();
+                    if any_drag_pressed && !app.main_view.titlebar_pressed {
+                        app.main_view.titlebar_pressed = true;
+                        emit(app, UiCommand::StartTitleDrag);
+                    } else if !any_drag_pressed {
+                        app.main_view.titlebar_pressed = false;
+                    }
+                    if left_resp.secondary_clicked() || right_resp.secondary_clicked() {
+                        open_more_clicked = true;
+                    }
+                }
+            } else if search_open {
                 app.main_view.titlebar_pressed = false;
                 ui.row()
                     .w(Sizing::FILL)
@@ -73,89 +257,20 @@ pub(super) fn render_titlebar(
                     .gap(4)
                     .items_center()
                     .children(|ui| {
-                        let scope_options: Vec<(SearchScope, &str)> = if waterfall {
-                            vec![
-                                (SearchScope::All, i18n::t("全部", "All")),
-                                (SearchScope::Group, i18n::t("当前分组", "Group")),
-                            ]
-                        } else {
-                            vec![
-                                (SearchScope::All, i18n::t("全部", "All")),
-                                (SearchScope::Group, i18n::t("当前分组", "Group")),
-                                (SearchScope::Category, i18n::t("当前分类", "Category")),
-                            ]
-                        };
-                        let mut scope_val = app.main_view.search_scope;
-                        let sel_resp = ui
-                            .select(&mut scope_val, &scope_options)
-                            .w(104)
-                            .aria_label(i18n::t("搜索范围", "Search scope"))
-                            .response();
-                        if sel_resp.focused() {
-                            app.main_view.non_grid_focused = true;
-                        }
-                        if sel_resp.changed() {
-                            next_scope = Some(scope_val);
-                        }
-
-                        let placeholder = i18n::t("搜索项目", "Search items");
-                        let input_resp = ui
-                            .text_input(&mut app.main_view.search_query)
-                            .placeholder(placeholder)
-                            .autofocus()
-                            .w_fill()
-                            .disabled(app.main_view.batch_confirm)
-                            .aria_label(i18n::t("搜索已收录项目", "Search saved items"))
-                            .response();
-
-                        let input_ime_active = ui
-                            .ime_on(&input_resp)
-                            .is_some_and(|ime| !ime.preedit().is_empty());
-                        if input_ime_active {
-                            app.main_view.composing = true;
-                        }
-                        app.main_view.search_input_focused = input_resp.focused();
-
-                        if std::mem::take(&mut app.main_view.focus_search_next) {
-                            ui.focus(&input_resp);
-                            let len = app.main_view.search_query.len();
-                            if std::mem::take(&mut app.main_view.search_caret_end_next) {
-                                ui.select_text(&input_resp, len..len);
-                            } else if std::mem::take(&mut app.main_view.search_select_all_next) {
-                                ui.select_text(&input_resp, 0..len);
-                            }
-                        }
-                        if input_resp.changed() {
-                            query_changed = true;
-                        }
-                        if input_resp.submitted() && !composing_blocked && !input_ime_active {
-                            submitted = true;
-                        }
-
-                        let clear_tip = if app.main_view.search_query.is_empty() {
-                            i18n::t("关闭搜索", "Close search")
-                        } else {
-                            i18n::t("清空搜索", "Clear search")
-                        };
-                        let clear_resp = ui_helpers::chrome_icon_button(
+                        render_active_search_controls(
+                            app,
                             ui,
                             palette,
-                            IconName::Close,
-                            clear_tip,
-                            false,
-                            false,
-                            true,
+                            composing_blocked,
+                            waterfall,
+                            &mut next_scope,
+                            &mut query_changed,
+                            &mut submitted,
+                            &mut clear_or_close_search,
                         );
-                        if clear_resp.focused() {
-                            app.main_view.non_grid_focused = true;
-                        }
-                        if clear_resp.clicked() {
-                            clear_or_close_search = true;
-                        }
                     });
+                ui.row().w(4);
             } else {
-                // Search button (28x28 chrome icon button on the left)
-                let search_tip = i18n::t("搜索 · Ctrl+F", "Search · Ctrl+F");
                 let search_resp = ui_helpers::chrome_icon_button(
                     ui,
                     palette,
@@ -187,93 +302,101 @@ pub(super) fn render_titlebar(
                 if drag_resp.secondary_clicked() {
                     open_more_clicked = true;
                 }
+            }
 
-                // Add (+) button
-                let add_tip = i18n::t("添加项目 · Ctrl+N", "Add Item · Ctrl+N");
-                let add_resp = ui_helpers::chrome_icon_button(
+            ui.row().gap(2).items_center().children(|ui| {
+                if show_add_pin {
+                    // Add (+) button
+                    let add_tip = i18n::t("添加项目 · Ctrl+N", "Add Item · Ctrl+N");
+                    let add_resp = ui_helpers::chrome_icon_button(
+                        ui,
+                        palette,
+                        IconName::Plus,
+                        add_tip,
+                        false,
+                        false,
+                        true,
+                    );
+                    if add_resp.focused() {
+                        app.main_view.non_grid_focused = true;
+                    }
+                    if add_resp.clicked() {
+                        open_add_clicked = true;
+                    }
+
+                    // Pin toggle (always `IconName::Pin`, borderless checked style)
+                    let pin_base = if app.main_view.pinned {
+                        i18n::t("取消固定", "Unpin Window")
+                    } else {
+                        i18n::t("临时固定（暂停自动隐藏）", "Pin Window (Pause Auto-Hide)")
+                    };
+                    let pin_tip = if app.settings.pin_shortcut_enabled
+                        && !app.settings.pin_shortcut.trim().is_empty()
+                    {
+                        format!("{pin_base} · {}", app.settings.pin_shortcut.trim())
+                    } else {
+                        pin_base.to_string()
+                    };
+                    let pin_resp = ui_helpers::chrome_icon_button(
+                        ui,
+                        palette,
+                        IconName::Pin,
+                        &pin_tip,
+                        app.main_view.pinned,
+                        false,
+                        true,
+                    );
+                    if pin_resp.focused() {
+                        app.main_view.non_grid_focused = true;
+                    }
+                    if pin_resp.clicked() {
+                        toggle_pin_clicked = true;
+                    }
+                }
+
+                // More button -> native Win32 Fluent menu (kind = 0)
+                let more_tip = i18n::t("更多", "More");
+                let more_resp = ui_helpers::chrome_icon_button(
                     ui,
                     palette,
-                    IconName::Plus,
-                    add_tip,
-                    false,
+                    IconName::More,
+                    more_tip,
+                    app.main_view.more_open,
                     false,
                     true,
                 );
-                if add_resp.focused() {
+                if more_resp.focused() {
                     app.main_view.non_grid_focused = true;
                 }
-                if add_resp.clicked() {
-                    open_add_clicked = true;
+                if more_resp.clicked() {
+                    open_more_clicked = true;
                 }
 
-                // Pin toggle (always `IconName::Pin`, borderless checked style)
-                let pin_base = if app.main_view.pinned {
-                    i18n::t("取消固定", "Unpin Window")
-                } else {
-                    i18n::t("临时固定（暂停自动隐藏）", "Pin Window (Pause Auto-Hide)")
-                };
-                let pin_tip = if app.settings.pin_shortcut_enabled
-                    && !app.settings.pin_shortcut.trim().is_empty()
-                {
-                    format!("{pin_base} · {}", app.settings.pin_shortcut.trim())
-                } else {
-                    pin_base.to_string()
-                };
-                let pin_resp = ui_helpers::chrome_icon_button(
+                // Close button (hides main window to tray; red hover)
+                let close_tip = i18n::t("隐藏到托盘", "Hide to Tray");
+                let close_resp = ui_helpers::chrome_icon_button(
                     ui,
                     palette,
-                    IconName::Pin,
-                    &pin_tip,
-                    app.main_view.pinned,
+                    IconName::Close,
+                    close_tip,
                     false,
                     true,
+                    true,
                 );
-                if pin_resp.focused() {
+                if close_resp.focused() {
                     app.main_view.non_grid_focused = true;
                 }
-                if pin_resp.clicked() {
-                    toggle_pin_clicked = true;
+                if close_resp.clicked() {
+                    close_window_clicked = true;
                 }
-            }
-
-            // More button -> native Win32 Fluent menu (kind = 0)
-            let more_tip = i18n::t("更多", "More");
-            let more_resp = ui_helpers::chrome_icon_button(
-                ui,
-                palette,
-                IconName::More,
-                more_tip,
-                app.main_view.more_open,
-                false,
-                true,
-            );
-            if more_resp.focused() {
-                app.main_view.non_grid_focused = true;
-            }
-            if more_resp.clicked() {
-                open_more_clicked = true;
-            }
-
-            // Close button (hides main window to tray; red hover)
-            let close_tip = i18n::t("隐藏到托盘", "Hide to Tray");
-            let close_resp = ui_helpers::chrome_icon_button(
-                ui,
-                palette,
-                IconName::Close,
-                close_tip,
-                false,
-                true,
-                true,
-            );
-            if close_resp.focused() {
-                app.main_view.non_grid_focused = true;
-            }
-            if close_resp.clicked() {
-                close_window_clicked = true;
-            }
+            });
         });
 
     // Apply deferred titlebar & inline-search actions
+    if dismiss_search_clicked {
+        close_search_and_restore(app);
+        return;
+    }
     if open_search_clicked {
         app.main_view.search_saved_selection = app.main_view.selected_id;
         app.main_view.search_open = true;
@@ -1267,6 +1390,7 @@ fn build_menu_context(app: &CpuiApp, kind: i32, id: i64) -> MenuContext {
         target,
         list_view: app.settings.list_view,
         compact_list: app.settings.compact_list,
+        tile_view: app.settings.tile_view,
         show_icon_labels: app.settings.show_icon_labels,
         hide_category_rail: app.settings.hide_category_rail,
         icon_size: i32::from(app.settings.icon_size),
@@ -1390,6 +1514,7 @@ pub(super) fn open_context_menu(app: &mut CpuiApp, kind: i32, id: i64) {
                     app.save_window(true, ctrl);
                 }
                 55 => app.handle_ui_command(UiCommand::SetViewMode(8), ctrl),
+                56 => app.handle_ui_command(UiCommand::SetViewMode(9), ctrl),
                 _ => {}
             },
             Some(Region::App) => match command {
