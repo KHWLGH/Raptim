@@ -333,31 +333,35 @@ pub fn prepare_protected_app_addition(
     Ok(Some(resolved))
 }
 
-pub fn edge_reveal_preset_index(settings: &Settings) -> usize {
-    if !settings.edge_hover_reveal {
-        4
-    } else if settings.edge_reveal_delay_ms <= 24 {
-        0
-    } else if settings.edge_reveal_delay_ms <= 150 {
-        1
-    } else if settings.edge_reveal_delay_ms <= 300 {
-        2
-    } else {
-        3
+/// Steps a millisecond delay setting cleanly along its grid (`min + k * step`), clamping to
+/// `min..=max` and resetting to `default` when `delta == 0`.
+pub fn step_delay_ms(current: u32, delta: i32, min: u32, max: u32, step: u32, default: u32) -> u32 {
+    if delta == 0 {
+        return default.clamp(min, max);
     }
-}
-
-pub fn apply_edge_reveal_preset(draft: &mut Settings, preset: usize) {
-    if preset == 4 {
-        draft.edge_hover_reveal = false;
+    let step = step.max(1);
+    if delta > 0 {
+        if current >= max {
+            return max;
+        }
+        let clamped = current.max(min);
+        let offset = clamped - min;
+        let next_offset = ((offset / step) + 1).saturating_mul(step);
+        min.saturating_add(next_offset).min(max)
     } else {
-        draft.edge_hover_reveal = true;
-        draft.edge_reveal_delay_ms = match preset {
-            0 => 24,
-            1 => 120,
-            2 => 240,
-            _ => 400,
+        if current <= min {
+            return min;
+        }
+        if current > max {
+            return max;
+        }
+        let offset = current - min;
+        let prev_offset = if offset.is_multiple_of(step) {
+            offset.saturating_sub(step)
+        } else {
+            (offset / step) * step
         };
+        min.saturating_add(prev_offset)
     }
 }
 
@@ -514,8 +518,7 @@ pub fn commit_settings(
                 app.settings_state.protected_error.clear();
             }
             app.settings_state.status.clear();
-            app.settings_state.ui_scale_draft = None;
-            app.settings_state.strip_width_draft = None;
+            app.settings_state.clear_slider_drafts();
             app.settings_state.mark_saved();
         }
         Err(e) => {
@@ -1063,22 +1066,24 @@ mod tests {
     }
 
     #[test]
-    fn edge_reveal_presets_roundtrip() {
-        let mut s = Settings::default();
-        for (preset, expected_hover, expected_ms) in [
-            (0, true, 24),
-            (1, true, 120),
-            (2, true, 240),
-            (3, true, 400),
-            (4, false, 400),
-        ] {
-            apply_edge_reveal_preset(&mut s, preset);
-            assert_eq!(s.edge_hover_reveal, expected_hover);
-            if expected_hover {
-                assert_eq!(s.edge_reveal_delay_ms, expected_ms);
-            }
-            assert_eq!(edge_reveal_preset_index(&s), preset);
-        }
+    fn step_delay_ms_handles_grid_legacy_and_bounds() {
+        // Edge reveal delay: 0..=1000, step 20, default 120.
+        assert_eq!(step_delay_ms(0, -1, 0, 1000, 20, 120), 0);
+        assert_eq!(step_delay_ms(0, 1, 0, 1000, 20, 120), 20);
+        assert_eq!(step_delay_ms(24, -1, 0, 1000, 20, 120), 20);
+        assert_eq!(step_delay_ms(24, 1, 0, 1000, 20, 120), 40);
+        assert_eq!(step_delay_ms(120, 1, 0, 1000, 20, 120), 140);
+        assert_eq!(step_delay_ms(120, -1, 0, 1000, 20, 120), 100);
+        assert_eq!(step_delay_ms(1000, 1, 0, 1000, 20, 120), 1000);
+        assert_eq!(step_delay_ms(400, 0, 0, 1000, 20, 120), 120);
+
+        // Collapse delay: 100..=2000, step 50, default 250.
+        assert_eq!(step_delay_ms(100, -1, 100, 2000, 50, 250), 100);
+        assert_eq!(step_delay_ms(100, 1, 100, 2000, 50, 250), 150);
+        assert_eq!(step_delay_ms(260, -1, 100, 2000, 50, 250), 250);
+        assert_eq!(step_delay_ms(260, 1, 100, 2000, 50, 250), 300);
+        assert_eq!(step_delay_ms(2000, 1, 100, 2000, 50, 250), 2000);
+        assert_eq!(step_delay_ms(900, 0, 100, 2000, 50, 250), 250);
     }
 
     #[test]

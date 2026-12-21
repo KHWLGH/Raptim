@@ -115,6 +115,9 @@ pub struct SettingsState {
     pub(crate) has_error_log: bool,
     pub(crate) ui_scale_draft: Option<u16>,
     pub(crate) strip_width_draft: Option<u32>,
+    pub(crate) hover_delay_draft: Option<u32>,
+    pub(crate) edge_reveal_delay_draft: Option<u32>,
+    pub(crate) edge_collapse_delay_draft: Option<u32>,
     pub(crate) legal_tab: i32,
     pub(crate) legal_show_raw_notices: bool,
     pub(crate) legal_license_lines: Vec<&'static str>,
@@ -142,6 +145,14 @@ impl SettingsState {
     #[inline(never)]
     pub fn open_preview_legal(&mut self, tab: i32) {
         self.open_legal(tab);
+    }
+
+    pub(crate) fn clear_slider_drafts(&mut self) {
+        self.ui_scale_draft = None;
+        self.strip_width_draft = None;
+        self.hover_delay_draft = None;
+        self.edge_reveal_delay_draft = None;
+        self.edge_collapse_delay_draft = None;
     }
 
     pub(crate) fn mark_saved(&mut self) {
@@ -196,8 +207,7 @@ fn request_close_settings(app: &mut CpuiApp) {
     app.settings_state.pin_shortcut_error.clear();
     app.settings_state.protected_error.clear();
     app.settings_state.saved_until = None;
-    app.settings_state.ui_scale_draft = None;
-    app.settings_state.strip_width_draft = None;
+    app.settings_state.clear_slider_drafts();
     app.settings_state.was_composing = false;
     app.events
         .send(AppEvent::UiCommand(UiCommand::CloseSettings));
@@ -215,8 +225,7 @@ fn sync_window_session(app: &mut CpuiApp, ui: &mut Ui<'_>) {
         app.settings_state.protected_error.clear();
         app.settings_state.protected_input.clear();
         app.settings_state.saved_until = None;
-        app.settings_state.ui_scale_draft = None;
-        app.settings_state.strip_width_draft = None;
+        app.settings_state.clear_slider_drafts();
         app.settings_state.was_composing = false;
         app.settings_state.close_legal();
         logic::dismiss_update_notice(app, true);
@@ -363,8 +372,7 @@ pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
             }
         });
 
-    // Handle top-level Escape AFTER rendering tabs & modals so any open `ui.select` dropdown
-    // (such as Hover reveal) consumes Escape first and closes only the dropdown.
+    // Handle top-level Escape AFTER rendering tabs & modals so nested overlays consume Escape first.
     if !was_recording
         && !composing_blocked
         && !app.settings_state.recording_hotkey
@@ -550,6 +558,7 @@ fn render_header(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
             logic::dismiss_update_notice(app, true);
         }
         logic::stop_recording(app);
+        app.settings_state.clear_slider_drafts();
         if next_page == 0 {
             logic::refresh_autostart_warning(app);
         } else if next_page == 3 {
@@ -783,6 +792,209 @@ fn strip_width_value_box(ui: &mut Ui<'_>, palette: &FluentPalette, value: u32, e
                 });
         });
     ui.tooltip(&resp, i18n::t("1–12 个物理像素", "1–12 physical pixels"));
+}
+
+struct DelaySliderSpec<'a> {
+    label: &'a str,
+    description: Option<&'a str>,
+    min: u32,
+    max: u32,
+    step: u32,
+    default: u32,
+    dec_tooltip: &'a str,
+    inc_tooltip: &'a str,
+    enabled: bool,
+    divider: bool,
+}
+
+/// `56x28` millisecond delay value box with click/keyboard reset to default when non-default.
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+fn delay_ms_value_box(
+    ui: &mut Ui<'_>,
+    palette: &FluentPalette,
+    shown: u32,
+    applied: u32,
+    min: u32,
+    max: u32,
+    default: u32,
+    enabled: bool,
+) -> bool {
+    let can_reset = enabled && applied != default;
+    let accent_text = enabled && shown != default;
+    let text = format!("{shown} ms");
+    let tooltip = if can_reset {
+        if i18n::is_en() {
+            format!("Click to reset to {default} ms")
+        } else {
+            format!("点击重置为 {default} ms")
+        }
+    } else if i18n::is_en() {
+        format!("{min}–{max} ms (Default {default} ms)")
+    } else {
+        format!("{min}–{max} ms（默认 {default} ms）")
+    };
+    let aria = if i18n::is_en() {
+        format!("Reset delay to {default} ms")
+    } else {
+        format!("重置延迟为 {default} ms")
+    };
+    let rest_border = if can_reset {
+        control_border(ui, palette)
+    } else {
+        palette.subtle_stroke
+    };
+    let resp = ui.stack().w(56).h(28).children(|ui| {
+        let mut canvas = ui
+            .canvas(56, 28)
+            .rounded(palette.radius_sm)
+            .aria_role(cpui::accesskit::Role::Button)
+            .aria_label(&aria)
+            .aria_value(&text);
+        if can_reset {
+            canvas = canvas.focusable().keys(&[Key::Enter, Key::Space]);
+        }
+        let resp = canvas.paint(|_| {});
+        let bg = if can_reset && resp.hovered() {
+            palette.hover
+        } else {
+            palette.navigation
+        };
+        let border = if can_reset && resp.focus_visible() {
+            palette.accent
+        } else {
+            rest_border
+        };
+        ui.row()
+            .fill()
+            .center()
+            .bg(bg)
+            .border(1, border)
+            .rounded(palette.radius_sm)
+            .children(|ui| {
+                let mut txt =
+                    ui.text(&text)
+                        .text_size(12)
+                        .tabular_nums(true)
+                        .text_color(if !enabled {
+                            palette.muted
+                        } else if accent_text {
+                            palette.accent
+                        } else {
+                            palette.foreground
+                        });
+                if accent_text {
+                    txt = txt.font_semibold();
+                }
+                drop(txt);
+            });
+        resp
+    });
+    ui.tooltip(&resp, &tooltip);
+    if can_reset && resp.hovered() {
+        ui.set_cursor(CursorIcon::Pointer);
+    }
+    can_reset && resp.clicked()
+}
+
+/// Non-generic `210px` millisecond delay row (`88px` slider + `6px` gap + `116px` stepper group).
+#[inline(never)]
+fn delay_slider_row(
+    ui: &mut Ui<'_>,
+    palette: &FluentPalette,
+    spec: DelaySliderSpec<'_>,
+    applied: u32,
+    draft_slot: &mut Option<u32>,
+) -> Option<u32> {
+    let applied_clamped = applied.clamp(spec.min, spec.max);
+    let mut draft_val = draft_slot
+        .unwrap_or(applied_clamped)
+        .clamp(spec.min, spec.max);
+    let mut committed = None;
+
+    setting_row_210(
+        ui,
+        palette,
+        spec.label,
+        spec.description,
+        spec.divider,
+        |ui| {
+            let resp = ui
+                .slider(&mut draft_val, spec.min..=spec.max)
+                .step(spec.step)
+                .w(88)
+                .min_h(28)
+                .aria_label(spec.label)
+                .disabled(!spec.enabled)
+                .response();
+            if spec.enabled && resp.pressed() {
+                *draft_slot = Some(draft_val);
+            }
+            if spec.enabled && (resp.released() || (resp.changed() && !resp.pressed())) {
+                *draft_slot = None;
+                if draft_val != applied_clamped {
+                    committed = Some(draft_val);
+                }
+            } else if !spec.enabled || !resp.pressed() {
+                *draft_slot = None;
+            }
+
+            let shown = draft_slot.unwrap_or(applied_clamped);
+            ui.row().w(116).h(28).gap(4).items_center().children(|ui| {
+                if stepper_button(
+                    ui,
+                    palette,
+                    "−",
+                    spec.dec_tooltip,
+                    spec.enabled && applied_clamped > spec.min,
+                ) {
+                    *draft_slot = None;
+                    committed = Some(logic::step_delay_ms(
+                        applied_clamped,
+                        -1,
+                        spec.min,
+                        spec.max,
+                        spec.step,
+                        spec.default,
+                    ));
+                }
+
+                if delay_ms_value_box(
+                    ui,
+                    palette,
+                    shown,
+                    applied_clamped,
+                    spec.min,
+                    spec.max,
+                    spec.default,
+                    spec.enabled,
+                ) {
+                    *draft_slot = None;
+                    committed = Some(spec.default);
+                }
+
+                if stepper_button(
+                    ui,
+                    palette,
+                    "+",
+                    spec.inc_tooltip,
+                    spec.enabled && applied_clamped < spec.max,
+                ) {
+                    *draft_slot = None;
+                    committed = Some(logic::step_delay_ms(
+                        applied_clamped,
+                        1,
+                        spec.min,
+                        spec.max,
+                        spec.step,
+                        spec.default,
+                    ));
+                }
+            });
+        },
+    );
+
+    committed
 }
 
 #[inline(never)]
@@ -1190,34 +1402,31 @@ fn render_general_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalett
             }
 
             if hover_on {
-                let mut delay = match app.settings.hover_delay_ms {
-                    0..=250 => 200u32,
-                    500.. => 600u32,
-                    _ => 350u32,
-                };
-                setting_row_210(
+                let applied = app.settings.hover_delay_ms;
+                if let Some(next_ms) = delay_slider_row(
                     ui,
                     palette,
-                    i18n::t("悬停延迟", "Hover delay"),
-                    None,
-                    false,
-                    |ui| {
-                        if ui
-                            .segmented(&mut delay)
-                            .w_fill()
-                            .aria_label(i18n::t("悬停延迟", "Hover delay"))
-                            .children(|g| {
-                                g.item(200u32, "200 ms");
-                                g.item(350u32, "350 ms");
-                                g.item(600u32, "600 ms");
-                            })
-                        {
-                            let mut draft = app.settings.clone();
-                            draft.hover_delay_ms = delay;
-                            commit(app, draft, SettingErrorTarget::Status, false);
-                        }
+                    DelaySliderSpec {
+                        label: i18n::t("悬停延迟", "Hover delay"),
+                        description: None,
+                        min: Settings::HOVER_DELAY_MIN_MS,
+                        max: Settings::HOVER_DELAY_MAX_MS,
+                        step: Settings::HOVER_DELAY_STEP_MS,
+                        default: Settings::DEFAULT_HOVER_DELAY_MS,
+                        dec_tooltip: i18n::t("缩短悬停延迟", "Decrease hover delay"),
+                        inc_tooltip: i18n::t("延长悬停延迟", "Increase hover delay"),
+                        enabled: true,
+                        divider: false,
                     },
-                );
+                    applied,
+                    &mut app.settings_state.hover_delay_draft,
+                ) {
+                    let mut draft = app.settings.clone();
+                    draft.hover_delay_ms = next_ms;
+                    commit(app, draft, SettingErrorTarget::Status, false);
+                }
+            } else {
+                app.settings_state.hover_delay_draft = None;
             }
         },
     );
@@ -1543,59 +1752,77 @@ fn render_summon_window_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fluent
                     },
                 );
 
-                // Hover reveal preset select (`Off` / `24 / 120 / 240 / 400 ms`)
-                let mut preset = logic::edge_reveal_preset_index(&app.settings);
-                let reveal_options = [
-                    (0usize, i18n::t("24 ms（灵敏）", "24 ms (Fast)")),
-                    (1usize, i18n::t("120 ms（默认）", "120 ms (Default)")),
-                    (2usize, i18n::t("240 ms（防误触）", "240 ms (Medium)")),
-                    (3usize, i18n::t("400 ms（保守）", "400 ms (Slow)")),
-                    (4usize, i18n::t("关闭（仅主动呼出）", "Off (Manual only)")),
-                ];
-                setting_row_210(
+                // Dedicated hover reveal switch paired with continuous delay slider (`0..=1000 ms`, 20 ms step).
+                let hover_reveal = app.settings.edge_hover_reveal;
+                if let Some(v) = switch_row(
                     ui,
                     palette,
-                    i18n::t("悬停呼出", "Hover reveal"),
-                    None,
+                    i18n::t("悬停边缘呼出", "Hover to reveal"),
+                    Some(i18n::t(
+                        "关闭后仅通过热键、中键或托盘主动呼出",
+                        "When off, summon manually via hotkey, middle-click, or tray",
+                    )),
+                    hover_reveal,
                     true,
-                    |ui| {
-                        if ui.select(&mut preset, &reveal_options).w(210).changed() {
-                            let mut draft = app.settings.clone();
-                            logic::apply_edge_reveal_preset(&mut draft, preset);
-                            commit(app, draft, SettingErrorTarget::Status, false);
-                        }
-                    },
-                );
+                    true,
+                ) {
+                    let mut draft = app.settings.clone();
+                    draft.edge_hover_reveal = v;
+                    commit(app, draft, SettingErrorTarget::Status, false);
+                }
 
-                // Collapse delay (`150 / 250 / 450 ms`)
-                let mut collapse_ms = match app.settings.edge_collapse_delay_ms {
-                    0..=150 => 150u32,
-                    450.. => 450u32,
-                    _ => 250u32,
-                };
-                setting_row_210(
+                let applied_reveal = app.settings.edge_reveal_delay_ms;
+                if let Some(next_ms) = delay_slider_row(
                     ui,
                     palette,
-                    i18n::t("收起延迟", "Collapse delay"),
-                    None,
-                    false,
-                    |ui| {
-                        if ui
-                            .segmented(&mut collapse_ms)
-                            .w_fill()
-                            .aria_label(i18n::t("收起延迟", "Collapse delay"))
-                            .children(|g| {
-                                g.item(150u32, "150 ms");
-                                g.item(250u32, "250 ms");
-                                g.item(450u32, "450 ms");
-                            })
-                        {
-                            let mut draft = app.settings.clone();
-                            draft.edge_collapse_delay_ms = collapse_ms;
-                            commit(app, draft, SettingErrorTarget::Status, false);
-                        }
+                    DelaySliderSpec {
+                        label: i18n::t("悬停呼出延迟", "Hover reveal delay"),
+                        description: None,
+                        min: Settings::EDGE_REVEAL_DELAY_MIN_MS,
+                        max: Settings::EDGE_REVEAL_DELAY_MAX_MS,
+                        step: Settings::EDGE_REVEAL_DELAY_STEP_MS,
+                        default: Settings::DEFAULT_EDGE_REVEAL_DELAY_MS,
+                        dec_tooltip: i18n::t("缩短悬停呼出延迟", "Decrease reveal delay"),
+                        inc_tooltip: i18n::t("延长悬停呼出延迟", "Increase reveal delay"),
+                        enabled: hover_reveal,
+                        divider: true,
                     },
-                );
+                    applied_reveal,
+                    &mut app.settings_state.edge_reveal_delay_draft,
+                ) {
+                    let mut draft = app.settings.clone();
+                    draft.edge_reveal_delay_ms = next_ms;
+                    commit(app, draft, SettingErrorTarget::Status, false);
+                }
+
+                // Collapse delay slider (`100..=2000 ms`, 50 ms step).
+                let applied_collapse = app.settings.edge_collapse_delay_ms;
+                if let Some(next_ms) = delay_slider_row(
+                    ui,
+                    palette,
+                    DelaySliderSpec {
+                        label: i18n::t("收起延迟", "Collapse delay"),
+                        description: None,
+                        min: Settings::EDGE_COLLAPSE_DELAY_MIN_MS,
+                        max: Settings::EDGE_COLLAPSE_DELAY_MAX_MS,
+                        step: Settings::EDGE_COLLAPSE_DELAY_STEP_MS,
+                        default: Settings::DEFAULT_EDGE_COLLAPSE_DELAY_MS,
+                        dec_tooltip: i18n::t("缩短收起延迟", "Decrease collapse delay"),
+                        inc_tooltip: i18n::t("延长收起延迟", "Increase collapse delay"),
+                        enabled: true,
+                        divider: false,
+                    },
+                    applied_collapse,
+                    &mut app.settings_state.edge_collapse_delay_draft,
+                ) {
+                    let mut draft = app.settings.clone();
+                    draft.edge_collapse_delay_ms = next_ms;
+                    commit(app, draft, SettingErrorTarget::Status, false);
+                }
+            } else {
+                app.settings_state.strip_width_draft = None;
+                app.settings_state.edge_reveal_delay_draft = None;
+                app.settings_state.edge_collapse_delay_draft = None;
             }
         },
     );
@@ -2802,28 +3029,54 @@ mod tests {
         app.settings_state.open = true;
         app.settings_state.page = 0;
         // Simulate a stale drag draft left behind after focus loss (`cancel_pointer`)
+        app.settings.hover_switch = true;
         app.settings_state.ui_scale_draft = Some(135);
+        app.settings_state.hover_delay_draft = Some(750);
         app.settings_state.strip_width_draft = Some(9);
+        app.settings_state.edge_reveal_delay_draft = Some(440);
+        app.settings_state.edge_collapse_delay_draft = Some(850);
 
         let (light, _) = crate::theme::themes();
         let mut renderer = Offscreen::new(472.0, 492.0, 1.0).unwrap();
         let mut ctx = Context::new(light);
         let mut harness = SettingsHarness(app);
 
-        // Page 0 renders UI Scale slider while not pressed -> clears `ui_scale_draft`.
+        // Page 0 renders UI Scale & Hover delay sliders while not pressed -> clears their drafts.
         ctx.frame(&mut renderer, &mut harness);
         assert_eq!(
             harness.0.settings_state.ui_scale_draft, None,
             "unpressed UI scale slider must clear stale drag draft"
         );
+        assert_eq!(
+            harness.0.settings_state.hover_delay_draft, None,
+            "unpressed hover delay slider must clear stale drag draft"
+        );
 
-        // Page 1 renders Strip Width slider (when edge_hide enabled) while not pressed -> clears `strip_width_draft`.
+        // Page 1 renders Strip Width, Reveal delay, and Collapse delay sliders while not pressed -> clears drafts.
         harness.0.settings.edge_hide = true;
+        harness.0.settings.edge_hover_reveal = true;
         harness.0.settings_state.page = 1;
         ctx.frame(&mut renderer, &mut harness);
         assert_eq!(
             harness.0.settings_state.strip_width_draft, None,
             "unpressed strip width slider must clear stale drag draft"
+        );
+        assert_eq!(
+            harness.0.settings_state.edge_reveal_delay_draft, None,
+            "unpressed edge reveal delay slider must clear stale drag draft"
+        );
+        assert_eq!(
+            harness.0.settings_state.edge_collapse_delay_draft, None,
+            "unpressed edge collapse delay slider must clear stale drag draft"
+        );
+
+        // With hover reveal disabled, stale reveal delay draft still clears.
+        harness.0.settings.edge_hover_reveal = false;
+        harness.0.settings_state.edge_reveal_delay_draft = Some(300);
+        ctx.frame(&mut renderer, &mut harness);
+        assert_eq!(
+            harness.0.settings_state.edge_reveal_delay_draft, None,
+            "disabled edge reveal delay slider must clear stale drag draft"
         );
 
         // With legal modal open, pressing Escape closes the legal modal (not SettingsWindow).
@@ -2916,5 +3169,70 @@ mod tests {
             app.tab1_focus_visible,
             "Tab-focusing a Settings tab must set focus_visible() == true"
         );
+    }
+
+    #[test]
+    fn delay_ms_value_box_supports_keyboard_reset_only_when_enabled_and_non_default() {
+        struct DelayBoxHarness {
+            applied: u32,
+            enabled: bool,
+            resets: u32,
+        }
+
+        impl App for DelayBoxHarness {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                let palette = FluentPalette::for_mode(false, 1.0);
+                ui.row().p(8).children(|ui| {
+                    if delay_ms_value_box(
+                        ui,
+                        &palette,
+                        self.applied,
+                        self.applied,
+                        0,
+                        1000,
+                        120,
+                        self.enabled,
+                    ) {
+                        self.resets += 1;
+                    }
+                });
+            }
+        }
+
+        let (light, _) = crate::theme::themes();
+        let mut renderer = Offscreen::new(120.0, 60.0, 1.0).unwrap();
+        let mut ctx = Context::new(light);
+        let mut harness = DelayBoxHarness {
+            applied: 120,
+            enabled: true,
+            resets: 0,
+        };
+
+        // At default (120 ms), box is not focusable and Enter must not reset.
+        ctx.frame(&mut renderer, &mut harness);
+        ctx.input.keys.push(Key::Tab);
+        ctx.frame(&mut renderer, &mut harness);
+        ctx.input.keys.push(Key::Enter);
+        ctx.frame(&mut renderer, &mut harness);
+        assert_eq!(harness.resets, 0);
+
+        // When disabled even at non-default (240 ms), box is not focusable and Enter must not reset.
+        harness.applied = 240;
+        harness.enabled = false;
+        ctx.frame(&mut renderer, &mut harness);
+        ctx.input.keys.push(Key::Tab);
+        ctx.frame(&mut renderer, &mut harness);
+        ctx.input.keys.push(Key::Enter);
+        ctx.frame(&mut renderer, &mut harness);
+        assert_eq!(harness.resets, 0);
+
+        // When enabled and non-default (240 ms), Tab + Enter triggers reset.
+        harness.enabled = true;
+        ctx.frame(&mut renderer, &mut harness);
+        ctx.input.keys.push(Key::Tab);
+        ctx.frame(&mut renderer, &mut harness);
+        ctx.input.keys.push(Key::Enter);
+        ctx.frame(&mut renderer, &mut harness);
+        assert_eq!(harness.resets, 1);
     }
 }

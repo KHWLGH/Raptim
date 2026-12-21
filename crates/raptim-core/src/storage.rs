@@ -2506,7 +2506,7 @@ pub fn validate_settings(settings: &Settings) -> Result<()> {
             .into(),
         ));
     }
-    if settings.edge_reveal_delay_ms > 1000 {
+    if settings.edge_reveal_delay_ms > Settings::EDGE_REVEAL_DELAY_MAX_MS {
         return Err(Error::Invalid(
             crate::i18n::t(
                 "贴边呼出延迟应在 0–1000 ms 之间",
@@ -2529,7 +2529,9 @@ pub fn validate_settings(settings: &Settings) -> Result<()> {
             .into(),
         ));
     }
-    if !(100..=2000).contains(&settings.edge_collapse_delay_ms) {
+    if !(Settings::EDGE_COLLAPSE_DELAY_MIN_MS..=Settings::EDGE_COLLAPSE_DELAY_MAX_MS)
+        .contains(&settings.edge_collapse_delay_ms)
+    {
         return Err(Error::Invalid(
             crate::i18n::t(
                 "贴边收起延迟应在 100–2000 ms 之间",
@@ -2538,7 +2540,9 @@ pub fn validate_settings(settings: &Settings) -> Result<()> {
             .into(),
         ));
     }
-    if !(100..=2000).contains(&settings.hover_delay_ms) {
+    if !(Settings::HOVER_DELAY_MIN_MS..=Settings::HOVER_DELAY_MAX_MS)
+        .contains(&settings.hover_delay_ms)
+    {
         return Err(Error::Invalid(
             crate::i18n::t(
                 "悬停延迟应在 100–2000 ms 之间",

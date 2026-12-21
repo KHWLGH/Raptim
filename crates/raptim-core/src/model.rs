@@ -1207,6 +1207,17 @@ impl Settings {
     pub const MIDDLE_CLICK_SCOPE_GLOBAL: u8 = 0;
     pub const MIDDLE_CLICK_SCOPE_DESKTOP_TASKBAR: u8 = 1;
     pub const DEFAULT_EDGE_REVEAL_DELAY_MS: u32 = 120;
+    pub const EDGE_REVEAL_DELAY_MIN_MS: u32 = 0;
+    pub const EDGE_REVEAL_DELAY_MAX_MS: u32 = 1000;
+    pub const EDGE_REVEAL_DELAY_STEP_MS: u32 = 20;
+    pub const DEFAULT_EDGE_COLLAPSE_DELAY_MS: u32 = 250;
+    pub const EDGE_COLLAPSE_DELAY_MIN_MS: u32 = 100;
+    pub const EDGE_COLLAPSE_DELAY_MAX_MS: u32 = 2000;
+    pub const EDGE_COLLAPSE_DELAY_STEP_MS: u32 = 50;
+    pub const DEFAULT_HOVER_DELAY_MS: u32 = 350;
+    pub const HOVER_DELAY_MIN_MS: u32 = 100;
+    pub const HOVER_DELAY_MAX_MS: u32 = 2000;
+    pub const HOVER_DELAY_STEP_MS: u32 = 50;
 
     pub fn effective_edge_hide(&self) -> bool {
         self.edge_hide || self.legacy_corner_enabled
@@ -1263,13 +1274,13 @@ impl Default for Settings {
             edge_strip_visible: true,
             edge_strip_width_px: 1,
             edge_reveal_delay_ms: Self::DEFAULT_EDGE_REVEAL_DELAY_MS,
-            edge_collapse_delay_ms: 250,
+            edge_collapse_delay_ms: Self::DEFAULT_EDGE_COLLAPSE_DELAY_MS,
             legacy_corner_enabled: false,
             legacy_corner_mask: 0,
             legacy_corner_delay_ms: 0,
             hide_on_focus_loss: false,
             hover_switch: false,
-            hover_delay_ms: 350,
+            hover_delay_ms: Self::DEFAULT_HOVER_DELAY_MS,
             wheel_switch_tabs: false,
             relative_paths: false,
             hide_after_launch: false,
