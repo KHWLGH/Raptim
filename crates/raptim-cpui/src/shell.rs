@@ -110,7 +110,9 @@ pub fn background_options(theme_mode: u8, ui_scale_percent: u16, en: bool) -> Op
     let zoom = window_zoom_for(1.0, ui_scale_percent, None, ScaleMode::Full);
     Options::new("Raptim")
         .themes(light, dark)
-        .appearance(theme::appearance_for_theme_mode(theme_mode))
+        .appearance(theme::resolved_appearance(platform::resolve_dark_mode(
+            theme_mode,
+        )))
         .text_scale(TextScale::Fixed(1.0))
         .fonts(theme::font_set(en))
         .locale(if en { Locale::en() } else { Locale::zh_cn() })

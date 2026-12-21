@@ -308,6 +308,7 @@ pub struct MainViewState {
     pub dock_overhang_dip: f32,
     pub edge_progress: f32,
     pub edge_strip_dip: f32,
+    pub edge_moving: bool,
     pub inline_kind: i32,
     pub inline_id: i64,
     pub inline_text: String,
@@ -498,6 +499,11 @@ pub(crate) fn dock_insets(edge: Option<Edge>, overhang: f32) -> (f32, f32, f32, 
     }
 }
 
+pub(crate) fn main_surface_width(window_w: f32, edge: Option<Edge>, overhang_dip: f32) -> f32 {
+    let (pad_l, pad_r, _, _) = dock_insets(edge, overhang_dip);
+    (window_w - pad_l - pad_r).max(0.0)
+}
+
 /// Top-level MainWindow render entry called by `CpuiApp::render`.
 #[inline(never)]
 pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
@@ -507,10 +513,17 @@ pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
 
     let (pad_l, pad_r, pad_t, pad_b) =
         dock_insets(app.main_view.dock_edge, app.main_view.dock_overhang_dip);
+    let surface_w = main_surface_width(
+        ui.window_size().0,
+        app.main_view.dock_edge,
+        app.main_view.dock_overhang_dip,
+    );
 
     // Fast path when fully collapsed into the docked edge/corner strip: render only the crisp
     // edge/corner indicator and skip the entire hidden chrome/grid tree.
-    let fully_collapsed = app.main_view.dock_edge.is_some() && app.main_view.edge_progress >= 0.99;
+    let fully_collapsed = app.main_view.dock_edge.is_some()
+        && !app.main_view.edge_moving
+        && app.main_view.edge_progress >= 0.99;
     if fully_collapsed {
         if !app.main_view.was_fully_collapsed {
             app.main_view.was_fully_collapsed = true;
@@ -600,7 +613,13 @@ pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
                         .border(palette.hairline, palette.stroke)
                         .disabled(modal_or_tools_open)
                         .children(|ui| {
-                            chrome::render_titlebar(app, ui, &palette, composing_blocked);
+                            chrome::render_titlebar(
+                                app,
+                                ui,
+                                &palette,
+                                surface_w,
+                                composing_blocked,
+                            );
                             // Disable group bar, category rail, and grid while Search overlay
                             // covers the body below the titlebar.
                             ui.column()
@@ -616,7 +635,7 @@ pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
                                                 .h_fill()
                                                 .bg(palette.subtle_stroke);
                                         }
-                                        grid::render_entry_area(app, ui, &palette);
+                                        grid::render_entry_area(app, ui, &palette, surface_w);
                                     });
                                 });
                         });
@@ -2644,5 +2663,81 @@ mod tests {
         harness.0.collection = cat2;
         ctx.frame(&mut renderer, &mut harness);
         assert_eq!(harness.0.main_view.last_grid_scroll_offset, 0.0);
+    }
+
+    #[test]
+    fn docked_resize_updates_columns_immediately_and_skips_collapse_mid_motion() {
+        use cpui::{App, Context, Offscreen};
+        struct MainHarness(CpuiApp);
+        impl App for MainHarness {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                render(&mut self.0, ui);
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut app =
+            CpuiApp::new_headless_for_preview(dir.path().to_path_buf(), false, false).unwrap();
+        let group = app.store.save_collection(None, None, "G1").unwrap();
+        let cat = app.store.save_collection(None, Some(group), "C1").unwrap();
+        for i in 0..12 {
+            app.store
+                .save_entry(&Entry {
+                    id: 0,
+                    collection_id: cat,
+                    name: format!("Item {i}"),
+                    aliases: String::new(),
+                    notes: String::new(),
+                    target: Target::Url {
+                        url: format!("https://example.com/{i}"),
+                    },
+                    position: i,
+                    icon: vec![],
+                })
+                .unwrap();
+        }
+        app.group = group;
+        app.collection = cat;
+        app.settings.hide_category_rail = false;
+        app.settings.list_view = false;
+        app.settings.tile_view = false;
+        app.settings.icon_size = 1; // min_cell_w = 66.0 when labels shown
+        app.settings.show_icon_labels = true;
+        app.main_view.dock_edge = Some(Edge::Left);
+        app.main_view.dock_overhang_dip = 10.0;
+        app.main_view.edge_progress = 0.0;
+        app.main_view.edge_moving = false;
+        app.refresh().unwrap();
+
+        let (light, _) = crate::theme::themes();
+        let mut ctx = Context::new(light);
+        let mut harness = MainHarness(app);
+
+        // At window_w = 376, surface_w = 366, area_w = 289, avail_w = 262 -> floor(262/66) = 3 cols.
+        let mut narrow = Offscreen::new(376.0, 420.0, 1.0).unwrap();
+        ctx.frame(&mut narrow, &mut harness);
+        assert_eq!(harness.0.main_view.last_grid_columns, 3);
+
+        // Grow by +12 DIP (< 24 DIP threshold that previously pinned stale grid_area_rect.w):
+        // window_w = 388, surface_w = 378, area_w = 301, avail_w = 274 -> floor(274/66) = 4 cols.
+        let mut wide = Offscreen::new(388.0, 420.0, 1.0).unwrap();
+        ctx.frame(&mut wide, &mut harness);
+        assert_eq!(harness.0.main_view.last_grid_columns, 4);
+
+        // Shrink back by -12 DIP -> must drop straight back to 3 cols on the very first frame.
+        ctx.frame(&mut narrow, &mut harness);
+        assert_eq!(harness.0.main_view.last_grid_columns, 3);
+
+        // While animating (edge_moving == true), progress >= 0.99 must NOT enter fully_collapsed.
+        harness.0.main_view.edge_moving = true;
+        harness.0.main_view.edge_progress = 0.995;
+        ctx.frame(&mut narrow, &mut harness);
+        assert!(!harness.0.main_view.was_fully_collapsed);
+
+        // Once settled at rest (edge_moving == false), progress >= 0.99 enters fully_collapsed.
+        harness.0.main_view.edge_moving = false;
+        harness.0.main_view.edge_progress = 1.0;
+        ctx.frame(&mut narrow, &mut harness);
+        assert!(harness.0.main_view.was_fully_collapsed);
     }
 }

@@ -1291,6 +1291,34 @@ fn render_summon_window_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fluent
                     .w_fill();
             });
             card_divider(ui, palette);
+        } else if app.settings.hotkey_enabled
+            && app.policy.hotkey_enabled()
+            && app.hotkey.as_ref().is_some_and(|hk| !hk.is_registered())
+        {
+            ui.row()
+                .w_fill()
+                .px(14)
+                .py(4)
+                .gap(8)
+                .items_center()
+                .children(|ui| {
+                    ui.text(i18n::t(
+                        "当前呼出热键未注册，可能已被其他程序占用。",
+                        "Global hotkey is not registered; it may be occupied by another app.",
+                    ))
+                    .text_size(12)
+                    .text_color(palette.danger)
+                    .w_fill();
+                    if ui
+                        .button(i18n::t("重试", "Retry"))
+                        .outline()
+                        .small()
+                        .clicked()
+                    {
+                        commit(app, app.settings.clone(), SettingErrorTarget::Hotkey, true);
+                    }
+                });
+            card_divider(ui, palette);
         }
 
         let mid_on = app.settings.middle_click_summon;

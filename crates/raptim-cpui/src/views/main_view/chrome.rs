@@ -159,12 +159,17 @@ pub(super) fn render_titlebar(
     app: &mut CpuiApp,
     ui: &mut Ui<'_>,
     palette: &FluentPalette,
+    surface_w: f32,
     composing_blocked: bool,
 ) {
     let search_open = app.main_view.search_open;
     let waterfall = app.settings.hide_category_rail;
     let batch_mode = app.main_view.batch_mode;
-    let titlebar_w = ui.available_width();
+    let titlebar_w = if surface_w > 0.0 {
+        surface_w
+    } else {
+        ui.available_width()
+    };
     let wide_layout = wide_search_bar_layout(titlebar_w);
     let show_add_pin = wide_layout.is_some() || !search_open;
 

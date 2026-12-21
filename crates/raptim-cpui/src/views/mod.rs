@@ -20,7 +20,7 @@ use raptim_core::{i18n, platform};
 pub fn render_window(app: &mut CpuiApp, ui: &mut Ui<'_>) {
     if app.theme_sync_dirty {
         app.theme_sync_dirty = false;
-        ui.set_appearance(theme::appearance_for_theme_mode(app.settings.theme_mode));
+        ui.set_appearance(theme::resolved_appearance(app.is_dark()));
     }
     if app.locale_sync_dirty {
         app.locale_sync_dirty = false;
@@ -59,5 +59,74 @@ pub fn render_window(app: &mut CpuiApp, ui: &mut Ui<'_>) {
         editor_view::render(app, ui);
     } else {
         tools_view::render_fallback_window(app, ui);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cpui::{App, Context, Offscreen};
+
+    #[test]
+    fn render_window_syncs_resolved_appearance_across_theme_modes() {
+        struct RouterHarness {
+            app: CpuiApp,
+            observed_dark: bool,
+        }
+
+        impl App for RouterHarness {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                render_window(&mut self.app, ui);
+                self.observed_dark = ui.theme().is_dark();
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut app =
+            CpuiApp::new_headless_for_preview(dir.path().to_path_buf(), false, false).unwrap();
+        app.settings.theme_mode = 0;
+        let system_dark = platform::resolve_dark_mode(0);
+        let (mut light, mut dark) = theme::themes();
+        // Disable fade animation in this unit test so resolved polarity applies immediately.
+        light.motion = 0.0;
+        dark.motion = 0.0;
+        let mut ctx = Context::new(light);
+        ctx.set_themes(light, dark);
+        let mut renderer = Offscreen::new(396.0, 420.0, 1.0).unwrap();
+        let mut harness = RouterHarness {
+            app,
+            observed_dark: false,
+        };
+
+        // mode 0 (Auto) -> resolved system polarity
+        harness.app.theme_sync_dirty = true;
+        ctx.frame(&mut renderer, &mut harness);
+        ctx.frame(&mut renderer, &mut harness);
+        assert_eq!(ctx.appearance(), theme::resolved_appearance(system_dark));
+        assert_eq!(harness.observed_dark, system_dark);
+
+        // mode 1 (Light)
+        harness.app.settings.theme_mode = 1;
+        harness.app.theme_sync_dirty = true;
+        ctx.frame(&mut renderer, &mut harness);
+        ctx.frame(&mut renderer, &mut harness);
+        assert_eq!(ctx.appearance(), cpui::Appearance::Light);
+        assert!(!harness.observed_dark);
+
+        // mode 2 (Dark)
+        harness.app.settings.theme_mode = 2;
+        harness.app.theme_sync_dirty = true;
+        ctx.frame(&mut renderer, &mut harness);
+        ctx.frame(&mut renderer, &mut harness);
+        assert_eq!(ctx.appearance(), cpui::Appearance::Dark);
+        assert!(harness.observed_dark);
+
+        // mode 0 (Auto) again -> follows resolved system polarity
+        harness.app.settings.theme_mode = 0;
+        harness.app.theme_sync_dirty = true;
+        ctx.frame(&mut renderer, &mut harness);
+        ctx.frame(&mut renderer, &mut harness);
+        assert_eq!(ctx.appearance(), theme::resolved_appearance(system_dark));
+        assert_eq!(harness.observed_dark, system_dark);
     }
 }

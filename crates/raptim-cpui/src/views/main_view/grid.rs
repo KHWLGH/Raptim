@@ -295,9 +295,18 @@ fn sync_viewport_icons(
     app.main_view.last_icon_band_sig = sig;
 }
 
+pub(super) fn grid_area_width(surface_w: f32, waterfall: bool, hairline: f32) -> f32 {
+    (surface_w - if waterfall { 0.0 } else { 76.0 + hairline }).max(0.0)
+}
+
 /// Renders the main item browsing area (Grid / Regular List / Compact List, standard or waterfall).
 #[inline(never)]
-pub(super) fn render_entry_area(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
+pub(super) fn render_entry_area(
+    app: &mut CpuiApp,
+    ui: &mut Ui<'_>,
+    palette: &FluentPalette,
+    surface_w: f32,
+) {
     let scale = ui.scale_factor().max(0.5);
     let icon_logical = app.grid_icon_logical_px();
     let grid_edge = target_physical_edge(icon_logical, scale);
@@ -380,23 +389,9 @@ pub(super) fn render_entry_area(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fl
         section_entries.push((cat_id, name, linked, linked_path, ids));
     }
 
-    // Determine viewport width and adaptive column count.
-    // `ui.available_width()` inside the horizontal body row reports the full row width before
-    // subtracting the 76px category rail + hairline divider, so account for the rail explicitly
-    // and prefer the settled `grid_area_rect.w` once measured.
-    let expected_area_w = ui.available_width()
-        - if waterfall {
-            0.0
-        } else {
-            76.0 + palette.hairline
-        };
-    let area_w = if app.main_view.grid_area_rect.w > 1.0
-        && (app.main_view.grid_area_rect.w - expected_area_w).abs() < 24.0
-    {
-        app.main_view.grid_area_rect.w
-    } else {
-        expected_area_w
-    };
+    // Determine viewport width and adaptive column count deterministically from the current
+    // surface width so horizontal drag-resizing and post-collapse remounts never lag by a frame.
+    let area_w = grid_area_width(surface_w, waterfall, palette.hairline);
     // Subtract scroll container right margin (5 DIP, clearing the 5 DIP native resize edge),
     // left padding (8 DIP), and the dedicated 14 DIP scrollbar gutter (`5 + 8 + 14 = 27`).
     let avail_w = (area_w - 27.0).max(120.0);

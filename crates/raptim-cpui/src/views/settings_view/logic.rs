@@ -394,6 +394,14 @@ fn hook_config_for(app: &CpuiApp, settings: &Settings) -> HookConfig {
 
 /// Validates and commits a modified `Settings` draft with atomic rollback of global hotkey,
 /// mouse hook, and Windows `Run` autostart registry state on any error.
+pub(crate) fn should_reconfigure_hotkey(
+    force_retry: bool,
+    draft: &Settings,
+    current: &Settings,
+) -> bool {
+    force_retry || draft.hotkey_enabled != current.hotkey_enabled || draft.hotkey != current.hotkey
+}
+
 pub fn commit_settings(
     app: &mut CpuiApp,
     ctrl: &mut AppControl<'_>,
@@ -425,12 +433,7 @@ pub fn commit_settings(
         app.settings_state.protected_error.clear();
     }
 
-    let hotkey_changed = force_hotkey_retry
-        || draft.hotkey_enabled != app.settings.hotkey_enabled
-        || draft.hotkey != app.settings.hotkey
-        || (draft.hotkey_enabled
-            && app.policy.hotkey_enabled()
-            && app.hotkey.as_ref().is_some_and(|hk| !hk.is_registered()));
+    let hotkey_changed = should_reconfigure_hotkey(force_hotkey_retry, &draft, &app.settings);
     let hook_changed = draft.middle_click_summon != app.settings.middle_click_summon
         || draft.middle_click_long_press != app.settings.middle_click_long_press
         || draft.middle_click_scope != app.settings.middle_click_scope;
@@ -495,12 +498,21 @@ pub fn commit_settings(
     match app.store.save_settings(&draft) {
         Ok(()) => {
             let previous = std::mem::replace(&mut app.settings, draft);
+            let pin_changed = app.settings.pin_shortcut != previous.pin_shortcut
+                || app.settings.pin_shortcut_enabled != previous.pin_shortcut_enabled;
+            let protected_changed = app.settings.protected_apps != previous.protected_apps;
             app.reconcile_settings(&previous, ctrl);
             sync_tray_tooltip(app);
             refresh_autostart_warning(app);
-            app.settings_state.hotkey_error.clear();
-            app.settings_state.pin_shortcut_error.clear();
-            app.settings_state.protected_error.clear();
+            if hotkey_changed || error_target == SettingErrorTarget::Hotkey {
+                app.settings_state.hotkey_error.clear();
+            }
+            if pin_changed || error_target == SettingErrorTarget::PinShortcut {
+                app.settings_state.pin_shortcut_error.clear();
+            }
+            if protected_changed || error_target == SettingErrorTarget::ProtectedApps {
+                app.settings_state.protected_error.clear();
+            }
             app.settings_state.status.clear();
             app.settings_state.ui_scale_draft = None;
             app.settings_state.strip_width_draft = None;
@@ -1106,5 +1118,22 @@ mod tests {
         state.hotkey_error.clear();
         state.mark_saved();
         assert!(state.saved_until.is_some());
+    }
+
+    #[test]
+    fn should_reconfigure_hotkey_ignores_unrelated_settings_changes() {
+        let current = Settings::default();
+        let mut theme_draft = current.clone();
+        theme_draft.theme_mode = 1;
+        assert!(!should_reconfigure_hotkey(false, &theme_draft, &current));
+        assert!(should_reconfigure_hotkey(true, &theme_draft, &current));
+
+        let mut hotkey_draft = current.clone();
+        hotkey_draft.hotkey = "Ctrl+Alt+K".into();
+        assert!(should_reconfigure_hotkey(false, &hotkey_draft, &current));
+
+        let mut toggle_draft = current.clone();
+        toggle_draft.hotkey_enabled = !current.hotkey_enabled;
+        assert!(should_reconfigure_hotkey(false, &toggle_draft, &current));
     }
 }

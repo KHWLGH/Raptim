@@ -63,6 +63,10 @@ pub fn linked_sync_matches(
     current_epoch == reply_epoch && active_gen == Some(reply_gen)
 }
 
+pub(crate) fn should_defer_post_hide_cleanup(native_visible: bool) -> bool {
+    native_visible
+}
+
 pub(crate) fn should_reposition_on_summon(
     source: ShowSource,
     summon_pos: u8,
@@ -577,7 +581,8 @@ impl CpuiApp {
             }
             AppEvent::PostHideMain => {
                 let hwnd = self.main_hwnd(app);
-                if !platform::is_native_visible(hwnd) {
+                if hwnd != 0 && !platform::is_native_visible(hwnd) {
+                    shell::set_collapsed_appearance(hwnd, CollapsedAppearance::Normal);
                     shell::set_opacity(hwnd, 1.0, false);
                 }
             }
@@ -1380,6 +1385,7 @@ impl CpuiApp {
         let scale = self.main_effective_scale.max(0.5);
         self.main_view.edge_progress = self.edge_progress;
         self.main_view.edge_strip_dip = self.edge_strip_px() as f32 / scale;
+        self.main_view.edge_moving = self.edge_motion.is_some();
         let hwnd = self.main_hwnd(app);
         if hwnd != 0 {
             let dock_target = self
@@ -1927,6 +1933,7 @@ impl CpuiApp {
         self.sync_edge_appearance(app);
         // Show strictly unfocused via CPUI's Win32 SW_SHOWNOACTIVATE patch, then verify timers
         // and icon visibility once `Runner::apply` has actually mapped the HWND.
+        shell::set_opacity(hwnd, 1.0, false);
         app.show_window_unfocused(WINDOW_MAIN);
         self.apply_theme(app);
         self.install_external_drop(app);
@@ -2070,6 +2077,9 @@ impl CpuiApp {
         ));
         self.sync_edge_appearance(app);
         if !hidden {
+            // Queue a paint while still parked at the edge so the icon grid replaces any
+            // collapsed strip-only canvas before the first slide frame exposes it.
+            shell::request_redraw_hwnd(hwnd);
             self.apply_theme(app);
         }
         self.apply_main_topmost(true, app);
@@ -2155,6 +2165,7 @@ impl CpuiApp {
                 self.drag = DragState::Idle;
             }
             self.was_sizing = false;
+            let _ = platform::take_sized(hwnd);
             self.resize_grace_until = None;
             self.edge_motion = None;
             self.edge_hold.clear();
@@ -2170,7 +2181,8 @@ impl CpuiApp {
             return;
         }
         let geometry = self.main_geometry(app);
-        if self.was_sizing {
+        let finished_sizing = self.was_sizing || platform::take_sized(hwnd);
+        if finished_sizing {
             self.was_sizing = false;
             self.resize_grace_until = Some(now + Duration::from_millis(700));
             self.edge_since = now;
@@ -2185,9 +2197,11 @@ impl CpuiApp {
                 let next_anchor = old_anchor.with_visible(visible, work, os_scale, Some(monitor));
                 self.phase.dock_at(next_anchor.clone(), false, false);
                 self.sync_dock_overhang_force(true, app);
-                let rect = next_anchor.hwnd_rect(self.dock_overhang_for(next_anchor.edge));
-                shell::set_bounds(hwnd, rect);
-                shell::move_clipped(hwnd, (rect.x, rect.y), next_anchor.work);
+                if self.dock_overhang.is_none() {
+                    let rect = next_anchor.hwnd_rect(0);
+                    shell::set_bounds(hwnd, rect);
+                    shell::move_clipped(hwnd, (rect.x, rect.y), next_anchor.work);
+                }
             }
             self.save_window(true, app);
         }
@@ -2397,6 +2411,7 @@ impl CpuiApp {
                 let y = (start.y as f32 + (end.1 - start.y) as f32 * value).round() as i32;
                 let done =
                     sampled_done || ((x, y) == target_pos && (value - motion.to).abs() < 0.015);
+                let prev_progress = self.edge_progress;
                 self.edge_progress = if done { motion.to } else { value };
                 let pos = if done { target_pos } else { (x, y) };
                 shell::move_clipped(hwnd, pos, anchor.work);
@@ -2408,7 +2423,7 @@ impl CpuiApp {
                     }
                 }
                 self.sync_edge_appearance(app);
-                if done || self.edge_progress > 0.60 {
+                if done || self.edge_progress > 0.60 || prev_progress > 0.60 {
                     shell::request_redraw_hwnd(hwnd);
                 }
             }
@@ -2424,10 +2439,14 @@ impl CpuiApp {
             let opacity =
                 self.focus_hide
                     .opacity(self.settings.hide_on_focus_loss, focused, animated, now);
-            shell::set_opacity(hwnd, opacity, true);
             if opacity == 0.0 && self.settings.hide_on_focus_loss {
+                if animated {
+                    shell::set_opacity(hwnd, 0.0, true);
+                }
                 self.hide_all(app);
                 self.focus_hide.reset();
+            } else {
+                shell::set_opacity(hwnd, opacity, true);
             }
         }
     }
@@ -2832,12 +2851,13 @@ impl CpuiApp {
             app.hide_window(WINDOW_MAIN);
         }
         if main_hwnd != 0 {
-            shell::set_collapsed_appearance(main_hwnd, CollapsedAppearance::Normal);
-            // CPUI applies the hide request after update. Keep the final fade alpha until the
-            // HWND is hidden, or dropping WS_EX_LAYERED can flash an opaque frame.
-            if platform::is_native_visible(main_hwnd) {
+            // CPUI applies the hide request after update. Keep collapsed appearance and final
+            // fade alpha until the HWND is hidden so uncloaking or dropping WS_EX_LAYERED cannot
+            // flash a frame before SW_HIDE takes effect.
+            if should_defer_post_hide_cleanup(platform::is_native_visible(main_hwnd)) {
                 self.post_apply(AppEvent::PostHideMain);
             } else {
+                shell::set_collapsed_appearance(main_hwnd, CollapsedAppearance::Normal);
                 shell::set_opacity(main_hwnd, 1.0, false);
             }
             shell::topmost(main_hwnd, false);
@@ -5723,5 +5743,11 @@ mod tests {
             true, false, 0.0, false, true, true, false, false, false, false, false, 0, false,
             false, true
         ));
+    }
+
+    #[test]
+    fn post_hide_cleanup_defers_only_while_native_window_is_visible() {
+        assert!(should_defer_post_hide_cleanup(true));
+        assert!(!should_defer_post_hide_cleanup(false));
     }
 }

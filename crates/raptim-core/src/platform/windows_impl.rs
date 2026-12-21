@@ -1343,6 +1343,19 @@ pub fn is_sizing(window: NativeWindow) -> bool {
         .is_some_and(|hwnd| unsafe { prop_value(hwnd, w!("Raptim.Sizing")) != 0 })
 }
 
+pub fn take_sized(window: NativeWindow) -> bool {
+    let Some(hwnd) = hwnd_from_native(window) else {
+        return false;
+    };
+    unsafe {
+        if prop_value(hwnd, w!("Raptim.Sized")) == 0 {
+            return false;
+        }
+        set_prop_value(hwnd, w!("Raptim.Sized"), 0);
+        true
+    }
+}
+
 pub fn cursor_on_resize_border(window: NativeWindow, cursor: (i32, i32), allowed_mask: u8) -> bool {
     hwnd_from_native(window).is_some_and(|hwnd| {
         matches!(
@@ -1426,7 +1439,18 @@ unsafe extern "system" fn frame_proc(
             }
             WM_EXITSIZEMOVE => {
                 set_prop_value(hwnd, w!("Raptim.Sizing"), 0);
+                set_prop_value(hwnd, w!("Raptim.Sized"), 1);
                 DefSubclassProc(hwnd, message, wparam, lparam)
+            }
+            WM_SIZE
+                if prop_value(hwnd, w!("Raptim.Sizing")) != 0
+                    && prop_value(hwnd, w!("Raptim.EdgeClip")) == 2 =>
+            {
+                let res = DefSubclassProc(hwnd, message, wparam, lparam);
+                if let Some((_, work)) = geometry(hwnd.0 as NativeWindow) {
+                    clip_to_work_area(hwnd, work, 0.0);
+                }
+                res
             }
             WM_NCHITTEST => {
                 if launcher && !GetPropW(hwnd, w!("Raptim.Drag")).is_invalid() {
@@ -1526,6 +1550,7 @@ unsafe extern "system" fn frame_proc(
                     w!("Raptim.Cloaked"),
                     w!("Raptim.Alpha"),
                     w!("Raptim.Sizing"),
+                    w!("Raptim.Sized"),
                     w!("Raptim.ResizeMask"),
                     w!("Raptim.DragMoved"),
                 ] {
@@ -2806,6 +2831,34 @@ mod tests {
             set_prop_value(hwnd, w!("Raptim.DragMoved"), 1);
             assert!(take_drag_moved(native));
             assert!(!take_drag_moved(native));
+            let _ = DestroyWindow(hwnd);
+        }
+    }
+
+    #[test]
+    fn take_sized_tracks_and_clears_hwnd_property() {
+        assert!(!take_sized(0));
+        unsafe {
+            let hwnd = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                PCWSTR::null(),
+                WINDOW_STYLE(0),
+                0,
+                0,
+                0,
+                0,
+                Some(HWND_MESSAGE),
+                None,
+                None,
+                None,
+            )
+            .expect("create message-only test window");
+            let native: NativeWindow = hwnd.0 as isize;
+            assert!(!take_sized(native));
+            set_prop_value(hwnd, w!("Raptim.Sized"), 1);
+            assert!(take_sized(native));
+            assert!(!take_sized(native));
             let _ = DestroyWindow(hwnd);
         }
     }

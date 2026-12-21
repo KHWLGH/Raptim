@@ -213,6 +213,16 @@ pub fn appearance_for_theme_mode(theme_mode: u8) -> Appearance {
     }
 }
 
+/// Maps a resolved dark-mode boolean to an explicit `cpui::Appearance` so live Windows
+/// system-theme changes propagate through CPUI even when `native_appearance_watch` is disabled.
+pub fn resolved_appearance(dark: bool) -> Appearance {
+    if dark {
+        Appearance::Dark
+    } else {
+        Appearance::Light
+    }
+}
+
 fn windows_fonts_dir() -> PathBuf {
     std::env::var_os("SystemRoot")
         .or_else(|| std::env::var_os("windir"))
@@ -321,6 +331,8 @@ mod tests {
         assert_eq!(appearance_for_theme_mode(1), Appearance::Light);
         assert_eq!(appearance_for_theme_mode(2), Appearance::Dark);
         assert_eq!(appearance_for_theme_mode(99), Appearance::System);
+        assert_eq!(resolved_appearance(false), Appearance::Light);
+        assert_eq!(resolved_appearance(true), Appearance::Dark);
     }
 
     #[test]
