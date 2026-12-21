@@ -575,6 +575,12 @@ impl CpuiApp {
                 self.schedule_interaction(app);
                 self.sync_poll_timer(app);
             }
+            AppEvent::PostHideMain => {
+                let hwnd = self.main_hwnd(app);
+                if !platform::is_native_visible(hwnd) {
+                    shell::set_opacity(hwnd, 1.0, false);
+                }
+            }
             AppEvent::HideToTray => {
                 self.hide_all(app);
             }
@@ -2827,7 +2833,13 @@ impl CpuiApp {
         }
         if main_hwnd != 0 {
             shell::set_collapsed_appearance(main_hwnd, CollapsedAppearance::Normal);
-            shell::set_opacity(main_hwnd, 1.0, false);
+            // CPUI applies the hide request after update. Keep the final fade alpha until the
+            // HWND is hidden, or dropping WS_EX_LAYERED can flash an opaque frame.
+            if platform::is_native_visible(main_hwnd) {
+                self.post_apply(AppEvent::PostHideMain);
+            } else {
+                shell::set_opacity(main_hwnd, 1.0, false);
+            }
             shell::topmost(main_hwnd, false);
             shell::set_dock_state_flags(main_hwnd, false, false, None);
         }
