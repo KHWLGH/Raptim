@@ -2018,9 +2018,10 @@ fn render_data_about_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPal
 
             let mut start_backup = false;
             let mut start_restore = false;
+            let mut start_import = false;
             let mut open_err_log = false;
             let has_error_log = app.settings_state.has_error_log;
-            let dialog_busy = app.file_dialog_open();
+            let dialog_busy = app.file_dialog_open() || app.is_data_import_busy();
 
             ui.row().w_fill().px(14).py(7).gap(8).children(|ui| {
                 if ui
@@ -2052,11 +2053,26 @@ fn render_data_about_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPal
                 }
             });
 
+            ui.row().w_fill().px(14).pb(7).gap(8).children(|ui| {
+                if ui
+                    .button(i18n::t("导入数据", "Import data"))
+                    .outline()
+                    .w_fill()
+                    .disabled(dialog_busy)
+                    .clicked()
+                {
+                    start_import = true;
+                }
+            });
+
             if start_backup {
                 logic::open_backup_dialog(app);
             }
             if start_restore {
                 logic::open_restore_dialog(app);
+            }
+            if start_import {
+                app.events.send(AppEvent::UiCommand(UiCommand::OpenImport));
             }
             if open_err_log {
                 if let Some(path) = diagnostics::error_log_path().filter(|p| p.exists()) {

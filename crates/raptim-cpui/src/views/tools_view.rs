@@ -58,11 +58,24 @@ pub struct ToolsState {
     pub(crate) conversion_scope: HashSet<i64>,
     pub(crate) conversion_expanded: HashSet<i64>,
     pub(crate) conversion_status: String,
+    pub import_open: bool,
+    pub import_busy_source: Option<String>,
+    pub import_generation: u64,
+    pub(crate) import_detected_paths: Vec<(String, Option<std::path::PathBuf>)>,
 }
 
 impl ToolsState {
     pub fn any_open(&self) -> bool {
-        self.discover_open || self.broken_open || self.conversion_open
+        self.discover_open || self.broken_open || self.conversion_open || self.import_open
+    }
+
+    /// Opens the external-launcher Import Data overlay without querying disk paths.
+    #[inline(never)]
+    pub fn open_preview_import(&mut self) {
+        self.import_generation = self.import_generation.wrapping_add(1).max(1);
+        self.import_busy_source = None;
+        self.import_detected_paths.clear();
+        self.import_open = true;
     }
 
     /// Opens the Scan & Import overlay with pre-populated rows without spawning a system scan.
@@ -210,13 +223,22 @@ pub fn render_overlays(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalet
         render_broken_overlay(app, ui, palette);
     } else if app.tools_state.conversion_open {
         render_conversion_overlay(app, ui, palette);
+    } else if app.tools_state.import_open {
+        render_import_overlay(app, ui, palette);
     }
 
     // Handle Escape AFTER rendering widgets so any CPUI popup/select inside a tools overlay
     // closes first, and honor cross-frame IME commit guard.
     let composing_blocked = !ui.input().preedit.is_empty()
         || (app.main_view.was_composing && !ui.input().text.is_empty());
-    if was_open && app.tools_state.any_open() && !composing_blocked && ui.key_pressed(Key::Escape) {
+    let import_blocked =
+        app.tools_state.import_open && (app.is_data_import_busy() || app.file_dialog_open());
+    if was_open
+        && app.tools_state.any_open()
+        && !composing_blocked
+        && !import_blocked
+        && ui.key_pressed(Key::Escape)
+    {
         let _ = ui.take_key(Key::Escape);
         logic::close_all_and_cleanup(app);
     }
@@ -1188,6 +1210,180 @@ fn render_conversion_overlay(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fluen
         logic::apply_conversion(app);
     } else if do_close {
         logic::close_conversion(app);
+    }
+}
+
+// =============================================================================
+// 4. External Launcher Data Import Overlay (pure-text source list)
+// =============================================================================
+
+#[inline(never)]
+fn render_import_overlay(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
+    let importers = raptim_core::data_import::importers();
+    if app.tools_state.import_detected_paths.len() != importers.len() {
+        app.tools_state.import_detected_paths = importers
+            .iter()
+            .map(|imp| (imp.descriptor().id.to_string(), imp.detected_path()))
+            .collect();
+    }
+
+    let import_busy = app.is_data_import_busy();
+    let dialog_busy = app.file_dialog_open() || import_busy;
+    let insets = crate::views::main_view::dock_insets(
+        app.main_view.dock_edge,
+        app.main_view.dock_overhang_dip,
+    );
+
+    let mut do_close = false;
+    let mut picked_source: Option<&'static str> = None;
+
+    let backdrop_clicked = tools_modal_card(ui, palette, insets, &mut |ui| {
+        // Header row
+        ui.row()
+            .w_fill()
+            .gap(8)
+            .items_center()
+            .justify_between()
+            .children(|ui| {
+                ui.row().gap(6).items_center().children(|ui| {
+                    ui.icon(IconName::FolderOpen)
+                        .size(16)
+                        .text_color(palette.accent);
+                    ui.text(i18n::t("导入数据", "Import Data"))
+                        .text_size(14)
+                        .font_semibold()
+                        .text_color(palette.foreground);
+                });
+                if !dialog_busy
+                    && ui_helpers::chrome_icon_button(
+                        ui,
+                        palette,
+                        IconName::Close,
+                        i18n::t("关闭", "Close"),
+                        false,
+                        false,
+                        true,
+                    )
+                    .clicked()
+                {
+                    do_close = true;
+                }
+            });
+
+        ui.text(i18n::t(
+            "选择要导入数据的软件，然后选择它保存数据的文件。每个来源分组会创建或复用同名分组，重复项目会自动跳过。",
+            "Choose a launcher and select its data file. Each source group maps to a Raptim group with the same name, and duplicates are skipped.",
+        ))
+        .text_size(12)
+        .text_color(palette.muted);
+
+        ui.scroll()
+            .fill()
+            .gap(8)
+            .scrollbar(Scrollbar::Auto)
+            .scrollbar_gutter()
+            .children(|ui| {
+                for importer in importers {
+                    let desc = importer.descriptor();
+                    let is_this_busy = app
+                        .tools_state
+                        .import_busy_source
+                        .as_deref()
+                        .is_some_and(|id| id == desc.id);
+                    let detected = app
+                        .tools_state
+                        .import_detected_paths
+                        .iter()
+                        .find(|(id, _)| id == desc.id)
+                        .and_then(|(_, path)| path.as_ref());
+
+                    ui.column()
+                        .w_fill()
+                        .gap(6)
+                        .p(10)
+                        .bg(palette.surface)
+                        .border(palette.hairline, palette.subtle_stroke)
+                        .rounded(palette.radius_md)
+                        .children(|ui| {
+                            ui.row()
+                                .w_fill()
+                                .gap(8)
+                                .items_center()
+                                .justify_between()
+                                .children(|ui| {
+                                    ui.text(desc.name())
+                                        .text_size(13)
+                                        .font_semibold()
+                                        .text_color(palette.foreground)
+                                        .truncate();
+                                    ui.row()
+                                        .px(6)
+                                        .py(2)
+                                        .bg(palette.control_bg)
+                                        .border(palette.hairline, palette.subtle_stroke)
+                                        .rounded(palette.radius_sm)
+                                        .children(|ui| {
+                                            ui.text(desc.data_file_name())
+                                                .mono()
+                                                .text_size(11)
+                                                .text_color(palette.muted);
+                                        });
+                                });
+
+                            let location_line = format!(
+                                "{}{}",
+                                i18n::t("存储位置：", "Location: "),
+                                desc.location()
+                            );
+                            let loc_resp = ui
+                                .text(&location_line)
+                                .text_size(11.5)
+                                .text_color(palette.muted)
+                                .w_fill()
+                                .response();
+                            ui.tooltip(&loc_resp, &location_line);
+
+                            if let Some(path) = detected {
+                                let path_text = path.to_string_lossy().into_owned();
+                                let detected_line = format!(
+                                    "{}{}",
+                                    i18n::t("已检测到：", "Detected at: "),
+                                    path_text
+                                );
+                                let det_resp = ui
+                                    .text(&detected_line)
+                                    .text_size(11)
+                                    .text_color(palette.accent)
+                                    .w_fill()
+                                    .truncate()
+                                    .response();
+                                ui.tooltip(&det_resp, &path_text);
+                            }
+
+                            let btn_label = if is_this_busy {
+                                i18n::t("正在导入…", "Importing…")
+                            } else {
+                                i18n::t("选择文件并导入", "Choose file & import")
+                            };
+                            if ui
+                                .button(btn_label)
+                                .outline()
+                                .w_fill()
+                                .loading(is_this_busy)
+                                .disabled(dialog_busy)
+                                .clicked()
+                            {
+                                picked_source = Some(desc.id);
+                            }
+                        });
+                }
+            });
+    });
+
+    if let Some(source_id) = picked_source {
+        logic::begin_external_import_pick(app, source_id);
+    } else if (backdrop_clicked || do_close) && !dialog_busy {
+        logic::close_import(app);
     }
 }
 

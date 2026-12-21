@@ -169,6 +169,7 @@ impl CpuiApp {
             data_dir,
             initial: None,
             data_epoch: 1,
+            data_epoch_atomic: Arc::new(AtomicU64::new(1)),
             collections: Vec::new(),
             entries: Vec::new(),
             settings,
@@ -240,6 +241,8 @@ impl CpuiApp {
             importing: false,
             pending_import: None,
             restore_generation: 0,
+            import_task_seq: 0,
+            import_apply_inflight: false,
             linked_sync_inflight: HashSet::new(),
             linked_sync_last: HashMap::new(),
             linked_sync_gen: HashMap::new(),
@@ -414,5 +417,35 @@ mod tests {
         .expect("render real settings_view");
         assert_eq!((sw, sh), (472, 492));
         assert_eq!(srgb.len(), 472 * 492 * 3);
+
+        for (dark, en) in [(false, false), (true, true)] {
+            let mut imp_app =
+                CpuiApp::new_headless_for_preview(PathBuf::from(r"D:\Tools\Raptim"), dark, en)
+                    .expect("headless import overlay app");
+            imp_app.collections = vec![
+                Collection {
+                    id: 1,
+                    parent_id: None,
+                    name: "Common".into(),
+                    position: 0,
+                },
+                Collection {
+                    id: 2,
+                    parent_id: Some(1),
+                    name: "Default".into(),
+                    position: 0,
+                },
+            ];
+            imp_app.group = 1;
+            imp_app.collection = 2;
+            imp_app.tools_state.open_preview_import();
+            imp_app.sync_preview_indices();
+            let (iw, ih, irgb) = render_app_rgb(imp_app, 396.0, 540.0, 1.0, dark, en, |app, ui| {
+                main_view::render(app, ui);
+            })
+            .expect("render main_view with pure-text import overlay");
+            assert_eq!((iw, ih), (396, 540));
+            assert_eq!(irgb.len(), 396 * 540 * 3);
+        }
     }
 }

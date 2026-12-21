@@ -93,6 +93,7 @@ pub enum UiCommand {
     OpenDiscover,
     OpenBroken,
     OpenConversion(bool),
+    OpenImport,
     RemoveEntry(i64),
     ConfirmDeleteEntry(i64, String),
     CancelDeleteEntry,
@@ -182,6 +183,17 @@ pub enum AppEvent {
         result: Result<Box<PreparedRestore>, String>,
     },
     BackupFinished(Result<(), String>),
+    ImportParsed {
+        generation: u64,
+        source_id: String,
+        path: PathBuf,
+        result: Result<raptim_core::data_import::ImportedData, String>,
+    },
+    ImportApplied {
+        task_id: u64,
+        epoch: u64,
+        result: Result<Box<ImportApplyPayload>, String>,
+    },
     LaunchFinished(i64, Option<Failure>),
     LinkedFolderScanned {
         epoch: u64,
@@ -413,6 +425,7 @@ pub struct CpuiApp {
     pub data_dir: PathBuf,
     pub initial: Option<InitialState>,
     pub data_epoch: u64,
+    pub data_epoch_atomic: Arc<AtomicU64>,
 
     // Domain library
     pub collections: Vec<Collection>,
@@ -494,6 +507,8 @@ pub struct CpuiApp {
     pub importing: bool,
     pub pending_import: Option<PreparedRestore>,
     pub restore_generation: u64,
+    pub import_task_seq: u64,
+    pub import_apply_inflight: bool,
     pub linked_sync_inflight: HashSet<i64>,
     pub linked_sync_last: HashMap<i64, Instant>,
     pub linked_sync_gen: HashMap<i64, u64>,
@@ -513,9 +528,28 @@ pub struct CpuiApp {
     pub tools_state: ToolsState,
 }
 
+/// Snapshot payload returned by a background external-launcher import transaction.
+pub struct ImportApplyPayload {
+    pub snapshot: raptim_core::data_import::ImportSnapshot,
+    pub source_id: String,
+    pub path: PathBuf,
+    pub group_count: usize,
+    pub warnings: usize,
+}
+
 impl CpuiApp {
     pub fn file_dialog_open(&self) -> bool {
         self.file_dialog_kind.is_some() || self.custom_file_dialog_open
+    }
+
+    pub fn is_data_import_busy(&self) -> bool {
+        self.tools_state.import_busy_source.is_some() || self.import_apply_inflight
+    }
+
+    pub fn bump_data_epoch(&mut self) {
+        self.data_epoch = self.data_epoch.wrapping_add(1);
+        self.data_epoch_atomic
+            .store(self.data_epoch, Ordering::Release);
     }
 
     /// Enqueues a closure to execute on the next `App::update` turn with full `&mut AppControl<'_>`

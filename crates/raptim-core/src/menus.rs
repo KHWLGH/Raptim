@@ -142,7 +142,7 @@ pub fn region(kind: i32, command: u32) -> Option<Region> {
                 || command == VIEW_BASE + 16
             {
                 Some(Region::Manage)
-            } else if (1..=9).contains(&command) {
+            } else if (1..=10).contains(&command) {
                 Some(Region::App)
             } else {
                 None
@@ -241,6 +241,7 @@ fn tree_for_locale(kind: i32, ctx: &MenuContext, locale: crate::i18n::Locale) ->
                 vec![
                     MenuItem::action(s("备份数据库…", "Back up Database…"), 1).icon('\u{e74e}'),
                     MenuItem::action(s("恢复备份…", "Restore Backup…"), 2).icon('\u{e8e5}'),
+                    MenuItem::action(s("导入数据…", "Import Data…"), 10).icon('\u{e8b5}'),
                     MenuItem::separator(),
                     MenuItem::action(s("检查失效项目…", "Check Broken Items…"), 3).icon('\u{e9ce}'),
                     MenuItem::action(s("转换为相对路径…", "Convert to Relative Paths…"), 6)

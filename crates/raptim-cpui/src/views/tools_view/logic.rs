@@ -5,10 +5,10 @@
 //! - Expandable Group/Category tri-state checkbox tree and atomic batch path conversion
 //! - Deterministic buffer cleanup on overlay close
 
-use crate::state::{AppEvent, CpuiApp};
+use crate::state::{AppEvent, CpuiApp, ImportApplyPayload};
 use crate::views::tools_view::{BrokenItem, ToolsState};
 use raptim_core::{
-    commands, i18n,
+    commands, data_import, i18n,
     model::{Collection, Entry, Settings, Target},
     paths,
     platform::{self, DiscoveredApp},
@@ -229,45 +229,216 @@ pub fn import_selected_discovered(app: &mut CpuiApp) {
                         (e.id, e.target.clone(), icon_sources.get(&key).cloned())
                     })
                     .collect();
-                fill_icons_with_sources(app, wanted);
+                app.fill_icons_with_sources(wanted);
             });
         }
         Err(e) => app.status(e),
     }
 }
 
-fn fill_icons_with_sources(app: &CpuiApp, wanted: Vec<(i64, Target, Option<PathBuf>)>) {
-    if wanted.is_empty() {
+// =============================================================================
+// External Launcher Data Import
+// =============================================================================
+
+pub fn begin_external_import_pick(app: &mut CpuiApp, source_id: &str) {
+    if app.is_data_import_busy() || app.file_dialog_open() {
         return;
     }
-    let base = app.data_dir.clone();
+    let Some(importer) = data_import::find_importer(source_id) else {
+        return;
+    };
+    let desc = importer.descriptor();
+    let source_id_owned = desc.id.to_string();
+    let filter_label = i18n::t("配置文件", "Config files").to_string();
+    let initial_dir = importer
+        .detected_path()
+        .and_then(|path| path.parent().map(Path::to_path_buf))
+        .filter(|path| path.is_dir());
+    let extensions = desc.extensions;
+    let generation = app.tools_state.import_generation;
+
+    app.run_file_dialog(
+        move || {
+            let filters: [(&str, &[&str]); 1] = [(&filter_label, extensions)];
+            platform::pick_file_with_filters(initial_dir.as_deref(), &filters)
+        },
+        move |app, picked| {
+            let Some(path) = picked else {
+                return;
+            };
+            if generation != app.tools_state.import_generation || !app.tools_state.import_open {
+                return;
+            }
+            app.tools_state.import_busy_source = Some(source_id_owned.clone());
+            let sink = app.events.clone();
+            let source_id = source_id_owned.clone();
+            let generation = app.tools_state.import_generation;
+            std::thread::spawn(move || {
+                let result =
+                    data_import::parse_import_file(&source_id, &path).map_err(|e| e.to_string());
+                sink.send(AppEvent::ImportParsed {
+                    generation,
+                    source_id,
+                    path,
+                    result,
+                });
+            });
+        },
+    );
+}
+
+pub fn begin_external_import_apply(
+    app: &mut CpuiApp,
+    source_id: String,
+    path: PathBuf,
+    data: data_import::ImportedData,
+) {
+    app.import_task_seq = app.import_task_seq.wrapping_add(1).max(1);
+    app.import_apply_inflight = true;
+    let task_id = app.import_task_seq;
     let epoch = app.data_epoch;
+    let db_path = app.data_dir.join("raptim.db");
+    let relative_base = app.settings.relative_paths.then(|| app.data_dir.clone());
+    let group_count = data
+        .categories
+        .iter()
+        .filter(|category| !category.entries.is_empty())
+        .count();
+    let warnings = data.warnings.len();
     let sink = app.events.clone();
     std::thread::spawn(move || {
-        let mut batch = Vec::new();
-        for (id, target, source) in wanted {
-            let icon = source
-                .as_deref()
-                .map(platform::shell_icon)
-                .filter(|bytes| !bytes.is_empty())
-                .unwrap_or_else(|| platform::icon_for(&target, &base));
-            if !icon.is_empty() {
-                batch.push((id, target.duplicate_key(), icon));
-            }
-            if batch.len() >= 16 {
-                sink.send(AppEvent::BatchIconsReady {
-                    epoch,
-                    icons: std::mem::take(&mut batch),
-                });
-            }
-        }
-        if !batch.is_empty() {
-            sink.send(AppEvent::BatchIconsReady {
-                epoch,
-                icons: batch,
-            });
-        }
+        let result = data_import::apply_import_in_database(
+            &db_path,
+            &data,
+            data_import::ImportPlacement::SourceGroups,
+            relative_base.as_deref(),
+        )
+        .map(|snapshot| {
+            Box::new(ImportApplyPayload {
+                snapshot,
+                source_id,
+                path,
+                group_count,
+                warnings,
+            })
+        })
+        .map_err(|error| error.to_string());
+        sink.send(AppEvent::ImportApplied {
+            task_id,
+            epoch,
+            result,
+        });
     });
+}
+
+pub fn apply_external_import_completion(app: &mut CpuiApp, payload: ImportApplyPayload) -> String {
+    let ImportApplyPayload {
+        snapshot,
+        source_id,
+        path,
+        group_count,
+        warnings,
+    } = payload;
+    let data_import::ImportSnapshot {
+        summary,
+        collections,
+        entries,
+        has_icon,
+        dirty_icons,
+        all_icons_dirty,
+        icon_jobs,
+    } = snapshot;
+    let entry_count = entries.len();
+    app.apply_library_snapshot(collections, entries, has_icon, dirty_icons, all_icons_dirty);
+    let _ = app.store.sync_after_background_snapshot(entry_count);
+    if let Some(group_id) = summary.group_id {
+        app.group = group_id;
+        if let Some(category_id) = summary.first_category_id {
+            app.collection = category_id;
+        }
+        app.rebuild_navigation();
+    }
+    // Keep bulk import backfill strictly offline-first so dead/intranet URLs cannot stall the
+    // background icon thread (explicit local `icon_source` paths are still honored).
+    let local_jobs: Vec<(i64, Target, Option<PathBuf>)> = icon_jobs
+        .into_iter()
+        .filter(|(_, target, source)| {
+            source.is_some()
+                || !matches!(
+                    target,
+                    Target::Url { .. } | Target::SystemAction { .. } | Target::Keystroke { .. }
+                )
+        })
+        .collect();
+    let loading_icons = !local_jobs.is_empty();
+    app.fill_icons_with_sources(local_jobs);
+    format_external_import_summary(
+        &source_id,
+        &path,
+        group_count,
+        warnings,
+        &summary,
+        loading_icons,
+    )
+}
+
+fn format_external_import_summary(
+    source_id: &str,
+    path: &Path,
+    group_count: usize,
+    warnings: usize,
+    summary: &data_import::ImportSummary,
+    loading_icons: bool,
+) -> String {
+    let source_name = data_import::find_importer(source_id)
+        .map(|importer| importer.descriptor().name())
+        .unwrap_or(source_id);
+    let file_name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| source_id.to_string());
+    let ignored = warnings + summary.entries_failed;
+    let mut message = if i18n::is_en() {
+        if summary.entries_added == 0 {
+            format!("No new items imported from {source_name} ({file_name})")
+        } else {
+            format!(
+                "Imported {} item(s) from {source_name} ({file_name}) into {group_count} group(s)",
+                summary.entries_added
+            )
+        }
+    } else if summary.entries_added == 0 {
+        format!("未从 {source_name}（{file_name}）导入新项目")
+    } else {
+        format!(
+            "已从 {source_name}（{file_name}）导入 {} 项到 {group_count} 个分组",
+            summary.entries_added
+        )
+    };
+    if summary.entries_skipped > 0 {
+        if i18n::is_en() {
+            message.push_str(&format!(
+                ", skipped {} duplicate(s)",
+                summary.entries_skipped
+            ));
+        } else {
+            message.push_str(&format!("，跳过 {} 项重复", summary.entries_skipped));
+        }
+    }
+    if ignored > 0 {
+        if i18n::is_en() {
+            message.push_str(&format!(", ignored {ignored} invalid record(s)"));
+        } else {
+            message.push_str(&format!("，忽略 {ignored} 条异常记录"));
+        }
+    }
+    if loading_icons {
+        message.push_str(i18n::t(
+            "，正在后台补充图标",
+            ", loading icons in background",
+        ));
+    }
+    message
 }
 
 // =============================================================================
@@ -736,9 +907,9 @@ pub fn recompute_conversion_preview(app: &mut CpuiApp) {
 }
 
 pub fn apply_conversion(app: &mut CpuiApp) {
-    if app.importing || app.editor_state.open {
+    if app.importing || app.is_data_import_busy() || app.editor_state.open {
         app.tools_state.conversion_status = i18n::t(
-            "请先完成收录或项目编辑",
+            "请先完成收录、导入或项目编辑",
             "Finish importing or editing first",
         )
         .into();
@@ -832,6 +1003,14 @@ pub fn clear_conversion_buffers(state: &mut ToolsState) {
     state.conversion_status.shrink_to_fit();
 }
 
+pub fn clear_import_buffers(state: &mut ToolsState) {
+    state.import_open = false;
+    state.import_busy_source = None;
+    state.import_generation = state.import_generation.wrapping_add(1);
+    state.import_detected_paths.clear();
+    state.import_detected_paths.shrink_to_fit();
+}
+
 pub fn close_discover(app: &mut CpuiApp) {
     clear_discover_buffers(&mut app.tools_state);
 }
@@ -845,10 +1024,17 @@ pub fn close_conversion(app: &mut CpuiApp) {
     clear_conversion_buffers(&mut app.tools_state);
 }
 
+pub fn close_import(app: &mut CpuiApp) {
+    clear_import_buffers(&mut app.tools_state);
+}
+
 pub fn close_all_and_cleanup(app: &mut CpuiApp) {
     close_discover(app);
     close_broken(app);
     close_conversion(app);
+    if !app.is_data_import_busy() && !app.file_dialog_open() {
+        close_import(app);
+    }
 }
 
 #[cfg(test)]

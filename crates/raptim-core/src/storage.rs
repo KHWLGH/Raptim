@@ -158,6 +158,74 @@ impl Store {
         store.initial_state = Some(validated);
         Ok(store)
     }
+
+    /// Opens a lightweight second SQLite connection for trusted background writes (external
+    /// launcher imports and icon batches) without running the startup validation scan.
+    pub fn open_background_writer(path: &Path) -> Result<Self> {
+        let conn = Connection::open(path)?;
+        conn.busy_timeout(Duration::from_secs(5))?;
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+        conn.pragma_update(None, "synchronous", "FULL")?;
+        let version: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if version != SCHEMA_VERSION {
+            return Err(Error::Invalid(
+                crate::i18n::t(
+                    "无法识别该数据库；未修改数据",
+                    "Unrecognized database file; data left untouched.",
+                )
+                .into(),
+            ));
+        }
+        let base = crate::paths::normal_path(std::path::absolute(path)?.parent().unwrap());
+        let last_data_version = Self::data_version_in(&conn)?;
+        let count: i64 = conn.query_row("SELECT count(*) FROM entries", [], |row| row.get(0))?;
+        Ok(Self {
+            conn,
+            base,
+            last_data_version,
+            last_entry_count: count as usize,
+            initial_state: None,
+            dirty_icons: HashSet::new(),
+            all_icons_dirty: false,
+        })
+    }
+
+    /// Acknowledges commits performed by Raptim's own trusted background writer so the next
+    /// `entries_meta()` fast path does not force a full external-change validation reset.
+    pub fn acknowledge_data_version(&mut self) -> Result<()> {
+        self.last_data_version = Self::data_version_in(&self.conn)?;
+        Ok(())
+    }
+
+    /// Synchronizes cached entry count and `PRAGMA data_version` after swapping in a snapshot
+    /// produced by a background import transaction on this process's own writer connection.
+    pub fn sync_after_background_snapshot(&mut self, entry_count: usize) -> Result<()> {
+        self.last_entry_count = entry_count;
+        self.acknowledge_data_version()
+    }
+
+    /// Executes an atomic multi-step import inside a single `IMMEDIATE` transaction so groups,
+    /// categories, and entries either all commit together or roll back cleanly on error.
+    pub(crate) fn in_import_transaction<T>(
+        &mut self,
+        f: impl FnOnce(&mut ImportTx<'_>) -> Result<T>,
+    ) -> Result<T> {
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        let base = self.base.clone();
+        let mut import_tx = ImportTx {
+            tx,
+            base,
+            added_entries: 0,
+        };
+        let output = f(&mut import_tx)?;
+        let added = import_tx.added_entries;
+        import_tx.tx.commit()?;
+        self.last_entry_count += added;
+        Ok(output)
+    }
     pub fn take_initial(&mut self) -> Result<Export> {
         let export = self.export()?;
         self.initial_state = None;
@@ -1463,6 +1531,47 @@ impl Store {
     pub fn clear_dirty_icon(&mut self, id: i64) {
         self.dirty_icons.remove(&id);
     }
+
+    /// Writes a batch of extracted icons in one `IMMEDIATE` transaction, updating only rows
+    /// whose `(id, dup_key)` still matches (computed via `Store::storage_key` so relative paths
+    /// match SQLite's canonical key) and whose icon slot is still empty so a stale worker can
+    /// never overwrite a restored or replaced entry. Returns the IDs actually updated.
+    pub fn save_icons_batch_checked(
+        &mut self,
+        icons: &[(i64, Target, Vec<u8>)],
+    ) -> Result<Vec<i64>> {
+        if icons.is_empty() {
+            return Ok(Vec::new());
+        }
+        for (_, _, icon) in icons {
+            if icon.len() > 256 * 1024 {
+                return Err(Error::Invalid(
+                    crate::i18n::t("图标数据过大", "Icon data is too large.").into(),
+                ));
+            }
+        }
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        let mut updated = Vec::new();
+        {
+            let mut statement = tx.prepare_cached(
+                "UPDATE entries SET icon=?2 WHERE id=?1 AND dup_key=?3 AND coalesce(length(icon),0)=0",
+            )?;
+            for (id, target, icon) in icons {
+                let dup_key = Self::storage_key(&self.base, target);
+                if statement.execute(params![id, icon.as_slice(), dup_key])? > 0 {
+                    updated.push(*id);
+                }
+            }
+        }
+        tx.commit()?;
+        for &id in &updated {
+            self.dirty_icons.insert(id);
+        }
+        Ok(updated)
+    }
     pub fn delete_entry(&mut self, id: i64) -> Result<()> {
         let linked = Self::linked_set_in(&self.conn)?;
         let existing: Option<i64> = self
@@ -2596,6 +2705,155 @@ fn validate_library(
         }
     }
     validate_settings(settings)
+}
+
+/// Scoped single-transaction helper used by `data_import::apply_import` so groups, categories,
+/// and entries commit or roll back atomically.
+pub(crate) struct ImportTx<'a> {
+    tx: rusqlite::Transaction<'a>,
+    base: std::path::PathBuf,
+    added_entries: usize,
+}
+
+impl ImportTx<'_> {
+    pub(crate) fn collections(&self) -> Result<Vec<Collection>> {
+        Store::collections_in(&self.tx)
+    }
+
+    pub(crate) fn linked_set(&self) -> Result<HashSet<i64>> {
+        Store::linked_set_in(&self.tx)
+    }
+
+    pub(crate) fn create_group(&mut self, name: &str) -> Result<(i64, i64)> {
+        validate_name(name)?;
+        let trimmed = name.trim();
+        let all = self.collections()?;
+        if all.iter().any(|c| {
+            c.parent_id.is_none() && c.name.trim().to_lowercase() == trimmed.to_lowercase()
+        }) {
+            return Err(Error::Invalid(
+                crate::i18n::t(
+                    "同一位置已有同名分组或分类",
+                    "A group or category with the same name already exists here.",
+                )
+                .into(),
+            ));
+        }
+        let ids = allocate_ids(&self.tx, "collections", 2)?;
+        let (group_id, default_cat_id) = (ids[0], ids[1]);
+        self.tx.execute(
+            "INSERT INTO collections(id,parent_id,name,position) VALUES(?3,NULL,?1,(SELECT coalesce(max(position),-1)+1 FROM collections))",
+            params![trimmed, group_id, group_id],
+        )?;
+        self.tx.execute(
+            "INSERT INTO collections(id,parent_id,name,position) VALUES(?3,?1,?2,0)",
+            params![
+                group_id,
+                crate::i18n::default_category_name(),
+                default_cat_id
+            ],
+        )?;
+        Ok((group_id, default_cat_id))
+    }
+
+    pub(crate) fn create_category(&mut self, parent_id: i64, name: &str) -> Result<i64> {
+        validate_name(name)?;
+        let trimmed = name.trim();
+        let all = self.collections()?;
+        if !all
+            .iter()
+            .any(|c| c.id == parent_id && c.parent_id.is_none())
+        {
+            return Err(Error::Invalid(
+                crate::i18n::t(
+                    "分类只能放在一级分组下",
+                    "Categories must belong to a top-level group.",
+                )
+                .into(),
+            ));
+        }
+        if all.iter().any(|c| {
+            c.parent_id == Some(parent_id) && c.name.trim().to_lowercase() == trimmed.to_lowercase()
+        }) {
+            return Err(Error::Invalid(
+                crate::i18n::t(
+                    "同一位置已有同名分组或分类",
+                    "A group or category with the same name already exists here.",
+                )
+                .into(),
+            ));
+        }
+        let id = allocate_ids(&self.tx, "collections", 1)?[0];
+        self.tx.execute(
+            "INSERT INTO collections(id,parent_id,name,position) VALUES(?3,?1,?2,(SELECT coalesce(max(position),-1)+1 FROM collections))",
+            params![parent_id, trimmed, id],
+        )?;
+        Ok(id)
+    }
+
+    pub(crate) fn delete_empty_category(&mut self, id: i64) -> Result<()> {
+        let linked = self.linked_set()?;
+        if linked.contains(&id) {
+            return Ok(());
+        }
+        let count: i64 = self.tx.query_row(
+            "SELECT count(*) FROM entries WHERE collection_id=?1",
+            [id],
+            |row| row.get(0),
+        )?;
+        if count == 0 {
+            self.tx.execute(
+                "DELETE FROM collections WHERE id=?1 AND parent_id IS NOT NULL",
+                [id],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn add_entries_with_ids(&mut self, entries: &[Entry]) -> Result<(Vec<i64>, usize)> {
+        if entries.is_empty() {
+            return Ok((Vec::new(), 0));
+        }
+        let linked = self.linked_set()?;
+        if entries.iter().any(|e| linked.contains(&e.collection_id)) {
+            return Err(Store::linked_readonly_error());
+        }
+        let mut keys = Store::slots_of(&self.tx, &[])?;
+        keys.reserve(entries.len());
+        let mut rows = Vec::with_capacity(entries.len());
+        for entry in entries {
+            entry.validate()?;
+            let dup_key = Store::storage_key(&self.base, &entry.target);
+            if keys.insert((entry.collection_id, dup_key.clone())) {
+                rows.push((entry, Store::payload_of(entry)?, dup_key));
+            }
+        }
+        let ids = allocate_ids(&self.tx, "entries", rows.len())?;
+        let mut next_position: i64 = self.tx.query_row(
+            "SELECT coalesce(max(position),-1)+1 FROM entries",
+            [],
+            |row| row.get(0),
+        )?;
+        {
+            let mut statement = self.tx.prepare_cached(
+                "INSERT INTO entries(id,collection_id,payload,position,icon,dup_key) VALUES(?6,?1,?2,?3,?4,?5)",
+            )?;
+            for ((entry, payload, dup_key), id) in rows.iter().zip(&ids) {
+                statement.execute(params![
+                    entry.collection_id,
+                    payload,
+                    next_position,
+                    entry.icon.as_slice(),
+                    dup_key,
+                    id
+                ])?;
+                next_position += 1;
+            }
+        }
+        let accepted = rows.len();
+        self.added_entries += accepted;
+        Ok((ids, entries.len() - accepted))
+    }
 }
 
 #[cfg(test)]
@@ -3940,5 +4198,90 @@ mod tests {
         drop(store);
         let reopened = Store::open(&db).unwrap();
         assert!(reopened.settings().unwrap().edge_hide);
+    }
+
+    #[test]
+    fn save_icons_batch_checked_guards_dup_key_and_non_empty_icons() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("raptim.db")).unwrap();
+        let mut e1 = entry();
+        e1.icon.clear();
+        let first_id = store.save_entry(&e1).unwrap();
+
+        let mut e_rel = entry();
+        e_rel.target = Target::File {
+            path: r".\Relative.exe".into(),
+        };
+        e_rel.icon.clear();
+        let rel_id = store.save_entry(&e_rel).unwrap();
+
+        let mut e2 = entry();
+        e2.target = Target::File {
+            path: r".\Second.txt".into(),
+        };
+        e2.icon = vec![9, 9];
+        let second_id = store.save_entry(&e2).unwrap();
+
+        let wrong_target = Target::File {
+            path: r".\Wrong.txt".into(),
+        };
+        let updated = store
+            .save_icons_batch_checked(&[
+                (first_id, e1.target.clone(), vec![1, 2]),
+                (first_id, wrong_target, vec![7, 7]),
+                (rel_id, e_rel.target.clone(), vec![4, 5]),
+                (second_id, e2.target.clone(), vec![3, 4]),
+            ])
+            .unwrap();
+        assert_eq!(updated, vec![first_id, rel_id]);
+        assert_eq!(store.icon_bytes(first_id).unwrap(), [1, 2]);
+        assert_eq!(store.icon_bytes(rel_id).unwrap(), [4, 5]);
+        assert_eq!(store.icon_bytes(second_id).unwrap(), [9, 9]);
+
+        assert!(store.save_icons_batch_checked(&[]).unwrap().is_empty());
+        assert!(
+            store
+                .save_icons_batch_checked(&[(first_id, e1.target, vec![0u8; 256 * 1024 + 1])])
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn acknowledge_data_version_keeps_fast_path_for_own_writer_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("raptim.db");
+        let mut main = Store::open(&path).unwrap();
+        let mut e1 = entry();
+        e1.icon.clear();
+        let id = main.save_entry(&e1).unwrap();
+        let _ = main.entries_meta().unwrap();
+
+        let mut writer = Store::open_background_writer(&path).unwrap();
+        let updated = writer
+            .save_icons_batch_checked(&[(id, e1.target.clone(), vec![5, 6, 7])])
+            .unwrap();
+        assert_eq!(updated, vec![id]);
+        drop(writer);
+
+        // Explicit acknowledgment of Raptim's own writer keeps `entries_meta()` on the fast path.
+        main.acknowledge_data_version().unwrap();
+        let (entries, has_icon, dirty_icons, all_dirty) = main.entries_meta().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert!(has_icon.contains(&id));
+        assert!(!all_dirty);
+        assert!(dirty_icons.is_empty());
+        assert_eq!(main.icon_bytes(id).unwrap(), [5, 6, 7]);
+
+        // An unacknowledged external modification still triggers full validation & icon reset.
+        let mut e2 = entry();
+        e2.target = Target::File {
+            path: r".\External.txt".into(),
+        };
+        let mut external = Store::open_background_writer(&path).unwrap();
+        external.save_entry(&e2).unwrap();
+        drop(external);
+        let (entries, _, _, all_dirty) = main.entries_meta().unwrap();
+        assert_eq!(entries.len(), 2);
+        assert!(all_dirty);
     }
 }

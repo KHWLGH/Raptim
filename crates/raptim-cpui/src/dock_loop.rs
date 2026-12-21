@@ -20,7 +20,7 @@ use raptim_core::{
     platform::{self, HookConfig, NativeSignal, NativeWindow, drop_target::DropEvent},
     policy::{AutoHideGuard, Protection, ShowSource, decide},
     session::{self, DragState, MainWindowPhase, SearchScope, WindowState},
-    storage::PreparedRestore,
+    storage::{PreparedRestore, Store},
     windowing::{self, Rect, ScaleMode},
 };
 use std::{
@@ -121,6 +121,61 @@ fn movement(ids: &[i64], id: i64) -> (bool, bool) {
         Some(index) => (index > 0, index + 1 < ids.len()),
         None => (false, false),
     }
+}
+
+fn flush_icon_batch(
+    writer: &mut Option<Store>,
+    db_path: &std::path::Path,
+    sink: &EventSink,
+    epoch: u64,
+    epoch_atomic: &std::sync::atomic::AtomicU64,
+    batch: &mut Vec<(i64, Target, Vec<u8>)>,
+) -> bool {
+    if batch.is_empty() {
+        return epoch_atomic.load(Ordering::Acquire) == epoch;
+    }
+    if epoch_atomic.load(Ordering::Acquire) != epoch {
+        batch.clear();
+        return false;
+    }
+    if writer.is_none()
+        && let Ok(store) = Store::open_background_writer(db_path)
+    {
+        *writer = Some(store);
+    }
+    let mut icons = Vec::new();
+    if let Some(store) = writer.as_mut() {
+        match store.save_icons_batch_checked(batch) {
+            Ok(updated_ids) => {
+                if !updated_ids.is_empty() {
+                    let updated: HashSet<i64> = updated_ids.into_iter().collect();
+                    icons = std::mem::take(batch)
+                        .into_iter()
+                        .filter_map(|(id, target, icon)| {
+                            updated
+                                .contains(&id)
+                                .then(|| (id, target.duplicate_key(), icon))
+                        })
+                        .collect();
+                } else {
+                    batch.clear();
+                }
+            }
+            Err(_) => {
+                *writer = None;
+                batch.clear();
+            }
+        }
+    } else {
+        batch.clear();
+    }
+    if epoch_atomic.load(Ordering::Acquire) != epoch {
+        return false;
+    }
+    if !icons.is_empty() {
+        sink.send(AppEvent::BatchIconsReady { epoch, icons });
+    }
+    true
 }
 
 /// Resolves the best writable target category for importing discovered software,
@@ -738,7 +793,8 @@ impl CpuiApp {
                 if epoch != self.data_epoch {
                     return;
                 }
-                let mut applied = false;
+                let _ = self.store.acknowledge_data_version();
+                let mut prefetched: HashMap<i64, Vec<u8>> = HashMap::new();
                 for (id, key, icon) in icons {
                     let stale = self
                         .icon_index
@@ -750,10 +806,16 @@ impl CpuiApp {
                     if stale {
                         continue;
                     }
-                    applied |= self.replace_icon(id, icon);
+                    self.has_icon.insert(id);
+                    let revision = self.bump_icon_rev(id);
+                    if let Some(slot) = self.icon_index.get_mut(&id) {
+                        slot.fingerprint = revision;
+                    }
+                    self.icon_store.remove_all(&id);
+                    prefetched.insert(id, icon);
                 }
-                if applied {
-                    self.update_visible_icons(app);
+                if !prefetched.is_empty() {
+                    self.update_visible_icons_with_prefetched(app, &prefetched);
                 }
             }
             AppEvent::RefreshIconReady {
@@ -862,6 +924,56 @@ impl CpuiApp {
                     Ok(()) => i18n::t("已备份", "Backup saved").into(),
                     Err(error) => error,
                 };
+            }
+            AppEvent::ImportParsed {
+                generation,
+                source_id,
+                path,
+                result,
+            } => {
+                if !self.tools_state.import_open || generation != self.tools_state.import_generation
+                {
+                    return;
+                }
+                match result {
+                    Ok(data) => {
+                        crate::views::tools_view::logic::begin_external_import_apply(
+                            self, source_id, path, data,
+                        );
+                    }
+                    Err(error) => {
+                        crate::views::tools_view::logic::close_import(self);
+                        self.status(error);
+                    }
+                }
+                self.sync_poll_timer(app);
+            }
+            AppEvent::ImportApplied {
+                task_id,
+                epoch,
+                result,
+            } => {
+                self.import_apply_inflight = false;
+                self.tools_state.import_busy_source = None;
+                if task_id != self.import_task_seq || epoch != self.data_epoch {
+                    return;
+                }
+                match result {
+                    Ok(payload) => {
+                        let message =
+                            crate::views::tools_view::logic::apply_external_import_completion(
+                                self, *payload,
+                            );
+                        crate::views::tools_view::logic::close_import(self);
+                        self.update_visible_icons(app);
+                        self.status(message);
+                    }
+                    Err(error) => {
+                        crate::views::tools_view::logic::close_import(self);
+                        self.status(error);
+                    }
+                }
+                self.sync_poll_timer(app);
             }
             AppEvent::LaunchFinished(id, failure) => {
                 let restore_anchor = self.restore_dock_after_launch.take();
@@ -1130,6 +1242,39 @@ impl CpuiApp {
                         relative,
                     ));
             }
+            UiCommand::OpenImport => {
+                if self.file_dialog_open() {
+                    self.status(i18n::t(
+                        "请先关闭文件选择窗口",
+                        "Please close the file dialog first",
+                    ));
+                    return;
+                }
+                if self.editor_state.open {
+                    self.status(i18n::t(
+                        "请先保存或取消项目编辑",
+                        "Save or discard the current item edit first",
+                    ));
+                    return;
+                }
+                if self.is_data_import_busy() {
+                    self.status(i18n::t(
+                        "正在导入数据，请稍候",
+                        "Data import is already running",
+                    ));
+                    return;
+                }
+                if self.settings_state.open {
+                    self.close_settings(app);
+                }
+                if !self.is_main_visible(app) {
+                    self.user_summon_edge(app);
+                    self.show_main_after_allowed(ShowSource::Settings, false, app);
+                }
+                crate::views::tools_view::close_all_and_cleanup(self);
+                self.tools_state.open_preview_import();
+                app.focus_window(WINDOW_MAIN);
+            }
             UiCommand::ConfirmDeleteEntry(id, name) => {
                 self.main_view.confirm_delete = Some((id, name));
             }
@@ -1238,11 +1383,17 @@ impl CpuiApp {
                 self.main_view.inline_error.clear();
             }
             UiCommand::CloseToolsOverlay => {
-                crate::views::tools_view::close_all_and_cleanup(self);
+                if !self.is_data_import_busy() && !self.file_dialog_open() {
+                    crate::views::tools_view::close_all_and_cleanup(self);
+                }
             }
             UiCommand::CollapseOrHideOnEscape => {
                 if self.tools_state.any_open() {
-                    crate::views::tools_view::close_all_and_cleanup(self);
+                    if !self.tools_state.import_open
+                        || (!self.is_data_import_busy() && !self.file_dialog_open())
+                    {
+                        crate::views::tools_view::close_all_and_cleanup(self);
+                    }
                 } else if self.main_view.confirm_delete.is_some() {
                     self.main_view.confirm_delete = None;
                 } else if self.main_view.confirm_action.is_some() {
@@ -3843,6 +3994,13 @@ impl CpuiApp {
     }
 
     pub fn open_editor(&mut self, entry_id: i64, app: &mut AppControl<'_>) {
+        if self.is_data_import_busy() {
+            self.status(i18n::t(
+                "正在导入数据，请完成后再编辑项目",
+                "Wait for data import to finish before editing items",
+            ));
+            return;
+        }
         if self.file_dialog_open() {
             self.status(i18n::t(
                 "请先关闭文件选择窗口",
@@ -4042,10 +4200,10 @@ impl CpuiApp {
     }
 
     pub fn request_quit(&mut self, app: &mut AppControl<'_>) {
-        if self.importing || !self.pending_files.is_empty() {
+        if self.importing || self.is_data_import_busy() || !self.pending_files.is_empty() {
             self.status(i18n::t(
-                "正在收录文件，请完成后再退出",
-                "Importing files; wait until finished before exiting",
+                "正在收录或导入数据，请完成后再退出",
+                "Importing data; wait until finished before exiting",
             ));
             return;
         }
@@ -4076,34 +4234,53 @@ impl CpuiApp {
             self.has_icon = initial.has_icon;
             self.icon_revs
                 .extend(self.has_icon.iter().map(|&id| (id, 1)));
+            self.rebuild_derived_library_state();
         } else {
             let collections = self.store.collections()?;
             let (entries, has_icon, dirty_icons, all_dirty) = self.store.entries_meta()?;
-            self.collections = collections;
-            self.entries = entries;
-            self.has_icon = has_icon;
-            if all_dirty {
-                self.icon_store.retain_pairs(&HashSet::new());
-                self.icon_revs.clear();
-                self.icon_rev_counter = self.icon_rev_counter.wrapping_add(1).max(1);
-                self.icon_revs
-                    .extend(self.has_icon.iter().map(|&id| (id, self.icon_rev_counter)));
-            } else {
-                for id in dirty_icons {
-                    self.icon_store.remove_all(&id);
-                    if self.has_icon.contains(&id) {
-                        self.bump_icon_rev(id);
-                    }
-                }
-                self.icon_revs.retain(|id, _| self.has_icon.contains(id));
-                for &id in &self.has_icon {
-                    self.icon_revs.entry(id).or_insert_with(|| {
-                        self.icon_rev_counter = self.icon_rev_counter.wrapping_add(1).max(1);
-                        self.icon_rev_counter
-                    });
+            self.apply_library_snapshot(collections, entries, has_icon, dirty_icons, all_dirty);
+        }
+        Ok(())
+    }
+
+    /// Swaps a validated library snapshot into memory and rebuilds derived indices without
+    /// touching SQLite.
+    pub(crate) fn apply_library_snapshot(
+        &mut self,
+        collections: Vec<Collection>,
+        entries: Vec<Entry>,
+        has_icon: HashSet<i64>,
+        dirty_icons: HashSet<i64>,
+        all_dirty: bool,
+    ) {
+        self.collections = collections;
+        self.entries = entries;
+        self.has_icon = has_icon;
+        if all_dirty {
+            self.icon_store.retain_pairs(&HashSet::new());
+            self.icon_revs.clear();
+            self.icon_rev_counter = self.icon_rev_counter.wrapping_add(1).max(1);
+            self.icon_revs
+                .extend(self.has_icon.iter().map(|&id| (id, self.icon_rev_counter)));
+        } else {
+            for id in dirty_icons {
+                self.icon_store.remove_all(&id);
+                if self.has_icon.contains(&id) {
+                    self.bump_icon_rev(id);
                 }
             }
+            self.icon_revs.retain(|id, _| self.has_icon.contains(id));
+            for &id in &self.has_icon {
+                self.icon_revs.entry(id).or_insert_with(|| {
+                    self.icon_rev_counter = self.icon_rev_counter.wrapping_add(1).max(1);
+                    self.icon_rev_counter
+                });
+            }
         }
+        self.rebuild_derived_library_state();
+    }
+
+    fn rebuild_derived_library_state(&mut self) {
         self.search_dirty = true;
         let ids: HashSet<_> = self.entries.iter().map(|e| e.id).collect();
         self.icon_store.retain(&ids);
@@ -4146,7 +4323,6 @@ impl CpuiApp {
         if self.main_view.search_open {
             self.refresh_search_results();
         }
-        Ok(())
     }
 
     pub fn report_refresh(&mut self, app: &AppControl<'_>) {
@@ -4254,6 +4430,14 @@ impl CpuiApp {
     }
 
     pub fn update_visible_icons(&mut self, app: &AppControl<'_>) -> bool {
+        self.update_visible_icons_with_prefetched(app, &HashMap::new())
+    }
+
+    fn update_visible_icons_with_prefetched(
+        &mut self,
+        app: &AppControl<'_>,
+        prefetched: &HashMap<i64, Vec<u8>>,
+    ) -> bool {
         if !self.is_main_visible(app) && self.visible_icons.is_empty() {
             return false;
         }
@@ -4274,17 +4458,30 @@ impl CpuiApp {
             .drain_pairs(&self.icon_index, &visible_pairs);
         let mut missing_pairs = Vec::new();
         let mut missing_ids_set = HashSet::new();
+        let mut ready_pairs = Vec::new();
         for &(id, edge) in &visible_pairs {
             if !self.has_icon.contains(&id) {
                 self.icon_store.remove_all(&id);
                 continue;
             }
             if let Some(&IconKey { fingerprint, .. }) = self.icon_index.get(&id)
-                && missing_pairs.len() < self.icon_store.available_slots()
+                && missing_pairs.len() + ready_pairs.len() < self.icon_store.available_slots()
                 && !self.icon_store.touch_or_pending_for(id, fingerprint, edge)
             {
-                missing_pairs.push((id, edge));
-                missing_ids_set.insert(id);
+                if prefetched.contains_key(&id) {
+                    ready_pairs.push((id, edge));
+                } else {
+                    missing_pairs.push((id, edge));
+                    missing_ids_set.insert(id);
+                }
+            }
+        }
+        for (id, edge) in ready_pairs {
+            if let Some(bytes) = prefetched.get(&id)
+                && let Some(&IconKey { fingerprint, .. }) = self.icon_index.get(&id)
+            {
+                self.icon_store
+                    .request_owned_for(id, fingerprint, edge, bytes.clone());
             }
         }
         if !missing_ids_set.is_empty() {
@@ -4354,31 +4551,61 @@ impl CpuiApp {
     }
 
     pub fn fill_icons(&self, wanted: Vec<(i64, Target)>) {
+        let wanted = wanted
+            .into_iter()
+            .map(|(id, target)| (id, target, None))
+            .collect();
+        self.fill_icons_with_sources(wanted);
+    }
+
+    /// Extracts icons on a background thread and commits batches through a dedicated writer
+    /// connection guarded by `data_epoch_atomic` and `(id, dup_key, length(icon) = 0)`.
+    pub fn fill_icons_with_sources(&self, wanted: Vec<(i64, Target, Option<PathBuf>)>) {
         if wanted.is_empty() {
             return;
         }
         let base = self.data_dir.clone();
+        let db_path = self.data_dir.join("raptim.db");
         let epoch = self.data_epoch;
+        let epoch_atomic = Arc::clone(&self.data_epoch_atomic);
         let sink = self.events.clone();
         std::thread::spawn(move || {
+            let mut writer: Option<Store> = None;
             let mut batch = Vec::new();
-            for (id, target) in wanted {
-                let icon = platform::icon_for(&target, &base);
-                if !icon.is_empty() {
-                    batch.push((id, target.duplicate_key(), icon));
+            for (id, target, source) in wanted {
+                if epoch_atomic.load(Ordering::Acquire) != epoch {
+                    return;
                 }
-                if batch.len() >= 16 {
-                    sink.send(AppEvent::BatchIconsReady {
+                let icon = source
+                    .as_deref()
+                    .map(platform::shell_icon)
+                    .filter(|bytes| !bytes.is_empty())
+                    .unwrap_or_else(|| platform::icon_for(&target, &base));
+                if !icon.is_empty() {
+                    batch.push((id, target, icon));
+                }
+                if batch.len() >= 16
+                    && !flush_icon_batch(
+                        &mut writer,
+                        &db_path,
+                        &sink,
                         epoch,
-                        icons: std::mem::take(&mut batch),
-                    });
+                        &epoch_atomic,
+                        &mut batch,
+                    )
+                {
+                    return;
                 }
             }
             if !batch.is_empty() {
-                sink.send(AppEvent::BatchIconsReady {
+                let _ = flush_icon_batch(
+                    &mut writer,
+                    &db_path,
+                    &sink,
                     epoch,
-                    icons: batch,
-                });
+                    &epoch_atomic,
+                    &mut batch,
+                );
             }
         });
     }
@@ -4564,6 +4791,7 @@ impl CpuiApp {
                 6 | 7 => self.handle_ui_command(UiCommand::OpenConversion(command == 6), app),
                 8 => self.open_settings(None, app),
                 9 => self.request_quit(app),
+                10 => self.handle_ui_command(UiCommand::OpenImport, app),
                 _ => {}
             },
             Some(Region::Item) => {

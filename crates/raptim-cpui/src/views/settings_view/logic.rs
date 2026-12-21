@@ -568,10 +568,14 @@ pub fn apply_restore(app: &mut CpuiApp, ctrl: &mut AppControl<'_>) -> Result<(),
     if app.file_dialog_open() {
         return Err(i18n::t("请先关闭文件选择窗口", "Please close the file dialog first").into());
     }
-    if app.importing || !app.pending_files.is_empty() || app.main_view.busy {
+    if app.importing
+        || app.is_data_import_busy()
+        || !app.pending_files.is_empty()
+        || app.main_view.busy
+    {
         return Err(i18n::t(
-            "请先等待文件收录完成，再恢复数据",
-            "Wait for file import to finish before restoring data",
+            "请先等待文件收录或数据导入完成，再恢复数据",
+            "Wait for file or data import to finish before restoring data",
         )
         .into());
     }
@@ -606,7 +610,7 @@ pub fn apply_restore(app: &mut CpuiApp, ctrl: &mut AppControl<'_>) -> Result<(),
         return Err(error.to_string());
     }
 
-    app.data_epoch += 1;
+    app.bump_data_epoch();
     let _ = app.store.discard_undo();
     app.recent.clear();
     app.browsing.collapsed.clear();
@@ -763,6 +767,14 @@ pub fn open_backup_dialog(app: &mut CpuiApp) {
 }
 
 pub fn open_restore_dialog(app: &mut CpuiApp) {
+    if app.is_data_import_busy() {
+        app.settings_state.status = i18n::t(
+            "请先等待数据导入完成",
+            "Wait for data import to finish first",
+        )
+        .into();
+        return;
+    }
     app.restore_generation = app.restore_generation.wrapping_add(1);
     app.pending_import = None;
     app.settings_state.restore_confirm = false;

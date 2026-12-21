@@ -1537,6 +1537,7 @@ pub(super) fn open_context_menu(app: &mut CpuiApp, kind: i32, id: i64) {
                 6 | 7 => app.handle_ui_command(UiCommand::OpenConversion(command == 6), ctrl),
                 8 => app.open_settings(None, ctrl),
                 9 => app.request_quit(ctrl),
+                10 => app.handle_ui_command(UiCommand::OpenImport, ctrl),
                 _ => {}
             },
             Some(Region::Item) => {
