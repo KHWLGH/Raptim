@@ -3,23 +3,27 @@
 //! offline legal text helpers.
 
 use crate::state::{AppEvent, CpuiApp};
-use crate::views::tools_view;
+use crate::views::{settings_view::UpdateInstallPhase, tools_view};
 use cpui::{AppControl, Key, KeyCode, Shortcut};
 use raptim_core::{
     diagnostics, hotkey, i18n,
     model::{Settings, Target},
     paths,
-    platform::{self, HookConfig, UpdateStatus},
+    platform::{self, HookConfig, UpdateError, UpdateStage, UpdateStatus},
     policy::{Protection, ShowSource},
     storage,
 };
 use std::{
     path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
 pub const SAVED_INDICATOR_DURATION: Duration = Duration::from_millis(1600);
-pub const UPDATE_NOTICE_DURATION: Duration = Duration::from_secs(15);
+pub const UPDATE_NOTICE_DURATION: Duration = Duration::from_secs(30);
 pub const MAX_PROTECTED_APPS: usize = 100;
 
 pub const URL_RUST: &str = "https://www.rust-lang.org/";
@@ -572,6 +576,13 @@ pub fn apply_keep_topmost(app: &mut CpuiApp, ctrl: &mut AppControl<'_>, keep_top
 /// Atomically restores the prepared backup in `app.pending_import`, preserving local window state
 /// (`local_state`) and reconciling all runtime subsystems.
 pub fn apply_restore(app: &mut CpuiApp, ctrl: &mut AppControl<'_>) -> Result<(), String> {
+    if app.settings_state.is_updating() {
+        return Err(i18n::t(
+            "正在下载或应用更新，请等待完成或先取消",
+            "Update in progress; wait or cancel first",
+        )
+        .into());
+    }
     if app.file_dialog_open() {
         return Err(i18n::t("请先关闭文件选择窗口", "Please close the file dialog first").into());
     }
@@ -666,13 +677,53 @@ pub fn dismiss_update_notice(app: &mut CpuiApp, cancel_in_flight: bool) {
             app.settings_state.update_check_generation.wrapping_add(1);
         app.settings_state.checking_update = false;
     }
+    if app.settings_state.is_updating() {
+        return;
+    }
     app.settings_state.update_version.clear();
     app.settings_state.update_release_url = None;
+    app.settings_state.update_release = None;
     app.settings_state.update_notice_expires = None;
 }
 
+pub fn format_update_phase(phase: UpdateInstallPhase) -> String {
+    match phase {
+        UpdateInstallPhase::Idle => String::new(),
+        UpdateInstallPhase::DownloadingChecksums => {
+            i18n::t("正在获取校验信息…", "Fetching checksums…").into()
+        }
+        UpdateInstallPhase::DownloadingPackage { downloaded, total } => {
+            let dl_mib = (downloaded as f64) / (1024.0 * 1024.0);
+            if let Some(t) = total
+                && t > 0
+            {
+                let total_mib = (t as f64) / (1024.0 * 1024.0);
+                let pct = ((downloaded as f64 / t as f64) * 100.0).clamp(0.0, 100.0);
+                format!(
+                    "{} {dl_mib:.1} / {total_mib:.1} MiB ({pct:.0}%)",
+                    i18n::t("正在下载更新…", "Downloading update…")
+                )
+            } else {
+                format!(
+                    "{} {dl_mib:.1} MiB",
+                    i18n::t("正在下载更新…", "Downloading update…")
+                )
+            }
+        }
+        UpdateInstallPhase::Verifying => i18n::t("正在校验 SHA-256…", "Verifying SHA-256…").into(),
+        UpdateInstallPhase::Extracting => i18n::t("正在解压更新包…", "Extracting package…").into(),
+        UpdateInstallPhase::SelfChecking => {
+            i18n::t("正在校验新版本启动…", "Running self-check…").into()
+        }
+        UpdateInstallPhase::BackingUp => i18n::t("正在备份数据库…", "Backing up database…").into(),
+        UpdateInstallPhase::Restarting => {
+            i18n::t("正在重启应用更新…", "Restarting to apply update…").into()
+        }
+    }
+}
+
 pub fn start_update_check(app: &mut CpuiApp) {
-    if app.settings_state.checking_update {
+    if app.settings_state.checking_update || app.settings_state.is_updating() {
         return;
     }
     dismiss_update_notice(app, true);
@@ -698,8 +749,9 @@ pub fn finish_update_check(app: &mut CpuiApp, generation: u64, status: UpdateSta
     }
     match status {
         UpdateStatus::Available(info) => {
-            app.settings_state.update_version = info.version;
-            app.settings_state.update_release_url = Some(info.html_url);
+            app.settings_state.update_version = info.version.clone();
+            app.settings_state.update_release_url = Some(info.html_url.clone());
+            app.settings_state.update_release = Some(info);
             app.settings_state.update_notice_expires =
                 Some(Instant::now() + UPDATE_NOTICE_DURATION);
             app.settings_state.status.clear();
@@ -731,6 +783,180 @@ pub fn finish_update_check(app: &mut CpuiApp, generation: u64, status: UpdateSta
             );
         }
     }
+}
+
+fn update_busy_blocker(app: &CpuiApp) -> Option<&'static str> {
+    if app.importing || app.is_data_import_busy() || !app.pending_files.is_empty() {
+        return Some(i18n::t(
+            "请先等待文件收录或数据导入完成",
+            "Wait for file or data import to finish first",
+        ));
+    }
+    if app.file_dialog_open() {
+        return Some(i18n::t(
+            "请先关闭文件选择窗口",
+            "Please close the file dialog first",
+        ));
+    }
+    if app.editor_state.dirty {
+        return Some(i18n::t(
+            "请先保存或放弃编辑窗口中的未保存改动",
+            "Save or discard unsaved changes in the editor first",
+        ));
+    }
+    None
+}
+
+pub fn start_in_place_update(app: &mut CpuiApp) {
+    if app.settings_state.is_updating() {
+        return;
+    }
+    if let Some(reason) = update_busy_blocker(app) {
+        app.settings_state.status = reason.into();
+        return;
+    }
+    let Some(info) = app.settings_state.update_release.clone() else {
+        return;
+    };
+    if !info.can_in_place_update() {
+        return;
+    }
+
+    app.settings_state.update_install_generation =
+        app.settings_state.update_install_generation.wrapping_add(1);
+    let generation = app.settings_state.update_install_generation;
+    let cancel = Arc::new(AtomicBool::new(false));
+    app.settings_state.update_cancel = Some(Arc::clone(&cancel));
+    app.settings_state.update_notice_expires = None;
+    app.settings_state.status.clear();
+    app.settings_state.update_install = UpdateInstallPhase::DownloadingChecksums;
+
+    let sink = app.events.clone();
+    std::thread::spawn(move || {
+        let sink_progress = sink.clone();
+        let result = platform::stage_in_place_update(
+            &info,
+            env!("CARGO_PKG_VERSION"),
+            &cancel,
+            &mut |stage| {
+                let phase = match stage {
+                    UpdateStage::DownloadingChecksums => UpdateInstallPhase::DownloadingChecksums,
+                    UpdateStage::DownloadingPackage { downloaded, total } => {
+                        UpdateInstallPhase::DownloadingPackage { downloaded, total }
+                    }
+                    UpdateStage::Verifying => UpdateInstallPhase::Verifying,
+                    UpdateStage::Extracting => UpdateInstallPhase::Extracting,
+                    UpdateStage::SelfChecking => UpdateInstallPhase::SelfChecking,
+                };
+                sink_progress.send(AppEvent::Callback(Box::new(move |app| {
+                    if app.settings_state.update_install_generation == generation
+                        && app.settings_state.is_updating()
+                        && !matches!(
+                            app.settings_state.update_install,
+                            UpdateInstallPhase::BackingUp | UpdateInstallPhase::Restarting
+                        )
+                    {
+                        app.settings_state.update_install = phase;
+                    }
+                })));
+            },
+        );
+        sink.send(AppEvent::Callback(Box::new(move |app| {
+            finish_update_staging(app, generation, result);
+        })));
+    });
+}
+
+fn finish_update_staging(
+    app: &mut CpuiApp,
+    generation: u64,
+    result: Result<platform::StagedUpdate, UpdateError>,
+) {
+    if generation != app.settings_state.update_install_generation {
+        if let Ok(staged) = result {
+            staged.cleanup();
+        }
+        return;
+    }
+    match result {
+        Ok(staged) => {
+            let cancelled = app
+                .settings_state
+                .update_cancel
+                .as_ref()
+                .is_some_and(|c| c.load(Ordering::SeqCst));
+            if cancelled {
+                staged.cleanup();
+                app.settings_state.update_cancel = None;
+                app.settings_state.update_install = UpdateInstallPhase::Idle;
+                app.settings_state.status = i18n::t("已取消更新", "Update cancelled").into();
+                return;
+            }
+            if let Some(reason) = update_busy_blocker(app) {
+                staged.cleanup();
+                app.settings_state.update_cancel = None;
+                app.settings_state.update_install = UpdateInstallPhase::Idle;
+                app.settings_state.status = reason.into();
+                return;
+            }
+            app.settings_state.update_install = UpdateInstallPhase::BackingUp;
+            app.settings_state.update_cancel = None;
+            let data_dir = app.data_dir.clone();
+            let sink = app.events.clone();
+            std::thread::spawn(move || {
+                let backup = platform::write_pre_update_backup(&data_dir);
+                sink.send(AppEvent::Callback(Box::new(move |app| {
+                    if generation != app.settings_state.update_install_generation {
+                        staged.cleanup();
+                        return;
+                    }
+                    match backup {
+                        Ok(()) => {
+                            app.settings_state.update_install = UpdateInstallPhase::Restarting;
+                            app.defer_control(move |app, ctrl| {
+                                app.begin_update_restart(ctrl, staged);
+                            });
+                        }
+                        Err(err) => {
+                            staged.cleanup();
+                            app.settings_state.update_install = UpdateInstallPhase::Idle;
+                            app.settings_state.status = format!(
+                                "{}: {err}",
+                                i18n::t(
+                                    "更新前备份数据库失败，已中止更新",
+                                    "Pre-update database backup failed; update aborted"
+                                )
+                            );
+                        }
+                    }
+                })));
+            });
+        }
+        Err(UpdateError::Cancelled) => {
+            app.settings_state.update_cancel = None;
+            app.settings_state.update_install = UpdateInstallPhase::Idle;
+            app.settings_state.status = i18n::t("已取消更新", "Update cancelled").into();
+        }
+        Err(UpdateError::Failed(msg)) => {
+            app.settings_state.update_cancel = None;
+            app.settings_state.update_install = UpdateInstallPhase::Idle;
+            app.settings_state.update_notice_expires = None;
+            app.settings_state.status = format!("{}: {msg}", i18n::t("更新失败", "Update failed"));
+        }
+    }
+}
+
+pub fn cancel_in_place_update(app: &mut CpuiApp) {
+    if !app.settings_state.update_install.can_cancel() {
+        return;
+    }
+    if let Some(cancel) = app.settings_state.update_cancel.take() {
+        cancel.store(true, Ordering::SeqCst);
+    }
+    app.settings_state.update_install_generation =
+        app.settings_state.update_install_generation.wrapping_add(1);
+    app.settings_state.update_install = UpdateInstallPhase::Idle;
+    app.settings_state.status = i18n::t("已取消更新", "Update cancelled").into();
 }
 
 pub fn open_external_url(app: &CpuiApp, url: String) {
@@ -774,6 +1000,14 @@ pub fn open_backup_dialog(app: &mut CpuiApp) {
 }
 
 pub fn open_restore_dialog(app: &mut CpuiApp) {
+    if app.settings_state.is_updating() {
+        app.settings_state.status = i18n::t(
+            "正在下载或应用更新，请等待完成或先取消",
+            "Update in progress; wait or cancel first",
+        )
+        .into();
+        return;
+    }
     if app.is_data_import_busy() {
         app.settings_state.status = i18n::t(
             "请先等待数据导入完成",
@@ -1162,5 +1396,32 @@ mod tests {
         let mut toggle_draft = current.clone();
         toggle_draft.hotkey_enabled = !current.hotkey_enabled;
         assert!(should_reconfigure_hotkey(false, &toggle_draft, &current));
+    }
+
+    #[test]
+    fn update_install_phase_progress_labels_and_cancel_guard() {
+        let mut state = crate::views::settings_view::SettingsState::default();
+        assert!(!state.is_updating());
+        assert!(!UpdateInstallPhase::Idle.can_cancel());
+        assert_eq!(UpdateInstallPhase::Idle.progress_ratio(), 0.0);
+
+        state.update_install = UpdateInstallPhase::DownloadingPackage {
+            downloaded: 1024 * 1024,
+            total: Some(2 * 1024 * 1024),
+        };
+        assert!(state.is_updating());
+        assert!(state.update_install.can_cancel());
+        let ratio = state.update_install.progress_ratio();
+        assert!(ratio > 0.45 && ratio < 0.47, "got {ratio}");
+        let label = format_update_phase(state.update_install);
+        assert!(label.contains("1.0 / 2.0 MiB") && label.contains("50%"));
+
+        // Backing up and restarting are non-cancellable critical sections.
+        let cancel = Arc::new(AtomicBool::new(false));
+        state.update_cancel = Some(Arc::clone(&cancel));
+        state.update_install = UpdateInstallPhase::BackingUp;
+        assert!(!state.update_install.can_cancel());
+        assert!(!UpdateInstallPhase::Restarting.can_cancel());
+        assert!(UpdateInstallPhase::Restarting.progress_ratio() == 1.0);
     }
 }

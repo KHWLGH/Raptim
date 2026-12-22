@@ -506,6 +506,8 @@ pub struct CpuiApp {
     pub last_drop: Instant,
     pub importing: bool,
     pub pending_import: Option<PreparedRestore>,
+    pub pending_update: Arc<Mutex<Option<platform::StagedUpdate>>>,
+    pub updated_from_version: Option<String>,
     pub restore_generation: u64,
     pub import_task_seq: u64,
     pub import_apply_inflight: bool,

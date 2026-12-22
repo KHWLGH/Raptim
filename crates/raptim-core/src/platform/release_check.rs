@@ -1,6 +1,6 @@
-//! Manual, read-only GitHub Releases update check.
-//! Never auto-updates, never downloads binaries, and strictly validates that the returned
-//! download link belongs to this repository's GitHub Releases namespace.
+//! Manual, read-only GitHub Releases update check and asset URL validation.
+//! Strictly validates that returned release and download links belong to this repository's
+//! GitHub Releases namespace.
 
 use crate::url_norm::Url;
 use serde::Deserialize;
@@ -16,6 +16,16 @@ const REQUEST_HEADERS: &str =
 pub struct ReleaseInfo {
     pub version: String,
     pub html_url: String,
+    pub package_url: Option<String>,
+    pub package_name: Option<String>,
+    pub package_size: u64,
+    pub checksums_url: Option<String>,
+}
+
+impl ReleaseInfo {
+    pub fn can_in_place_update(&self) -> bool {
+        self.package_url.is_some() && self.package_name.is_some() && self.checksums_url.is_some()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -28,6 +38,15 @@ pub enum UpdateStatus {
 }
 
 #[derive(Deserialize)]
+struct GithubAsset {
+    name: String,
+    #[serde(default)]
+    browser_download_url: String,
+    #[serde(default)]
+    size: u64,
+}
+
+#[derive(Deserialize)]
 struct GithubRelease {
     tag_name: String,
     #[serde(default)]
@@ -36,6 +55,8 @@ struct GithubRelease {
     draft: bool,
     #[serde(default)]
     prerelease: bool,
+    #[serde(default)]
+    assets: Vec<GithubAsset>,
 }
 
 /// Parses a stable `MAJOR.MINOR.PATCH` version string (optional single leading `v`/`V`).
@@ -94,6 +115,40 @@ pub fn validate_release_url(raw: &str) -> String {
     }
 }
 
+/// Only allows asset download links pointing inside
+/// `https://github.com/KHWLGH/Raptim/releases/download/...` with no port, traversal, or control
+/// characters.
+pub fn validate_download_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.bytes().any(|b| b.is_ascii_control())
+        || trimmed.contains("..")
+        || trimmed.contains('\\')
+        || !trimmed
+            .to_ascii_lowercase()
+            .starts_with("https://github.com/khwlgh/raptim/releases/download/")
+    {
+        return None;
+    }
+    let url = Url::parse(trimmed).ok()?;
+    let host_ok = url
+        .host_str()
+        .is_some_and(|h| h.eq_ignore_ascii_case("github.com"));
+    let path_lower = url.path().to_ascii_lowercase();
+    let path_ok = path_lower.starts_with("/khwlgh/raptim/releases/download/")
+        && !url.path().contains("..")
+        && !url.path().contains('\\');
+    let canonical_prefix = url
+        .as_str()
+        .to_ascii_lowercase()
+        .starts_with("https://github.com/khwlgh/raptim/releases/download/");
+    if url.scheme() == "https" && url.port().is_none() && host_ok && path_ok && canonical_prefix {
+        Some(url.into())
+    } else {
+        None
+    }
+}
+
 pub fn evaluate_release_response(current_version: &str, status: u16, body: &[u8]) -> UpdateStatus {
     match status {
         404 => return UpdateStatus::NoRelease,
@@ -112,10 +167,31 @@ pub fn evaluate_release_response(current_version: &str, status: u16, body: &[u8]
     };
     let latest = format!("{maj}.{min}.{pat}");
     if is_newer(current_version, &latest) {
+        let expected_zip = format!("raptim-{latest}-windows-x64.zip");
+        let mut package_url = None;
+        let mut package_name = None;
+        let mut package_size = 0u64;
+        let mut checksums_url = None;
+        for asset in &release.assets {
+            if asset.name.eq_ignore_ascii_case(&expected_zip) {
+                if let Some(url) = validate_download_url(&asset.browser_download_url) {
+                    package_url = Some(url);
+                    package_name = Some(asset.name.clone());
+                    package_size = asset.size;
+                }
+            } else if asset.name.eq_ignore_ascii_case("SHA256SUMS.txt")
+                && let Some(url) = validate_download_url(&asset.browser_download_url)
+            {
+                checksums_url = Some(url);
+            }
+        }
         UpdateStatus::Available(ReleaseInfo {
             version: latest,
-
             html_url: validate_release_url(&release.html_url),
+            package_url,
+            package_name,
+            package_size,
+            checksums_url,
         })
     } else {
         UpdateStatus::UpToDate { latest }
@@ -194,14 +270,72 @@ mod tests {
 
     #[test]
     fn evaluates_github_release_responses_cleanly() {
-        let newer = br#"{"tag_name":"v0.1.4","html_url":"https://github.com/KHWLGH/Raptim/releases/tag/v0.1.4","draft":false,"prerelease":false}"#;
+        let newer = br#"{
+            "tag_name":"v0.1.4",
+            "html_url":"https://github.com/KHWLGH/Raptim/releases/tag/v0.1.4",
+            "draft":false,
+            "prerelease":false,
+            "assets":[
+                {"name":"Raptim-0.1.4-windows-x64.zip","browser_download_url":"https://github.com/KHWLGH/Raptim/releases/download/v0.1.4/Raptim-0.1.4-windows-x64.zip","size":2200000},
+                {"name":"SHA256SUMS.txt","browser_download_url":"https://github.com/KHWLGH/Raptim/releases/download/v0.1.4/SHA256SUMS.txt","size":180}
+            ]
+        }"#;
         assert_eq!(
             evaluate_release_response("0.1.3", 200, newer),
             UpdateStatus::Available(ReleaseInfo {
                 version: "0.1.4".into(),
-
                 html_url: "https://github.com/KHWLGH/Raptim/releases/tag/v0.1.4".into(),
+                package_url: Some("https://github.com/KHWLGH/Raptim/releases/download/v0.1.4/Raptim-0.1.4-windows-x64.zip".into()),
+                package_name: Some("Raptim-0.1.4-windows-x64.zip".into()),
+                package_size: 2_200_000,
+                checksums_url: Some("https://github.com/KHWLGH/Raptim/releases/download/v0.1.4/SHA256SUMS.txt".into()),
             })
+        );
+
+        let missing_assets = br#"{"tag_name":"v0.1.4","html_url":"https://github.com/KHWLGH/Raptim/releases/tag/v0.1.4","draft":false,"prerelease":false}"#;
+        let UpdateStatus::Available(info) = evaluate_release_response("0.1.3", 200, missing_assets)
+        else {
+            panic!("expected Available");
+        };
+        assert!(!info.can_in_place_update());
+
+        let evil_asset = br#"{
+            "tag_name":"v0.1.4",
+            "html_url":"https://github.com/KHWLGH/Raptim/releases/tag/v0.1.4",
+            "assets":[
+                {"name":"Raptim-0.1.4-windows-x64.zip","browser_download_url":"https://evil.example/Raptim-0.1.4-windows-x64.zip","size":10},
+                {"name":"SHA256SUMS.txt","browser_download_url":"http://github.com/KHWLGH/Raptim/releases/download/v0.1.4/SHA256SUMS.txt","size":10}
+            ]
+        }"#;
+        let UpdateStatus::Available(info) = evaluate_release_response("0.1.3", 200, evil_asset)
+        else {
+            panic!("expected Available");
+        };
+        assert!(!info.can_in_place_update());
+        assert_eq!(info.package_url, None);
+        assert_eq!(info.checksums_url, None);
+
+        assert_eq!(
+            validate_download_url(
+                "https://github.com/KHWLGH/Raptim/releases/download/v0.1.4/../evil.zip"
+            ),
+            None
+        );
+        assert_eq!(
+            validate_download_url(
+                "https://github.com:443/KHWLGH/Raptim/releases/download/v0.1.4/a.zip"
+            ),
+            None
+        );
+        assert_eq!(
+            validate_download_url(
+                "https://evil@github.com/KHWLGH/Raptim/releases/download/v0.1.4/a.zip"
+            ),
+            None
+        );
+        assert_eq!(
+            validate_download_url("https://github.com/other/repo/releases/download/v0.1.4/a.zip"),
+            None
         );
 
         let same = br#"{"tag_name":"v0.1.3","html_url":"https://github.com/KHWLGH/Raptim/releases/tag/v0.1.3"}"#;

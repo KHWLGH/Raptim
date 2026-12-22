@@ -2514,6 +2514,8 @@ mod release_check;
 mod shell_actions;
 #[path = "tray.rs"]
 mod tray;
+#[path = "updater.rs"]
+mod updater;
 #[path = "web_icon.rs"]
 mod web_icon;
 
@@ -2528,11 +2530,17 @@ pub use frame_clock::FrameClock;
 pub use hotkey_worker::Hotkey;
 pub use mouse_hook::{HookConfig, MouseHook};
 pub use protection::{ForegroundWatch, ProtectionCache, collect_signals, protection};
-pub use release_check::{ReleaseInfo, UpdateStatus, check_github_release};
+pub use release_check::{ReleaseInfo, UpdateStatus, check_github_release, validate_download_url};
 pub use shell_actions::{
     create_shortcut_in, desktop_shortcut, resolve_lnk_file, resolve_url_file, shell_context_menu,
 };
 pub use tray::Tray;
+pub use updater::{
+    RelaunchArgs, Sha256, StagedUpdate, UpdateError, UpdateStage, apply_staged_update_and_relaunch,
+    check_in_place_target, finish_in_place_update_handoff, is_safe_old_exe_name, parse_sha256sums,
+    relaunch_current_exe, sha256_file, stage_in_place_update, sweep_leftover_update_files,
+    write_pre_update_backup,
+};
 
 pub fn show_menu(
     window: NativeWindow,

@@ -597,6 +597,14 @@ impl CpuiApp {
             AppEvent::StartupShow => {
                 self.ensure_main_hwnd_subclass(app);
                 self.show_main(ShowSource::Startup, app);
+                if let Some(prev) = self.updated_from_version.take() {
+                    let curr = env!("CARGO_PKG_VERSION");
+                    self.status(if i18n::is_en() {
+                        format!("Updated from v{prev} to v{curr}")
+                    } else {
+                        format!("已从 v{prev} 更新至 v{curr}")
+                    });
+                }
                 if self.native_notify.is_some() {
                     // Visible launch: defer `Tray::new()` (and native hooks) until the next turn
                     // AFTER `Runner::apply` has mapped and painted `WINDOW_MAIN`.
@@ -4038,7 +4046,16 @@ impl CpuiApp {
         self.settings_state.checking_update = false;
         self.settings_state.update_version.clear();
         self.settings_state.update_release_url = None;
+        self.settings_state.update_release = None;
         self.settings_state.update_notice_expires = None;
+        if let Some(cancel) = self.settings_state.update_cancel.take() {
+            cancel.store(true, Ordering::SeqCst);
+        }
+        self.settings_state.update_install_generation = self
+            .settings_state
+            .update_install_generation
+            .wrapping_add(1);
+        self.settings_state.update_install = crate::views::settings_view::UpdateInstallPhase::Idle;
         self.settings_hwnd_initialized = false;
         self.restore_generation = self.restore_generation.wrapping_add(1);
         self.pending_import = None;
@@ -4277,6 +4294,13 @@ impl CpuiApp {
     }
 
     pub fn request_quit(&mut self, app: &mut AppControl<'_>) {
+        if self.settings_state.is_updating() && self.pending_update.lock().unwrap().is_none() {
+            self.status(i18n::t(
+                "正在下载或应用更新，请等待完成或先取消",
+                "Update in progress; wait or cancel first",
+            ));
+            return;
+        }
         if self.importing || self.is_data_import_busy() || !self.pending_files.is_empty() {
             self.status(i18n::t(
                 "正在收录或导入数据，请完成后再退出",
@@ -4293,6 +4317,22 @@ impl CpuiApp {
         }
         self.save_window(true, app);
         // Revoke OLE drop targets BEFORE `app.quit()` tears down HWNDs (`DestroyWindow`).
+        self.editor_drop = None;
+        self.external_drop = None;
+        self.phase.hide_to_tray();
+        self.quitting = true;
+        app.quit();
+    }
+
+    /// Commits a verified, backed-up staged update and exits the event loop cleanly so the
+    /// post-exit handler can rename-in-place and launch the new executable.
+    pub fn begin_update_restart(
+        &mut self,
+        app: &mut AppControl<'_>,
+        staged: platform::StagedUpdate,
+    ) {
+        *self.pending_update.lock().unwrap() = Some(staged);
+        self.save_window(true, app);
         self.editor_drop = None;
         self.external_drop = None;
         self.phase.hide_to_tray();

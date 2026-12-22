@@ -240,6 +240,8 @@ impl CpuiApp {
             last_drop: Instant::now(),
             importing: false,
             pending_import: None,
+            pending_update: Arc::new(Mutex::new(None)),
+            updated_from_version: None,
             restore_generation: 0,
             import_task_seq: 0,
             import_apply_inflight: false,

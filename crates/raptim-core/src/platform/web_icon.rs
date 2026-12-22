@@ -492,6 +492,233 @@ pub(super) fn get_json(
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum DownloadError {
+    Cancelled,
+    Failed(String),
+}
+
+/// Restricts update redirect targets strictly to HTTPS GitHub / GitHub asset CDN hosts.
+pub(super) fn is_allowed_update_final_url(url: &Url) -> bool {
+    let raw = url.as_str();
+    if raw.bytes().any(|b| b.is_ascii_control()) {
+        return false;
+    }
+    if let Some((_, after_scheme)) = raw.split_once("://") {
+        let authority = after_scheme
+            .split(['/', '?', '#'])
+            .next()
+            .unwrap_or(after_scheme);
+        if authority.contains('@') {
+            return false;
+        }
+    }
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    #[cfg(test)]
+    if url.scheme() == "http" && is_loopback(host) {
+        return true;
+    }
+    if url.scheme() != "https" || url.port().is_some() {
+        return false;
+    }
+    let lower = host.to_ascii_lowercase();
+    lower == "github.com"
+        || lower == "objects.githubusercontent.com"
+        || lower == "release-assets.githubusercontent.com"
+        || lower.ends_with(".githubusercontent.com")
+}
+
+/// Streams an HTTPS download directly to `dest` with redirect-downgrade protection, final-URL
+/// domain validation, a strict byte cap, cooperative cancellation, and throttled progress.
+pub(super) fn download_to_file(
+    url: &str,
+    user_agent: &str,
+    dest: &std::path::Path,
+    max_bytes: u64,
+    cancel: &std::sync::atomic::AtomicBool,
+    on_progress: &mut dyn FnMut(u64, Option<u64>),
+) -> Result<u64, DownloadError> {
+    use std::io::Write;
+    use std::sync::atomic::Ordering;
+    use std::time::{Duration, Instant};
+
+    if cancel.load(Ordering::SeqCst) {
+        return Err(DownloadError::Cancelled);
+    }
+    let parsed = Url::parse(url).map_err(|e| DownloadError::Failed(e.to_string()))?;
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| DownloadError::Failed("missing host".into()))?;
+    let secure = parsed.scheme() == "https";
+    #[cfg(not(test))]
+    if !secure || !is_allowed_update_final_url(&parsed) {
+        return Err(DownloadError::Failed("disallowed update URL".into()));
+    }
+    #[cfg(test)]
+    if !is_allowed_update_final_url(&parsed) {
+        return Err(DownloadError::Failed("disallowed update URL".into()));
+    }
+    let port = parsed
+        .port_or_known_default()
+        .ok_or_else(|| DownloadError::Failed("missing port".into()))?;
+    let mut object = parsed.path().to_string();
+    if let Some(query) = parsed.query() {
+        object.push('?');
+        object.push_str(query);
+    }
+    let agent = super::wide(user_agent);
+    let server = super::wide(host);
+    let verb = super::wide("GET");
+    let path = super::wide(&object);
+
+    let result = (|| -> Result<u64, DownloadError> {
+        unsafe {
+            let session = WinHttpOpen(
+                PCWSTR(agent.as_ptr()),
+                if is_loopback(host) {
+                    WINHTTP_ACCESS_TYPE_NO_PROXY
+                } else {
+                    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY
+                },
+                PCWSTR::null(),
+                PCWSTR::null(),
+                0,
+            );
+            if session.is_null() {
+                return Err(DownloadError::Failed("WinHttpOpen failed".into()));
+            }
+            let _session = Handle(session);
+            let _ = WinHttpSetTimeouts(session, 10_000, 15_000, 15_000, 30_000);
+            let connect = WinHttpConnect(session, PCWSTR(server.as_ptr()), port, 0);
+            if connect.is_null() {
+                return Err(DownloadError::Failed("WinHttpConnect failed".into()));
+            }
+            let _connect = Handle(connect);
+            let request = WinHttpOpenRequest(
+                connect,
+                PCWSTR(verb.as_ptr()),
+                PCWSTR(path.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                std::ptr::null(),
+                if secure {
+                    WINHTTP_FLAG_SECURE
+                } else {
+                    WINHTTP_OPEN_REQUEST_FLAGS(0)
+                },
+            );
+            if request.is_null() {
+                return Err(DownloadError::Failed("WinHttpOpenRequest failed".into()));
+            }
+            let _request = Handle(request);
+            let policy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP.to_ne_bytes();
+            let _ = WinHttpSetOption(Some(request), WINHTTP_OPTION_REDIRECT_POLICY, Some(&policy));
+            WinHttpSendRequest(request, None, None, 0, 0, 0)
+                .map_err(|e| DownloadError::Failed(e.to_string()))?;
+            if cancel.load(Ordering::SeqCst) {
+                return Err(DownloadError::Cancelled);
+            }
+            WinHttpReceiveResponse(request, std::ptr::null_mut())
+                .map_err(|e| DownloadError::Failed(e.to_string()))?;
+
+            // Validate final URL after redirects BEFORE reading any response body.
+            let mut url_len = 0u32;
+            let _ = WinHttpQueryOption(request, WINHTTP_OPTION_URL, None, &mut url_len);
+            if url_len == 0 {
+                return Err(DownloadError::Failed("missing final URL".into()));
+            }
+            let mut url_buf = vec![0u16; url_len as usize / 2 + 1];
+            WinHttpQueryOption(
+                request,
+                WINHTTP_OPTION_URL,
+                Some(url_buf.as_mut_ptr().cast()),
+                &mut url_len,
+            )
+            .map_err(|e| DownloadError::Failed(e.to_string()))?;
+            let final_raw = String::from_utf16_lossy(&url_buf[..url_len as usize / 2]);
+            let final_url = Url::parse(final_raw.trim_end_matches('\0'))
+                .map_err(|e| DownloadError::Failed(e.to_string()))?;
+            if !is_allowed_update_final_url(&final_url) {
+                return Err(DownloadError::Failed(
+                    "update redirect landed on disallowed host".into(),
+                ));
+            }
+
+            let status = header(request, WINHTTP_QUERY_STATUS_CODE)
+                .trim()
+                .parse::<u16>()
+                .unwrap_or(0);
+            if !(200..300).contains(&status) {
+                return Err(DownloadError::Failed(format!("HTTP {status}")));
+            }
+            let total = header(request, WINHTTP_QUERY_CONTENT_LENGTH)
+                .trim()
+                .parse::<u64>()
+                .ok();
+            if let Some(len) = total
+                && len > max_bytes
+            {
+                return Err(DownloadError::Failed("download exceeds size limit".into()));
+            }
+
+            let mut file =
+                std::fs::File::create(dest).map_err(|e| DownloadError::Failed(e.to_string()))?;
+            let mut downloaded = 0u64;
+            let mut buffer = vec![0u8; 32 * 1024];
+            let mut last_report = Instant::now() - Duration::from_millis(200);
+            on_progress(0, total);
+            loop {
+                if cancel.load(Ordering::SeqCst) {
+                    return Err(DownloadError::Cancelled);
+                }
+                let mut available = 0u32;
+                WinHttpQueryDataAvailable(request, &mut available)
+                    .map_err(|e| DownloadError::Failed(e.to_string()))?;
+                if available == 0 {
+                    break;
+                }
+                let want = (available as usize).min(buffer.len());
+                let mut read = 0u32;
+                WinHttpReadData(
+                    request,
+                    buffer.as_mut_ptr() as *mut c_void,
+                    want as u32,
+                    &mut read,
+                )
+                .map_err(|e| DownloadError::Failed(e.to_string()))?;
+                if read == 0 {
+                    break;
+                }
+                downloaded = downloaded
+                    .checked_add(u64::from(read))
+                    .ok_or_else(|| DownloadError::Failed("download size overflow".into()))?;
+                if downloaded > max_bytes {
+                    return Err(DownloadError::Failed("download exceeds size limit".into()));
+                }
+                file.write_all(&buffer[..read as usize])
+                    .map_err(|e| DownloadError::Failed(e.to_string()))?;
+                if last_report.elapsed() >= Duration::from_millis(80) {
+                    on_progress(downloaded, total);
+                    last_report = Instant::now();
+                }
+            }
+            on_progress(downloaded, total);
+            file.flush()
+                .map_err(|e| DownloadError::Failed(e.to_string()))?;
+            file.sync_all()
+                .map_err(|e| DownloadError::Failed(e.to_string()))?;
+            Ok(downloaded)
+        }
+    })();
+
+    if result.is_err() {
+        let _ = std::fs::remove_file(dest);
+    }
+    result
+}
+
 fn is_loopback(host: &str) -> bool {
     host == "localhost"
         || host == "::1"
@@ -636,5 +863,141 @@ mod tests {
         );
         assert!(to_png(&png(8)).is_none());
         assert!(to_png(b"not an image").is_none());
+    }
+
+    #[test]
+    fn allowed_update_final_url_enforces_https_and_github_hosts() {
+        assert!(is_allowed_update_final_url(
+            &Url::parse("https://github.com/KHWLGH/Raptim/releases/download/v0.3.6/a.zip").unwrap()
+        ));
+        assert!(is_allowed_update_final_url(
+            &Url::parse("https://objects.githubusercontent.com/github-production-release-asset/1")
+                .unwrap()
+        ));
+        assert!(is_allowed_update_final_url(
+            &Url::parse("https://release-assets.githubusercontent.com/a/b").unwrap()
+        ));
+        assert!(!is_allowed_update_final_url(
+            &Url::parse("https://evil.example/a.zip").unwrap()
+        ));
+        assert!(!is_allowed_update_final_url(
+            &Url::parse("https://github.com.evil.example/a.zip").unwrap()
+        ));
+        assert!(!is_allowed_update_final_url(
+            &Url::parse("http://github.com/a.zip").unwrap()
+        ));
+        assert!(!is_allowed_update_final_url(
+            &Url::parse("https://github.com:8443/a.zip").unwrap()
+        ));
+        assert!(!is_allowed_update_final_url(
+            &Url::parse("https://evil@github.com/a.zip").unwrap()
+        ));
+    }
+
+    #[test]
+    fn download_to_file_streams_redirects_enforces_limit_and_cancels() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::AtomicBool;
+
+        let payload = vec![b'R'; 100 * 1024];
+        let payload_server = payload.clone();
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            for _ in 0..3 {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket.set_nonblocking(false).unwrap();
+                socket
+                    .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+                    .unwrap();
+                let mut headers = BufReader::new(&socket).lines();
+                let first = headers.next().unwrap().unwrap();
+                for line in headers {
+                    if line.unwrap().is_empty() {
+                        break;
+                    }
+                }
+                let path = first.split_whitespace().nth(1).unwrap();
+                match path {
+                    "/redirect" => {
+                        let _ = write!(
+                            socket,
+                            "HTTP/1.1 302 Found\r\nLocation: /asset\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        );
+                    }
+                    "/asset" | "/too-big" => {
+                        let _ = write!(
+                            socket,
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            payload_server.len()
+                        );
+                        let _ = socket.write_all(&payload_server);
+                    }
+                    _ => {
+                        let _ = write!(
+                            socket,
+                            "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        );
+                    }
+                }
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("pkg.zip");
+        let cancel = AtomicBool::new(false);
+        let mut progress_calls = Vec::new();
+        let n = download_to_file(
+            &format!("{origin}/redirect"),
+            "Raptim-test",
+            &dest,
+            256 * 1024,
+            &cancel,
+            &mut |got, total| progress_calls.push((got, total)),
+        )
+        .unwrap();
+        assert_eq!(n, payload.len() as u64);
+        assert_eq!(std::fs::read(&dest).unwrap(), payload);
+        assert!(
+            progress_calls
+                .last()
+                .is_some_and(|&(got, total)| got == n && total == Some(n))
+        );
+
+        let dest_big = dir.path().join("big.zip");
+        let err = download_to_file(
+            &format!("{origin}/too-big"),
+            "Raptim-test",
+            &dest_big,
+            1024,
+            &cancel,
+            &mut |_, _| {},
+        )
+        .unwrap_err();
+        assert!(matches!(err, DownloadError::Failed(_)));
+        assert!(!dest_big.exists());
+
+        cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+        let dest_cancel = dir.path().join("cancel.zip");
+        let err = download_to_file(
+            &format!("{origin}/asset"),
+            "Raptim-test",
+            &dest_cancel,
+            256 * 1024,
+            &cancel,
+            &mut |_, _| {},
+        )
+        .unwrap_err();
+        assert_eq!(err, DownloadError::Cancelled);
+        assert!(!dest_cancel.exists());
+
+        // Wake the 3rd accept slot if cancellation returned before connecting.
+        let _ =
+            std::net::TcpStream::connect(origin.strip_prefix("http://").unwrap()).map(|mut s| {
+                use std::io::Write;
+                let _ = write!(s, "GET /404 HTTP/1.1\r\nHost: localhost\r\n\r\n");
+            });
+        server.join().unwrap();
     }
 }

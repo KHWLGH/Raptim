@@ -48,6 +48,10 @@ struct CliArgs {
     data_dir: Option<PathBuf>,
     portable: bool,
     silent: bool,
+    self_check: bool,
+    wait_pid: Option<u32>,
+    cleanup_old: Option<String>,
+    updated_from: Option<String>,
 }
 
 fn parse_cli_args<I>(args: I) -> std::result::Result<CliArgs, String>
@@ -57,6 +61,10 @@ where
     let mut data_dir = None;
     let mut portable = false;
     let mut silent = false;
+    let mut self_check = false;
+    let mut wait_pid = None;
+    let mut cleanup_old = None;
+    let mut updated_from = None;
     let mut iter = args.into_iter();
     while let Some(arg) = iter.next() {
         if arg == "--data-dir" {
@@ -68,6 +76,38 @@ where
             portable = true;
         } else if arg == "--silent" {
             silent = true;
+        } else if arg == "--self-check" {
+            self_check = true;
+        } else if arg == "--wait-pid" {
+            let raw = iter.next().ok_or_else(|| {
+                i18n::t("--wait-pid 需要进程 ID", "--wait-pid requires a PID").to_string()
+            })?;
+            let pid = raw
+                .to_str()
+                .and_then(|s| s.parse::<u32>().ok())
+                .filter(|&p| p > 0)
+                .ok_or_else(|| {
+                    i18n::t("--wait-pid 参数无效", "Invalid --wait-pid value").to_string()
+                })?;
+            wait_pid = Some(pid);
+        } else if arg == "--cleanup-old" {
+            let raw = iter.next().ok_or_else(|| {
+                i18n::t(
+                    "--cleanup-old 需要文件名",
+                    "--cleanup-old requires a filename",
+                )
+                .to_string()
+            })?;
+            cleanup_old = Some(raw.to_string_lossy().into_owned());
+        } else if arg == "--updated-from" {
+            let raw = iter.next().ok_or_else(|| {
+                i18n::t(
+                    "--updated-from 需要版本号",
+                    "--updated-from requires a version",
+                )
+                .to_string()
+            })?;
+            updated_from = Some(raw.to_string_lossy().into_owned());
         } else {
             return Err(format!(
                 "{}: {}",
@@ -87,6 +127,10 @@ where
         data_dir,
         portable,
         silent,
+        self_check,
+        wait_pid,
+        cleanup_old,
+        updated_from,
     })
 }
 
@@ -128,6 +172,15 @@ impl App for CpuiApp {
                 self.status(msg);
                 return false;
             }
+            if self.settings_state.is_updating() {
+                let msg = i18n::t(
+                    "正在下载或应用更新，请等待完成或先取消",
+                    "Update in progress; wait or cancel first",
+                );
+                self.settings_state.status = msg.into();
+                self.status(msg);
+                return false;
+            }
             self.events
                 .send(AppEvent::UiCommand(UiCommand::CloseSettings));
             return false;
@@ -156,6 +209,19 @@ impl App for CpuiApp {
 pub fn try_run() -> std::result::Result<(), Box<dyn std::error::Error>> {
     i18n::apply_language_mode(i18n::LANGUAGE_SYSTEM);
     let cli = parse_cli_args(std::env::args_os().skip(1))?;
+    if cli.self_check {
+        println!("raptim {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+    if cli.wait_pid.is_some() || cli.cleanup_old.is_some() {
+        platform::finish_in_place_update_handoff(cli.wait_pid, cli.cleanup_old.as_deref());
+    } else {
+        platform::sweep_leftover_update_files();
+    }
+    let relaunch = platform::RelaunchArgs {
+        data_dir: cli.data_dir.clone(),
+        portable: cli.portable,
+    };
     let data_dir = match cli.data_dir {
         Some(path) => path,
         None => std::env::current_exe()?
@@ -166,13 +232,27 @@ pub fn try_run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             ))?
             .to_path_buf(),
     };
-    run_at_with_mode(data_dir, cli.silent)
+    run_at_with_launch(data_dir, cli.silent, relaunch, cli.updated_from)
 }
 
 /// Starts Raptim at a specific data directory and startup visibility mode.
 pub fn run_at_with_mode(
     data_dir: PathBuf,
     silent_startup: bool,
+) -> std::result::Result<(), Box<dyn std::error::Error>> {
+    run_at_with_launch(
+        data_dir,
+        silent_startup,
+        platform::RelaunchArgs::default(),
+        None,
+    )
+}
+
+fn run_at_with_launch(
+    data_dir: PathBuf,
+    silent_startup: bool,
+    relaunch: platform::RelaunchArgs,
+    updated_from_version: Option<String>,
 ) -> std::result::Result<(), Box<dyn std::error::Error>> {
     std::fs::create_dir_all(&data_dir)?;
     let data_dir = data_dir.canonicalize()?;
@@ -267,6 +347,7 @@ pub fn run_at_with_mode(
     };
 
     let startup_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let pending_update: Arc<Mutex<Option<platform::StagedUpdate>>> = Arc::new(Mutex::new(None));
     let icon_sink = events.clone();
     let initial_dock = saved_window.edge.and_then(Edge::from_id);
     let initial_zoom =
@@ -369,6 +450,8 @@ pub fn run_at_with_mode(
         last_drop: Instant::now(),
         importing: false,
         pending_import: None,
+        pending_update: Arc::clone(&pending_update),
+        updated_from_version,
         restore_generation: 0,
         import_task_seq: 0,
         import_apply_inflight: false,
@@ -391,6 +474,13 @@ pub fn run_at_with_mode(
     cpui::run_in_background(bg_options, cpui_app)?;
     if let Some(err) = startup_error.lock().unwrap().take() {
         return Err(Error::Invalid(err).into());
+    }
+    if let Some(staged) = pending_update.lock().unwrap().take()
+        && let Err(err) = platform::apply_staged_update_and_relaunch(&staged, &relaunch)
+    {
+        diagnostics::error("update", &err);
+        platform::error_message_box(i18n::t("Raptim 更新失败", "Raptim update failed"), &err);
+        platform::relaunch_current_exe(&staged.exe_path, &relaunch);
     }
     Ok(())
 }
@@ -433,6 +523,10 @@ mod tests {
                 data_dir: None,
                 portable: false,
                 silent: false,
+                self_check: false,
+                wait_pid: None,
+                cleanup_old: None,
+                updated_from: None,
             }
         );
 
@@ -446,9 +540,28 @@ mod tests {
         assert!(custom.silent);
         assert!(!custom.portable);
 
+        let handoff = parse_cli_args(os_args(&[
+            "--self-check",
+            "--wait-pid",
+            "4321",
+            "--cleanup-old",
+            "raptim.exe.old.4321",
+            "--updated-from",
+            "0.3.4",
+        ]))
+        .unwrap();
+        assert!(handoff.self_check);
+        assert_eq!(handoff.wait_pid, Some(4321));
+        assert_eq!(handoff.cleanup_old.as_deref(), Some("raptim.exe.old.4321"));
+        assert_eq!(handoff.updated_from.as_deref(), Some("0.3.4"));
+
         // Mutual exclusion & validation
         assert!(parse_cli_args(os_args(&["--portable", "--data-dir", r"C:\Temp"])).is_err());
         assert!(parse_cli_args(os_args(&["--data-dir"])).is_err());
+        assert!(parse_cli_args(os_args(&["--wait-pid", "0"])).is_err());
+        assert!(parse_cli_args(os_args(&["--wait-pid", "not-a-pid"])).is_err());
+        assert!(parse_cli_args(os_args(&["--cleanup-old"])).is_err());
+        assert!(parse_cli_args(os_args(&["--updated-from"])).is_err());
         assert!(parse_cli_args(os_args(&["--unknown-flag"])).is_err());
     }
 

@@ -23,7 +23,7 @@ use raptim_core::{
 };
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock, atomic::AtomicBool},
     time::Instant,
 };
 
@@ -89,6 +89,47 @@ fn control_border(ui: &Ui<'_>, palette: &FluentPalette) -> Color {
     }
 }
 
+/// Transient state machine for direct-connection in-place updates.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UpdateInstallPhase {
+    #[default]
+    Idle,
+    DownloadingChecksums,
+    DownloadingPackage {
+        downloaded: u64,
+        total: Option<u64>,
+    },
+    Verifying,
+    Extracting,
+    SelfChecking,
+    BackingUp,
+    Restarting,
+}
+
+impl UpdateInstallPhase {
+    pub fn can_cancel(self) -> bool {
+        !matches!(self, Self::Idle | Self::BackingUp | Self::Restarting)
+    }
+
+    pub fn progress_ratio(self) -> f32 {
+        match self {
+            Self::Idle => 0.0,
+            Self::DownloadingChecksums => 0.08,
+            Self::DownloadingPackage { downloaded, total } => match total {
+                Some(t) if t > 0 => {
+                    0.10 + 0.72 * ((downloaded as f32) / (t as f32)).clamp(0.0, 1.0)
+                }
+                _ => 0.38,
+            },
+            Self::Verifying => 0.85,
+            Self::Extracting => 0.90,
+            Self::SelfChecking => 0.95,
+            Self::BackingUp => 0.98,
+            Self::Restarting => 1.0,
+        }
+    }
+}
+
 /// Settings child window state (owned by `views/settings_view.rs`).
 #[derive(Default)]
 #[allow(dead_code)]
@@ -103,6 +144,8 @@ pub struct SettingsState {
     pub checking_update: bool,
     pub update_version: String,
     pub update_release_url: Option<String>,
+    pub update_release: Option<platform::ReleaseInfo>,
+    pub update_install: UpdateInstallPhase,
 
     // Extended M4 internal state (all `Default`-initialized).
     pub(crate) active_hwnd: isize,
@@ -123,12 +166,17 @@ pub struct SettingsState {
     pub(crate) legal_license_lines: Vec<&'static str>,
     pub(crate) legal_notices_lines: Vec<&'static str>,
     pub(crate) update_check_generation: u64,
+    pub(crate) update_install_generation: u64,
+    pub(crate) update_cancel: Option<Arc<AtomicBool>>,
     pub(crate) update_notice_expires: Option<Instant>,
     pub(crate) last_locale_en: Option<bool>,
     pub(crate) was_composing: bool,
 }
 
 impl SettingsState {
+    pub fn is_updating(&self) -> bool {
+        self.update_install != UpdateInstallPhase::Idle
+    }
     /// Seeds preview locale so `settings_view::render` skips registry autostart probing offscreen.
     #[inline(never)]
     pub fn set_preview_locale(&mut self, en: bool) {
@@ -200,6 +248,14 @@ fn commit(
 }
 
 fn request_close_settings(app: &mut CpuiApp) {
+    if app.settings_state.is_updating() {
+        app.settings_state.status = i18n::t(
+            "正在下载或应用更新，请等待完成或先取消",
+            "Update in progress; wait or cancel first",
+        )
+        .into();
+        return;
+    }
     logic::stop_recording(app);
     logic::dismiss_update_notice(app, true);
     app.settings_state.close_legal();
@@ -250,8 +306,10 @@ fn sync_window_session(app: &mut CpuiApp, ui: &mut Ui<'_>) {
         }
     }
 
-    // Drive 15s update banner auto-dismissal cleanly without polling.
-    if let Some(expires) = app.settings_state.update_notice_expires {
+    // Drive 30s update banner auto-dismissal cleanly without polling.
+    if !app.settings_state.is_updating()
+        && let Some(expires) = app.settings_state.update_notice_expires
+    {
         let now = Instant::now();
         if now >= expires {
             logic::dismiss_update_notice(app, false);
@@ -609,6 +667,7 @@ fn render_header(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
 
     if next_page != current_page {
         if next_page != 3
+            && !app.settings_state.is_updating()
             && (app.settings_state.checking_update || !app.settings_state.update_version.is_empty())
         {
             logic::dismiss_update_notice(app, true);
@@ -2399,6 +2458,8 @@ fn render_data_about_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPal
     // Card 2: About
     settings_card(ui, palette, i18n::t("关于", "About"), None, |ui| {
         let mut check_updates_clicked = false;
+        let mut start_update_clicked = false;
+        let mut cancel_update_clicked = false;
         let mut open_release_clicked = false;
         let mut dismiss_update_clicked = false;
         let mut open_url: Option<&'static str> = None;
@@ -2450,14 +2511,18 @@ fn render_data_about_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPal
                         .truncate();
                     });
 
+                    let is_updating = app.settings_state.is_updating();
                     let check_label = if app.settings_state.checking_update {
                         i18n::t("检查中…", "Checking…")
+                    } else if is_updating {
+                        i18n::t("更新中…", "Updating…")
                     } else {
                         i18n::t("检查更新", "Check for updates")
                     };
                     if ui
                         .button(check_label)
                         .outline()
+                        .disabled(is_updating)
                         .loading(app.settings_state.checking_update)
                         .clicked()
                     {
@@ -2465,8 +2530,66 @@ fn render_data_about_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPal
                     }
                 });
 
-                // Transient dismissible update banner (auto-clears after 15s / tab-switch / close)
-                if !app.settings_state.update_version.is_empty() {
+                // In-place update progress card or transient update notice banner
+                if app.settings_state.is_updating() {
+                    let phase = app.settings_state.update_install;
+                    let phase_text = logic::format_update_phase(phase);
+                    let ratio = phase.progress_ratio().clamp(0.0, 1.0);
+                    let can_cancel = phase.can_cancel();
+                    ui.column()
+                        .w_fill()
+                        .px(10)
+                        .py(7)
+                        .gap(6)
+                        .bg(palette.selection)
+                        .border(palette.hairline, palette.accent)
+                        .rounded(palette.radius_md)
+                        .children(|ui| {
+                            ui.row().w_fill().gap(6).items_center().children(|ui| {
+                                ui.text(&phase_text)
+                                    .text_size(12)
+                                    .font_semibold()
+                                    .text_color(palette.foreground)
+                                    .w_fill()
+                                    .truncate();
+                                if ui
+                                    .button(i18n::t("取消", "Cancel"))
+                                    .outline()
+                                    .small()
+                                    .disabled(!can_cancel)
+                                    .clicked()
+                                    && can_cancel
+                                {
+                                    cancel_update_clicked = true;
+                                }
+                            });
+                            ui.row()
+                                .w_fill()
+                                .h(4)
+                                .rounded(2)
+                                .bg(palette.subtle_stroke)
+                                .overflow_hidden()
+                                .children(|ui| {
+                                    if ratio > 0.0 {
+                                        ui.row()
+                                            .w(Sizing::Percent(ratio))
+                                            .h(4)
+                                            .rounded(2)
+                                            .bg(palette.accent);
+                                    }
+                                });
+                        });
+                } else if !app.settings_state.update_version.is_empty() {
+                    let can_in_place = app
+                        .settings_state
+                        .update_release
+                        .as_ref()
+                        .is_some_and(platform::ReleaseInfo::can_in_place_update);
+                    let pkg_size = app
+                        .settings_state
+                        .update_release
+                        .as_ref()
+                        .map_or(0, |r| r.package_size);
                     ui.row()
                         .w_fill()
                         .pl(10)
@@ -2478,18 +2601,44 @@ fn render_data_about_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPal
                         .border(palette.hairline, palette.accent)
                         .rounded(palette.radius_md)
                         .children(|ui| {
-                            let msg = format!(
-                                "{}{}",
-                                i18n::t("发现新版本：v", "New release: v"),
-                                app.settings_state.update_version
-                            );
+                            let msg = if pkg_size > 0 {
+                                format!(
+                                    "{}{} · {:.1} MiB",
+                                    i18n::t("发现新版本：v", "New release: v"),
+                                    app.settings_state.update_version,
+                                    (pkg_size as f64) / (1024.0 * 1024.0)
+                                )
+                            } else {
+                                format!(
+                                    "{}{}",
+                                    i18n::t("发现新版本：v", "New release: v"),
+                                    app.settings_state.update_version
+                                )
+                            };
                             ui.text(&msg)
                                 .text_size(12)
                                 .font_semibold()
                                 .text_color(palette.foreground)
                                 .w_fill()
                                 .truncate();
-                            if ui
+                            if can_in_place {
+                                if ui
+                                    .button(i18n::t("立即更新", "Update now"))
+                                    .primary()
+                                    .small()
+                                    .clicked()
+                                {
+                                    start_update_clicked = true;
+                                }
+                                if ui
+                                    .button(i18n::t("下载页", "Release"))
+                                    .outline()
+                                    .small()
+                                    .clicked()
+                                {
+                                    open_release_clicked = true;
+                                }
+                            } else if ui
                                 .button(i18n::t("前往下载", "Download"))
                                 .primary()
                                 .small()
@@ -2683,6 +2832,12 @@ fn render_data_about_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPal
 
         if check_updates_clicked {
             logic::start_update_check(app);
+        }
+        if start_update_clicked {
+            logic::start_in_place_update(app);
+        }
+        if cancel_update_clicked {
+            logic::cancel_in_place_update(app);
         }
         if open_release_clicked && let Some(url) = app.settings_state.update_release_url.clone() {
             logic::dismiss_update_notice(app, false);
