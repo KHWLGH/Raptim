@@ -198,6 +198,8 @@ pub(super) fn render_titlebar(
             let search_tip = i18n::t("搜索 · Ctrl+F", "Search · Ctrl+F");
             let idle_preedit = (app.settings.type_to_search
                 && !search_open
+                && !batch_mode
+                && !app.main_view.more_open
                 && !app.main_view.modal_open()
                 && !app.tools_state.any_open()
                 && app.main_view.inline_kind == 0
@@ -323,7 +325,11 @@ pub(super) fn render_titlebar(
                     false,
                     true,
                 );
-                app.main_view.passive_ime_anchor = Some(search_resp.rect());
+                let sr = search_resp.rect();
+                if sr.w > 0.0 && sr.h > 0.0 {
+                    app.main_view.passive_ime_anchor =
+                        Some(cpui::Rect::new(sr.right() + 6.0, sr.y + 4.0, 2.0, 20.0));
+                }
                 if search_resp.focused() {
                     app.main_view.non_grid_focused = true;
                 }
@@ -337,10 +343,32 @@ pub(super) fn render_titlebar(
                     .w(Sizing::FILL)
                     .h(28)
                     .pl(6)
+                    .pr(4)
                     .items_center()
                     .children_with_response(|ui| {
                         if let Some(preedit) = &idle_preedit {
-                            ui_helpers::text_truncate(ui, preedit, 12.5, false, palette.foreground);
+                            ui.row()
+                                .w_fill()
+                                .h(26)
+                                .px(8)
+                                .gap(5)
+                                .items_center()
+                                .bg(if palette.dark {
+                                    palette.elevated
+                                } else {
+                                    palette.control_bg
+                                })
+                                .border(palette.hairline, palette.accent)
+                                .rounded(palette.radius_md)
+                                .children(|ui| {
+                                    ui_helpers::text_truncate(
+                                        ui,
+                                        preedit,
+                                        12.5,
+                                        false,
+                                        palette.foreground,
+                                    );
+                                });
                         }
                     });
                 if drag_resp.pressed() && !app.main_view.titlebar_pressed {
@@ -511,15 +539,19 @@ pub(super) fn render_titlebar(
         }
     }
     if open_add_clicked {
+        ui.clear_focus();
         emit(app, UiCommand::OpenEditor(0));
     }
     if toggle_pin_clicked {
+        ui.clear_focus();
         emit(app, UiCommand::TogglePin);
     }
     if open_more_clicked {
+        ui.clear_focus();
         open_context_menu(app, 0, 0);
     }
     if close_window_clicked {
+        ui.clear_focus();
         emit(app, UiCommand::RequestHideMain);
     }
 }

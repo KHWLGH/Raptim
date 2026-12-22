@@ -389,6 +389,12 @@ pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
         }
     }
 
+    let now_recording =
+        app.settings_state.recording_hotkey || app.settings_state.recording_pin_shortcut;
+    if was_recording || now_recording {
+        crate::shell::set_recording_shortcut(crate::shell::hwnd_from_ui(ui), now_recording);
+    }
+
     app.settings_state.was_composing = composing || widget_ime_active;
 }
 

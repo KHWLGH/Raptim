@@ -246,8 +246,8 @@ fn parse_with_mode(value: &str, mode: ParseMode) -> Result<Shortcut, String> {
 
     let key = key.ok_or_else(|| match mode {
         ParseMode::Keystroke => crate::i18n::t(
-            "请输入主键，或只选一个修饰键",
-            "Enter a key or select a single modifier.",
+            "请录制或选择按键，或只选一个修饰键",
+            "Record or choose a key, or select a single modifier.",
         ),
         _ => crate::i18n::t("请按下完整的组合键", "Press a complete key combination."),
     })?;

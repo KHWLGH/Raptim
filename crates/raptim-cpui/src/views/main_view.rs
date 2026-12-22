@@ -322,6 +322,7 @@ pub struct MainViewState {
 
     // --- M3 internal UI/interaction state (all Default) ---
     pub(crate) was_composing: bool,
+    pub(crate) clear_focus_next: bool,
     pub(super) passive_ime_anchor: Option<cpui::Rect>,
     pub(crate) search_select_all_next: bool,
     pub(crate) search_caret_end_next: bool,
@@ -417,6 +418,7 @@ impl MainViewState {
         self.keyboard_focus = false;
         self.nav_focus = None;
         self.non_grid_focused = false;
+        self.clear_focus_next = false;
         self.hover_switch_target = None;
         self.drag.cancel();
         self.drag.suppress_click_until_release = false;
@@ -558,11 +560,23 @@ pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
         app.main_view.pending_cat_scroll = None;
     }
 
+    if std::mem::take(&mut app.main_view.clear_focus_next)
+        && !app.main_view.search_open
+        && !app.main_view.blocks_background()
+        && !app.tools_state.any_open()
+    {
+        ui.clear_focus();
+        app.main_view.non_grid_focused = false;
+    }
+
     // Track IME composition across frames so Enter during composition (or on the exact frame a
     // candidate commits into `input.text`) never launches an item or triggers shortcuts.
     let composing = !ui.input().preedit.is_empty();
-    let composing_blocked =
-        composing || (app.main_view.was_composing && !ui.input().text.is_empty());
+    let ime_committed = ui.input().ime_committed;
+    let composing_blocked = composing
+        || ime_committed
+        || (app.main_view.was_composing
+            && (!ui.input().text.is_empty() || ui.input().keys.contains(&cpui::Key::Escape)));
     app.main_view.composing = composing;
 
     // Normalize scope when waterfall mode hides the category rail.
@@ -698,19 +712,19 @@ pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
     // Post-render Escape & modal default-confirm keys (after widgets, `ui.select`, and buttons).
     input::handle_post_render_keys(app, ui, composing_blocked, post_key_ctx);
 
-    // Arm passive window-level IME when `type_to_search` is enabled and no control holds focus,
-    // enabling Chinese IME composition right from the idle launcher without stealing keys or
-    // adding visual clutter.
+    // Arm passive window-level IME when `type_to_search` is enabled and no overlay/modal owns
+    // input, enabling Chinese IME composition right from the idle launcher (even if a non-text
+    // button or nav tab held focus) without stealing keys or adding visual clutter.
     if app.settings.type_to_search
         && !app.main_view.search_open
         && !modal_or_tools_open
         && !app.main_view.batch_mode
         && !app.main_view.more_open
-        && !app.main_view.non_grid_focused
     {
         let anchor = app
             .main_view
             .passive_ime_anchor
+            .filter(|r| r.w > 0.0 && r.h > 0.0)
             .unwrap_or(cpui::Rect::new(12.0, 6.0, 28.0, 28.0));
         ui.enable_passive_ime(anchor);
     }
@@ -1206,6 +1220,8 @@ pub(super) fn open_search_with_text(app: &mut CpuiApp, initial: String) {
     if !app.main_view.search_open {
         app.main_view.search_saved_selection = app.main_view.selected_id;
     }
+    app.main_view.nav_focus = None;
+    app.main_view.non_grid_focused = false;
     app.main_view.search_open = true;
     app.main_view.search_from_typing = true;
     app.main_view.search_query = initial;
@@ -2625,6 +2641,96 @@ mod tests {
         assert!(harness.0.main_view.search_open);
         assert!(harness.0.main_view.search_from_typing);
         assert_eq!(harness.0.main_view.search_query, "v");
+    }
+
+    #[test]
+    fn type_to_search_works_with_nav_focus_direct_ime_commit_and_escape_cancel() {
+        use cpui::{App, Context, Offscreen};
+
+        struct MainHarness(CpuiApp);
+        impl App for MainHarness {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                render(&mut self.0, ui);
+            }
+        }
+
+        let dir = tempdir().unwrap();
+        let mut app = CpuiApp::new_headless_for_preview(dir.path().to_path_buf(), false, true)
+            .expect("headless app");
+        app.store.ensure_categories().unwrap();
+        app.refresh().unwrap();
+        let cat_id = app
+            .collections
+            .iter()
+            .find(|c| c.parent_id.is_some())
+            .unwrap()
+            .id;
+        app.settings.type_to_search = true;
+        // Simulate clicking a category tab or toolbar button leaving non-grid focus active.
+        app.main_view.nav_focus = Some(NavFocus::Category(cat_id));
+        app.main_view.non_grid_focused = true;
+
+        let (light, _) = crate::theme::themes();
+        let mut renderer = Offscreen::new(396.0, 540.0, 1.0).unwrap();
+        let mut ctx = Context::new(light);
+        let mut harness = MainHarness(app);
+
+        // Passive IME remains armed even when nav_focus / non_grid_focused is set.
+        let out = ctx.frame(&mut renderer, &mut harness);
+        assert!(out.ime);
+        assert!(out.ime_area.is_some());
+
+        // Focus a non-text titlebar button via Tab and confirm passive IME stays enabled.
+        ctx.input.keys.push(Key::Tab);
+        let out = ctx.frame(&mut renderer, &mut harness);
+        assert!(out.ime);
+        assert!(harness.0.main_view.non_grid_focused);
+
+        // Escape right after IME preedit must cancel composition without hiding the launcher.
+        ctx.input.preedit = "zhong".into();
+        ctx.frame(&mut renderer, &mut harness);
+        assert!(harness.0.main_view.was_composing);
+        // Drain any events before testing Escape cancel.
+        while harness.0.events_rx.try_recv().is_ok() {}
+        ctx.input.preedit.clear();
+        ctx.input.keys.push(Key::Escape);
+        ctx.frame(&mut renderer, &mut harness);
+        let mut hid_on_escape = false;
+        while let Ok(ev) = harness.0.events_rx.try_recv() {
+            if matches!(ev, AppEvent::UiCommand(UiCommand::CollapseOrHideOnEscape)) {
+                hid_on_escape = true;
+            }
+        }
+        assert!(
+            !hid_on_escape,
+            "Escape cancelling IME preedit must not hide/collapse MainWindow"
+        );
+
+        // Direct IME commit with `was_composing == false` and space inside phrase opens search.
+        harness.0.main_view.was_composing = false;
+        harness.0.main_view.nav_focus = Some(NavFocus::Category(cat_id));
+        harness.0.main_view.non_grid_focused = true;
+        ctx.input.ime_committed = true;
+        ctx.input.text = "VS Code".into();
+        ctx.frame(&mut renderer, &mut harness);
+        ctx.frame(&mut renderer, &mut harness);
+        assert!(harness.0.main_view.search_open);
+        assert!(harness.0.main_view.search_from_typing);
+        assert_eq!(harness.0.main_view.search_query, "VS Code");
+        assert!(harness.0.main_view.nav_focus.is_none());
+        assert!(!harness.0.main_view.non_grid_focused);
+
+        // ASCII typing while `nav_focus` is set also opens search without duplication.
+        harness.0.main_view.search_open = false;
+        harness.0.main_view.search_from_typing = false;
+        harness.0.main_view.search_query.clear();
+        harness.0.main_view.nav_focus = Some(NavFocus::Category(cat_id));
+        harness.0.main_view.non_grid_focused = true;
+        ctx.input.text = "x".into();
+        ctx.frame(&mut renderer, &mut harness);
+        ctx.frame(&mut renderer, &mut harness);
+        assert!(harness.0.main_view.search_open);
+        assert_eq!(harness.0.main_view.search_query, "x");
     }
 
     #[test]

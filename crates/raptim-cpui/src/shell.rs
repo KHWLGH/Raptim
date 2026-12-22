@@ -347,18 +347,39 @@ pub fn shell_context_menu(hwnd: NativeWindow, path: &Path) -> Result<(), String>
 }
 
 /// Returns whether a `WM_SYSCOMMAND` message should be swallowed to prevent the system menu or
-/// Windows menu beep from interrupting shortcut recording or an `Alt+Space` local pin shortcut.
+/// Windows menu beep from interrupting shortcut recording (including auto-repeats held until
+/// `Alt` is released) or an `Alt+Space` local pin shortcut.
 pub(crate) fn should_suppress_syscommand(
     cmd: u32,
     lparam: isize,
     recording_shortcut: bool,
+    suppress_keymenu_until_alt_up: bool,
     suppress_alt_space_menu: bool,
 ) -> bool {
     const SC_KEYMENU_CMD: u32 = 0xF100;
     if cmd != SC_KEYMENU_CMD {
         return false;
     }
-    recording_shortcut || (suppress_alt_space_menu && lparam == 0x20)
+    recording_shortcut
+        || suppress_keymenu_until_alt_up
+        || (suppress_alt_space_menu && lparam == 0x20)
+}
+
+/// Computes the next `suppress_keymenu_until_alt_up` latch state when `recording_shortcut`
+/// changes, keeping `SC_KEYMENU` suppressed across auto-repeat frames if `Alt` is still held.
+pub(crate) fn next_suppress_keymenu_on_recording_change(
+    was_recording: bool,
+    now_recording: bool,
+    was_suppressed: bool,
+    alt_held: bool,
+) -> bool {
+    if now_recording {
+        was_suppressed
+    } else if was_recording && alt_held {
+        true
+    } else {
+        was_suppressed && alt_held
+    }
 }
 
 #[cfg(windows)]
@@ -369,12 +390,13 @@ mod win32_subclass {
             Foundation::{HANDLE, HWND, LPARAM, LRESULT, WPARAM},
             Graphics::Gdi::InvalidateRect,
             UI::{
+                Input::KeyboardAndMouse::{GetAsyncKeyState, GetKeyState, VK_MENU},
                 Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
                 WindowsAndMessaging::{
                     GetPropW, MINMAXINFO, RemovePropW, SC_KEYMENU, SWP_NOMOVE, SWP_NOSIZE,
                     SetPropW, WA_INACTIVE, WINDOWPOS, WM_ACTIVATE, WM_DESTROY, WM_DPICHANGED,
-                    WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_MOVE, WM_NCDESTROY, WM_SIZE,
-                    WM_SYSCOMMAND, WM_WINDOWPOSCHANGING,
+                    WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_MOVE,
+                    WM_NCDESTROY, WM_SIZE, WM_SYSCOMMAND, WM_SYSKEYUP, WM_WINDOWPOSCHANGING,
                 },
             },
         },
@@ -390,12 +412,20 @@ mod win32_subclass {
 
     struct ShellSubclass {
         recording_shortcut: bool,
+        suppress_keymenu_until_alt_up: bool,
         suppress_alt_space_menu: bool,
         is_main: bool,
         events: EventSink,
         dock_monitor: String,
         dock_visible: Option<Rect>,
         suppress_dpi_reposition: bool,
+    }
+
+    unsafe fn is_alt_held() -> bool {
+        unsafe {
+            (GetAsyncKeyState(i32::from(VK_MENU.0)) as u16 & 0x8000) != 0
+                || (GetKeyState(i32::from(VK_MENU.0)) as u16 & 0x8000) != 0
+        }
     }
 
     struct SuppressDpiMoveGuard(*mut ShellSubclass);
@@ -438,6 +468,7 @@ mod win32_subclass {
             }
             let data = Box::into_raw(Box::new(ShellSubclass {
                 recording_shortcut: false,
+                suppress_keymenu_until_alt_up: false,
                 suppress_alt_space_menu: false,
                 is_main,
                 events,
@@ -465,7 +496,8 @@ mod win32_subclass {
     }
 
     /// Marks whether this window is actively recording a keyboard shortcut so `SC_KEYMENU`
-    /// system menu popups and menu beeps do not interrupt `Alt+*` capture.
+    /// system menu popups and menu beeps do not interrupt `Alt+*` capture, latching suppression
+    /// until `Alt` is released when capture finishes while `Alt` is still held.
     pub fn set_recording_shortcut(window: NativeWindow, recording: bool) {
         let Some(hwnd) = to_hwnd(window) else {
             return;
@@ -474,9 +506,37 @@ mod win32_subclass {
             let prop = GetPropW(hwnd, w!("Raptim.CpuiShell"));
             if !prop.is_invalid() && !prop.0.is_null() {
                 let state = &mut *(prop.0 as *mut ShellSubclass);
+                let was_recording = state.recording_shortcut;
                 state.recording_shortcut = recording;
+                state.suppress_keymenu_until_alt_up = next_suppress_keymenu_on_recording_change(
+                    was_recording,
+                    recording,
+                    state.suppress_keymenu_until_alt_up,
+                    is_alt_held(),
+                );
             }
         }
+    }
+
+    /// Returns whether this window is still holding the post-recording `Alt` release latch
+    /// (clearing the latch immediately if `Alt` is no longer physically pressed).
+    pub fn is_recording_alt_held(window: NativeWindow) -> bool {
+        let Some(hwnd) = to_hwnd(window) else {
+            return false;
+        };
+        unsafe {
+            let prop = GetPropW(hwnd, w!("Raptim.CpuiShell"));
+            if !prop.is_invalid() && !prop.0.is_null() {
+                let state = &mut *(prop.0 as *mut ShellSubclass);
+                if state.suppress_keymenu_until_alt_up {
+                    if is_alt_held() {
+                        return true;
+                    }
+                    state.suppress_keymenu_until_alt_up = false;
+                }
+            }
+        }
+        false
     }
 
     /// Marks whether the main launcher should suppress `Alt+Space` system menu activation
@@ -560,18 +620,44 @@ mod win32_subclass {
             let state = ref_data as *mut ShellSubclass;
             match message {
                 // Let winit decode the system key and character; suppress only SC_KEYMENU while
-                // recording shortcuts (all Alt+* combos + bare Alt) or for an Alt+Space pin key.
+                // recording shortcuts (all Alt+* combos + bare Alt), across auto-repeats until Alt
+                // release, or for an Alt+Space pin key.
                 WM_SYSCOMMAND
                     if !state.is_null()
                         && should_suppress_syscommand(
                             wparam.0 as u32 & 0xfff0,
                             lparam.0,
                             (*state).recording_shortcut,
+                            (*state).suppress_keymenu_until_alt_up,
                             (*state).suppress_alt_space_menu,
                         ) =>
                 {
                     let _ = SC_KEYMENU;
+                    if (*state).recording_shortcut && is_alt_held() {
+                        (*state).suppress_keymenu_until_alt_up = true;
+                    }
                     return LRESULT(0);
+                }
+                WM_KEYUP | WM_SYSKEYUP
+                    if !state.is_null() && wparam.0 == usize::from(VK_MENU.0) =>
+                {
+                    // Let DefWindowProcW run first so any synchronous SC_KEYMENU(0) on Alt-up
+                    // is swallowed before clearing the latch.
+                    let result = DefSubclassProc(hwnd, message, wparam, lparam);
+                    (*state).suppress_keymenu_until_alt_up = false;
+                    return result;
+                }
+                WM_KEYDOWN
+                    if !state.is_null()
+                        && (*state).suppress_keymenu_until_alt_up
+                        && !is_alt_held() =>
+                {
+                    (*state).suppress_keymenu_until_alt_up = false;
+                }
+                WM_KILLFOCUS => {
+                    if !state.is_null() {
+                        (*state).suppress_keymenu_until_alt_up = false;
+                    }
                 }
                 WM_GETMINMAXINFO if lparam.0 != 0 => {
                     let result = DefSubclassProc(hwnd, message, wparam, lparam);
@@ -626,11 +712,11 @@ mod win32_subclass {
                     return result;
                 }
                 WM_ACTIVATE => {
-                    if !state.is_null()
-                        && (*state).is_main
-                        && (wparam.0 & 0xFFFF) == WA_INACTIVE as usize
-                    {
-                        (*state).events.send(AppEvent::WindowInteraction);
+                    if !state.is_null() && (wparam.0 & 0xFFFF) == WA_INACTIVE as usize {
+                        (*state).suppress_keymenu_until_alt_up = false;
+                        if (*state).is_main {
+                            (*state).events.send(AppEvent::WindowInteraction);
+                        }
                     }
                 }
                 WM_MOVE => {
@@ -672,8 +758,8 @@ mod win32_subclass {
 
 #[cfg(windows)]
 pub use win32_subclass::{
-    install_shell_subclass, request_redraw_hwnd, set_dock_state_flags, set_min_physical_size,
-    set_recording_shortcut, set_suppress_alt_space_menu,
+    install_shell_subclass, is_recording_alt_held, request_redraw_hwnd, set_dock_state_flags,
+    set_min_physical_size, set_recording_shortcut, set_suppress_alt_space_menu,
 };
 
 #[cfg(test)]
@@ -743,35 +829,92 @@ mod tests {
         const SC_MINIMIZE: u32 = 0xF020;
 
         // Recording mode swallows all SC_KEYMENU (Alt+Space, Alt+P, bare Alt) only.
-        assert!(should_suppress_syscommand(SC_KEYMENU, 0x20, true, false));
+        assert!(should_suppress_syscommand(
+            SC_KEYMENU, 0x20, true, false, false
+        ));
         assert!(should_suppress_syscommand(
             SC_KEYMENU,
             b'p' as isize,
             true,
+            false,
             false
         ));
-        assert!(should_suppress_syscommand(SC_KEYMENU, 0, true, false));
-        assert!(!should_suppress_syscommand(SC_CLOSE, 0, true, false));
-        assert!(!should_suppress_syscommand(SC_MINIMIZE, 0, true, false));
+        assert!(should_suppress_syscommand(
+            SC_KEYMENU, 0, true, false, false
+        ));
+        assert!(!should_suppress_syscommand(SC_CLOSE, 0, true, false, false));
+        assert!(!should_suppress_syscommand(
+            SC_MINIMIZE,
+            0,
+            true,
+            false,
+            false
+        ));
+
+        // Post-recording Alt-up latch keeps SC_KEYMENU suppressed across auto-repeats.
+        assert!(should_suppress_syscommand(
+            SC_KEYMENU, 0x20, false, true, false
+        ));
+        assert!(should_suppress_syscommand(
+            SC_KEYMENU, 0, false, true, false
+        ));
+        assert!(!should_suppress_syscommand(SC_CLOSE, 0, false, true, false));
 
         // Local Alt+Space pin shortcut swallows only SC_KEYMENU with lparam == 0x20.
-        assert!(should_suppress_syscommand(SC_KEYMENU, 0x20, false, true));
+        assert!(should_suppress_syscommand(
+            SC_KEYMENU, 0x20, false, false, true
+        ));
         assert!(!should_suppress_syscommand(
             SC_KEYMENU,
             b'p' as isize,
+            false,
             false,
             true
         ));
-        assert!(!should_suppress_syscommand(SC_KEYMENU, 0, false, true));
-        assert!(!should_suppress_syscommand(SC_CLOSE, 0x20, false, true));
+        assert!(!should_suppress_syscommand(
+            SC_KEYMENU, 0, false, false, true
+        ));
+        assert!(!should_suppress_syscommand(
+            SC_CLOSE, 0x20, false, false, true
+        ));
 
         // Neither active -> never swallow.
-        assert!(!should_suppress_syscommand(SC_KEYMENU, 0x20, false, false));
+        assert!(!should_suppress_syscommand(
+            SC_KEYMENU, 0x20, false, false, false
+        ));
         assert!(!should_suppress_syscommand(
             SC_KEYMENU,
             b'p' as isize,
             false,
+            false,
             false
+        ));
+    }
+
+    #[test]
+    fn recording_alt_latch_persists_until_alt_release() {
+        // Capture completes while Alt is still held -> arm latch.
+        assert!(next_suppress_keymenu_on_recording_change(
+            true, false, false, true
+        ));
+        // Capture completes after Alt already released -> do not arm latch.
+        assert!(!next_suppress_keymenu_on_recording_change(
+            true, false, false, false
+        ));
+        // Already latched while Alt remains held -> keep latched.
+        assert!(next_suppress_keymenu_on_recording_change(
+            false, false, true, true
+        ));
+        // Already latched and Alt released -> clear latch.
+        assert!(!next_suppress_keymenu_on_recording_change(
+            false, false, true, false
+        ));
+        // Re-entering recording preserves prior latch state.
+        assert!(next_suppress_keymenu_on_recording_change(
+            false, true, true, false
+        ));
+        assert!(!next_suppress_keymenu_on_recording_change(
+            false, true, false, true
         ));
     }
 }

@@ -17,10 +17,9 @@ use logic::{
     detect_target_kind_for_path, first_regular_category, icon_reset_button_label,
     is_default_system_action_name, is_editor_dirty, is_supported_drop_icon_file,
     is_valid_editable_category, keystroke_tokens, keystroke_value, kind_accent_color,
-    kind_fallback_icon, kind_options, maybe_auto_switch_url, merge_keystroke_text,
-    prepare_entry_for_save, resolve_icon_initial_dir, resolve_target_pe_path,
-    should_extract_local_icon, should_fetch_url_favicon, show_mode_options, step_category_tree,
-    system_icon_dll,
+    kind_fallback_icon, kind_options, maybe_auto_switch_url, prepare_entry_for_save,
+    resolve_icon_initial_dir, resolve_target_pe_path, should_extract_local_icon,
+    should_fetch_url_favicon, show_mode_options, step_category_tree, system_icon_dll,
 };
 use raptim_core::{
     hotkey::{self, KeystrokeInput},
@@ -65,6 +64,7 @@ pub struct EditorState {
     key_input: String,
     pub recording_keystroke: bool,
     key_picker_open: bool,
+    key_picker_filter: String,
 
     // Async icon extraction & save state
     icon_attempted: bool,
@@ -107,7 +107,7 @@ pub struct EditorState {
 
     // Deferred focus requests
     focus_name_next: bool,
-    focus_key_input_next: bool,
+    focus_key_picker_filter_next: bool,
 }
 
 impl EditorState {
@@ -117,7 +117,7 @@ impl EditorState {
     pub fn mark_preview_hydrated(&mut self) {
         self.hydrated_generation = self.generation;
         self.focus_name_next = false;
-        self.focus_key_input_next = false;
+        self.focus_key_picker_filter_next = false;
         self.focus_action_filter_next = false;
         self.focus_picker_filter_next = false;
     }
@@ -222,6 +222,7 @@ impl EditorState {
         self.focus_action_filter_next = false;
         self.recording_keystroke = false;
         self.key_picker_open = false;
+        self.key_picker_filter.clear();
         self.picker_open = false;
         self.picker_loading = false;
         self.picker_epoch = self.picker_epoch.wrapping_add(1);
@@ -246,7 +247,7 @@ impl EditorState {
         self.force_favicon_refetch = false;
         self.saving = false;
         self.was_composing = false;
-        self.focus_key_input_next = false;
+        self.focus_key_picker_filter_next = false;
     }
 }
 
@@ -560,9 +561,6 @@ pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
             );
         }
     }
-    if actions.keystroke_edited || actions.keystroke_realigned {
-        app.editor_state.error.clear();
-    }
     if let Some(relative) = actions.convert_path {
         convert_editor_path(app, relative);
     }
@@ -583,7 +581,9 @@ pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
             app.editor_state.recording_keystroke = false;
             app.defer_control(|app, _| app.sync_summon_inputs());
         }
+        app.editor_state.key_picker_filter.clear();
         app.editor_state.key_picker_open = true;
+        app.editor_state.focus_key_picker_filter_next = true;
     } else if actions.browse_target {
         start_browse_target(app);
     } else if actions.browse_working_dir {
@@ -622,6 +622,11 @@ pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
         }
     }
 
+    let now_recording = app.editor_state.recording_keystroke;
+    if was_recording || now_recording {
+        crate::shell::set_recording_shortcut(crate::shell::hwnd_from_ui(ui), now_recording);
+    }
+
     app.editor_state.dirty = is_editor_dirty(&app.editor_state);
     app.editor_state.was_composing = composing || actions.ime_active;
 }
@@ -643,8 +648,6 @@ struct FormActions {
     convert_path: Option<bool>,
     kind_changed_to: Option<i32>,
     target_edited: bool,
-    keystroke_edited: bool,
-    keystroke_realigned: bool,
     ime_active: bool,
 }
 
@@ -930,8 +933,9 @@ fn render_form_shell(
                                         );
                                     }
                                     7 => {
-                                        // Keystroke: one-click keycap recorder + bi-directional
-                                        // modifier toggles + primary text input & special-key picker
+                                        // Keystroke: streamlined 2-row layout — clickable keycap
+                                        // recorder + searchable full-key picker + clear button, and
+                                        // bi-directional modifier toggles (for OS-reserved combos).
                                         let tokens = keystroke_tokens(
                                             state.key_ctrl,
                                             state.key_alt,
@@ -1029,8 +1033,8 @@ fn render_form_shell(
                                                                         .size(14)
                                                                         .text_color(palette.muted);
                                                                     ui.text(i18n::t(
-                                                                        "点击按下录制快捷键，或使用下方组合",
-                                                                        "Click to record, or compose below",
+                                                                        "点击录制快捷键",
+                                                                        "Click to record shortcut",
                                                                     ))
                                                                     .text_size(12)
                                                                     .text_color(palette.muted)
@@ -1043,8 +1047,8 @@ fn render_form_shell(
                                                             ui.tooltip(
                                                                 &rec_resp,
                                                                 i18n::t(
-                                                                    "点击录制快捷键（系统拦截键可用下方修饰键与选择按键）",
-                                                                    "Click to record shortcut (use modifiers and Keys below for OS-reserved combos)",
+                                                                    "点击录制快捷键；系统拦截键请用右侧「选择按键」与下方修饰键组合",
+                                                                    "Click to record shortcut; for OS-reserved combos, use Keys and the modifiers below",
                                                                 ),
                                                             );
                                                         }
@@ -1053,8 +1057,15 @@ fn render_form_shell(
                                                             state.error.clear();
                                                             actions.recording_changed = true;
                                                         }
-                                                        let clear_tip =
-                                                            i18n::t("清空", "Clear");
+                                                        if ui
+                                                            .button(i18n::t("选择按键", "Keys"))
+                                                            .outline()
+                                                            .disabled(saving)
+                                                            .clicked()
+                                                        {
+                                                            actions.open_key_picker = true;
+                                                        }
+                                                        let clear_tip = i18n::t("清空", "Clear");
                                                         if ui_helpers::chrome_icon_button(
                                                             ui,
                                                             palette,
@@ -1108,78 +1119,6 @@ fn render_form_shell(
                                                         }
                                                     }
                                                 });
-                                            },
-                                        );
-                                        field_row(
-                                            ui,
-                                            palette,
-                                            label_width,
-                                            i18n::t("主键", "Key"),
-                                            |ui| {
-                                                ui.row()
-                                                    .w_fill()
-                                                    .gap(6)
-                                                    .items_center()
-                                                    .children(|ui| {
-                                                        let key_resp = ui
-                                                            .text_input(&mut state.key_input)
-                                                            .placeholder(i18n::t(
-                                                                "例如 D、F12、Space",
-                                                                "e.g. D, F12, Space",
-                                                            ))
-                                                            .disabled(saving)
-                                                            .w_fill()
-                                                            .response();
-                                                        let field_ime = ui
-                                                            .ime_on(&key_resp)
-                                                            .is_some_and(|ime| {
-                                                                !ime.preedit().is_empty()
-                                                            });
-                                                        actions.ime_active |= field_ime;
-                                                        if std::mem::take(
-                                                            &mut state.focus_key_input_next,
-                                                        ) {
-                                                            ui.focus(&key_resp);
-                                                        }
-                                                        if key_resp.changed() {
-                                                            actions.keystroke_edited = true;
-                                                            if state.recording_keystroke {
-                                                                state.recording_keystroke = false;
-                                                                actions.recording_changed = true;
-                                                            }
-                                                            if merge_keystroke_text(
-                                                                &mut state.key_ctrl,
-                                                                &mut state.key_alt,
-                                                                &mut state.key_shift,
-                                                                &mut state.key_win,
-                                                                &mut state.key_input,
-                                                                composing || field_ime,
-                                                            ) {
-                                                                let end = state.key_input.len();
-                                                                ui.select_text(
-                                                                    &key_resp,
-                                                                    end..end,
-                                                                );
-                                                                actions.keystroke_realigned = true;
-                                                            }
-                                                        }
-                                                        if key_resp.submitted()
-                                                            && !composing
-                                                            && !field_ime
-                                                            && !any_overlay
-                                                            && !saving
-                                                        {
-                                                            actions.save = true;
-                                                        }
-                                                        if ui
-                                                            .button(i18n::t("选择按键", "Keys"))
-                                                            .outline()
-                                                            .disabled(saving)
-                                                            .clicked()
-                                                        {
-                                                            actions.open_key_picker = true;
-                                                        }
-                                                    });
                                             },
                                         );
                                         // Compact inline validation error or built-in System Action hint
@@ -2414,60 +2353,43 @@ mod tests {
     }
 
     #[test]
-    fn keystroke_modifier_toggles_and_paste_merging() {
-        let mut ctrl = false;
-        let mut alt = false;
-        let mut shift = false;
-        let mut win = false;
-        let mut primary = String::from("Ctrl+Shift+S");
-
-        // Composing IME must not parse or rewrite input
-        assert!(!merge_keystroke_text(
-            &mut ctrl,
-            &mut alt,
-            &mut shift,
-            &mut win,
-            &mut primary,
-            true
-        ));
-        assert!(!ctrl && !shift && primary == "Ctrl+Shift+S");
-
-        // Non-composing paste merges modifiers and leaves bare primary key
-        assert!(merge_keystroke_text(
-            &mut ctrl,
-            &mut alt,
-            &mut shift,
-            &mut win,
-            &mut primary,
-            false
-        ));
-        assert!(ctrl && shift && !alt && !win);
-        assert_eq!(primary, "S");
+    fn keystroke_value_and_standalone_modifiers() {
+        // Canonical modifier ordering + primary key formatting.
         assert_eq!(
-            keystroke_value(ctrl, alt, shift, win, &primary),
+            keystroke_value(true, false, true, false, "s"),
             "Ctrl+Shift+S"
         );
-
-        // Merging additional modifiers preserves already-selected toggles without duplication
-        primary = "meta + alt + space".into();
-        assert!(merge_keystroke_text(
-            &mut ctrl,
-            &mut alt,
-            &mut shift,
-            &mut win,
-            &mut primary,
-            false
-        ));
-        assert!(ctrl && alt && shift && win);
-        assert_eq!(primary, "space");
         assert_eq!(
-            keystroke_value(ctrl, alt, shift, win, &primary),
+            keystroke_value(true, true, true, true, "space"),
             "Ctrl+Alt+Shift+Win+Space"
         );
 
-        // Standalone single modifier is valid for keystroke items
-        assert_eq!(keystroke_value(false, false, false, true, ""), "Win");
-        assert!(hotkey::parse_keystroke("Win").is_ok());
+        // Hydration round-trip preserves modifiers and primary key.
+        let parsed = KeystrokeInput::from_keys("meta + d");
+        assert!(parsed.win && !parsed.ctrl && !parsed.alt && !parsed.shift);
+        assert_eq!(parsed.primary, "d");
+        assert_eq!(
+            keystroke_value(
+                parsed.ctrl,
+                parsed.alt,
+                parsed.shift,
+                parsed.win,
+                &parsed.primary
+            ),
+            "Win+D"
+        );
+
+        // Standalone single modifier is valid for keystroke items.
+        for (ctrl, alt, shift, win, label) in [
+            (false, false, false, true, "Win"),
+            (true, false, false, false, "Ctrl"),
+            (false, true, false, false, "Alt"),
+            (false, false, true, false, "Shift"),
+        ] {
+            let value = keystroke_value(ctrl, alt, shift, win, "");
+            assert_eq!(value, label);
+            assert!(hotkey::parse_keystroke(&value).is_ok());
+        }
     }
 
     #[test]
@@ -2550,14 +2472,46 @@ mod tests {
         assert!(builtin_system_action_hint("Win+Tab").is_some());
         assert!(builtin_system_action_hint("Ctrl+Shift+V").is_none());
 
-        for (_, items) in logic::special_key_groups() {
+        let groups = logic::key_picker_groups("");
+        assert_eq!(groups.len(), 6);
+        let mut total = 0usize;
+        for (_, items) in &groups {
             for &(token, _, _) in items {
+                total += 1;
                 assert!(
                     hotkey::parse_keystroke(token).is_ok(),
-                    "special key token must be valid: {token}"
+                    "key picker token must be valid: {token}"
                 );
             }
         }
+        assert_eq!(total, 107);
+
+        let f13 = logic::key_picker_groups("f13");
+        assert!(
+            f13.iter()
+                .flat_map(|(_, items)| items.iter())
+                .any(|&(tok, _, _)| tok == "F13")
+        );
+        let mute = logic::key_picker_groups("静音");
+        assert!(
+            mute.iter()
+                .flat_map(|(_, items)| items.iter())
+                .any(|&(tok, _, _)| tok == "VolumeMute")
+        );
+        let letter_e = logic::key_picker_groups("e");
+        assert!(
+            letter_e
+                .iter()
+                .flat_map(|(_, items)| items.iter())
+                .any(|&(tok, _, _)| tok == "E")
+        );
+        let period = logic::key_picker_groups(".");
+        assert!(
+            period
+                .iter()
+                .flat_map(|(_, items)| items.iter())
+                .any(|&(tok, _, _)| tok == ".")
+        );
     }
 
     #[test]

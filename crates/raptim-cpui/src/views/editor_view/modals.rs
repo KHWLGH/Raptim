@@ -6,7 +6,7 @@
 //! - Async PE Icon Library gallery (`icon_picker_open`)
 
 use super::logic::{
-    build_category_tree_nodes, filter_installed_apps, resolve_target_pe_path, special_key_groups,
+    build_category_tree_nodes, filter_installed_apps, key_picker_groups, resolve_target_pe_path,
     system_action_groups, system_icon_dll,
 };
 use super::{
@@ -412,14 +412,28 @@ fn render_system_action_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Flue
 fn render_key_picker_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
     let current = app.editor_state.key_input.trim().to_ascii_uppercase();
     let en = i18n::is_en();
-    let groups = special_key_groups();
     let mut close = false;
+    let mut clear_key = false;
     let mut picked: Option<&'static str> = None;
 
     let backdrop = render_scrim_modal(ui, palette, 12.0, false, |ui| {
         if modal_header(ui, palette, i18n::t("选择按键", "Choose key")) {
             close = true;
         }
+        let filter_resp = ui
+            .text_input(&mut app.editor_state.key_picker_filter)
+            .placeholder(i18n::t(
+                "搜索按键，例如 E、F13、Tab、静音…",
+                "Search keys, e.g. E, F13, Tab, Mute…",
+            ))
+            .icon(IconName::Search)
+            .clearable()
+            .w_fill()
+            .response();
+        if std::mem::take(&mut app.editor_state.focus_key_picker_filter_next) {
+            ui.focus(&filter_resp);
+        }
+        let groups = key_picker_groups(&app.editor_state.key_picker_filter);
         ui.column()
             .fill()
             .bg(palette.navigation)
@@ -428,32 +442,48 @@ fn render_key_picker_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentP
             .p(8)
             .overflow_hidden()
             .children(|ui| {
-                ui.scroll().fill().gap(8).scrollbar_gutter().children(|ui| {
-                    for (group_title, items) in &groups {
-                        ui.column().w_fill().gap(4).children(|ui| {
-                            ui.text(*group_title)
-                                .font_semibold()
-                                .text_size(11)
-                                .text_color(palette.muted);
-                            ui.row().w_fill().flex_wrap().gap(5).children(|ui| {
-                                for &(token, label_zh, label_en) in *items {
-                                    let selected = current == token.to_ascii_uppercase();
-                                    let label = if en { label_en } else { label_zh };
-                                    let btn = if selected {
-                                        ui.button(label).primary()
-                                    } else {
-                                        ui.button(label).outline()
-                                    };
-                                    if btn.clicked() {
-                                        picked = Some(token);
+                if groups.is_empty() {
+                    ui.column().fill().center().p(16).children(|ui| {
+                        ui.text(i18n::t("没有匹配的按键", "No matching keys"))
+                            .text_size(12)
+                            .text_color(palette.muted);
+                    });
+                } else {
+                    ui.scroll().fill().gap(8).scrollbar_gutter().children(|ui| {
+                        for (group_title, items) in &groups {
+                            ui.column().w_fill().gap(4).children(|ui| {
+                                ui.text(*group_title)
+                                    .font_semibold()
+                                    .text_size(11)
+                                    .text_color(palette.muted);
+                                ui.row().w_fill().flex_wrap().gap(5).children(|ui| {
+                                    for &(token, label_zh, label_en) in items {
+                                        let selected = current == token.to_ascii_uppercase();
+                                        let label = if en { label_en } else { label_zh };
+                                        let btn = if selected {
+                                            ui.button(label).primary().small()
+                                        } else {
+                                            ui.button(label).outline().small()
+                                        };
+                                        if btn.clicked() {
+                                            picked = Some(token);
+                                        }
                                     }
-                                }
+                                });
                             });
-                        });
-                    }
-                });
+                        }
+                    });
+                }
             });
-        ui.row().w_fill().justify_end().children(|ui| {
+        ui.row().w_fill().gap(8).justify_end().children(|ui| {
+            if !app.editor_state.key_input.is_empty()
+                && ui
+                    .button(i18n::t("清除主键", "Clear key"))
+                    .outline()
+                    .clicked()
+            {
+                clear_key = true;
+            }
             ui.column().min_w(72).children(|ui| {
                 if ui
                     .button(i18n::t("取消", "Cancel"))
@@ -470,6 +500,12 @@ fn render_key_picker_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentP
     if let Some(token) = picked {
         app.editor_state.key_input = token.to_string();
         app.editor_state.error.clear();
+        app.editor_state.key_picker_filter.clear();
+        app.editor_state.key_picker_open = false;
+    } else if clear_key {
+        app.editor_state.key_input.clear();
+        app.editor_state.error.clear();
+        app.editor_state.key_picker_filter.clear();
         app.editor_state.key_picker_open = false;
     } else if close || backdrop {
         app.editor_state.key_picker_open = false;

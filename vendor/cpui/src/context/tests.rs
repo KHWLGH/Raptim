@@ -67,6 +67,7 @@ fn passive_ime_anchors_without_focus_or_swallowing_keys() {
         saw_space: bool,
         saw_down: bool,
         saw_enter: bool,
+        with_button: bool,
         with_input: bool,
         buf: String,
     }
@@ -75,6 +76,12 @@ fn passive_ime_anchors_without_focus_or_swallowing_keys() {
             self.saw_space |= ui.key_pressed(Key::Space);
             self.saw_down |= ui.key_pressed(Key::Down);
             self.saw_enter |= ui.key_pressed(Key::Enter);
+            if self.with_button {
+                let btn = ui.button("More").response();
+                if ui.ctx.focus.is_none() {
+                    ui.focus(&btn);
+                }
+            }
             if self.with_input {
                 let _ = ui.text_input(&mut self.buf).autofocus().w(120).response();
             }
@@ -90,6 +97,7 @@ fn passive_ime_anchors_without_focus_or_swallowing_keys() {
         saw_space: false,
         saw_down: false,
         saw_enter: false,
+        with_button: false,
         with_input: false,
         buf: String::new(),
     };
@@ -100,7 +108,16 @@ fn passive_ime_anchors_without_focus_or_swallowing_keys() {
     assert_eq!(ctx.focus, None);
     assert!(app.saw_space && app.saw_down && app.saw_enter);
 
+    // Focusing a non-text button still allows passive window-level IME.
+    app.with_button = true;
+    ctx.frame(&mut renderer, &mut app);
+    let out = ctx.frame(&mut renderer, &mut app);
+    assert!(out.ime);
+    assert!(ctx.focus.is_some());
+    assert_eq!(out.ime_area, Some(anchor));
+
     // Must not override a focused text input's own IME target.
+    app.with_button = false;
     app.with_input = true;
     ctx.frame(&mut renderer, &mut app);
     let out = ctx.frame(&mut renderer, &mut app);

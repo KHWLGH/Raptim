@@ -269,7 +269,7 @@ pub(super) fn handle_keyboard(app: &mut CpuiApp, ui: &mut Ui<'_>, composing_bloc
     // committed text into `type_to_search` and return early so no shortcut misfires.
     let composing = !ui.input().preedit.is_empty();
     if !composing
-        && app.main_view.was_composing
+        && (ui.input().ime_committed || app.main_view.was_composing)
         && app.settings.type_to_search
         && !app.tools_state.any_open()
         && !app.main_view.modal_open()
@@ -277,7 +277,6 @@ pub(super) fn handle_keyboard(app: &mut CpuiApp, ui: &mut Ui<'_>, composing_bloc
         && !app.main_view.search_open
         && !app.main_view.batch_mode
         && !app.main_view.more_open
-        && !app.main_view.non_grid_focused
     {
         let committed = ui.input().text.trim();
         if !committed.is_empty() && !committed.chars().any(char::is_control) {
@@ -540,7 +539,6 @@ pub(super) fn handle_keyboard(app: &mut CpuiApp, ui: &mut Ui<'_>, composing_bloc
     // 11. Type-to-search when browsing
     if app.settings.type_to_search
         && !app.main_view.more_open
-        && !non_grid
         && let Some(seed) =
             extract_type_search_seed(&ui.input().text, ui.input().command, any_alt, win_held)
     {

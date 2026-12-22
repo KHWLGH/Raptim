@@ -675,6 +675,13 @@ impl CpuiApp {
                 }
                 match signal {
                     NativeSignal::HotkeyPressed => {
+                        if (self.settings_hwnd_initialized
+                            && shell::is_recording_alt_held(self.settings_hwnd(app)))
+                            || (self.editor_hwnd_initialized
+                                && shell::is_recording_alt_held(self.editor_hwnd(app)))
+                        {
+                            return;
+                        }
                         self.toggle_summon_visibility(ShowSource::Hotkey, app)
                     }
                     NativeSignal::MiddleClickSummon => {
@@ -3489,6 +3496,7 @@ impl CpuiApp {
             if platform::native_ready(hwnd) {
                 self.apply_main_topmost(self.wants_topmost(), app);
             }
+            self.main_view.clear_focus_next = true;
             app.focus_window(WINDOW_MAIN);
         }
 
@@ -3754,6 +3762,9 @@ impl CpuiApp {
             self.focus_hide.reset();
             self.dock_had_focus = platform::app_has_focus();
         }
+        if self.settings.type_to_search != previous.type_to_search && hwnd != 0 {
+            shell::request_redraw_hwnd(hwnd);
+        }
         if !self.settings.recent_items && !self.recent.is_empty() {
             self.recent.clear();
             self.refresh_search_results();
@@ -4017,6 +4028,7 @@ impl CpuiApp {
             && !self.editor_state.open
             && !self.editor_open_pending
         {
+            self.main_view.clear_focus_next = true;
             app.focus_window(WINDOW_MAIN);
             self.post_apply(AppEvent::PostShowSync { focus_main: true });
         }
@@ -4181,6 +4193,7 @@ impl CpuiApp {
             && !self.settings_state.open
             && !self.settings_open_pending
         {
+            self.main_view.clear_focus_next = true;
             app.focus_window(WINDOW_MAIN);
             self.post_apply(AppEvent::PostShowSync { focus_main: true });
         }

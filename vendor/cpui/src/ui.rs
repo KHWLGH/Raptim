@@ -2008,11 +2008,15 @@ impl<'a> Ui<'a> {
         }
     }
 
-    /// Enables window-level IME composition when no widget holds keyboard focus, anchoring the OS
+    /// Enables window-level IME composition when no text widget owns IME input, anchoring the OS
     /// candidate window at `anchor` (in logical window coordinates) without taking focus, entering
     /// Tab order, or claiming any keys.
+    ///
+    /// Non-text controls (such as toolbar buttons) may still hold keyboard focus while passive IME
+    /// stays active; any focused text input or `.ime()` canvas claims `ctx.ime` itself and takes
+    /// precedence.
     pub fn enable_passive_ime(&mut self, anchor: Rect) {
-        if self.ctx.ime.is_none() && self.ctx.focus.is_none() {
+        if self.ctx.ime.is_none() {
             let caret = Rect::new(anchor.x, anchor.y, anchor.w.max(1.0), anchor.h.max(1.0));
             self.ctx.ime = Some(crate::context::ImeTarget {
                 id: Id::ROOT.with("passive_ime"),

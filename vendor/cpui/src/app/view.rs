@@ -712,6 +712,13 @@ impl View {
         // a frame that resizes it each time.
         let wait = !self.shown && resized && !self.held;
         self.held |= wait;
+        #[cfg(windows)]
+        if !self.shown && !wait && parent_shown && output.ime && self.ime != Some(true) {
+            window.set_ime_allowed(true);
+            self.ime = Some(true);
+            self.ime_target = self.ctx.ime.map(|target| target.id);
+            self.ime_area = None;
+        }
         if !self.shown && !wait && parent_shown {
             self.show(&window);
             if startup {
@@ -1501,6 +1508,9 @@ impl View {
                     }
                     Ime::Commit(text) => {
                         self.ctx.input.preedit.clear();
+                        if !text.is_empty() {
+                            self.ctx.input.ime_committed = true;
+                        }
                         self.ctx.input.text.push_str(&text);
                         self.touched = true;
                     }
@@ -1539,8 +1549,15 @@ impl View {
                     self.ctx.set_system_text_scale(scale);
                     self.redraw();
                 }
-                // On Windows all windows of a thread share one input context: place the
-                // candidates again, as another window may have moved them.
+                // On Windows all windows of a thread share one input context: re-assert IME
+                // allowance and place candidates again, as another window may have changed them.
+                #[cfg(windows)]
+                if focused
+                    && self.ime == Some(true)
+                    && let Some(window) = self.window()
+                {
+                    window.set_ime_allowed(true);
+                }
                 if focused && self.ime_area.take().is_some() {
                     self.redraw();
                 }

@@ -123,42 +123,6 @@ pub(super) fn maybe_auto_switch_url(editing: bool, kind: &mut i32, raw_target: &
     false
 }
 
-/// Parses and merges combo text (e.g. `Ctrl+Shift+S`) typed or pasted into the keystroke primary
-/// field into the modifier toggle booleans + primary key text. Skips while IME is composing.
-pub(super) fn merge_keystroke_text(
-    ctrl: &mut bool,
-    alt: &mut bool,
-    shift: &mut bool,
-    win: &mut bool,
-    primary: &mut String,
-    composing: bool,
-) -> bool {
-    if composing || !primary.contains('+') {
-        return false;
-    }
-    let mut input = KeystrokeInput {
-        ctrl: *ctrl,
-        alt: *alt,
-        shift: *shift,
-        win: *win,
-        primary: String::new(),
-    };
-    input.merge_keys(primary);
-    let changed = input.ctrl != *ctrl
-        || input.alt != *alt
-        || input.shift != *shift
-        || input.win != *win
-        || input.primary != *primary;
-    if changed {
-        *ctrl = input.ctrl;
-        *alt = input.alt;
-        *shift = input.shift;
-        *win = input.win;
-        *primary = input.primary;
-    }
-    changed
-}
-
 /// Outcome of capturing a key event in the Editor's Keystroke recorder.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum KeystrokeCapture {
@@ -345,6 +309,59 @@ const FUNCTION_AND_NUMPAD_KEYS: &[SpecialKeyItem] = &[
     ("Numpad9", "Numpad9", "Numpad9"),
 ];
 
+const LETTER_AND_DIGIT_KEYS: &[SpecialKeyItem] = &[
+    ("A", "A", "A"),
+    ("B", "B", "B"),
+    ("C", "C", "C"),
+    ("D", "D", "D"),
+    ("E", "E", "E"),
+    ("F", "F", "F"),
+    ("G", "G", "G"),
+    ("H", "H", "H"),
+    ("I", "I", "I"),
+    ("J", "J", "J"),
+    ("K", "K", "K"),
+    ("L", "L", "L"),
+    ("M", "M", "M"),
+    ("N", "N", "N"),
+    ("O", "O", "O"),
+    ("P", "P", "P"),
+    ("Q", "Q", "Q"),
+    ("R", "R", "R"),
+    ("S", "S", "S"),
+    ("T", "T", "T"),
+    ("U", "U", "U"),
+    ("V", "V", "V"),
+    ("W", "W", "W"),
+    ("X", "X", "X"),
+    ("Y", "Y", "Y"),
+    ("Z", "Z", "Z"),
+    ("0", "0", "0"),
+    ("1", "1", "1"),
+    ("2", "2", "2"),
+    ("3", "3", "3"),
+    ("4", "4", "4"),
+    ("5", "5", "5"),
+    ("6", "6", "6"),
+    ("7", "7", "7"),
+    ("8", "8", "8"),
+    ("9", "9", "9"),
+];
+
+const SYMBOL_KEYS: &[SpecialKeyItem] = &[
+    ("`", "` 反引号", "` Backquote"),
+    ("-", "- 减号", "- Minus"),
+    ("=", "= 等号", "= Equal"),
+    ("[", "[ 左方括号", "[ Left Bracket"),
+    ("]", "] 右方括号", "] Right Bracket"),
+    ("\\", "\\ 反斜杠", "\\ Backslash"),
+    (";", "; 分号", "; Semicolon"),
+    ("'", "' 引号", "' Quote"),
+    (",", ", 逗号", ", Comma"),
+    (".", ". 句点", ". Period"),
+    ("/", "/ 斜杠", "/ Slash"),
+];
+
 const MEDIA_KEYS: &[SpecialKeyItem] = &[
     ("MediaPlayPause", "播放 / 暂停", "Play / Pause"),
     ("MediaNext", "下一曲", "Next Track"),
@@ -355,17 +372,42 @@ const MEDIA_KEYS: &[SpecialKeyItem] = &[
     ("VolumeDown", "音量 -", "Volume -"),
 ];
 
-/// Returns grouped special-key entries for the Editor's key picker modal.
-pub(super) fn special_key_groups() -> Vec<(&'static str, &'static [SpecialKeyItem])> {
-    vec![
+/// Returns grouped selectable keys for the Editor's searchable key picker modal, filtered
+/// case-insensitively across canonical token, Chinese label, and English label.
+pub(super) fn key_picker_groups(filter: &str) -> Vec<(&'static str, Vec<SpecialKeyItem>)> {
+    let needle = filter.trim().to_ascii_lowercase();
+    let all: [(&'static str, &'static [SpecialKeyItem]); 6] = [
         (i18n::t("常用控制", "Control"), CONTROL_KEYS),
         (i18n::t("方向与翻页", "Navigation"), NAV_KEYS),
+        (
+            i18n::t("字母与数字", "Letters & Digits"),
+            LETTER_AND_DIGIT_KEYS,
+        ),
+        (i18n::t("标点符号", "Symbols"), SYMBOL_KEYS),
         (
             i18n::t("功能与小键盘", "Function & Numpad"),
             FUNCTION_AND_NUMPAD_KEYS,
         ),
         (i18n::t("媒体控制", "Media"), MEDIA_KEYS),
-    ]
+    ];
+    all.into_iter()
+        .filter_map(|(title, items)| {
+            let matched: Vec<SpecialKeyItem> = if needle.is_empty() {
+                items.to_vec()
+            } else {
+                items
+                    .iter()
+                    .copied()
+                    .filter(|&(token, label_zh, label_en)| {
+                        token.to_ascii_lowercase().contains(&needle)
+                            || label_zh.to_lowercase().contains(&needle)
+                            || label_en.to_ascii_lowercase().contains(&needle)
+                    })
+                    .collect()
+            };
+            (!matched.is_empty()).then_some((title, matched))
+        })
+        .collect()
 }
 
 /// Produces the canonical or raw keystroke string from the 4 modifier toggles and primary key text.

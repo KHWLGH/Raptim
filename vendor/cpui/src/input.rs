@@ -797,6 +797,8 @@ pub struct Input {
     pub shortcuts: Vec<Shortcut>,
     /// Typed or committed text.
     pub text: String,
+    /// Non-empty text was committed by the OS input method this frame.
+    pub ime_committed: bool,
     /// Composing text of the input method.
     pub preedit: String,
     /// Input method cursor, a byte range in `preedit`: empty for a caret, otherwise the segment
@@ -972,6 +974,8 @@ impl Input {
     pub(crate) fn clear_text(&mut self) {
         self.text.clear();
         self.key_text.clear();
+        self.held_text.clear();
+        self.ime_committed = false;
     }
 
     pub(crate) fn has_held(&self) -> bool {
@@ -1067,6 +1071,7 @@ impl Input {
         }
         self.shortcuts.clear();
         self.text.clear();
+        self.ime_committed = false;
     }
 
     /// Resets the focus hold for the next frame, unless validation is still pending.
