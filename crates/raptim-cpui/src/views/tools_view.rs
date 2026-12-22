@@ -230,7 +230,10 @@ pub fn render_overlays(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalet
     // Handle Escape AFTER rendering widgets so any CPUI popup/select inside a tools overlay
     // closes first, and honor cross-frame IME commit guard.
     let composing_blocked = !ui.input().preedit.is_empty()
-        || (app.main_view.was_composing && !ui.input().text.is_empty());
+        || (app.main_view.was_composing
+            && (!ui.input().text.is_empty()
+                || ui.input().ime_committed
+                || ui.input().keys.contains(&Key::Escape)));
     let import_blocked =
         app.tools_state.import_open && (app.is_data_import_busy() || app.file_dialog_open());
     if was_open
@@ -396,12 +399,25 @@ fn render_discover_overlay(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentP
                 {
                     do_select_all = Some(false);
                 }
+                let total_count = app.tools_state.discovered.len();
                 let counter = if loading {
                     i18n::t("正在扫描系统已安装软件…", "Scanning installed apps…").to_string()
+                } else if app.tools_state.discover_filter.trim().is_empty() {
+                    if i18n::is_en() {
+                        format!("{selected_count} / {total_count} selected")
+                    } else {
+                        format!("已选 {selected_count} / {total_count} 项")
+                    }
                 } else if i18n::is_en() {
-                    format!("{selected_count} / {} selected", visible.len())
+                    format!(
+                        "{selected_count} / {total_count} selected ({} shown)",
+                        visible.len()
+                    )
                 } else {
-                    format!("已选 {selected_count} / {} 项", visible.len())
+                    format!(
+                        "已选 {selected_count} / {total_count} 项（显示 {} 项）",
+                        visible.len()
+                    )
                 };
                 ui.text(&counter)
                     .text_size(12)

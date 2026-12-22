@@ -131,7 +131,7 @@ pub(super) fn render_entry_icon(
     edge: u32,
     palette: &FluentPalette,
 ) {
-    if let Some(bitmap) = app.icon_store.get_bitmap(entry.id, edge) {
+    if let Some(bitmap) = app.icon_store.get_bitmap_best(entry.id, edge) {
         ui.image(&bitmap).size(icon_px, icon_px);
     } else if let Target::SystemAction { action } = entry.target {
         let bitmap = app.icon_store.get_system_action_bitmap(action, edge);
@@ -200,6 +200,7 @@ struct IconBandParams {
     row_height: i32,
     grid_edge: u32,
     search_edge: u32,
+    popover_edge: u32,
 }
 
 /// Computes the exact bounded visible icon pairs (`<= MAX_VIEWPORT_ICONS = 224`) for the current
@@ -216,6 +217,7 @@ fn sync_viewport_icons(
         row_height,
         grid_edge,
         search_edge,
+        popover_edge,
     } = params;
     let (vis_start, vis_end) = layout.visible_item_range(
         -scroll_offset,
@@ -235,6 +237,15 @@ fn sync_viewport_icons(
             }
         }
     }
+    let popover_open = app.main_view.batch_mode && app.main_view.batch_popover_open;
+    if popover_open {
+        for &id in &app.browsing.selected {
+            if visible_pairs.len() >= MAX_VIEWPORT_ICONS {
+                break;
+            }
+            visible_pairs.insert((id, popover_edge));
+        }
+    }
     for &id in &grid_ids[vis_start..vis_end] {
         if visible_pairs.len() >= MAX_VIEWPORT_ICONS {
             break;
@@ -252,6 +263,8 @@ fn sync_viewport_icons(
         grid_edge,
         app.search_results.len(),
         search_edge,
+        popover_open,
+        app.browsing.selected.len(),
     );
     let has_missing_in_band = visible_pairs.iter().any(|&(id, edge)| {
         app.has_icon.contains(&id) && app.icon_store.get_bitmap(id, edge).is_none()
@@ -419,11 +432,14 @@ pub(super) fn render_entry_area(
     );
 
     // Sync viewport icons (bounded <= 224)
+    let viewport_h = app.main_view.last_grid_viewport_h.max(360.0);
+    let max_scroll = (layout.total_height as f32 - viewport_h).max(0.0);
     let scroll_offset = app
         .main_view
         .pending_grid_scroll
-        .unwrap_or(app.main_view.last_grid_scroll_offset);
-    let viewport_h = app.main_view.last_grid_viewport_h.max(360.0);
+        .unwrap_or(app.main_view.last_grid_scroll_offset)
+        .clamp(0.0, max_scroll);
+    let popover_edge = target_physical_edge(18, scale);
     sync_viewport_icons(
         app,
         &layout,
@@ -434,6 +450,7 @@ pub(super) fn render_entry_area(
             row_height,
             grid_edge,
             search_edge,
+            popover_edge,
         },
     );
 
@@ -465,6 +482,7 @@ pub(super) fn render_entry_area(
     let mut pending_entry_click: Option<(i64, bool, bool, bool)> = None; // (id, double, ctrl, shift)
     let mut pending_middle_reveal: Option<i64> = None;
     let mut pending_ext_cat: Option<i64> = None;
+    let mut drag_hit_grid_row = false;
 
     let tail_cat_id = if layout.tail_category_id > 0 {
         layout.tail_category_id
@@ -613,6 +631,8 @@ pub(super) fn render_entry_area(
             );
             let top_spacer = if row_start > 0 && row_start < layout.rows.len() {
                 layout.rows[row_start].y_start as f32
+            } else if row_start >= layout.rows.len() {
+                layout.total_height as f32
             } else {
                 0.0
             };
@@ -695,6 +715,7 @@ pub(super) fn render_entry_area(
                                         on_menu: &mut pending_menu,
                                         on_drag_press: &mut pending_drag_press,
                                         on_ext_hit: &mut pending_ext_cat,
+                                        on_drag_hit: &mut drag_hit_grid_row,
                                     },
                                 );
                             });
@@ -715,6 +736,7 @@ pub(super) fn render_entry_area(
                                 if let Some((src_id, src_cat)) = dragging_entry
                                     && pointer.is_some_and(|(px, py)| prev_rect.contains(px, py))
                                 {
+                                    drag_hit_grid_row = true;
                                     let (valid, clash, hint) = preview_entry_drop(
                                         app,
                                         src_id,
@@ -884,11 +906,11 @@ pub(super) fn render_entry_area(
 
                                             let mut insert_side: Option<bool> = None; // false=before, true=after
                                             if let Some((src_id, src_cat)) = dragging_entry
-                                                && !item_linked
                                                 && pointer.is_some_and(|(px, py)| {
                                                     prev_rect.contains(px, py)
                                                 })
                                             {
+                                                drag_hit_grid_row = true;
                                                 let copy = app.main_view.drag.copy_mode;
                                                 let (valid, clash, hint) = preview_entry_drop(
                                                     app,
@@ -899,7 +921,7 @@ pub(super) fn render_entry_area(
                                                 );
                                                 app.main_view.drag.drop_clash = clash;
                                                 app.main_view.drag.drop_hint = hint;
-                                                if valid && (src_id != entry.id || copy) {
+                                                if valid && !item_linked && (src_id != entry.id || copy) {
                                                     let after = if let Some((px, py)) = pointer {
                                                         if list_view || columns <= 1 {
                                                             py > prev_rect.y + prev_rect.h * 0.5
@@ -981,7 +1003,7 @@ pub(super) fn render_entry_area(
                                                 *r = resp.rect()
                                             });
 
-                                            if resp.hovered() {
+                                            if resp.hovered() && app.main_view.drag.active.is_none() {
                                                 ui.set_cursor(CursorIcon::Pointer);
                                             }
                                             if app.main_view.drag.active.is_none() {
@@ -1056,10 +1078,10 @@ pub(super) fn render_entry_area(
                                         let prev_tail: cpui::Rect =
                                             ui.local(tail_key, cpui::Rect::default);
                                         if let Some((src_id, src_cat)) = dragging_entry
-                                            && !cat_linked
                                             && pointer
                                                 .is_some_and(|(px, py)| prev_tail.contains(px, py))
                                         {
+                                            drag_hit_grid_row = true;
                                             let (valid, clash, hint) = preview_entry_drop(
                                                 app,
                                                 src_id,
@@ -1069,10 +1091,10 @@ pub(super) fn render_entry_area(
                                             );
                                             app.main_view.drag.drop_clash = clash;
                                             app.main_view.drag.drop_hint = hint;
-                                            if valid {
+                                            if valid && !cat_linked {
                                                 trailing_drop_highlight = true;
                                                 app.main_view.drag.drop_action =
-                                                    Some(DropAction::CategoryEnd {
+                                                    Some(DropAction::CategoryTail {
                                                         dest_cat: row.category_id,
                                                     });
                                             }
@@ -1191,12 +1213,46 @@ pub(super) fn render_entry_area(
                                             on_menu: &mut pending_menu,
                                             on_drag_press: &mut pending_drag_press,
                                             on_ext_hit: &mut pending_ext_cat,
+                                            on_drag_hit: &mut drag_hit_grid_row,
                                         },
                                     );
                                 });
                             });
                         break;
                     }
+                }
+            }
+
+            // Tail drop target when hovering blank space below the last row during an internal entry drag.
+            // Evaluated before rendering the hint banner so tail hints appear immediately.
+            let area_rect = app.main_view.grid_area_rect;
+            if !drag_hit_grid_row
+                && !app.main_view.drag.drop_clash
+                && app.main_view.drag.drop_action.is_none()
+                && let Some(DragPayload::Entry {
+                    id: src_id,
+                    source_category,
+                    ..
+                }) = app.main_view.drag.active.clone()
+                && pointer.is_some_and(|(px, py)| {
+                    area_rect.contains(px, py)
+                        && (py - area_rect.y - 8.0) + scroll_offset >= layout.total_height as f32
+                })
+                && tail_cat_id > 0
+            {
+                let (valid, clash, hint) = preview_entry_drop(
+                    app,
+                    src_id,
+                    source_category,
+                    tail_cat_id,
+                    app.main_view.drag.copy_mode,
+                );
+                app.main_view.drag.drop_clash = clash;
+                app.main_view.drag.drop_hint = hint;
+                if valid {
+                    app.main_view.drag.drop_action = Some(DropAction::CategoryTail {
+                        dest_cat: tail_cat_id,
+                    });
                 }
             }
 
@@ -1381,32 +1437,6 @@ pub(super) fn render_entry_area(
             } else {
                 app.main_view.external_category = 0;
             }
-        }
-    }
-
-    // Tail drop target when hovering blank space below the last row during an internal entry drag
-    if app.main_view.drag.drop_action.is_none()
-        && let Some(DragPayload::Entry {
-            id: src_id,
-            source_category,
-            ..
-        }) = app.main_view.drag.active.clone()
-        && pointer.is_some_and(|(px, py)| area_resp.rect().contains(px, py))
-        && tail_cat_id > 0
-    {
-        let (valid, clash, hint) = preview_entry_drop(
-            app,
-            src_id,
-            source_category,
-            tail_cat_id,
-            app.main_view.drag.copy_mode,
-        );
-        app.main_view.drag.drop_clash = clash;
-        app.main_view.drag.drop_hint = hint;
-        if valid {
-            app.main_view.drag.drop_action = Some(DropAction::CategoryEnd {
-                dest_cat: tail_cat_id,
-            });
         }
     }
 
@@ -1948,6 +1978,7 @@ struct WaterfallHeaderActions<'a> {
     on_menu: &'a mut Option<(i32, i64)>,
     on_drag_press: &'a mut Option<(DragPayload, cpui::Rect)>,
     on_ext_hit: &'a mut Option<i64>,
+    on_drag_hit: &'a mut bool,
 }
 
 #[inline(never)]
@@ -1974,6 +2005,9 @@ fn render_waterfall_header_bar(
     let mut clash_here = false;
 
     if pointer_over {
+        if props.dragging_entry.is_some() || props.dragging_col.is_some() {
+            *actions.on_drag_hit = true;
+        }
         if let Some(src_col) = props.dragging_col {
             drop_mode = nav_collection_drop_mode(&app.collections, src_col, props.category_id);
             if let Some((_, py)) = props.pointer {
@@ -2178,7 +2212,10 @@ fn render_waterfall_header_bar(
         );
     }
 
-    if resp.hovered() && !(props.batch_mode && (empty || props.linked)) {
+    if resp.hovered()
+        && !(props.batch_mode && (empty || props.linked))
+        && app.main_view.drag.active.is_none()
+    {
         ui.set_cursor(CursorIcon::Pointer);
     }
 

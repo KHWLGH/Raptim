@@ -103,7 +103,7 @@ fn read(data: &IDataObject) -> Option<ExternalDrop> {
             let drop = HDROP(handle.0);
             let count = unsafe { DragQueryFileW(drop, u32::MAX, None) };
             if count == 0 {
-                return None;
+                continue;
             }
             if count > 500 {
                 return Some(ExternalDrop::Files(vec![]));
@@ -125,7 +125,10 @@ fn read(data: &IDataObject) -> Option<ExternalDrop> {
                     &buffer[..written.min(buffer.len())],
                 )));
             }
-            return (!paths.is_empty()).then_some(ExternalDrop::Files(paths));
+            if !paths.is_empty() {
+                return Some(ExternalDrop::Files(paths));
+            }
+            continue;
         }
         let size = unsafe { GlobalSize(handle) };
         if size == 0 || size > 1024 * 1024 {
@@ -574,5 +577,117 @@ mod tests {
             assert_eq!(move_drop, DROPEFFECT_NONE);
         }
         assert_eq!(dropped.get(), 1);
+    }
+
+    #[test]
+    fn empty_cf_hdrop_falls_back_to_next_supported_format() {
+        #[implement(IDataObject)]
+        struct EmptyHdropWithUrl(u16);
+        #[allow(non_snake_case)]
+        impl IDataObject_Impl for EmptyHdropWithUrl_Impl {
+            fn GetData(&self, f: *const FORMATETC) -> windows::core::Result<STGMEDIUM> {
+                let fmt = unsafe { (*f).cfFormat };
+                if fmt == 15 {
+                    // Empty DROPFILES header (20 bytes header + 2 NUL terminators = 0 files).
+                    let payload = [
+                        20u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0,
+                    ];
+                    let handle = unsafe { GlobalAlloc(GMEM_MOVEABLE, payload.len())? };
+                    let ptr = unsafe { GlobalLock(handle) };
+                    if ptr.is_null() {
+                        unsafe {
+                            let _ = GlobalFree(Some(handle));
+                        }
+                        return Err(E_OUTOFMEMORY.into());
+                    }
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(payload.as_ptr(), ptr.cast(), payload.len());
+                        let _ = GlobalUnlock(handle);
+                    }
+                    return Ok(STGMEDIUM {
+                        tymed: TYMED_HGLOBAL.0 as u32,
+                        u: STGMEDIUM_0 { hGlobal: handle },
+                        pUnkForRelease: Default::default(),
+                    });
+                }
+                if fmt == self.0 {
+                    let text: Vec<u16> = "https://example.com/fallback\nFallback\0"
+                        .encode_utf16()
+                        .collect();
+                    let handle = unsafe { GlobalAlloc(GMEM_MOVEABLE, text.len() * 2)? };
+                    let ptr = unsafe { GlobalLock(handle) };
+                    if ptr.is_null() {
+                        unsafe {
+                            let _ = GlobalFree(Some(handle));
+                        }
+                        return Err(E_OUTOFMEMORY.into());
+                    }
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(text.as_ptr(), ptr.cast(), text.len());
+                        let _ = GlobalUnlock(handle);
+                    }
+                    return Ok(STGMEDIUM {
+                        tymed: TYMED_HGLOBAL.0 as u32,
+                        u: STGMEDIUM_0 { hGlobal: handle },
+                        pUnkForRelease: Default::default(),
+                    });
+                }
+                Err(DV_E_FORMATETC.into())
+            }
+            fn QueryGetData(&self, f: *const FORMATETC) -> windows::core::HRESULT {
+                let fmt = unsafe { (*f).cfFormat };
+                if fmt == 15 || fmt == self.0 {
+                    S_OK
+                } else {
+                    DV_E_FORMATETC
+                }
+            }
+            fn GetDataHere(
+                &self,
+                _: *const FORMATETC,
+                _: *mut STGMEDIUM,
+            ) -> windows::core::Result<()> {
+                Err(E_NOTIMPL.into())
+            }
+            fn GetCanonicalFormatEtc(
+                &self,
+                _: *const FORMATETC,
+                _: *mut FORMATETC,
+            ) -> windows::core::HRESULT {
+                E_NOTIMPL
+            }
+            fn SetData(
+                &self,
+                _: *const FORMATETC,
+                _: *const STGMEDIUM,
+                _: windows::core::BOOL,
+            ) -> windows::core::Result<()> {
+                Err(E_NOTIMPL.into())
+            }
+            fn EnumFormatEtc(&self, _: u32) -> windows::core::Result<IEnumFORMATETC> {
+                Err(E_NOTIMPL.into())
+            }
+            fn DAdvise(
+                &self,
+                _: *const FORMATETC,
+                _: u32,
+                _: Ref<'_, IAdviseSink>,
+            ) -> windows::core::Result<u32> {
+                Err(E_NOTIMPL.into())
+            }
+            fn DUnadvise(&self, _: u32) -> windows::core::Result<()> {
+                Err(E_NOTIMPL.into())
+            }
+            fn EnumDAdvise(&self) -> windows::core::Result<IEnumSTATDATA> {
+                Err(E_NOTIMPL.into())
+            }
+        }
+
+        let data: IDataObject = EmptyHdropWithUrl(registered("text/x-moz-url")).into();
+        assert!(matches!(
+            read(&data),
+            Some(ExternalDrop::BrowserUrl { url, title })
+                if url == "https://example.com/fallback" && title == "Fallback"
+        ));
     }
 }

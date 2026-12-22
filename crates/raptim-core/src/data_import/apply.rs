@@ -60,30 +60,37 @@ fn find_or_create_writable_category(
 ) -> Result<i64> {
     let collections = tx.collections()?;
     let linked = tx.linked_set()?;
+    let preferred_lower = preferred_name.trim().to_lowercase();
     if let Some(existing) = collections.iter().find(|c| {
         c.parent_id == Some(group_id)
             && !linked.contains(&c.id)
-            && c.name.trim().eq_ignore_ascii_case(preferred_name)
+            && c.name.trim().to_lowercase() == preferred_lower
     }) {
         return Ok(existing.id);
     }
-    let candidate = if collections.iter().any(|c| {
-        c.parent_id == Some(group_id) && c.name.trim().eq_ignore_ascii_case(preferred_name)
-    }) {
-        let mut idx = 2usize;
-        loop {
-            let alt = format!("{preferred_name} {idx}");
-            if !collections
-                .iter()
-                .any(|c| c.parent_id == Some(group_id) && c.name.trim().eq_ignore_ascii_case(&alt))
-            {
-                break alt;
+    let candidate =
+        if collections.iter().any(|c| {
+            c.parent_id == Some(group_id) && c.name.trim().to_lowercase() == preferred_lower
+        }) {
+            let mut idx = 2usize;
+            loop {
+                let tail = format!(" {idx}");
+                let stem: String = preferred_name
+                    .chars()
+                    .take(200usize.saturating_sub(tail.chars().count()))
+                    .collect();
+                let alt = format!("{}{tail}", stem.trim_end());
+                let alt_lower = alt.trim().to_lowercase();
+                if !collections.iter().any(|c| {
+                    c.parent_id == Some(group_id) && c.name.trim().to_lowercase() == alt_lower
+                }) {
+                    break alt;
+                }
+                idx += 1;
             }
-            idx += 1;
-        }
-    } else {
-        preferred_name.to_string()
-    };
+        } else {
+            preferred_name.to_string()
+        };
     let id = tx.create_category(group_id, &candidate)?;
     summary.categories_created += 1;
     Ok(id)
@@ -148,11 +155,13 @@ pub fn apply_import(
                     data.suggested_group_name.as_str()
                 };
                 let group_name = collection_name(name, fallback);
+                let group_lower = group_name.to_lowercase();
                 let collections = tx.collections()?;
                 let mut auto_category = None;
-                let group_id = if let Some(existing) = collections.iter().find(|c| {
-                    c.parent_id.is_none() && c.name.trim().eq_ignore_ascii_case(&group_name)
-                }) {
+                let group_id = if let Some(existing) = collections
+                    .iter()
+                    .find(|c| c.parent_id.is_none() && c.name.trim().to_lowercase() == group_lower)
+                {
                     existing.id
                 } else {
                     let (id, default_cat) = tx.create_group(&group_name)?;
@@ -209,11 +218,12 @@ pub fn apply_import(
                         continue;
                     }
                     let group_name = collection_name(&category.name, fallback);
+                    let group_lower = group_name.to_lowercase();
                     let collections = tx.collections()?;
                     let linked = tx.linked_set()?;
                     let mut auto_category = None;
                     let group_id = if let Some(existing) = collections.iter().find(|c| {
-                        c.parent_id.is_none() && c.name.trim().eq_ignore_ascii_case(&group_name)
+                        c.parent_id.is_none() && c.name.trim().to_lowercase() == group_lower
                     }) {
                         existing.id
                     } else {
@@ -357,4 +367,91 @@ pub fn apply_import_in_database(
         all_icons_dirty,
         icon_jobs,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::data_import::{ImportedCategory, ImportedData, ImportedEntry};
+
+    #[test]
+    fn apply_import_handles_unicode_case_folding_and_long_linked_category_suffix() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("raptim.db")).unwrap();
+        let group_id = store.save_collection(None, None, "Café").unwrap();
+        let long_name = "a".repeat(200);
+        let linked_cat = store
+            .save_collection(None, Some(group_id), &long_name)
+            .unwrap();
+        store
+            .set_linked_folder(
+                linked_cat,
+                Some(dir.path().to_string_lossy().into_owned()),
+                false,
+            )
+            .unwrap();
+
+        let data = ImportedData {
+            source_id: "test".into(),
+            suggested_group_name: "Café".into(),
+            categories: vec![
+                ImportedCategory {
+                    name: long_name.clone(),
+                    entries: vec![ImportedEntry {
+                        name: "One".into(),
+                        target: Target::Url {
+                            url: "https://example.com/1".into(),
+                        },
+                        aliases: String::new(),
+                        notes: String::new(),
+                        icon_source: None,
+                    }],
+                },
+                ImportedCategory {
+                    name: "Übung".into(),
+                    entries: vec![ImportedEntry {
+                        name: "Two".into(),
+                        target: Target::Url {
+                            url: "https://example.com/2".into(),
+                        },
+                        aliases: String::new(),
+                        notes: String::new(),
+                        icon_source: None,
+                    }],
+                },
+                ImportedCategory {
+                    name: "übung".into(),
+                    entries: vec![ImportedEntry {
+                        name: "Three".into(),
+                        target: Target::Url {
+                            url: "https://example.com/3".into(),
+                        },
+                        aliases: String::new(),
+                        notes: String::new(),
+                        icon_source: None,
+                    }],
+                },
+            ],
+            warnings: Vec::new(),
+        };
+
+        let summary = apply_import(
+            &mut store,
+            &data,
+            &ImportOptions {
+                placement: ImportPlacement::Group {
+                    name: "café".into(),
+                },
+                relative_base: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(summary.group_id, Some(group_id));
+        assert_eq!(summary.entries_added, 3);
+        let cols = store.collections().unwrap();
+        assert!(
+            cols.iter()
+                .any(|c| c.name.len() == 200 && c.name.ends_with(" 2"))
+        );
+    }
 }

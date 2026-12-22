@@ -447,6 +447,10 @@ pub fn commit_settings(
         return;
     }
 
+    if !draft.pin_shortcut_enabled {
+        app.settings_state.recording_pin_shortcut = false;
+    }
+
     if hotkey_changed {
         if draft.hotkey_enabled {
             if let Some(hotkey) = &mut app.hotkey

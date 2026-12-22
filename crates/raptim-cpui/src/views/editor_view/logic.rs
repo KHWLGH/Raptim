@@ -725,6 +725,10 @@ pub(super) fn prepare_entry_for_save(
 
     let mut entry = build_entry_draft_unchecked(state);
 
+    if matches!(&entry.target, Target::Keystroke { .. }) {
+        entry.target.validate().map_err(|e| e.to_string())?;
+    }
+
     if let Target::Keystroke { keys } = &entry.target
         && (entry.name.is_empty()
             || state.original.as_ref().is_some_and(|orig| {

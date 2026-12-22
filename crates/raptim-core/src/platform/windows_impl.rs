@@ -1080,7 +1080,14 @@ pub fn cursor() -> (i32, i32) {
     }
 }
 pub fn mouse_down() -> bool {
-    unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0 }
+    unsafe {
+        let primary = if GetSystemMetrics(SM_SWAPBUTTON) != 0 {
+            VK_RBUTTON
+        } else {
+            VK_LBUTTON
+        };
+        GetAsyncKeyState(i32::from(primary.0)) < 0
+    }
 }
 pub fn any_mouse_button_down() -> bool {
     unsafe {

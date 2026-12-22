@@ -105,6 +105,20 @@ impl IconStore {
             .or_else(|| self.preview_bitmaps.get(&id).cloned())
     }
 
+    /// Returns the exact cached bitmap for `preferred_edge`, or the closest cached size for `id`
+    /// (preferring the smallest bitmap >= `preferred_edge` to stay sharp when downscaled).
+    pub fn get_bitmap_best(&self, id: i64, preferred_edge: u32) -> Option<Bitmap> {
+        if let Some(bmp) = self.get_bitmap(id, preferred_edge) {
+            return Some(bmp);
+        }
+        let target = preferred_edge.clamp(16, STORE_MAX);
+        self.bitmaps
+            .iter()
+            .filter(|&(&(entry_id, _), _)| entry_id == id)
+            .min_by_key(|&(&(_, edge), _)| (edge < target, edge.abs_diff(target)))
+            .map(|(_, (_, bmp))| bmp.clone())
+    }
+
     /// Returns a memoized rasterized `cpui::Bitmap` for a built-in [`SystemAction`] vector icon.
     pub fn system_action_bitmap(&mut self, action: SystemAction, edge: u32) -> Bitmap {
         self.get_system_action_bitmap(action, edge)

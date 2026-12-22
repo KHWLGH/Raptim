@@ -159,7 +159,7 @@ pub fn settings_window_options(title: &str, size: (f32, f32), damped_zoom: f32) 
 /// exclusion is enforced before first show via `platform::decorate` (`WS_EX_TOOLWINDOW` + owner).
 pub fn editor_window_options(title: &str, size: (f32, f32)) -> Options {
     Options::new(title)
-        .size(size.0.max(420.0), size.1.max(440.0))
+        .size(size.0.max(420.0), size.1.max(380.0))
         .resizable(true)
         .decorations(false)
         .skip_taskbar(false)
@@ -803,7 +803,16 @@ mod tests {
         assert!(!settings.skip_taskbar);
         assert_eq!(settings.window_zoom, Some(damped));
 
-        let editor = editor_window_options("Editor", (480.0, 560.0));
+        assert_eq!(
+            crate::state::EDITOR_DEFAULT_LOGICAL,
+            crate::state::SETTINGS_DEFAULT_LOGICAL
+        );
+        assert_eq!(
+            crate::state::EDITOR_MIN_LOGICAL,
+            crate::state::SETTINGS_MIN_LOGICAL
+        );
+        let editor = editor_window_options("Editor", crate::state::EDITOR_DEFAULT_LOGICAL);
+        assert_eq!(editor.size, (472.0, 492.0));
         assert!(!editor.native_drop_target);
         assert!(!editor.native_frame_hooks);
         assert!(!editor.decorations);

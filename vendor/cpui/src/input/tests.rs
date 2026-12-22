@@ -83,3 +83,50 @@ fn insert_and_delete_copy_paste_and_cut_outside_apple_platforms() {
     };
     assert_eq!((copy.editing(), paste.pastes(), cut.editing()), expected);
 }
+
+#[test]
+fn clear_text_rebases_held_keys_and_clears_held_focus_text() {
+    let mut input = Input::default();
+    input.text.push('a');
+    input.push_key(Key::Left);
+    input.text.push('b');
+    input.push_key(Key::Tab);
+    input.push_key(Key::Enter);
+    input.hold_later();
+    assert!(!input.held_keys.is_empty());
+
+    input.clear_text();
+    input.end_frame();
+    assert!(input.release_held());
+    // Must not panic slicing &self.text[at..] after clear_text().
+    input.hold_later();
+    input.end_frame();
+    if input.release_held() {
+        input.hold_later();
+    }
+
+    let mut focus_input = Input::default();
+    focus_input.text.push_str("abc");
+    assert!(focus_input.hold_for_focus(KeySet::default()));
+    assert!(focus_input.has_held_focus());
+    focus_input.clear_text();
+    assert!(!focus_input.has_held_focus());
+    assert!(focus_input.held_focus.text.is_empty());
+}
+
+#[test]
+fn ctrl_alt_letters_do_not_hijack_editing_or_paste() {
+    for ch in ['a', 'c', 'v', 'x', 'z', 'y'] {
+        let sc = Shortcut::command(ch).alt();
+        assert_eq!(sc.editing(), None, "ctrl+alt+{ch} should not edit");
+        assert!(!sc.pastes(), "ctrl+alt+{ch} should not paste");
+    }
+    for ch in ['a', 'c', 'v', 'x', 'y'] {
+        let sc = Shortcut::command(ch).shift();
+        assert_eq!(sc.editing(), None, "ctrl+shift+{ch} should not edit");
+        assert!(!sc.pastes(), "ctrl+shift+{ch} should not paste");
+    }
+    assert_eq!(Shortcut::command('z').shift().editing(), Some(Key::Redo));
+    assert_eq!(Shortcut::command('z').editing(), Some(Key::Undo));
+    assert!(Shortcut::command('v').pastes());
+}

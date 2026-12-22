@@ -391,6 +391,8 @@ impl<'a> AppControl<'a> {
     /// # });
     /// ```
     pub fn close_window(&mut self, window: Window) {
+        self.requests.focus.retain(|(key, _)| *key != window);
+        self.requests.show.retain(|(key, _)| *key != window);
         self.requests.close.push(window);
     }
 
@@ -424,6 +426,7 @@ impl<'a> AppControl<'a> {
     /// # });
     /// ```
     pub fn hide_window(&mut self, window: Window) {
+        self.requests.focus.retain(|(key, _)| *key != window);
         self.requests.show.push((window, ShowRequest::Hide));
     }
 
@@ -465,6 +468,7 @@ impl<'a> AppControl<'a> {
     /// # });
     /// ```
     pub fn show_window_unfocused(&mut self, window: Window) {
+        self.requests.focus.retain(|(key, _)| *key != window);
         self.requests
             .show
             .push((window, ShowRequest::ShowUnfocused));
@@ -1951,6 +1955,13 @@ mod tests {
             app.focus_window(Window::MAIN);
             assert!(app.is_window_visible(Window::MAIN));
 
+            app.hide_window(Window::MAIN);
+            assert!(!app.is_window_visible(Window::MAIN));
+
+            app.focus_window(settings);
+            app.show_window_unfocused(settings);
+            assert!(app.is_window_visible(settings));
+
             app.close_window(settings);
             assert!(!app.is_window_visible(settings));
 
@@ -1961,6 +1972,11 @@ mod tests {
 
             app.wake_at(Some(deadline));
         }
+        assert!(
+            requests.focus.is_empty(),
+            "hide/show_unfocused/close should drop prior focus requests: {:?}",
+            requests.focus
+        );
         assert_eq!(requests.wake_at, Some(Some(deadline)));
 
         let mut cancel = Requests::default();

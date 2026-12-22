@@ -1622,8 +1622,12 @@ impl View {
                 return;
             }
         }
+        let alt_gr = cfg!(windows)
+            && modifiers.control_key()
+            && modifiers.alt_key()
+            && !modifiers.super_key();
         if code.is_none_or(|code| matches!(code, KeyCode::Char(_)))
-            && !(modifiers.control_key() || modifiers.super_key())
+            && (alt_gr || !(modifiers.control_key() || modifiers.super_key()))
             && let Some(text) = &event.text
             && !text.chars().any(char::is_control)
         {

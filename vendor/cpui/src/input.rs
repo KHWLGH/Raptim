@@ -638,12 +638,12 @@ impl Shortcut {
             KeyCode::Named(Key::Right) if word => Some(Key::WordRight),
             KeyCode::Named(Key::Space) if command => None,
             KeyCode::Named(key) => Some(key),
-            KeyCode::Char('a') if command => Some(Key::SelectAll),
-            KeyCode::Char('c') if command => Some(Key::Copy),
-            KeyCode::Char('x') if command => Some(Key::Cut),
-            KeyCode::Char('z') if command && shift => Some(Key::Redo),
-            KeyCode::Char('z') if command => Some(Key::Undo),
-            KeyCode::Char('y') if command && !apple() => Some(Key::Redo),
+            KeyCode::Char('a') if command && !alt && !shift => Some(Key::SelectAll),
+            KeyCode::Char('c') if command && !alt && !shift => Some(Key::Copy),
+            KeyCode::Char('x') if command && !alt && !shift => Some(Key::Cut),
+            KeyCode::Char('z') if command && !alt && shift => Some(Key::Redo),
+            KeyCode::Char('z') if command && !alt => Some(Key::Undo),
+            KeyCode::Char('y') if command && !alt && !shift && !apple() => Some(Key::Redo),
             KeyCode::Char(_) => None,
         }
     }
@@ -651,7 +651,7 @@ impl Shortcut {
     /// Pastes: Command or Control + V, or Shift + Insert outside Apple platforms.
     pub(crate) fn pastes(self) -> bool {
         match self.key {
-            KeyCode::Char('v') => self.mods.command(),
+            KeyCode::Char('v') => self.mods.command() && !self.mods.alt && !self.mods.shift,
             KeyCode::Named(Key::Insert) => !apple() && self.mods.shift && !self.mods.ctrl,
             _ => false,
         }
@@ -975,6 +975,14 @@ impl Input {
         self.text.clear();
         self.key_text.clear();
         self.held_text.clear();
+        for (_, at) in &mut self.held_keys {
+            *at = 0;
+        }
+        self.held_focus.text.clear();
+        self.held_focus.paste = false;
+        if self.held_focus.phase == FocusInputPhase::Held && self.held_focus.keys.is_empty() {
+            self.held_focus.phase = FocusInputPhase::Ready;
+        }
         self.ime_committed = false;
     }
 

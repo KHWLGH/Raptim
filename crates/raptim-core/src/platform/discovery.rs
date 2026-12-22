@@ -1,6 +1,6 @@
 //! Start Menu shortcut discovery, packaged AppsFolder enumeration and Shell icon extraction.
 use super::*;
-use shell_actions::known_folder_path;
+use shell_actions::{expand_env_vars, known_folder_path};
 use windows::core::Interface;
 
 /// AppsFolder gives one display name plus one parsing name per child; only entries that parse to
@@ -88,35 +88,6 @@ fn child_name(
     String::from_utf16_lossy(&wide[..end])
 }
 
-/// Expand `%VAR%` environment placeholders commonly returned by `.lnk` icon locations.
-fn expand_env_vars(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    let mut rest = raw;
-    while let Some(start) = rest.find('%') {
-        out.push_str(&rest[..start]);
-        let after = &rest[start + 1..];
-        let Some(end) = after.find('%') else {
-            out.push('%');
-            out.push_str(after);
-            return out;
-        };
-        let name = &after[..end];
-        if !name.is_empty()
-            && !name.contains(['\\', '/'])
-            && let Ok(val) = std::env::var(name)
-        {
-            out.push_str(&val);
-        } else {
-            out.push('%');
-            out.push_str(name);
-            out.push('%');
-        }
-        rest = &after[end + 1..];
-    }
-    out.push_str(rest);
-    out
-}
-
 fn resolve_icon_location(raw_path: &str) -> Option<std::path::PathBuf> {
     let expanded = expand_env_vars(raw_path.trim().trim_matches('"').trim());
     if expanded.is_empty() {
@@ -132,6 +103,10 @@ fn resolve_icon_location(raw_path: &str) -> Option<std::path::PathBuf> {
         if sys32.is_file() {
             return Some(sys32);
         }
+        let sys_root_file = Path::new(&root).join(&expanded);
+        if sys_root_file.is_file() {
+            return Some(sys_root_file);
+        }
     }
     None
 }
@@ -141,6 +116,8 @@ fn lnk_icon_candidates(path: &Path) -> Vec<(std::path::PathBuf, i32)> {
         return Vec::new();
     }
     let mut candidates = Vec::new();
+    let mut custom_icon_loc_unresolved = false;
+    let mut empty_loc_index = None;
     unsafe {
         let Ok(link): windows::core::Result<IShellLinkW> =
             CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)
@@ -162,8 +139,15 @@ fn lnk_icon_candidates(path: &Path) -> Vec<(std::path::PathBuf, i32)> {
                 .position(|c| *c == 0)
                 .unwrap_or(icon_buf.len());
             let raw = String::from_utf16_lossy(&icon_buf[..end]);
-            if let Some(resolved) = resolve_icon_location(&raw) {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                if icon_index != 0 {
+                    empty_loc_index = Some(icon_index);
+                }
+            } else if let Some(resolved) = resolve_icon_location(trimmed) {
                 candidates.push((resolved, icon_index));
+            } else {
+                custom_icon_loc_unresolved = true;
             }
         }
         let darwin = link
@@ -171,7 +155,7 @@ fn lnk_icon_candidates(path: &Path) -> Vec<(std::path::PathBuf, i32)> {
             .ok()
             .and_then(|data| data.GetFlags().ok())
             .is_some_and(|flags| flags & SLDF_HAS_DARWINID.0 as u32 != 0);
-        if !darwin {
+        if !darwin && !custom_icon_loc_unresolved {
             let mut target_buf = [0u16; 32768];
             if link
                 .GetPath(&mut target_buf, std::ptr::null_mut(), 0)
@@ -182,10 +166,15 @@ fn lnk_icon_candidates(path: &Path) -> Vec<(std::path::PathBuf, i32)> {
                     .position(|c| *c == 0)
                     .unwrap_or(target_buf.len());
                 let raw = String::from_utf16_lossy(&target_buf[..end]);
-                if let Some(resolved) = resolve_icon_location(&raw)
-                    && candidates.iter().all(|(p, i)| p != &resolved || *i != 0)
-                {
-                    candidates.push((resolved, 0));
+                if let Some(resolved) = resolve_icon_location(&raw) {
+                    if let Some(idx) = empty_loc_index
+                        && candidates.iter().all(|(p, i)| p != &resolved || *i != idx)
+                    {
+                        candidates.push((resolved.clone(), idx));
+                    }
+                    if candidates.iter().all(|(p, i)| p != &resolved || *i != 0) {
+                        candidates.push((resolved, 0));
+                    }
                 }
             }
         }
@@ -721,6 +710,45 @@ mod tests {
             r"C:\Tools\%RAPTIM_MISSING_TEST_VAR%\app.exe"
         );
         assert_eq!(expand_env_vars("plain%unclosed"), "plain%unclosed");
+        let sys_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+        assert_eq!(
+            expand_env_vars(r"%100\%SystemRoot%\System32\shell32.dll"),
+            format!(r"%100\{sys_root}\System32\shell32.dll")
+        );
+        let explorer = Path::new(&sys_root).join("explorer.exe");
+        if explorer.is_file() {
+            assert_eq!(resolve_icon_location("explorer.exe"), Some(explorer));
+        }
+    }
+
+    #[test]
+    fn lnk_icon_candidates_preserves_nonzero_index_with_empty_location() {
+        let sys_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+        let target = Path::new(&sys_root).join("System32").join("shell32.dll");
+        if !target.is_file() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let lnk_path = dir.path().join("idx_test.lnk");
+        let _com = ComGuard::new().unwrap();
+        unsafe {
+            let link: IShellLinkW =
+                CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
+            link.SetPath(PCWSTR(wide(&target.to_string_lossy()).as_ptr()))
+                .unwrap();
+            link.SetIconLocation(w!(""), 2).unwrap();
+            let persist: IPersistFile = link.cast().unwrap();
+            persist
+                .Save(PCWSTR(wide(&lnk_path.to_string_lossy()).as_ptr()), true)
+                .unwrap();
+        }
+        let candidates = lnk_icon_candidates(&lnk_path);
+        assert!(
+            candidates
+                .first()
+                .is_some_and(|(p, i)| p == &target && *i == 2),
+            "expected (shell32.dll, 2) first, got {candidates:?}"
+        );
     }
 
     #[test]

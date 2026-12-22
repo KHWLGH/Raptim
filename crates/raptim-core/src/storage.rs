@@ -1159,6 +1159,8 @@ impl Store {
         let total: usize = tx.query_row("SELECT count(*) FROM entries", [], |r| r.get(0))?;
         tx.commit()?;
         self.last_entry_count = total;
+        self.dirty_icons.extend(to_remove.iter().copied());
+        self.dirty_icons.extend(added.iter().map(|(id, _)| *id));
         Ok(FolderSyncReport {
             added,
             removed: to_remove.len(),
@@ -4287,5 +4289,61 @@ mod tests {
         let (entries, _, _, all_dirty) = main.entries_meta().unwrap();
         assert_eq!(entries.len(), 2);
         assert!(all_dirty);
+    }
+
+    #[test]
+    fn sync_linked_folder_marks_deleted_and_reused_ids_dirty_for_icons() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("raptim.db");
+        let mut store = Store::open(&path).unwrap();
+        let cat = store.save_collection(None, Some(1), "Mirror").unwrap();
+        store
+            .set_linked_folder(cat, Some(dir.path().to_string_lossy().into_owned()), false)
+            .unwrap();
+        let beta = Entry {
+            id: 0,
+            collection_id: cat,
+            name: "Beta.txt".into(),
+            aliases: String::new(),
+            notes: String::new(),
+            target: Target::File {
+                path: dir.path().join("Beta.txt").to_string_lossy().into_owned(),
+            },
+            position: 0,
+            icon: vec![1, 2, 3, 4],
+        };
+        let report = store.sync_linked_folder_entries(cat, &[beta]).unwrap();
+        let beta_id = report.added[0].0;
+        let (mut prev_entries, _) = store.entries_reusing_icons(&mut Vec::new()).unwrap();
+        assert_eq!(
+            prev_entries.iter().find(|e| e.id == beta_id).unwrap().icon,
+            [1, 2, 3, 4]
+        );
+
+        let gamma = Entry {
+            id: 0,
+            collection_id: cat,
+            name: "Gamma.txt".into(),
+            aliases: String::new(),
+            notes: String::new(),
+            target: Target::File {
+                path: dir.path().join("Gamma.txt").to_string_lossy().into_owned(),
+            },
+            position: 0,
+            icon: Vec::new(),
+        };
+        let report2 = store.sync_linked_folder_entries(cat, &[gamma]).unwrap();
+        let gamma_id = report2.added[0].0;
+        assert_eq!(gamma_id, beta_id, "allocator reuses highest deleted id");
+        let (next_entries, _) = store.entries_reusing_icons(&mut prev_entries).unwrap();
+        assert!(
+            next_entries
+                .iter()
+                .find(|e| e.id == gamma_id)
+                .unwrap()
+                .icon
+                .is_empty(),
+            "replacement entry must not inherit deleted entry's icon bytes"
+        );
     }
 }

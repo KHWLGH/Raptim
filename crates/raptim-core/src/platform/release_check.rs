@@ -83,7 +83,11 @@ pub fn validate_release_url(raw: &str) -> String {
     let path_lower = url.path().to_ascii_lowercase();
     let path_ok = path_lower == "/khwlgh/raptim/releases"
         || path_lower.starts_with("/khwlgh/raptim/releases/");
-    if url.scheme() == "https" && host_ok && path_ok {
+    let canonical_prefix = url
+        .as_str()
+        .to_ascii_lowercase()
+        .starts_with("https://github.com/khwlgh/raptim/releases");
+    if url.scheme() == "https" && url.port().is_none() && host_ok && path_ok && canonical_prefix {
         url.into()
     } else {
         GITHUB_RELEASES_FALLBACK.to_string()
@@ -174,6 +178,16 @@ mod tests {
         );
         assert_eq!(
             validate_release_url("https://github.com/KHWLGH/Raptim/releases/../../other/repo"),
+            GITHUB_RELEASES_FALLBACK
+        );
+        assert_eq!(
+            validate_release_url(
+                "https://evil.example@github.com/KHWLGH/Raptim/releases/tag/v1.0.0"
+            ),
+            GITHUB_RELEASES_FALLBACK
+        );
+        assert_eq!(
+            validate_release_url("https://github.com:8443/KHWLGH/Raptim/releases/tag/v1.0.0"),
             GITHUB_RELEASES_FALLBACK
         );
     }

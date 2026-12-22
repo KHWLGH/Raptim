@@ -152,6 +152,14 @@ fn expand_portable_vars(
         if let Some(end) = after.find('%') {
             let name = &after[..end];
             let next_rest = &after[end + 1..];
+            if name.is_empty()
+                || name.contains(['\\', '/'])
+                || name.chars().any(char::is_whitespace)
+            {
+                out.push('%');
+                rest = after;
+                continue;
+            }
             // The launcher's own portable placeholders win over same-named environment variables.
             let placeholder = if program_names
                 .iter()
@@ -168,17 +176,30 @@ fn expand_portable_vars(
             };
             if let Some(dir) = placeholder {
                 push_placeholder(&mut out, &dir, next_rest);
-            } else if !name.is_empty()
-                && let Some(val) = std::env::var_os(name)
-            {
+                rest = next_rest;
+            } else if let Some(val) = std::env::var_os(name) {
                 out.push_str(&val.to_string_lossy());
-            } else {
-                unresolved = true;
+                rest = next_rest;
+            } else if name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+            {
+                if out.is_empty()
+                    || program_names
+                        .iter()
+                        .chain(root_names.iter())
+                        .any(|known| name.eq_ignore_ascii_case(known))
+                {
+                    unresolved = true;
+                }
                 out.push('%');
                 out.push_str(name);
                 out.push('%');
+                rest = next_rest;
+            } else {
+                out.push('%');
+                rest = after;
             }
-            rest = next_rest;
         } else {
             out.push('%');
             rest = after;
@@ -213,7 +234,8 @@ fn expand_portable_path(
     if expanded.is_empty() || unresolved || has_uri_scheme(&expanded) {
         return expanded;
     }
-    if let Some(dir) = program_dir {
+    let trailing_sep = expanded.ends_with('\\') || expanded.ends_with('/');
+    let mut normalized = if let Some(dir) = program_dir {
         if is_bare_single_filename(&expanded) {
             let candidate = dir.join(&expanded);
             return if candidate.exists() {
@@ -224,13 +246,18 @@ fn expand_portable_path(
                 expanded
             };
         }
-        return paths::absolute(&expanded, dir)
+        paths::absolute(&expanded, dir)
             .to_string_lossy()
-            .into_owned();
+            .into_owned()
+    } else {
+        paths::normal_path(Path::new(&expanded))
+            .to_string_lossy()
+            .into_owned()
+    };
+    if trailing_sep && !normalized.ends_with('\\') && !normalized.ends_with('/') {
+        normalized.push('\\');
     }
-    paths::normal_path(Path::new(&expanded))
-        .to_string_lossy()
-        .into_owned()
+    normalized
 }
 
 /// Portable-placeholder dialect of one supported launcher.
@@ -327,11 +354,10 @@ fn app_aumid(raw: &str) -> Option<&str> {
     if !scheme.eq_ignore_ascii_case("shell") {
         return None;
     }
-    let prefix = "AppsFolder";
+    let prefix = b"AppsFolder";
     let bytes = rest.as_bytes();
     if bytes.len() <= prefix.len() + 1
-        || !rest.is_char_boundary(prefix.len() + 1)
-        || !rest[..prefix.len()].eq_ignore_ascii_case(prefix)
+        || !bytes[..prefix.len()].eq_ignore_ascii_case(prefix)
         || !matches!(bytes[prefix.len()], b'\\' | b'/')
     {
         return None;
@@ -402,7 +428,26 @@ pub(super) fn portable_target(
             aumid: aumid.to_string(),
         });
     }
-    let extension = Path::new(raw)
+    if has_uri_scheme(raw) {
+        return Err(Error::Invalid(
+            i18n::t(
+                "不支持的链接协议，已跳过",
+                "Unsupported link scheme; item skipped",
+            )
+            .into(),
+        ));
+    }
+    let path_buf = Path::new(raw);
+    let explicit_dir = raw.ends_with('\\') || raw.ends_with('/');
+    let meta = std::fs::metadata(path_buf);
+    if explicit_dir || meta.as_ref().is_ok_and(|m| m.is_dir()) {
+        return Ok(Target::Folder {
+            path: paths::absolute_normalized_base(raw, Path::new(""))
+                .to_string_lossy()
+                .into_owned(),
+        });
+    }
+    let extension = path_buf
         .extension()
         .and_then(|ext| ext.to_str())
         .map(str::to_ascii_lowercase)
@@ -425,26 +470,12 @@ pub(super) fn portable_target(
             show: ShowMode::default(),
         });
     }
-    if has_uri_scheme(raw) {
-        return Err(Error::Invalid(
-            i18n::t(
-                "不支持的链接协议，已跳过",
-                "Unsupported link scheme; item skipped",
-            )
-            .into(),
-        ));
-    }
-    let path_buf = Path::new(raw);
-    let is_dir = match std::fs::metadata(path_buf) {
+    let is_dir = match meta {
         Ok(meta) => meta.is_dir(),
-        Err(_) => {
-            raw.ends_with('\\')
-                || raw.ends_with('/')
-                || path_buf
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .is_some_and(|name| !name.contains('.'))
-        }
+        Err(_) => path_buf
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| !name.contains('.')),
     };
     if is_dir {
         Ok(Target::Folder {
@@ -579,6 +610,53 @@ mod tests {
         ));
         assert!(portable_target("myapp://open?id=1", "", "", false).is_err());
         assert!(portable_target("", "", "", false).is_err());
+        // Non-ASCII shell URI must not panic on byte index 10.
+        assert_eq!(app_aumid("shell:My文档夹a"), None);
+        assert_eq!(app_aumid("shell:aaaaaaaaaéx"), None);
+        // Custom URI ending in executable extension must still be rejected as unsupported scheme.
+        assert!(portable_target("steam://run/game.exe", "", "", false).is_err());
+        // Trailing slash marks offline dotted directory as Folder and normalizes stored path.
+        assert!(matches!(
+            portable_target(r"E:\Archive\v1.2\", "", "", false),
+            Ok(Target::Folder { path }) if path == r"E:\Archive\v1.2"
+        ));
+        assert!(matches!(
+            portable_target(r"D:\Sites\example.com\", "", "", false),
+            Ok(Target::Folder { path }) if path == r"D:\Sites\example.com"
+        ));
+        // Existing directory ending with `.com` is classified as Folder, not Program.
+        let temp = tempfile::tempdir().unwrap();
+        let com_dir = temp.path().join("example.com");
+        std::fs::create_dir(&com_dir).unwrap();
+        assert!(matches!(
+            portable_target(&com_dir.to_string_lossy(), "", "", false),
+            Ok(Target::Folder { .. })
+        ));
+        // Literal `%` in args/paths must not swallow later placeholders or drop relative paths.
+        let dir = Path::new(r"D:\Rolan");
+        assert_eq!(
+            PortableSource::Rolan.vars(
+                "--url https://example.com/my%20doc --cfg %rp%\\a.ini",
+                Some(dir)
+            ),
+            r"--url https://example.com/my%20doc --cfg D:\Rolan\a.ini"
+        );
+        assert_eq!(
+            PortableSource::Rolan.vars("--fmt %Y-%m-%d %rp%\\out.log", Some(dir)),
+            r"--fmt %Y-%m-%d D:\Rolan\out.log"
+        );
+        assert_eq!(
+            PortableSource::Rolan.path(r"docs\50% to 100%\report.pdf", Some(dir)),
+            r"D:\Rolan\docs\50% to 100%\report.pdf"
+        );
+        assert_eq!(
+            PortableSource::Rolan.path(r"docs\file%20name%201.pdf", Some(dir)),
+            r"D:\Rolan\docs\file%20name%201.pdf"
+        );
+        assert_eq!(
+            PortableSource::Rolan.path(r"%rp%\Raptim-0.3.3\", Some(dir)),
+            r"D:\Rolan\Raptim-0.3.3\"
+        );
     }
 
     #[test]

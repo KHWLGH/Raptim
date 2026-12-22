@@ -37,7 +37,19 @@ use std::{
 #[allow(dead_code)]
 const APP_LOGO_PNG: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/app_logo.png"));
 
-pub(super) type IconBandSig = (u64, i64, i64, bool, usize, usize, u32, usize, u32);
+pub(super) type IconBandSig = (
+    u64,
+    i64,
+    i64,
+    bool,
+    usize,
+    usize,
+    u32,
+    usize,
+    u32,
+    bool,
+    usize,
+);
 
 /// Returns the cached 64x64 app logo `Bitmap` decoded once from the PNG extracted out of
 /// `ui/icons/raptim.ico` at build time.
@@ -80,6 +92,9 @@ pub(super) enum DropAction {
         dest_cat: i64,
     },
     CategoryEnd {
+        dest_cat: i64,
+    },
+    CategoryTail {
         dest_cat: i64,
     },
     ReorderCollection {
@@ -709,6 +724,17 @@ pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
         }
     });
 
+    if app.main_view.drag.active.is_some() {
+        let cursor = if app.main_view.drag.drop_clash {
+            CursorIcon::NotAllowed
+        } else if app.main_view.drag.copy_mode {
+            CursorIcon::Copy
+        } else {
+            CursorIcon::Grabbing
+        };
+        ui.set_cursor(cursor);
+    }
+
     // Post-render Escape & modal default-confirm keys (after widgets, `ui.select`, and buttons).
     input::handle_post_render_keys(app, ui, composing_blocked, post_key_ctx);
 
@@ -870,15 +896,6 @@ fn tick_drag_before_render(app: &mut CpuiApp, ui: &mut Ui<'_>, now: Instant) {
 
     if app.main_view.drag.active.is_none() {
         app.main_view.drop_clash_cache = None;
-    } else {
-        let cursor = if app.main_view.drag.drop_clash {
-            CursorIcon::NotAllowed
-        } else if app.main_view.drag.copy_mode {
-            CursorIcon::Copy
-        } else {
-            CursorIcon::Grabbing
-        };
-        ui.set_cursor(cursor);
     }
 
     if let Some((payload, action, copy)) = dropped {
@@ -931,7 +948,7 @@ fn execute_internal_drop(app: &mut CpuiApp, payload: DragPayload, action: DropAc
                 source_category,
                 ..
             },
-            DropAction::CategoryEnd { dest_cat },
+            action @ (DropAction::CategoryEnd { dest_cat } | DropAction::CategoryTail { dest_cat }),
         ) => {
             if app.settings.is_linked_category(source_category)
                 || app.settings.is_linked_category(dest_cat)
@@ -942,9 +959,10 @@ fn execute_internal_drop(app: &mut CpuiApp, payload: DragPayload, action: DropAc
                 ));
                 return;
             }
+            let allow_same_cat = matches!(action, DropAction::CategoryTail { .. });
             let result = if copy {
                 app.store.copy_to_collection(id, dest_cat).map(Some)
-            } else if source_category == dest_cat {
+            } else if source_category == dest_cat && !allow_same_cat {
                 return;
             } else {
                 app.store
@@ -1292,6 +1310,9 @@ pub(super) fn remove_entries_with_undo(app: &mut CpuiApp, ids: &[i64]) -> bool {
     match app.store.remove_with_undo(&writable) {
         Ok(()) => {
             let now = Instant::now();
+            app.tools_state.undo_count = 0;
+            app.tools_state.undo_error.clear();
+            app.tools_state.undo_expires_at = None;
             app.main_view.undo_toast = UndoToastState {
                 count,
                 data_epoch: app.data_epoch,

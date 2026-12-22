@@ -769,7 +769,9 @@ pub(super) fn render_group_tabs(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fl
                                     active_tab_resp = Some(resp);
                                 }
                                 if resp.hovered() {
-                                    ui.set_cursor(CursorIcon::Pointer);
+                                    if app.main_view.drag.active.is_none() {
+                                        ui.set_cursor(CursorIcon::Pointer);
+                                    }
                                     if app.settings.hover_switch
                                         && !interacting
                                         && !dragging_active
@@ -1197,7 +1199,9 @@ pub(super) fn render_category_rail(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: 
                             }
 
                             if resp.hovered() {
-                                ui.set_cursor(CursorIcon::Pointer);
+                                if app.main_view.drag.active.is_none() {
+                                    ui.set_cursor(CursorIcon::Pointer);
+                                }
                                 if app.settings.hover_switch
                                     && !interacting
                                     && !dragging_active
@@ -1848,6 +1852,7 @@ pub(super) fn apply_linked_folder_binding(
             });
             app.defer_control(move |app, ctrl| {
                 app.report_refresh(ctrl);
+                app.clear_linked_sync_throttle(category_id);
                 app.handle_ui_command(
                     UiCommand::LinkedFolderAction {
                         category_id,

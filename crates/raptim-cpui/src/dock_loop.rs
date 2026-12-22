@@ -841,6 +841,7 @@ impl CpuiApp {
                     prefetched.insert(id, icon);
                 }
                 if !prefetched.is_empty() {
+                    self.library_mutation_seq = self.library_mutation_seq.wrapping_add(1);
                     self.update_visible_icons_with_prefetched(app, &prefetched);
                 }
             }
@@ -890,6 +891,7 @@ impl CpuiApp {
                 });
                 match outcome {
                     Ok((added, duplicates)) => {
+                        self.library_mutation_seq = self.library_mutation_seq.wrapping_add(1);
                         self.status(if i18n::is_en() {
                             format!("Added {added} item(s), skipped {duplicates} duplicate(s)")
                         } else {
@@ -930,14 +932,10 @@ impl CpuiApp {
                 if generation == self.restore_generation {
                     match result {
                         Ok(data) => {
-                            let (collections, entries) = data.counts();
-                            self.settings_state.status = if i18n::is_en() {
-                                format!(
-                                    "Will restore {collections} collection(s) and {entries} item(s)"
-                                )
-                            } else {
-                                format!("将恢复 {collections} 个分组/分类、{entries} 个项目")
-                            };
+                            self.settings_state.recording_hotkey = false;
+                            self.settings_state.recording_pin_shortcut = false;
+                            self.sync_summon_inputs();
+                            self.settings_state.status.clear();
                             self.pending_import = Some(*data);
                             self.settings_state.restore_confirm = true;
                         }
@@ -1581,11 +1579,17 @@ impl CpuiApp {
 
     pub fn sync_zoom_targets(&mut self, app: &AppControl<'_>) {
         let hwnd = self.main_hwnd(app);
-        let os_scale = if hwnd != 0 {
-            shell::os_scale_factor(hwnd)
-        } else {
-            1.0
-        };
+        let os_scale = self
+            .phase
+            .dock_anchor()
+            .map(|a| a.os_scale)
+            .unwrap_or_else(|| {
+                if hwnd != 0 {
+                    shell::os_scale_factor(hwnd)
+                } else {
+                    1.0
+                }
+            });
         let work = self
             .phase
             .dock_anchor()
@@ -1963,6 +1967,13 @@ impl CpuiApp {
             app.show_window_unfocused(WINDOW_MAIN);
             shell::show_without_activation(hwnd);
         }
+        if self.settings_state.open && app.windows().contains(&window_settings()) {
+            app.show_window_unfocused(window_settings());
+        }
+        if self.editor_state.open && app.windows().contains(&window_editor()) {
+            app.show_window_unfocused(window_editor());
+        }
+        self.sync_child_layering(app);
         self.animate_edge(false, app);
         self.edge_since = Instant::now();
     }
@@ -3447,6 +3458,7 @@ impl CpuiApp {
             positioned = self.position_main_for_summon(at_cursor, app);
             if positioned {
                 self.position_restored = true;
+                self.phase.float_window();
             }
         }
         if !already_visible
@@ -3496,8 +3508,12 @@ impl CpuiApp {
             if platform::native_ready(hwnd) {
                 self.apply_main_topmost(self.wants_topmost(), app);
             }
-            self.main_view.clear_focus_next = true;
-            app.focus_window(WINDOW_MAIN);
+            if self.should_focus_main_on_post_show() {
+                self.main_view.clear_focus_next = true;
+                app.focus_window(WINDOW_MAIN);
+            } else {
+                app.show_window_unfocused(WINDOW_MAIN);
+            }
         }
 
         if reposition {
@@ -3551,9 +3567,13 @@ impl CpuiApp {
 
         if self.settings_state.open && app.windows().contains(&window_settings()) {
             app.show_window(window_settings());
+            if !self.editor_state.open {
+                app.focus_window(window_settings());
+            }
         }
         if self.editor_state.open && app.windows().contains(&window_editor()) {
             app.show_window(window_editor());
+            app.focus_window(window_editor());
         }
         self.sync_child_layering(app);
         self.sync_poll_timer(app);
@@ -4023,7 +4043,9 @@ impl CpuiApp {
         self.focus_hide.reset();
         self.edge_since = Instant::now();
         app.close_window(window_settings());
-        if self.is_main_visible(app)
+        self.evaluate(app);
+        if self.policy.protection() == Protection::Normal
+            && self.is_main_visible(app)
             && !self.phase.is_collapsed()
             && !self.editor_state.open
             && !self.editor_open_pending
@@ -4032,7 +4054,6 @@ impl CpuiApp {
             app.focus_window(WINDOW_MAIN);
             self.post_apply(AppEvent::PostShowSync { focus_main: true });
         }
-        self.evaluate(app);
         self.schedule_interaction(app);
         self.sync_poll_timer(app);
     }
@@ -4082,6 +4103,10 @@ impl CpuiApp {
                 "Linked folder category is a read-only mirror; cannot add items manually",
             ));
             return;
+        }
+        if self.editor_state.recording_keystroke {
+            self.editor_state.recording_keystroke = false;
+            self.sync_summon_inputs();
         }
         self.user_summon_edge(app);
         self.editor_state.generation = self.editor_state.generation.wrapping_add(1);
@@ -4178,6 +4203,8 @@ impl CpuiApp {
         self.editor_open_pending = false;
         self.editor_state.dirty = false;
         self.editor_state.discard_confirm = false;
+        self.editor_state.reset_transient_overlays();
+        self.editor_state.original = None;
         self.editor_state.recording_keystroke = false;
         self.sync_summon_inputs();
         self.editor_state.error.clear();
@@ -4188,7 +4215,9 @@ impl CpuiApp {
         self.focus_hide.reset();
         self.edge_since = Instant::now();
         app.close_window(window_editor());
-        if self.is_main_visible(app)
+        self.evaluate(app);
+        if self.policy.protection() == Protection::Normal
+            && self.is_main_visible(app)
             && !self.phase.is_collapsed()
             && !self.settings_state.open
             && !self.settings_open_pending
@@ -4197,7 +4226,6 @@ impl CpuiApp {
             app.focus_window(WINDOW_MAIN);
             self.post_apply(AppEvent::PostShowSync { focus_main: true });
         }
-        self.evaluate(app);
         self.schedule_interaction(app);
         self.sync_poll_timer(app);
     }
@@ -4325,6 +4353,7 @@ impl CpuiApp {
             }
         }
         self.rebuild_derived_library_state();
+        self.library_mutation_seq = self.library_mutation_seq.wrapping_add(1);
     }
 
     fn rebuild_derived_library_state(&mut self) {
@@ -4577,6 +4606,7 @@ impl CpuiApp {
             key.fingerprint = revision;
         }
         self.icon_store.remove_all(&id);
+        self.library_mutation_seq = self.library_mutation_seq.wrapping_add(1);
         true
     }
 
@@ -5343,6 +5373,7 @@ impl CpuiApp {
                         paths::resolve_protected_apps(&mut settings, &self.data_dir);
                         self.settings = settings;
                         self.report_refresh(app);
+                        self.clear_linked_sync_throttle(cat_id);
                         self.sync_linked_category(cat_id, true);
                     }
                     Err(e) => self.status(e),
@@ -5392,6 +5423,11 @@ impl CpuiApp {
             let result = importing::file_entries(paths).map_err(|e| e.to_string());
             sink.send(AppEvent::FilesReady(result));
         });
+    }
+
+    pub(crate) fn clear_linked_sync_throttle(&mut self, cat_id: i64) {
+        self.linked_sync_inflight.remove(&cat_id);
+        self.linked_sync_last.remove(&cat_id);
     }
 
     fn next_linked_sync_gen(&mut self, collection_id: i64) -> u64 {

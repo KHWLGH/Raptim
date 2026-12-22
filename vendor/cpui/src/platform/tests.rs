@@ -14,6 +14,14 @@ fn copied_text_uses_windows_newlines_without_doubling() {
     assert_eq!(windows_newlines("a\r\nb\rc"), "a\r\nb\r\nc");
 }
 
+#[cfg(not(any(target_os = "ios", target_os = "android", target_arch = "wasm32")))]
+#[test]
+fn shortcut_key_recovers_dead_key_without_modifiers() {
+    assert_eq!(shortcut_char_from_key(&winit::keyboard::Key::Dead(Some('\''))), Some('\''));
+    assert_eq!(shortcut_char_from_key(&winit::keyboard::Key::Dead(None)), None);
+    assert_eq!(shortcut_char_from_key(&winit::keyboard::Key::Character("A".into())), Some('a'));
+}
+
 #[test]
 fn shortcuts_on_non_latin_layouts_name_the_latin_key() {
     let at = |code| PhysicalKey::Code(code);

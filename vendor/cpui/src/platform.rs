@@ -722,14 +722,20 @@ pub(crate) fn shortcut_char(c: char, physical: PhysicalKey, command: bool) -> ch
     }
 }
 
+#[cfg(not(any(target_os = "ios", target_os = "android", target_arch = "wasm32")))]
+fn shortcut_char_from_key(key: &winit::keyboard::Key) -> Option<char> {
+    match key {
+        winit::keyboard::Key::Character(c) => c.chars().next().map(|c| c.to_ascii_lowercase()),
+        winit::keyboard::Key::Dead(Some(c)) => Some(c.to_ascii_lowercase()),
+        _ => None,
+    }
+}
+
 /// Lowercase key without modifiers (Option + S on macOS types ß but is still S).
 #[cfg(not(any(target_os = "ios", target_os = "android", target_arch = "wasm32")))]
 pub(crate) fn shortcut_key(event: &winit::event::KeyEvent) -> Option<char> {
     use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
-    match event.key_without_modifiers() {
-        winit::keyboard::Key::Character(c) => c.chars().next().map(|c| c.to_ascii_lowercase()),
-        _ => None,
-    }
+    shortcut_char_from_key(&event.key_without_modifiers())
 }
 
 /// Lowercase key; mobile and the browser have no unmodified character, so use the typed one.

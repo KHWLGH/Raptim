@@ -791,6 +791,10 @@ pub(super) fn render_pe_icon_modal_ui(
             }
         }
 
+        if item_count > 0 && !error_text.is_empty() {
+            ui_helpers::callout_box(ui, palette, &error_text, 12.0, false, palette.danger, true);
+        }
+
         ui.column()
             .fill()
             .bg(palette.navigation)

@@ -50,7 +50,7 @@ pub struct EditorState {
 
     // Typed target fields & hydration snapshot (hydrated on `generation != hydrated_generation`)
     hydrated_generation: u64,
-    original: Option<Entry>,
+    pub(crate) original: Option<Entry>,
     position: i64,
     arguments: String,
     working_dir: String,
@@ -69,6 +69,7 @@ pub struct EditorState {
     // Async icon extraction & save state
     icon_attempted: bool,
     icon_pending: bool,
+    icon_auto_extracted: bool,
     icon_epoch: u64,
     force_favicon_refetch: bool,
     saving: bool,
@@ -212,7 +213,7 @@ impl EditorState {
             || self.picker_open
     }
 
-    fn reset_transient_overlays(&mut self) {
+    pub(crate) fn reset_transient_overlays(&mut self) {
         self.discard_confirm = false;
         self.collection_open = false;
         self.collection_expanded.clear();
@@ -243,6 +244,7 @@ impl EditorState {
         self.icon_picker_reset_scroll = false;
         self.icon_epoch = self.icon_epoch.wrapping_add(1);
         self.icon_pending = false;
+        self.icon_auto_extracted = false;
         self.icon_attempted = false;
         self.force_favicon_refetch = false;
         self.saving = false;
@@ -258,7 +260,11 @@ fn hydrate_if_needed(app: &mut CpuiApp) {
         return;
     }
     app.editor_state.hydrated_generation = app.editor_state.generation;
+    let was_recording = app.editor_state.recording_keystroke;
     app.editor_state.reset_transient_overlays();
+    if was_recording {
+        app.defer_control(|app, _| app.sync_summon_inputs());
+    }
     app.editor_state.error.clear();
     app.editor_state.focus_name_next = true;
 
@@ -310,7 +316,7 @@ fn hydrate_if_needed(app: &mut CpuiApp) {
                 app.editor_state.target = aumid.clone();
             }
             Target::SystemAction { action } => {
-                app.editor_state.target = action.code().to_string();
+                app.editor_state.target.clear();
                 app.editor_state.system_action_index = action.index() as i32;
             }
             Target::Keystroke { keys } => {
@@ -320,7 +326,7 @@ fn hydrate_if_needed(app: &mut CpuiApp) {
                 app.editor_state.key_shift = parsed.shift;
                 app.editor_state.key_win = parsed.win;
                 app.editor_state.key_input = parsed.primary;
-                app.editor_state.target = keys.clone();
+                app.editor_state.target.clear();
             }
         }
         // Only keep custom icon bitmap when real custom icon bytes exist; SystemAction falls back
@@ -399,8 +405,11 @@ pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
     // Track IME composition across frames so Enter on the exact commit frame never saves or
     // triggers shortcuts prematurely.
     let composing = !ui.input().preedit.is_empty();
-    let composing_blocked =
-        composing || (app.editor_state.was_composing && !ui.input().text.is_empty());
+    let composing_blocked = composing
+        || (app.editor_state.was_composing
+            && (!ui.input().text.is_empty()
+                || ui.input().ime_committed
+                || ui.input().keys.contains(&Key::Escape)));
     let any_overlay = app.editor_state.any_overlay_open();
     let collection_open_before = app.editor_state.collection_open;
     let was_recording = app.editor_state.recording_keystroke;
@@ -516,6 +525,7 @@ pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
         }
     };
 
+    let prev_kind = app.editor_state.kind;
     let actions = render_form_shell(
         &mut app.editor_state,
         ui,
@@ -535,6 +545,15 @@ pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
     if let Some(new_kind) = actions.kind_changed_to {
         app.editor_state.error.clear();
         app.editor_state.icon_attempted = false;
+        if prev_kind == 6 && new_kind != 6 && is_default_system_action_name(&app.editor_state.name)
+        {
+            app.editor_state.name.clear();
+        }
+        if matches!(new_kind, 3 | 6 | 7) && app.editor_state.icon_auto_extracted {
+            app.editor_state.icon_bytes.clear();
+            app.editor_state.icon_bitmap = None;
+            app.editor_state.icon_auto_extracted = false;
+        }
         if new_kind != 3 {
             app.editor_state.force_favicon_refetch = false;
         }
@@ -1655,7 +1674,6 @@ pub(super) fn close_editor_clean(app: &mut CpuiApp) {
 
 pub(super) fn select_system_action(app: &mut CpuiApp, action: SystemAction) {
     app.editor_state.system_action_index = action.index() as i32;
-    app.editor_state.target = action.code().to_string();
     if is_default_system_action_name(&app.editor_state.name) {
         app.editor_state.name = action.label().to_string();
     }
@@ -1754,6 +1772,7 @@ fn reset_to_default_icon(app: &mut CpuiApp) {
     app.editor_state.icon_pending = false;
     app.editor_state.icon_bytes.clear();
     app.editor_state.icon_bitmap = None;
+    app.editor_state.icon_auto_extracted = false;
     app.editor_state.icon_attempted = false;
     app.editor_state.force_favicon_refetch = app.editor_state.kind == 3;
     app.editor_state.error.clear();
@@ -1804,6 +1823,7 @@ fn extract_local_icon_preview(app: &mut CpuiApp, is_initial_hydrate: bool) {
             let was_clean = is_initial_hydrate && !is_editor_dirty(&app.editor_state);
             app.editor_state.icon_bitmap = crate::icons::display_bitmap(&icon);
             app.editor_state.icon_bytes = icon;
+            app.editor_state.icon_auto_extracted = !app.editor_state.icon_bytes.is_empty();
             if was_clean && let Some(orig) = &mut app.editor_state.original {
                 orig.icon = app.editor_state.icon_bytes.clone();
             }
@@ -2004,6 +2024,7 @@ fn apply_icon_file(app: &mut CpuiApp, path: PathBuf, preview_edge: u32, auto_app
                 Ok(bytes) => {
                     app.editor_state.icon_bitmap = crate::icons::display_bitmap(&bytes);
                     app.editor_state.icon_bytes = bytes;
+                    app.editor_state.icon_auto_extracted = false;
                     app.editor_state.icon_attempted = true;
                     app.editor_state.force_favicon_refetch = false;
                     app.editor_state.error.clear();
@@ -2012,7 +2033,11 @@ fn apply_icon_file(app: &mut CpuiApp, path: PathBuf, preview_edge: u32, auto_app
                     }
                 }
                 Err(err) => {
-                    app.editor_state.error = err;
+                    if app.editor_state.icon_picker_open {
+                        app.editor_state.icon_picker_error = err;
+                    } else {
+                        app.editor_state.error = err;
+                    }
                 }
             }
         })));
@@ -2123,6 +2148,7 @@ pub(super) fn apply_pe_icon(app: &mut CpuiApp, index: i32) {
                     app.editor_state.icon_pending = false;
                     app.editor_state.icon_bitmap = crate::icons::display_bitmap(&bytes);
                     app.editor_state.icon_bytes = bytes;
+                    app.editor_state.icon_auto_extracted = false;
                     app.editor_state.icon_attempted = true;
                     app.editor_state.force_favicon_refetch = false;
                     app.editor_state.error.clear();

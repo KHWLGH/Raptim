@@ -372,6 +372,8 @@ pub fn run_at_with_mode(
         restore_generation: 0,
         import_task_seq: 0,
         import_apply_inflight: false,
+        library_mutation_seq: 0,
+        import_apply_start_seq: 0,
         linked_sync_inflight: HashSet::new(),
         linked_sync_last: HashMap::new(),
         linked_sync_gen: HashMap::new(),

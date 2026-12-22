@@ -172,6 +172,7 @@ impl SettingsState {
 
     pub(crate) fn close_legal(&mut self) {
         self.legal_open = false;
+        self.status.clear();
         self.legal_show_raw_notices = false;
         self.legal_license_lines.clear();
         self.legal_license_lines.shrink_to_fit();
@@ -266,6 +267,13 @@ fn handle_pre_render_keyboard(app: &mut CpuiApp, ui: &mut Ui<'_>, composing_bloc
     }
 
     if app.settings_state.recording_hotkey || app.settings_state.recording_pin_shortcut {
+        let modal_open = app.settings_state.restore_confirm || app.settings_state.legal_open;
+        let disabled = (app.settings_state.recording_hotkey && !app.settings.hotkey_enabled)
+            || (app.settings_state.recording_pin_shortcut && !app.settings.pin_shortcut_enabled);
+        if modal_open || disabled {
+            logic::stop_recording(app);
+            return;
+        }
         ui.clear_focus();
         let is_pin = app.settings_state.recording_pin_shortcut;
         if let Some(&sc) = ui.input().shortcuts.first() {
@@ -314,8 +322,11 @@ pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
     let palette = FluentPalette::for_mode(dark, ui.zoom());
 
     let composing = !ui.input().preedit.is_empty();
-    let composing_blocked =
-        composing || (app.settings_state.was_composing && !ui.input().text.is_empty());
+    let composing_blocked = composing
+        || (app.settings_state.was_composing
+            && (!ui.input().text.is_empty()
+                || ui.input().ime_committed
+                || ui.input().keys.contains(&Key::Escape)));
     let was_recording =
         app.settings_state.recording_hotkey || app.settings_state.recording_pin_shortcut;
 
@@ -369,6 +380,9 @@ pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
 
             if app.settings_state.legal_open {
                 render_legal_modal(app, ui, &palette);
+                if !app.settings_state.status.is_empty() {
+                    render_status_toast(app, ui, &palette);
+                }
             }
         });
 
@@ -1466,6 +1480,9 @@ fn render_summon_window_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fluent
         ) {
             let mut draft = app.settings.clone();
             draft.hotkey_enabled = v;
+            if !v {
+                logic::stop_recording(app);
+            }
             commit(app, draft, SettingErrorTarget::Hotkey, v);
         }
 
@@ -1896,6 +1913,9 @@ fn render_summon_window_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fluent
             ) {
                 let mut draft = app.settings.clone();
                 draft.pin_shortcut_enabled = v;
+                if !v {
+                    logic::stop_recording(app);
+                }
                 commit(app, draft, SettingErrorTarget::PinShortcut, false);
             }
 
@@ -2694,6 +2714,18 @@ fn render_restore_confirm_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fl
             false,
             palette.muted,
         );
+
+        if !app.settings_state.status.is_empty() {
+            ui_helpers::callout_box(
+                ui,
+                palette,
+                &app.settings_state.status,
+                12.0,
+                false,
+                palette.danger,
+                true,
+            );
+        }
 
         let (c, ok) = ui_helpers::confirm_footer(
             ui,

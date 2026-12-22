@@ -1929,6 +1929,7 @@ pub(super) fn render_undo_toast(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fl
         || app.main_view.inline_kind != 0
         || app.tools_state.discover_open
         || app.tools_state.conversion_open
+        || app.tools_state.import_open
     {
         return;
     }

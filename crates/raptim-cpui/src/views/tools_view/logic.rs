@@ -295,6 +295,7 @@ pub fn begin_external_import_apply(
 ) {
     app.import_task_seq = app.import_task_seq.wrapping_add(1).max(1);
     app.import_apply_inflight = true;
+    app.import_apply_start_seq = app.library_mutation_seq;
     let task_id = app.import_task_seq;
     let epoch = app.data_epoch;
     let db_path = app.data_dir.join("raptim.db");
@@ -349,8 +350,12 @@ pub fn apply_external_import_completion(app: &mut CpuiApp, payload: ImportApplyP
         icon_jobs,
     } = snapshot;
     let entry_count = entries.len();
-    app.apply_library_snapshot(collections, entries, has_icon, dirty_icons, all_icons_dirty);
-    let _ = app.store.sync_after_background_snapshot(entry_count);
+    if app.library_mutation_seq != app.import_apply_start_seq {
+        let _ = app.refresh();
+    } else {
+        app.apply_library_snapshot(collections, entries, has_icon, dirty_icons, all_icons_dirty);
+        let _ = app.store.sync_after_background_snapshot(entry_count);
+    }
     if let Some(group_id) = summary.group_id {
         app.group = group_id;
         if let Some(category_id) = summary.first_category_id {
@@ -721,6 +726,7 @@ pub fn remove_broken_item(app: &mut CpuiApp, id: i64) {
         return;
     }
     app.tools_state.broken_items.retain(|b| b.id != id);
+    app.main_view.undo_toast = Default::default();
     app.tools_state.undo_count = 1;
     app.tools_state.undo_error.clear();
     app.tools_state.undo_expires_at = Some(Instant::now() + UNDO_DURATION);

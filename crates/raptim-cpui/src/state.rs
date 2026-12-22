@@ -39,8 +39,8 @@ pub const MAIN_MIN_LOGICAL: (f32, f32) = (320.0, 360.0);
 pub const MAIN_DEFAULT_LOGICAL: (f32, f32) = (396.0, 540.0);
 pub const SETTINGS_MIN_LOGICAL: (f32, f32) = (420.0, 380.0);
 pub const SETTINGS_DEFAULT_LOGICAL: (f32, f32) = (472.0, 492.0);
-pub const EDITOR_MIN_LOGICAL: (f32, f32) = (420.0, 440.0);
-pub const EDITOR_DEFAULT_LOGICAL: (f32, f32) = (480.0, 560.0);
+pub const EDITOR_MIN_LOGICAL: (f32, f32) = (420.0, 380.0);
+pub const EDITOR_DEFAULT_LOGICAL: (f32, f32) = (472.0, 492.0);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(dead_code)]
@@ -509,6 +509,8 @@ pub struct CpuiApp {
     pub restore_generation: u64,
     pub import_task_seq: u64,
     pub import_apply_inflight: bool,
+    pub library_mutation_seq: u64,
+    pub import_apply_start_seq: u64,
     pub linked_sync_inflight: HashSet<i64>,
     pub linked_sync_last: HashMap<i64, Instant>,
     pub linked_sync_gen: HashMap<i64, u64>,
