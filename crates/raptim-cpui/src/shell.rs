@@ -356,10 +356,10 @@ mod win32_subclass {
             UI::{
                 Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
                 WindowsAndMessaging::{
-                    GetPropW, MINMAXINFO, RemovePropW, SWP_NOMOVE, SWP_NOSIZE, SetPropW,
-                    WA_INACTIVE, WINDOWPOS, WM_ACTIVATE, WM_DESTROY, WM_DPICHANGED,
+                    GetPropW, MINMAXINFO, RemovePropW, SC_KEYMENU, SWP_NOMOVE, SWP_NOSIZE,
+                    SetPropW, WA_INACTIVE, WINDOWPOS, WM_ACTIVATE, WM_DESTROY, WM_DPICHANGED,
                     WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_MOVE, WM_NCDESTROY, WM_SIZE,
-                    WM_WINDOWPOSCHANGING,
+                    WM_SYSCOMMAND, WM_WINDOWPOSCHANGING,
                 },
             },
         },
@@ -374,6 +374,7 @@ mod win32_subclass {
     }
 
     struct ShellSubclass {
+        recording_shortcut: bool,
         is_main: bool,
         events: EventSink,
         dock_monitor: String,
@@ -420,6 +421,7 @@ mod win32_subclass {
                 return;
             }
             let data = Box::into_raw(Box::new(ShellSubclass {
+                recording_shortcut: false,
                 is_main,
                 events,
                 dock_monitor: String::new(),
@@ -442,6 +444,17 @@ mod win32_subclass {
         unsafe {
             set_prop_usize(hwnd, w!("Raptim.MinW"), width.max(1) as usize);
             set_prop_usize(hwnd, w!("Raptim.MinH"), height.max(1) as usize);
+        }
+    }
+
+    pub fn set_recording_shortcut(window: NativeWindow, recording: bool) {
+        if let Some(hwnd) = to_hwnd(window) {
+            unsafe {
+                let state = GetPropW(hwnd, w!("Raptim.CpuiShell")).0 as *mut ShellSubclass;
+                if !state.is_null() {
+                    (*state).recording_shortcut = recording;
+                }
+            }
         }
     }
 
@@ -510,6 +523,16 @@ mod win32_subclass {
         unsafe {
             let state = ref_data as *mut ShellSubclass;
             match message {
+                // Let winit decode the system key and character. Only suppress the resulting
+                // Alt+Space menu command while the settings recorder owns the shortcut.
+                WM_SYSCOMMAND
+                    if wparam.0 as u32 & 0xfff0 == SC_KEYMENU
+                        && lparam.0 == 0x20
+                        && !state.is_null()
+                        && (*state).recording_shortcut =>
+                {
+                    return LRESULT(0);
+                }
                 WM_GETMINMAXINFO if lparam.0 != 0 => {
                     let result = DefSubclassProc(hwnd, message, wparam, lparam);
                     let min_w = prop_usize(hwnd, w!("Raptim.MinW")) as i32;
@@ -610,6 +633,7 @@ mod win32_subclass {
 #[cfg(windows)]
 pub use win32_subclass::{
     install_shell_subclass, request_redraw_hwnd, set_dock_state_flags, set_min_physical_size,
+    set_recording_shortcut,
 };
 
 #[cfg(test)]

@@ -399,6 +399,12 @@ impl CpuiApp {
         // Because `app.open_window` is deferred until `Runner::apply` runs AFTER `on_update`
         // returns, pass `after_apply = false` so newly pending windows keep `*_state.open = true`.
         self.ensure_child_windows_decorated(app, false);
+        if self.settings_hwnd_initialized {
+            shell::set_recording_shortcut(
+                self.settings_hwnd(app),
+                self.settings_state.recording_hotkey || self.settings_state.recording_pin_shortcut,
+            );
+        }
 
         if !self.next_turn_events.is_empty()
             || (!self.pending_main_ready.is_empty() && self.main_opened)

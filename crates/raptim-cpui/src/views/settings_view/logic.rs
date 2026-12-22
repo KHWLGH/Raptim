@@ -925,6 +925,12 @@ mod tests {
             CaptureAction::Cancel
         );
 
+        assert_eq!(
+            capture_shortcut(Shortcut::new(Key::Space), 1),
+            CaptureAction::Captured("Alt+Space".into())
+        );
+        assert!(validate_captured_shortcut("Alt+Space", false, &Settings::default()).is_ok());
+
         let ctrl_alt_space = Shortcut {
             mods: Mods {
                 ctrl: true,
