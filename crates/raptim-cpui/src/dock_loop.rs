@@ -399,6 +399,18 @@ impl CpuiApp {
         // Because `app.open_window` is deferred until `Runner::apply` runs AFTER `on_update`
         // returns, pass `after_apply = false` so newly pending windows keep `*_state.open = true`.
         self.ensure_child_windows_decorated(app, false);
+        if self.settings_hwnd_initialized {
+            shell::set_recording_shortcut(
+                self.settings_hwnd(app),
+                self.settings_state.recording_hotkey || self.settings_state.recording_pin_shortcut,
+            );
+        }
+        if self.main_hwnd_initialized {
+            let suppress_alt_space = self.settings.pin_shortcut_enabled
+                && raptim_core::hotkey::parse_pin_shortcut(&self.settings.pin_shortcut)
+                    .is_ok_and(|sc| sc.modifiers == 1 && sc.key == 0x20);
+            shell::set_suppress_alt_space_menu(self.main_hwnd(app), suppress_alt_space);
+        }
 
         if !self.next_turn_events.is_empty()
             || (!self.pending_main_ready.is_empty() && self.main_opened)

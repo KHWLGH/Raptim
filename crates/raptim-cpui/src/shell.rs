@@ -346,6 +346,21 @@ pub fn shell_context_menu(hwnd: NativeWindow, path: &Path) -> Result<(), String>
     platform::shell_context_menu(hwnd, path)
 }
 
+/// Returns whether a `WM_SYSCOMMAND` message should be swallowed to prevent the system menu or
+/// Windows menu beep from interrupting shortcut recording or an `Alt+Space` local pin shortcut.
+pub(crate) fn should_suppress_syscommand(
+    cmd: u32,
+    lparam: isize,
+    recording_shortcut: bool,
+    suppress_alt_space_menu: bool,
+) -> bool {
+    const SC_KEYMENU_CMD: u32 = 0xF100;
+    if cmd != SC_KEYMENU_CMD {
+        return false;
+    }
+    recording_shortcut || (suppress_alt_space_menu && lparam == 0x20)
+}
+
 #[cfg(windows)]
 mod win32_subclass {
     use super::*;
@@ -356,10 +371,10 @@ mod win32_subclass {
             UI::{
                 Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
                 WindowsAndMessaging::{
-                    GetPropW, MINMAXINFO, RemovePropW, SWP_NOMOVE, SWP_NOSIZE, SetPropW,
-                    WA_INACTIVE, WINDOWPOS, WM_ACTIVATE, WM_DESTROY, WM_DPICHANGED,
+                    GetPropW, MINMAXINFO, RemovePropW, SC_KEYMENU, SWP_NOMOVE, SWP_NOSIZE,
+                    SetPropW, WA_INACTIVE, WINDOWPOS, WM_ACTIVATE, WM_DESTROY, WM_DPICHANGED,
                     WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_MOVE, WM_NCDESTROY, WM_SIZE,
-                    WM_WINDOWPOSCHANGING,
+                    WM_SYSCOMMAND, WM_WINDOWPOSCHANGING,
                 },
             },
         },
@@ -374,6 +389,8 @@ mod win32_subclass {
     }
 
     struct ShellSubclass {
+        recording_shortcut: bool,
+        suppress_alt_space_menu: bool,
         is_main: bool,
         events: EventSink,
         dock_monitor: String,
@@ -420,6 +437,8 @@ mod win32_subclass {
                 return;
             }
             let data = Box::into_raw(Box::new(ShellSubclass {
+                recording_shortcut: false,
+                suppress_alt_space_menu: false,
                 is_main,
                 events,
                 dock_monitor: String::new(),
@@ -442,6 +461,36 @@ mod win32_subclass {
         unsafe {
             set_prop_usize(hwnd, w!("Raptim.MinW"), width.max(1) as usize);
             set_prop_usize(hwnd, w!("Raptim.MinH"), height.max(1) as usize);
+        }
+    }
+
+    /// Marks whether this window is actively recording a keyboard shortcut so `SC_KEYMENU`
+    /// system menu popups and menu beeps do not interrupt `Alt+*` capture.
+    pub fn set_recording_shortcut(window: NativeWindow, recording: bool) {
+        let Some(hwnd) = to_hwnd(window) else {
+            return;
+        };
+        unsafe {
+            let prop = GetPropW(hwnd, w!("Raptim.CpuiShell"));
+            if !prop.is_invalid() && !prop.0.is_null() {
+                let state = &mut *(prop.0 as *mut ShellSubclass);
+                state.recording_shortcut = recording;
+            }
+        }
+    }
+
+    /// Marks whether the main launcher should suppress `Alt+Space` system menu activation
+    /// when `Alt+Space` is configured as the local pin shortcut.
+    pub fn set_suppress_alt_space_menu(window: NativeWindow, suppress: bool) {
+        let Some(hwnd) = to_hwnd(window) else {
+            return;
+        };
+        unsafe {
+            let prop = GetPropW(hwnd, w!("Raptim.CpuiShell"));
+            if !prop.is_invalid() && !prop.0.is_null() {
+                let state = &mut *(prop.0 as *mut ShellSubclass);
+                state.suppress_alt_space_menu = suppress;
+            }
         }
     }
 
@@ -510,6 +559,20 @@ mod win32_subclass {
         unsafe {
             let state = ref_data as *mut ShellSubclass;
             match message {
+                // Let winit decode the system key and character; suppress only SC_KEYMENU while
+                // recording shortcuts (all Alt+* combos + bare Alt) or for an Alt+Space pin key.
+                WM_SYSCOMMAND
+                    if !state.is_null()
+                        && should_suppress_syscommand(
+                            wparam.0 as u32 & 0xfff0,
+                            lparam.0,
+                            (*state).recording_shortcut,
+                            (*state).suppress_alt_space_menu,
+                        ) =>
+                {
+                    let _ = SC_KEYMENU;
+                    return LRESULT(0);
+                }
                 WM_GETMINMAXINFO if lparam.0 != 0 => {
                     let result = DefSubclassProc(hwnd, message, wparam, lparam);
                     let min_w = prop_usize(hwnd, w!("Raptim.MinW")) as i32;
@@ -610,6 +673,7 @@ mod win32_subclass {
 #[cfg(windows)]
 pub use win32_subclass::{
     install_shell_subclass, request_redraw_hwnd, set_dock_state_flags, set_min_physical_size,
+    set_recording_shortcut, set_suppress_alt_space_menu,
 };
 
 #[cfg(test)]
@@ -670,5 +734,44 @@ mod tests {
         // Unknown anchored monitor live DPI -> swallow conservatively.
         assert!(should_swallow_docked_dpi_change(144, None));
         assert!(should_swallow_docked_dpi_change(0, Some(96)));
+    }
+
+    #[test]
+    fn syscommand_filter_suppresses_keymenu_during_recording_and_alt_space_pin() {
+        const SC_KEYMENU: u32 = 0xF100;
+        const SC_CLOSE: u32 = 0xF060;
+        const SC_MINIMIZE: u32 = 0xF020;
+
+        // Recording mode swallows all SC_KEYMENU (Alt+Space, Alt+P, bare Alt) only.
+        assert!(should_suppress_syscommand(SC_KEYMENU, 0x20, true, false));
+        assert!(should_suppress_syscommand(
+            SC_KEYMENU,
+            b'p' as isize,
+            true,
+            false
+        ));
+        assert!(should_suppress_syscommand(SC_KEYMENU, 0, true, false));
+        assert!(!should_suppress_syscommand(SC_CLOSE, 0, true, false));
+        assert!(!should_suppress_syscommand(SC_MINIMIZE, 0, true, false));
+
+        // Local Alt+Space pin shortcut swallows only SC_KEYMENU with lparam == 0x20.
+        assert!(should_suppress_syscommand(SC_KEYMENU, 0x20, false, true));
+        assert!(!should_suppress_syscommand(
+            SC_KEYMENU,
+            b'p' as isize,
+            false,
+            true
+        ));
+        assert!(!should_suppress_syscommand(SC_KEYMENU, 0, false, true));
+        assert!(!should_suppress_syscommand(SC_CLOSE, 0x20, false, true));
+
+        // Neither active -> never swallow.
+        assert!(!should_suppress_syscommand(SC_KEYMENU, 0x20, false, false));
+        assert!(!should_suppress_syscommand(
+            SC_KEYMENU,
+            b'p' as isize,
+            false,
+            false
+        ));
     }
 }
