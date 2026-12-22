@@ -106,6 +106,8 @@ Click **+** or press `Ctrl+N` to open the editor window:
 
 Click the title-bar search box (or search icon on narrow windows) or press `Ctrl+F` to open the live search overlay. When **Type to search when focused** is enabled in General settings, typing any printable character while the main window has focus opens search automatically.
 
+Enable **Focus search on summon** (off by default) to type immediately after summoning via hotkey, middle click, tray, or a second launch. Blank input keeps Recent hidden. Results open when you enter a query and close when you clear it. Press `Ctrl+F` to open search manually.
+
 - Filter by **All**, **Group**, or **Category**. Hiding the sidebar switches **Category** to **Group** and leaves only the first two scopes available. The overlay highlights matching text in names or shows a match source such as an alias, note or Pinyin. Empty results offer a wider search, adding an item or scanning apps.
 - An empty search can show recently opened items in the current scope. Use an arrow key to select one before pressing `Enter`. **Clear** removes all recent history.
 - **Matching**: Matches item names, aliases (split by spaces, commas, semicolons, `、`, or `|`), and notes (**target paths excluded**) with multi-keyword, Pinyin, initials, and camelCase scoring. Pressing `Enter` during IME composition commits composition text instead of launching an item.

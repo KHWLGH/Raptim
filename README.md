@@ -193,6 +193,7 @@ Raptim 可以集中管理常用的程序、文件、文件夹、网址和系统�
     </td>
     <td width="50%" align="center">
       <strong>宽窗居中搜索</strong><br />
+      可选「呼出时自动聚焦搜索框」，输入关键词后才展开结果。<br />
       <sub>宽窗下居中弹出限宽搜索框与结果卡片，保留添加与临时固定按钮</sub><br /><br />
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/previews/dark/main-search-wide.png" />

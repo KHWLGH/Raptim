@@ -291,6 +291,8 @@ pub struct MainViewState {
     // --- Existing public fields (contract with state.rs / dock_loop.rs) ---
     pub pinned: bool,
     pub search_open: bool,
+    /// Summoned search keeps the input mounted even when the results overlay is closed.
+    pub summoned_search: bool,
     pub search_query: String,
     pub search_scope: SearchScope,
     pub focus_search_next: bool,
@@ -322,7 +324,7 @@ pub struct MainViewState {
     pub(crate) was_composing: bool,
     pub(super) search_select_all_next: bool,
     pub(super) search_caret_end_next: bool,
-    pub(super) search_saved_selection: i64,
+    pub(crate) search_saved_selection: i64,
     pub(super) search_input_focused: bool,
     pub(super) focus_inline_next: bool,
     pub(super) nav_focus: Option<NavFocus>,
@@ -1196,6 +1198,8 @@ pub(super) fn open_search_with_text(app: &mut CpuiApp, initial: String) {
 
 /// Closes the search overlay and restores the pre-search grid selection when still valid.
 pub(super) fn close_search_and_restore(app: &mut CpuiApp) {
+    app.main_view.summoned_search = false;
+    app.main_view.focus_search_next = false;
     let restore = app.main_view.search_saved_selection;
     app.main_view.search_open = false;
     app.main_view.search_query.clear();
@@ -2479,6 +2483,36 @@ mod tests {
         assert!(!state.non_grid_focused);
         assert_eq!(state.external_category, 0);
         assert_eq!(state.undo_toast.count, 0);
+    }
+
+    #[test]
+    fn summoned_search_focuses_without_recent_and_clears_back_to_grid() {
+        struct Harness(CpuiApp);
+        impl cpui::App for Harness {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                render(&mut self.0, ui);
+            }
+        }
+        let dir = tempdir().unwrap();
+        let mut app =
+            CpuiApp::new_headless_for_preview(dir.path().to_path_buf(), false, true).unwrap();
+        app.main_view.summoned_search = true;
+        app.main_view.focus_search_next = true;
+        let mut harness = Harness(app);
+        let mut renderer = cpui::Offscreen::new(640., 480., 1.).unwrap();
+        let mut ctx = cpui::Context::new(crate::theme::themes().0);
+        ctx.frame(&mut renderer, &mut harness);
+        ctx.frame(&mut renderer, &mut harness);
+        assert!(harness.0.main_view.search_input_focused);
+        assert!(!harness.0.main_view.search_open);
+        for (query, visible) in [("  ", false), ("笔记", true), ("", false)] {
+            harness.0.main_view.search_query = query.into();
+            harness.0.refresh_search_results();
+            assert_eq!(harness.0.main_view.search_open, visible);
+            assert!(harness.0.main_view.summoned_search);
+        }
+        close_search_and_restore(&mut harness.0);
+        assert!(!harness.0.main_view.summoned_search);
     }
 
     #[test]

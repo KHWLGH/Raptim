@@ -1601,6 +1601,20 @@ fn render_summon_window_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fluent
             );
         }
 
+        if let Some(v) = switch_row(
+            ui,
+            palette,
+            i18n::t("呼出时自动聚焦搜索框", "Focus search on summon"),
+            None,
+            app.settings.focus_search_on_summon,
+            true,
+            true,
+        ) {
+            let mut draft = app.settings.clone();
+            draft.focus_search_on_summon = v;
+            commit(app, draft, SettingErrorTarget::Status, false);
+        }
+
         let mut summon_pos = app.settings.effective_summon_position();
         setting_row_210(
             ui,

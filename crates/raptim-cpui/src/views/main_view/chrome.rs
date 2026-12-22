@@ -162,7 +162,7 @@ pub(super) fn render_titlebar(
     surface_w: f32,
     composing_blocked: bool,
 ) {
-    let search_open = app.main_view.search_open;
+    let search_open = app.main_view.search_open || app.main_view.summoned_search;
     let waterfall = app.settings.hide_category_rail;
     let batch_mode = app.main_view.batch_mode;
     let titlebar_w = if surface_w > 0.0 {

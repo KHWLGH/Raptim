@@ -44,7 +44,7 @@ pub(super) fn resolve_escape_layer(state: &MainViewState) -> EscapeAction {
         EscapeAction::ClosedBatchPopover
     } else if state.inline_kind != 0 {
         EscapeAction::CancelledInlineName
-    } else if state.search_open {
+    } else if state.search_open || state.summoned_search {
         EscapeAction::ClosedSearch
     } else if state.batch_mode {
         EscapeAction::ExitedBatchMode
@@ -291,6 +291,7 @@ pub(super) fn handle_keyboard(app: &mut CpuiApp, ui: &mut Ui<'_>, composing_bloc
 
     // 4. Global Ctrl shortcuts
     if ui.shortcut_pressed(Shortcut::command('f')) {
+        app.main_view.summoned_search = false;
         if !app.main_view.search_open {
             app.main_view.search_saved_selection = app.main_view.selected_id;
             app.main_view.search_open = true;
@@ -367,6 +368,11 @@ pub(super) fn handle_keyboard(app: &mut CpuiApp, ui: &mut Ui<'_>, composing_bloc
     }
 
     // 6. Main grid / list navigation (Arrows / Home / End)
+    if app.main_view.summoned_search
+        && (app.main_view.search_input_focused || app.main_view.focus_search_next)
+    {
+        return;
+    }
     if !ui.input().command && !any_alt && !win_held {
         let nav_dir = if ui.key_pressed(Key::Right) {
             Some(GridNav::Right)

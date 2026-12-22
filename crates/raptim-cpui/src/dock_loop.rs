@@ -2954,9 +2954,11 @@ impl CpuiApp {
     }
 
     pub fn dismiss_search_state(&mut self, app: &AppControl<'_>) {
-        if !self.main_view.search_open {
+        if !self.main_view.search_open && !self.main_view.summoned_search {
             return;
         }
+        self.main_view.summoned_search = false;
+        self.main_view.focus_search_next = false;
         self.main_view.search_open = false;
         self.main_view.search_query.clear();
         self.search_results.clear();
@@ -3393,6 +3395,23 @@ impl CpuiApp {
         self.ensure_main_hwnd_subclass(app);
 
         let already_visible = self.is_main_visible(app) && platform::is_native_visible(hwnd);
+        if self.settings.focus_search_on_summon
+            && matches!(
+                source,
+                ShowSource::Hotkey
+                    | ShowSource::Tray
+                    | ShowSource::MiddleClick
+                    | ShowSource::SecondaryInstance
+            )
+            && !self.auto_hide_guard(app).auxiliary_open()
+            && !self.main_view.batch_mode
+            && !self.main_view.search_open
+        {
+            self.main_view.search_saved_selection = self.main_view.selected_id;
+            self.main_view.summoned_search = true;
+            self.main_view.focus_search_next = true;
+            shell::request_redraw_hwnd(hwnd);
+        }
         let summon_pos = self.settings.effective_summon_position();
         let reposition = should_reposition_on_summon(
             source,
@@ -4355,6 +4374,13 @@ impl CpuiApp {
     }
 
     pub fn refresh_search_results(&mut self) {
+        if self.main_view.summoned_search {
+            let show = !self.main_view.search_query.trim().is_empty();
+            if self.main_view.search_open && !show {
+                self.main_view.selected_id = self.main_view.search_saved_selection;
+            }
+            self.main_view.search_open = show;
+        }
         if !self.main_view.search_open {
             self.search_results.clear();
             return;

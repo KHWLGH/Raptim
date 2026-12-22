@@ -1153,6 +1153,8 @@ pub struct Settings {
     pub pin_shortcut_enabled: bool,
     pub pin_shortcut: String,
     pub summon_at_cursor: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub focus_search_on_summon: bool,
     pub summon_position: Option<u8>,
     pub middle_click_summon: bool,
     pub middle_click_long_press: bool,
@@ -1250,6 +1252,7 @@ impl Default for Settings {
             pin_shortcut_enabled: true,
             pin_shortcut: crate::hotkey::DEFAULT_PIN.into(),
             summon_at_cursor: false,
+            focus_search_on_summon: false,
             summon_position: None,
             middle_click_summon: false,
             middle_click_long_press: true,
