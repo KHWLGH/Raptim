@@ -113,7 +113,7 @@
 
 ## 图标管线与内存控制
 
-- **Windows WIC 编解码与缩略入库（`STORE_MAX = 128`）**：本地图标提取按优先级依次从 PE（`.exe` / `.dll` 等）`RT_GROUP_ICON` 与 `.ico` 文件直取最高分辨率帧（包含 `.lnk` 自定义图标定位，并兼容嵌入 RGB/调色板 PNG 帧）、通过 `IShellItemImageFactory` 请求 256 px 壳层图像（含 UWP / MSIX 应用高分 Logo），最后回退 `SHGetImageList(SHIL_JUMBO)` 并自动裁去小图标左上角 256 px 透明留白；所有 PNG / JPEG / ICO 解码与入库 PNG 编码均经 Windows 原生 **WIC**（`crates/raptim-core/src/icons/wic.rs`）完成，落库前通过纯 Rust 预乘 Alpha `Lanczos3` 重采样器（`resample.rs`）降采样至最大边 **128 px** 的 PNG（项目网格最大逻辑尺寸 48 px，足够覆盖高 DPI 显示）。
+- **Windows WIC 编解码与缩略入库（`STORE_MAX = 128`）**：本地图标提取按优先级依次从 PE（`.exe` / `.dll` 等）`RT_GROUP_ICON` 与 `.ico` 文件直取最高分辨率帧（包含 `.lnk` 自定义图标定位，并兼容嵌入 RGB/调色板 PNG 帧）、通过 `IShellItemImageFactory` 请求 256 px 壳层图像（含 UWP / MSIX 应用高分 Logo），最后回退 `SHGetImageList(SHIL_JUMBO)` 并自动裁去小图标左上角 256 px 透明留白；所有 PNG / JPEG / ICO 解码与入库 PNG 编码均经 Windows 原生 **WIC**（`crates/raptim-core/src/icons/wic.rs`）完成，落库前通过纯 Rust 预乘 Alpha `Lanczos3` 重采样器（`resample.rs`）降采样至最大边 **128 px** 的 PNG（项目网格最大逻辑尺寸 44 px，足够覆盖高 DPI 显示）。
 - **分离的元数据与去重索引扫描**：启动校验在单次 `DEFERRED` 只读事务快照内读取 `payload`、图标长度、图标类型与 `PRAGMA data_version`，不选择 `icon` BLOB 或尾随的 `dup_key`；去重键通过 `entries_collection` 覆盖索引单独校验。`PRAGMA data_version` 未变化时元数据刷新走轻量快路径，外部连接写入后再执行完整校验、坏键修复并触发全量图标失效。启动和列表刷新只读取元数据与图标存在标记，视口缓存缺失时批量读取 BLOB 并通过 `request_owned_for` 移交解码线程。
 - **1:1 物理尺寸解码、多尺寸 16 MiB LRU 缓存与零复制 `cpui::Bitmap` 记忆化**：
   - 主网格与搜索结果仅对当前视口及上下预留带按 `target_physical_edge` 请求后台解码（同时保留 `decode_bucket` 供兼容调用）；运行期重采样在预乘 Alpha 空间执行（降采样 >2× 用 `Lanczos3`，其余用 `CatmullRom`），消除透明边缘暗边。
@@ -127,7 +127,7 @@
 - **轻量后台线程、零扫描字体与按需初始化**：`system_dark_mode()` 结果缓存在 `AtomicU8` 中并在 `WM_SETTINGCHANGE`（`SystemThemeChanged`）时失效；`ensure_custom_frame` 以窗口属性守卫 `SetWindowSubclass` 避免重复挂载；`classify_foreground` 先比对本进程 PID 再查询类名；启动期直连 `%SystemRoot%\Fonts`（含 `FontSpec::PathIndex` 直读 `msyh.ttc` 索引与常见 Windows 字体粗细快速路径、延迟等宽斜体查找），彻底消除 683 文件字体目录扫描；`--silent` 按需延迟创建 `WINDOW_MAIN`，`WS_EX_TOOLWINDOW` 建窗路径避免 `winit` 同步 `CLSID_TaskbarList` COM IPC，可见启动首帧后再初始化托盘/钩子与 OLE 拖放；`FrameClock` 与 `DirectManipulation` 触控板分别延迟至首次贴边动画与首次 `DM_POINTERHITTEST` 触控板手势时初始化；`Scheduler` 改经 `AppControl::wake_at` 在事件循环内定时唤醒（零独立调度线程），应用唤醒走 `request_app_frame` 路径使空闲 2 秒后 `softbuffer` 自动释放 DIB 缓冲（`set_occluded(true)` 同步释放）；其余纯等待线程（`FrameClock`、热键、单实例监听、鼠标钩子）使用 128 KiB 紧凑栈，前台监听与图标解码线程使用 256 KiB 栈。
 - **按状态自适应唤醒**：
   - 主窗口、设置与编辑窗口均隐藏且保护态正常时，500 ms 常规巡检与交互定时器全部停止（`should_poll_tick` 返回 `false`），`AppControl::wake_at` 不挂起定时且第二实例静默阻塞等待系统唤醒信号，实现隐藏态零轮询。
-  - 贴边收纳态开启「悬停呼出」时，鼠标在揭示带外 96 px 接近区之外时探测间隔为 **32 ms**，靠近边缘后切回 **16 ms**；关闭「悬停呼出」时收纳态停止高频光标轮询，仅静待热键/中键/托盘主动呼出。未贴边失焦淡出阶段为 **8 ms**；贴边滑入/滑出动画交由高分辨率 `FrameClock` 对齐显示刷新节拍推进，动画结束即停止调度。
+  - 贴边收纳态开启「悬停呼出」时，鼠标在揭示带外 96 px 接近区之外时探测间隔为 **32 ms**，靠近边缘后切回 **16 ms**；关闭「悬停呼出」时收纳态停止高频光标轮询，仅静待热键/中键/托盘主动呼出。开启系统动画且 `FrameClock` 可用时，贴边滑入/滑出与未贴边失焦淡出（`100 ms` 等待 + `130 ms` 二次缓出）均由高分辨率 `FrameClock` 对齐 DWM VBlank 节拍推进（无 `FrameClock` 或关闭系统动画时回退 **8 ms** 交互定时器），动画结束即停止调度，且无收起条（`strip == 0`）滑出期间跳过中间帧 CPU 重绘。
 
 ## 贴边改框写入与合成器边界
 

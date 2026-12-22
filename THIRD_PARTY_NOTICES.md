@@ -34,7 +34,7 @@
 
 ## CPUI 与 Winc 上游 NOTICE 声明（Apache-2.0）
 
-本项目在 `vendor/cpui/` 与 `vendor/cpui-render/` 中随仓包含并修改了 **CPUI 0.4.0** 与 **cpui-render 0.4.0**（均采用 Apache License 2.0，完整许可文本见 [vendor/cpui/LICENSE](vendor/cpui/LICENSE) 与 [vendor/cpui-render/LICENSE](vendor/cpui-render/LICENSE)），在原版基础上裁剪了未使用的可选特性（`i18n`、`cpui-icons` 全量表、ICU 分词、PNG 解码器等），并增加了面向 Windows 的原生钩子/拖放开关、单窗口阻尼缩放、无焦点显示、事件循环 `wake_at` 定时唤醒、按需初始化的 `FrameClock` / `DirectManipulation` 触控板支持、`FontSpec::PathIndex` 集合索引直读、常见 Windows 字体粗细直达快速路径、延迟等宽斜体查找、隐藏/空闲 DIB 缓冲释放及 `&mut dyn` 去单态化优化。依据 Apache-2.0 第 4(d) 条，完整保留上游 [vendor/cpui/NOTICE](vendor/cpui/NOTICE) 与 [vendor/cpui-render/NOTICE](vendor/cpui-render/NOTICE) 内容如下：
+本项目在 `vendor/cpui/` 与 `vendor/cpui-render/` 中随仓包含并修改了 **CPUI 0.4.0** 与 **cpui-render 0.4.0**（均采用 Apache License 2.0，完整许可文本见 [vendor/cpui/LICENSE](vendor/cpui/LICENSE) 与 [vendor/cpui-render/LICENSE](vendor/cpui-render/LICENSE)），在原版基础上裁剪了未使用的可选特性（`i18n`、`cpui-icons` 全量表、ICU 分词、PNG 解码器等），并增加了面向 Windows 的原生钩子/拖放开关、单窗口阻尼缩放、无焦点显示、事件循环 `wake_at` 定时唤醒、按需初始化的 `DirectManipulation` 触控板支持、`enable_passive_ime` 被动 IME 锚点、`clear_text` 单帧文本消费、`focus_visible()` 焦点环区分、`14 DIP` 全轨滚动条、零稳态分配动效原语（`animate_length_with` / `snap_length` / `animate_enter`）、`FontSpec::PathIndex` 集合索引直读、常见 Windows 字体粗细直达快速路径、延迟等宽斜体查找、隐藏/空闲 DIB 缓冲释放及 `&mut dyn` 去单态化优化。依据 Apache-2.0 第 4(d) 条，完整保留上游 [vendor/cpui/NOTICE](vendor/cpui/NOTICE) 与 [vendor/cpui-render/NOTICE](vendor/cpui-render/NOTICE) 内容如下：
 
 ```text
 CPUI

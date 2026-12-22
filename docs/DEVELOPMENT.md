@@ -92,7 +92,7 @@ powershell -File scripts/verify.ps1 -Prune
 在仓库根目录执行。`-TargetDir` 指定 Cargo 构建目录，`-OutDir` 指定预览输出目录。两种语言分开生成，避免相互覆盖。
 
 ```powershell
-$build = 'target/verify-0.3.4'
+$build = 'target/verify-0.3.5'
 if (Test-Path -LiteralPath $build) { throw '请选择尚不存在的构建目录' }
 powershell -NoProfile -File scripts/verify.ps1 -Release -TargetDir $build
 if ($LASTEXITCODE) { throw 'Release 验证失败' }
@@ -105,6 +105,8 @@ foreach ($lang in 'zh', 'en') {
 1. 对照 `docs/previews/` 和 `docs/previews/en/` 检查截图。每种语言生成 32 个场景的浅色、深色图和两张总览，共 66 张；仓库只收录 README 引用的子集（共 52 张）。检查文档链接、版本号和 `git diff --check`。
 2. 在构建目录之外的 `target/dist/<version>/` 准备发布包。Windows x64 ZIP 根目录只放本次生成的 `$build/release/raptim.exe`、`LICENSE` 和 `THIRD_PARTY_NOTICES.md`。源码 ZIP 使用 `Raptim-<version>/` 前缀，包含本次构建对应的源码、资源、`Cargo.lock`、`.cargo/config.toml` 和双语文档。排除构建目录、运行数据和日志。
 3. 重新打开两份 ZIP，比对文件清单和各项内容，尤其是程序哈希。将两份 ZIP 的 SHA-256 写入 `SHA256SUMS.txt` 并复核。确认发布包和需保留的程序已放在 `$build` 之外，检查 `$build` 的绝对路径及内容后，才可用 `cargo clean --locked --target-dir $build` 回收该次构建。验证脚本不会自动打包、提交或发布。
+
+**0.3.5 发布构建核对（2026-12-23，`Apache-2.0`，GNU/Zig）**：`x86_64-pc-windows-gnu`（Zig CC，Rust 1.100.1）下 `scripts/verify.ps1 -Release`（以及先期隔离冷构建 `-TargetDir target/verify-0.3.5`，更新内嵌 `THIRD_PARTY_NOTICES.md` 后复验重编）全套无头门禁通过——`rustfmt`、`clippy --workspace --release --all-targets --locked -- -D warnings`（0 告警）、`test --workspace --release --all-targets --locked` 共 **361 项测试全部通过**（`raptim-core` 238〔另 2 项 `#[ignore]`〕、`raptim-cpui` 96、`examples/ui_preview` 11、`raptim-icons-vec` 9、`tests/compat_v023` 7；另随仓 `vendor/cpui` **162** 项〔156 项单测 + 6 项 `zero_alloc`〕通过），`raptim.exe` 体积 **5,193,728 B（4.95 MiB）**，`Cargo.lock` 未新增或修改依赖（仍为 **300** 个包）。已无头重新生成双语 66+66 张全场景预览并刷新 README 引用的 52 张双语预览截图（覆盖统一 Fluent 导航外壳、工作区卡片与外置滚动条）；另已完成针对真实 GitHub Release `v0.3.4` 的下载/SHA-256/解包实网冒烟测试及本地 `--self-check` 与交接清理冒烟测试。完整 GUI 原地更新换包闭环与[真机回归项目](#测试与回归边界)尚需人工实机验收。
 
 **0.3.4 发布构建核对（2026-12-22，`Apache-2.0`，GNU/Zig）**：`x86_64-pc-windows-gnu`（Zig CC，Rust 1.100.1）下 `scripts/verify.ps1 -Release -TargetDir target/verify-0.3.4` 全套无头门禁通过——`rustfmt`、`clippy --workspace --release --all-targets --locked -- -D warnings`（0 告警）、`test --workspace --release --all-targets --locked` 共 **342 项测试全部通过**（`raptim-core` 222、`raptim-cpui` 93、`examples/ui_preview` 11、`raptim-icons-vec` 9、`tests/compat_v023` 7；另随仓 `vendor/cpui` **162** 项〔156 项单测 + 6 项 `zero_alloc`〕通过），`raptim.exe` 体积 **5,047,808 B（4.81 MiB）**，`Cargo.lock` 仅更新 4 个工作区包版本（仍为 **300** 个包）。已无头重新生成双语 66+66 张全场景预览并刷新 README 引用的 52 张双语预览截图（含新版 `editor-keystroke`、`main-import` 与对齐 `472 × 492` 的编辑窗截图及双语总览）；[真机回归项目](#测试与回归边界)尚需人工实机验收。
 
@@ -205,8 +207,9 @@ cargo run --release --locked --example ui_preview -- --help
   - `docking` / `windowing` / `policy` / `session`：停靠过伸几何、阻尼动画与失焦淡出曲线、物理更新矩形转换与界面缩放尺寸限幅/居中计算、保护决策优先级、轮询间隔与 `NoticeQueue` 合并规则。
   - `menus` / `i18n`：五类双语菜单树命令号唯一性及与 `region()` 双向路由一致性；BCP-47 语言标签解析与无全局状态副作用的语言解析测试。
   - `raptim-icons-vec` / `raptim-cpui` / `tests/compat_v023` / `examples/ui_preview`：42 项系统功能矢量路径构建与 `cpui-render` 光栅化检验、CPUI 壳层缩放与 4 项 Windows 补丁参数校验、视图逻辑与离屏渲染冒烟、v0.2.3 SQLite v2 / 旧 JSON v2 / 严格 `deny_unknown_fields` / OS 路径回归契约，以及无头预览 CLI、WIC 编码与画框合成。
-  - `gestures` / `diagnostics` / `platform`：180 ms/12 DIP 拖拽防误触、IME 组合保护、最长前缀优先日志脱敏与按行半段截断、WIC 编解码与预乘 Alpha 重采样、软件发现/图标提取、`IDropTarget` 效果协商与 `text/x-moz-url` 解析、Fluent 菜单 `MFT_SEPARATOR` 标记、保护判定与 `SPI_SETWORKAREA` → `DisplayChanged` 路由、`.lnk` `%VAR%` 工作目录展开与 `.url` 快捷方式导出、网页图标标签解析与状态校验、`ShellExecuteExW` 前网址净化、`save_window` 相位守卫、120 ms 保护评估尾部节流与关联同步代际校验。
+  - `gestures` / `diagnostics` / `platform` / `zip_read`：180 ms/12 DIP 拖拽防误触、IME 组合保护、最长前缀优先日志脱敏与按行半段截断、WIC 编解码与预乘 Alpha 重采样、纯 Rust ZIP/DEFLATE/CRC-32 解包与白名单校验、SHA-256 与原地更新按次暂存隔离/回滚/精确进程名清理、软件发现/图标提取、`IDropTarget` 效果协商与 `text/x-moz-url` 解析、Fluent 菜单 `MFT_SEPARATOR` 标记、保护判定与 `SPI_SETWORKAREA` → `DisplayChanged` 路由、`.lnk` `%VAR%` 工作目录展开与 `.url` 快捷方式导出、网页图标标签解析与状态校验、`ShellExecuteExW` 前网址净化、`save_window` 相位守卫、120 ms 保护评估尾部节流与关联同步代际校验。
 - **需人工真机验收的边界**：
+  - 直连原地更新 GUI 端到端闭环（需高于当前版本且支持 `--self-check` 的测试 Release）：点击「立即更新」验证进度条、取消/重试、退出同卷换包、重启提示及 Windows Defender / SmartScreen 对落盘新 EXE 的拦截或延迟表现，并人工复核 `0.3.5` 新 Fluent 导航外壳、滑移动效（含关闭系统动画即时切换）与外置自动隐藏滚动条观感。
   - 真实桌面运行期冷启动首帧、静默/可见空闲 Private 内存与句柄/对象计数（新 CPUI 二进制可于真机运行 `scripts/perf-baseline.ps1` 采集对照）。
   - 快捷键项目与聚焦释放类系统动作：点击键帽框测试录制与 `Esc` 取消（含长按 `Alt+Space` 与 `Ctrl+Alt+*` 组合键），再通过「选择按键」面板与 `Win/Ctrl/Alt/Shift` 开关组合（含仅选 `Win` 留空主键、设置 `Win+D`、取消已选修饰键），确认配置时不触发系统动作、保存重开回填正确；在贴边未固定状态下启动快捷键/截图/剪贴板历史等项目，验证 Win32 前台焦点正确交还、动作完成后无焦点恢复贴边收纳条，以及 UAC/UIPI 提权目标拦截表现。另在设置页验证呼出热键与临时固定快捷键的录制和取消。
   - 置顶状态下的原生文件/文件夹选择框：开启「始终置顶」或图钉固定后，从设置/编辑/主界面打开备份、恢复、浏览等原生选择器，验证对话框稳定位于 Raptim 窗口前方且关闭后正确恢复置顶层级。
