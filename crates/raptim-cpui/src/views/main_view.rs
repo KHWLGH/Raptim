@@ -291,6 +291,8 @@ pub struct MainViewState {
     // --- Existing public fields (contract with state.rs / dock_loop.rs) ---
     pub pinned: bool,
     pub search_open: bool,
+    /// `true` when the active search overlay was opened automatically by `type_to_search`.
+    pub search_from_typing: bool,
     pub search_query: String,
     pub search_scope: SearchScope,
     pub focus_search_next: bool,
@@ -320,10 +322,11 @@ pub struct MainViewState {
 
     // --- M3 internal UI/interaction state (all Default) ---
     pub(crate) was_composing: bool,
-    pub(super) search_select_all_next: bool,
-    pub(super) search_caret_end_next: bool,
+    pub(super) passive_ime_anchor: Option<cpui::Rect>,
+    pub(crate) search_select_all_next: bool,
+    pub(crate) search_caret_end_next: bool,
     pub(super) search_saved_selection: i64,
-    pub(super) search_input_focused: bool,
+    pub(crate) search_input_focused: bool,
     pub(super) focus_inline_next: bool,
     pub(super) nav_focus: Option<NavFocus>,
     pub(super) non_grid_focused: bool,
@@ -574,6 +577,7 @@ pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
     // Reset external OLE drop target category before rail/grid hit-testing each frame so
     // dragging onto the titlebar/group bar or ending OLE drag never retains a stale category.
     app.main_view.external_category = 0;
+    app.main_view.passive_ime_anchor = None;
 
     // Capture modal/tools open state BEFORE pre-render keys and widget clicks so post-render
     // default-Enter/Escape handlers only act on overlays that were already open at frame start.
@@ -693,6 +697,23 @@ pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
 
     // Post-render Escape & modal default-confirm keys (after widgets, `ui.select`, and buttons).
     input::handle_post_render_keys(app, ui, composing_blocked, post_key_ctx);
+
+    // Arm passive window-level IME when `type_to_search` is enabled and no control holds focus,
+    // enabling Chinese IME composition right from the idle launcher without stealing keys or
+    // adding visual clutter.
+    if app.settings.type_to_search
+        && !app.main_view.search_open
+        && !modal_or_tools_open
+        && !app.main_view.batch_mode
+        && !app.main_view.more_open
+        && !app.main_view.non_grid_focused
+    {
+        let anchor = app
+            .main_view
+            .passive_ime_anchor
+            .unwrap_or(cpui::Rect::new(12.0, 6.0, 28.0, 28.0));
+        ui.enable_passive_ime(anchor);
+    }
 
     // Update IME composition memory for next frame (also capturing widget-level IME if active).
     app.main_view.was_composing = app.main_view.composing;
@@ -1186,6 +1207,7 @@ pub(super) fn open_search_with_text(app: &mut CpuiApp, initial: String) {
         app.main_view.search_saved_selection = app.main_view.selected_id;
     }
     app.main_view.search_open = true;
+    app.main_view.search_from_typing = true;
     app.main_view.search_query = initial;
     app.main_view.focus_search_next = true;
     app.main_view.search_select_all_next = false;
@@ -1198,6 +1220,8 @@ pub(super) fn open_search_with_text(app: &mut CpuiApp, initial: String) {
 pub(super) fn close_search_and_restore(app: &mut CpuiApp) {
     let restore = app.main_view.search_saved_selection;
     app.main_view.search_open = false;
+    app.main_view.search_from_typing = false;
+    app.main_view.focus_search_next = false;
     app.main_view.search_query.clear();
     app.main_view.search_input_focused = false;
     app.main_view.search_select_all_next = false;
@@ -2512,6 +2536,95 @@ mod tests {
         assert!(harness.0.main_view.search_input_focused);
         assert!(!harness.0.main_view.focus_search_next);
         assert!(!harness.0.main_view.search_select_all_next);
+    }
+
+    #[test]
+    fn type_to_search_passive_ime_commits_without_duplication_and_clears_back_to_grid() {
+        use cpui::{App, Context, Offscreen};
+
+        struct MainHarness(CpuiApp);
+        impl App for MainHarness {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                render(&mut self.0, ui);
+            }
+        }
+
+        let dir = tempdir().unwrap();
+        let mut app = CpuiApp::new_headless_for_preview(dir.path().to_path_buf(), false, true)
+            .expect("headless app");
+        app.store.ensure_categories().unwrap();
+        app.refresh().unwrap();
+        app.settings.type_to_search = true;
+
+        let (light, _) = crate::theme::themes();
+        let mut renderer = Offscreen::new(396.0, 540.0, 1.0).unwrap();
+        let mut ctx = Context::new(light);
+        let mut harness = MainHarness(app);
+
+        // Idle frame enables passive IME without taking widget focus or opening search.
+        let out = ctx.frame(&mut renderer, &mut harness);
+        assert!(out.ime);
+        assert!(out.ime_area.is_some());
+        assert!(!harness.0.main_view.search_open);
+        assert!(!harness.0.main_view.search_input_focused);
+
+        // IME preedit keeps titlebar calm (no overlay yet) and arms `was_composing`.
+        ctx.input.preedit = "biji".into();
+        ctx.frame(&mut renderer, &mut harness);
+        assert!(harness.0.main_view.was_composing);
+        assert!(!harness.0.main_view.search_open);
+
+        // IME commit opens typing-initiated search once with exact committed text.
+        ctx.input.preedit.clear();
+        ctx.input.text = "笔记".into();
+        ctx.frame(&mut renderer, &mut harness);
+        assert!(harness.0.main_view.search_open);
+        assert!(harness.0.main_view.search_from_typing);
+        assert_eq!(harness.0.main_view.search_query, "笔记");
+
+        // Next idle frame verifies committed text was not appended a second time.
+        ctx.frame(&mut renderer, &mut harness);
+        assert_eq!(harness.0.main_view.search_query, "笔记");
+        assert!(harness.0.main_view.search_input_focused);
+
+        // Deleting back to empty while `search_from_typing` collapses search back to the grid.
+        ctx.input.keys.push(Key::Backspace);
+        ctx.frame(&mut renderer, &mut harness);
+        ctx.input.keys.push(Key::Backspace);
+        ctx.frame(&mut renderer, &mut harness);
+        assert!(
+            harness.0.main_view.search_query.is_empty(),
+            "query={:?}",
+            harness.0.main_view.search_query
+        );
+        assert!(!harness.0.main_view.search_open);
+        assert!(!harness.0.main_view.search_from_typing);
+        assert!(!harness.0.main_view.search_input_focused);
+
+        // Manual Ctrl+F clears `search_from_typing` and stays open on empty query.
+        harness.0.main_view.search_open = true;
+        harness.0.main_view.search_from_typing = false;
+        harness.0.main_view.search_query.clear();
+        harness.0.refresh_search_results();
+        assert!(harness.0.main_view.search_open);
+
+        // `dismiss_search_state` clears transient focus flags cleanly.
+        let waker = cpui::Waker::new(|| {});
+        let _ = cpui::doctest::update_with(&[crate::shell::WINDOW_MAIN], &[], &waker, |ctrl| {
+            harness.0.dismiss_search_state(ctrl);
+        });
+        assert!(!harness.0.main_view.search_open);
+        assert!(!harness.0.main_view.search_from_typing);
+        assert!(!harness.0.main_view.search_input_focused);
+        assert!(!harness.0.main_view.focus_search_next);
+
+        // Printable ASCII `type_to_search` also consumes `input.text` once (no "vv" duplication).
+        ctx.input.text = "v".into();
+        ctx.frame(&mut renderer, &mut harness);
+        ctx.frame(&mut renderer, &mut harness);
+        assert!(harness.0.main_view.search_open);
+        assert!(harness.0.main_view.search_from_typing);
+        assert_eq!(harness.0.main_view.search_query, "v");
     }
 
     #[test]

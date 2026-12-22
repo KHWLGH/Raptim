@@ -57,3 +57,54 @@ fn without_motion_the_target_is_shown_at_once() {
     assert_eq!(t.step(1.0, 0.016, 0.0), 1.0);
     assert_eq!(t.step(0.0, 0.016, 0.0), 0.0);
 }
+
+#[test]
+fn passive_ime_anchors_without_focus_or_swallowing_keys() {
+    use crate::{App, Context, Key, Offscreen, Rect, Theme, Ui};
+
+    struct PassiveApp {
+        anchor: Rect,
+        saw_space: bool,
+        saw_down: bool,
+        saw_enter: bool,
+        with_input: bool,
+        buf: String,
+    }
+    impl App for PassiveApp {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            self.saw_space |= ui.key_pressed(Key::Space);
+            self.saw_down |= ui.key_pressed(Key::Down);
+            self.saw_enter |= ui.key_pressed(Key::Enter);
+            if self.with_input {
+                let _ = ui.text_input(&mut self.buf).autofocus().w(120).response();
+            }
+            ui.enable_passive_ime(self.anchor);
+        }
+    }
+
+    let anchor = Rect::new(16.0, 8.0, 20.0, 24.0);
+    let mut renderer = Offscreen::new(320.0, 240.0, 1.0).unwrap();
+    let mut ctx = Context::new(Theme::light());
+    let mut app = PassiveApp {
+        anchor,
+        saw_space: false,
+        saw_down: false,
+        saw_enter: false,
+        with_input: false,
+        buf: String::new(),
+    };
+    ctx.input.keys.extend([Key::Space, Key::Down, Key::Enter]);
+    let out = ctx.frame(&mut renderer, &mut app);
+    assert!(out.ime);
+    assert_eq!(out.ime_area, Some(anchor));
+    assert_eq!(ctx.focus, None);
+    assert!(app.saw_space && app.saw_down && app.saw_enter);
+
+    // Must not override a focused text input's own IME target.
+    app.with_input = true;
+    ctx.frame(&mut renderer, &mut app);
+    let out = ctx.frame(&mut renderer, &mut app);
+    assert!(out.ime);
+    assert!(ctx.focus.is_some());
+    assert_ne!(out.ime_area, Some(anchor));
+}

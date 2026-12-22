@@ -264,6 +264,30 @@ impl PostRenderKeyContext {
 /// [`handle_post_render_keys`] so open `ui.select` dropdowns and focused Cancel/Close buttons
 /// always get first refusal.
 pub(super) fn handle_keyboard(app: &mut CpuiApp, ui: &mut Ui<'_>, composing_blocked: bool) {
+    // On the exact frame a passive IME composition commits (preedit cleared while committed text
+    // arrives), `composing_blocked` is true to guard Enter/Space shortcuts — still capture the
+    // committed text into `type_to_search` and return early so no shortcut misfires.
+    let composing = !ui.input().preedit.is_empty();
+    if !composing
+        && app.main_view.was_composing
+        && app.settings.type_to_search
+        && !app.tools_state.any_open()
+        && !app.main_view.modal_open()
+        && app.main_view.inline_kind == 0
+        && !app.main_view.search_open
+        && !app.main_view.batch_mode
+        && !app.main_view.more_open
+        && !app.main_view.non_grid_focused
+    {
+        let committed = ui.input().text.trim();
+        if !committed.is_empty() && !committed.chars().any(char::is_control) {
+            let owned = committed.to_string();
+            ui.clear_text();
+            open_search_with_text(app, owned);
+            return;
+        }
+    }
+
     if composing_blocked {
         return;
     }
@@ -291,6 +315,7 @@ pub(super) fn handle_keyboard(app: &mut CpuiApp, ui: &mut Ui<'_>, composing_bloc
 
     // 4. Global Ctrl shortcuts
     if ui.shortcut_pressed(Shortcut::command('f')) {
+        app.main_view.search_from_typing = false;
         if !app.main_view.search_open {
             app.main_view.search_saved_selection = app.main_view.selected_id;
             app.main_view.search_open = true;
@@ -520,6 +545,7 @@ pub(super) fn handle_keyboard(app: &mut CpuiApp, ui: &mut Ui<'_>, composing_bloc
             extract_type_search_seed(&ui.input().text, ui.input().command, any_alt, win_held)
     {
         let owned = seed.to_string();
+        ui.clear_text();
         open_search_with_text(app, owned);
     }
 }
@@ -557,6 +583,7 @@ fn handle_escape(app: &mut CpuiApp, ui: &mut Ui<'_>) {
         }
         EscapeAction::ClosedSearch => {
             close_search_and_restore(app);
+            ui.clear_focus();
         }
         EscapeAction::ExitedBatchMode => {
             exit_batch_mode(app);

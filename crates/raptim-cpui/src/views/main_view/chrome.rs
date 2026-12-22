@@ -196,6 +196,13 @@ pub(super) fn render_titlebar(
         .bg(palette.canvas)
         .children(|ui| {
             let search_tip = i18n::t("搜索 · Ctrl+F", "Search · Ctrl+F");
+            let idle_preedit = (app.settings.type_to_search
+                && !search_open
+                && !app.main_view.modal_open()
+                && !app.tools_state.any_open()
+                && app.main_view.inline_kind == 0
+                && !ui.input().preedit.is_empty())
+            .then(|| ui.input().preedit.clone());
             if let Some((bar_w, left_drag, _)) = wide_layout {
                 let (_, left_resp) = ui.row().w(left_drag).h(28).children_with_response(|_| {});
                 if search_open {
@@ -218,13 +225,44 @@ pub(super) fn render_titlebar(
                             );
                         });
                 } else {
-                    let search_resp = ui_helpers::titlebar_search_pill(
-                        ui,
-                        palette,
-                        bar_w,
-                        i18n::t("搜索项目", "Search items"),
-                        search_tip,
-                    );
+                    let search_resp = if let Some(preedit) = &idle_preedit {
+                        let (_, resp) = ui
+                            .row()
+                            .w(bar_w)
+                            .h(28)
+                            .px(10)
+                            .gap(7)
+                            .items_center()
+                            .bg(if palette.dark {
+                                palette.elevated
+                            } else {
+                                palette.control_bg
+                            })
+                            .border(palette.hairline, palette.accent)
+                            .rounded(palette.radius_md)
+                            .children_with_response(|ui| {
+                                ui.icon(IconName::Search)
+                                    .size(13.5)
+                                    .text_color(palette.accent);
+                                ui_helpers::text_truncate(
+                                    ui,
+                                    preedit,
+                                    12.5,
+                                    false,
+                                    palette.foreground,
+                                );
+                            });
+                        resp
+                    } else {
+                        ui_helpers::titlebar_search_pill(
+                            ui,
+                            palette,
+                            bar_w,
+                            i18n::t("搜索项目", "Search items"),
+                            search_tip,
+                        )
+                    };
+                    app.main_view.passive_ime_anchor = Some(search_resp.rect());
                     if search_resp.focused() {
                         app.main_view.non_grid_focused = true;
                     }
@@ -281,10 +319,11 @@ pub(super) fn render_titlebar(
                     palette,
                     IconName::Search,
                     search_tip,
-                    false,
+                    idle_preedit.is_some(),
                     false,
                     true,
                 );
+                app.main_view.passive_ime_anchor = Some(search_resp.rect());
                 if search_resp.focused() {
                     app.main_view.non_grid_focused = true;
                 }
@@ -297,7 +336,19 @@ pub(super) fn render_titlebar(
                     .row()
                     .w(Sizing::FILL)
                     .h(28)
-                    .children_with_response(|_| {});
+                    .pl(6)
+                    .items_center()
+                    .children_with_response(|ui| {
+                        if let Some(preedit) = &idle_preedit {
+                            ui_helpers::text_truncate(
+                                ui,
+                                preedit,
+                                12.5,
+                                false,
+                                palette.foreground,
+                            );
+                        }
+                    });
                 if drag_resp.pressed() && !app.main_view.titlebar_pressed {
                     app.main_view.titlebar_pressed = true;
                     emit(app, UiCommand::StartTitleDrag);
@@ -400,18 +451,21 @@ pub(super) fn render_titlebar(
     // Apply deferred titlebar & inline-search actions
     if dismiss_search_clicked {
         close_search_and_restore(app);
+        ui.clear_focus();
         return;
     }
     if open_search_clicked {
         app.main_view.search_saved_selection = app.main_view.selected_id;
         app.main_view.search_open = true;
+        app.main_view.search_from_typing = false;
         app.main_view.focus_search_next = true;
         app.main_view.search_select_all_next = true;
         app.refresh_search_results();
     }
     if clear_or_close_search {
-        if app.main_view.search_query.is_empty() {
+        if app.main_view.search_query.is_empty() || app.main_view.search_from_typing {
             close_search_and_restore(app);
+            ui.clear_focus();
         } else {
             app.main_view.search_query.clear();
             app.refresh_search_results();
@@ -419,12 +473,22 @@ pub(super) fn render_titlebar(
         }
     }
     if let Some(scope) = next_scope {
+        app.main_view.search_from_typing = false;
         app.main_view.search_scope = scope;
         app.refresh_search_results();
         app.main_view.focus_search_next = true;
         emit(app, UiCommand::SetSearchScope(scope));
     } else if query_changed {
-        app.refresh_search_results();
+        if app.main_view.search_from_typing
+            && app.main_view.search_query.trim().is_empty()
+            && !composing_blocked
+            && !app.main_view.composing
+        {
+            close_search_and_restore(app);
+            ui.clear_focus();
+        } else {
+            app.refresh_search_results();
+        }
     }
     if submitted {
         let launch_id = if app.main_view.selected_id != 0

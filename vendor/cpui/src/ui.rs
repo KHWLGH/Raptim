@@ -2008,6 +2008,20 @@ impl<'a> Ui<'a> {
         }
     }
 
+    /// Enables window-level IME composition when no widget holds keyboard focus, anchoring the OS
+    /// candidate window at `anchor` (in logical window coordinates) without taking focus, entering
+    /// Tab order, or claiming any keys.
+    pub fn enable_passive_ime(&mut self, anchor: Rect) {
+        if self.ctx.ime.is_none() && self.ctx.focus.is_none() {
+            let caret = Rect::new(anchor.x, anchor.y, anchor.w.max(1.0), anchor.h.max(1.0));
+            self.ctx.ime = Some(crate::context::ImeTarget {
+                id: Id::ROOT.with("passive_ime"),
+                node: 0,
+                caret,
+            });
+        }
+    }
+
     /// The pinch zooming the widget of `response` this frame: two fingers moving apart or
     /// together over it on a touch screen or a macOS or Windows trackpad, or Command
     /// (Control outside Apple platforms) with the wheel, which then does not scroll. Linux
@@ -2155,6 +2169,12 @@ impl<'a> Ui<'a> {
         input.keys.retain(|&k| k != key);
         input.shortcuts.retain(|s| s.key != KeyCode::Named(key));
         pressed
+    }
+
+    /// Clears typed or IME-committed text queued for this frame so widgets rendered or focused
+    /// later in the frame do not consume the same text a second time.
+    pub fn clear_text(&mut self) {
+        self.ctx.input.clear_text();
     }
 
     /// Returns whether `shortcut` was pressed and not handled by the focused widget or a popup.

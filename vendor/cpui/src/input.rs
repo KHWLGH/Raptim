@@ -969,6 +969,11 @@ impl Input {
         true
     }
 
+    pub(crate) fn clear_text(&mut self) {
+        self.text.clear();
+        self.key_text.clear();
+    }
+
     pub(crate) fn has_held(&self) -> bool {
         self.has_held_focus() || !self.held_text.is_empty() || !self.held_keys.is_empty()
     }

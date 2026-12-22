@@ -83,6 +83,7 @@ pub(crate) fn should_reposition_on_summon(
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn can_toggle_summon_off(
+    source: ShowSource,
     main_visible: bool,
     collapsed: bool,
     edge_progress: f32,
@@ -111,7 +112,7 @@ pub(crate) fn can_toggle_summon_off(
         && !modal_open
         && !tools_open
         && inline_kind == 0
-        && !search_open
+        && (!search_open || source == ShowSource::Hotkey)
         && !batch_mode
         && !more_open
 }
@@ -1122,6 +1123,7 @@ impl CpuiApp {
                     self.dismiss_search_state(app);
                 } else {
                     self.main_view.search_open = true;
+                    self.main_view.search_from_typing = false;
                     self.main_view.focus_search_next = true;
                     self.refresh_search_results();
                     self.update_visible_icons(app);
@@ -2973,10 +2975,19 @@ impl CpuiApp {
     }
 
     pub fn dismiss_search_state(&mut self, app: &AppControl<'_>) {
-        if !self.main_view.search_open {
+        if !self.main_view.search_open
+            && !self.main_view.search_from_typing
+            && !self.main_view.search_input_focused
+            && !self.main_view.focus_search_next
+        {
             return;
         }
         self.main_view.search_open = false;
+        self.main_view.search_from_typing = false;
+        self.main_view.focus_search_next = false;
+        self.main_view.search_input_focused = false;
+        self.main_view.search_select_all_next = false;
+        self.main_view.search_caret_end_next = false;
         self.main_view.search_query.clear();
         self.search_results.clear();
         self.update_visible_icons(app);
@@ -3543,6 +3554,7 @@ impl CpuiApp {
     pub fn toggle_summon_visibility(&mut self, source: ShowSource, app: &mut AppControl<'_>) {
         let hwnd = self.main_hwnd(app);
         let can_toggle_off = can_toggle_summon_off(
+            source,
             self.is_main_visible(app),
             self.phase.is_collapsed(),
             self.edge_progress,
@@ -5978,20 +5990,94 @@ mod tests {
     #[test]
     fn can_toggle_summon_off_respects_interacting_states() {
         assert!(can_toggle_summon_off(
-            true, false, 0.0, false, true, true, false, false, false, false, false, 0, false,
-            false, false
+            ShowSource::Hotkey,
+            true,
+            false,
+            0.0,
+            false,
+            true,
+            true,
+            false,
+            false,
+            false,
+            false,
+            false,
+            0,
+            false,
+            false,
+            false
         ));
-        assert!(!can_toggle_summon_off(
-            true, false, 0.0, false, true, true, false, false, false, false, false, 0, true, false,
+        assert!(can_toggle_summon_off(
+            ShowSource::Hotkey,
+            true,
+            false,
+            0.0,
+            false,
+            true,
+            true,
+            false,
+            false,
+            false,
+            false,
+            false,
+            0,
+            true,
+            false,
             false
         ));
         assert!(!can_toggle_summon_off(
-            true, false, 0.0, false, true, true, false, false, false, false, false, 0, false, true,
+            ShowSource::MiddleClick,
+            true,
+            false,
+            0.0,
+            false,
+            true,
+            true,
+            false,
+            false,
+            false,
+            false,
+            false,
+            0,
+            true,
+            false,
             false
         ));
         assert!(!can_toggle_summon_off(
-            true, false, 0.0, false, true, true, false, false, false, false, false, 0, false,
-            false, true
+            ShowSource::Hotkey,
+            true,
+            false,
+            0.0,
+            false,
+            true,
+            true,
+            false,
+            false,
+            false,
+            false,
+            false,
+            0,
+            false,
+            true,
+            false
+        ));
+        assert!(!can_toggle_summon_off(
+            ShowSource::Hotkey,
+            true,
+            false,
+            0.0,
+            false,
+            true,
+            true,
+            false,
+            false,
+            false,
+            false,
+            false,
+            0,
+            false,
+            false,
+            true
         ));
     }
 
