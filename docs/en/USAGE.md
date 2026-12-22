@@ -116,6 +116,7 @@ Enable **Focus search on summon** (off by default) to type immediately after sum
 | --- | --- | --- |
 | `Ctrl+Alt+Space` (default, toggleable) | Global | Summon main window, or collapse/hide if already expanded and focused |
 | `Ctrl+F` | Main window | Open and focus search bar |
+| Summon hotkey | Searching in the active main window | Clear search and hide the window, or collapse to the edge when docked and unpinned |
 | `Ctrl+N` | Main window | Open Add item window |
 | `Ctrl+,` | Main window | Open Settings window |
 | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Main / Settings | Zoom in / zoom out by 5% (`80%–150%`) or reset UI size to `100%` and save |

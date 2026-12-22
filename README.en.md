@@ -194,6 +194,7 @@ Built natively with **Rust**, vendored **CPUI 0.4.0** (CPU software renderer), a
     <td width="50%" align="center">
       <strong>Centered Wide-Window Search</strong><br />
       Enable “Focus search on summon” to type immediately and show results only after entering a query.<br />
+      Press the summon hotkey again while searching to hide the launcher.<br />
       <sub>Centered width-bounded search bar and results card keeping Add and Pin visible</sub><br /><br />
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/previews/en/dark/main-search-wide.png" />

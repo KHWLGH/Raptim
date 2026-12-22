@@ -83,6 +83,7 @@ pub(crate) fn should_reposition_on_summon(
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn can_toggle_summon_off(
+    source: ShowSource,
     main_visible: bool,
     collapsed: bool,
     edge_progress: f32,
@@ -111,7 +112,7 @@ pub(crate) fn can_toggle_summon_off(
         && !modal_open
         && !tools_open
         && inline_kind == 0
-        && !search_open
+        && (!search_open || source == ShowSource::Hotkey)
         && !batch_mode
         && !more_open
 }
@@ -3542,6 +3543,7 @@ impl CpuiApp {
     pub fn toggle_summon_visibility(&mut self, source: ShowSource, app: &mut AppControl<'_>) {
         let hwnd = self.main_hwnd(app);
         let can_toggle_off = can_toggle_summon_off(
+            source,
             self.is_main_visible(app),
             self.phase.is_collapsed(),
             self.edge_progress,
@@ -5982,20 +5984,94 @@ mod tests {
     #[test]
     fn can_toggle_summon_off_respects_interacting_states() {
         assert!(can_toggle_summon_off(
-            true, false, 0.0, false, true, true, false, false, false, false, false, 0, false,
-            false, false
+            ShowSource::Hotkey,
+            true,
+            false,
+            0.0,
+            false,
+            true,
+            true,
+            false,
+            false,
+            false,
+            false,
+            false,
+            0,
+            false,
+            false,
+            false
         ));
-        assert!(!can_toggle_summon_off(
-            true, false, 0.0, false, true, true, false, false, false, false, false, 0, true, false,
+        assert!(can_toggle_summon_off(
+            ShowSource::Hotkey,
+            true,
+            false,
+            0.0,
+            false,
+            true,
+            true,
+            false,
+            false,
+            false,
+            false,
+            false,
+            0,
+            true,
+            false,
             false
         ));
         assert!(!can_toggle_summon_off(
-            true, false, 0.0, false, true, true, false, false, false, false, false, 0, false, true,
+            ShowSource::MiddleClick,
+            true,
+            false,
+            0.0,
+            false,
+            true,
+            true,
+            false,
+            false,
+            false,
+            false,
+            false,
+            0,
+            true,
+            false,
             false
         ));
         assert!(!can_toggle_summon_off(
-            true, false, 0.0, false, true, true, false, false, false, false, false, 0, false,
-            false, true
+            ShowSource::Hotkey,
+            true,
+            false,
+            0.0,
+            false,
+            true,
+            true,
+            false,
+            false,
+            false,
+            false,
+            false,
+            0,
+            false,
+            true,
+            false
+        ));
+        assert!(!can_toggle_summon_off(
+            ShowSource::Hotkey,
+            true,
+            false,
+            0.0,
+            false,
+            true,
+            true,
+            false,
+            false,
+            false,
+            false,
+            false,
+            0,
+            false,
+            false,
+            true
         ));
     }
 
