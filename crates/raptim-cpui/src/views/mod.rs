@@ -18,9 +18,17 @@ use raptim_core::{i18n, platform};
 /// Synchronizes shared appearance, locale, native DWM dark mode, and per-window zoom on every
 /// rendered frame before delegating to the active window's view module.
 pub fn render_window(app: &mut CpuiApp, ui: &mut Ui<'_>) {
+    let hwnd = shell::hwnd_from_ui(ui);
     if app.theme_sync_dirty {
         app.theme_sync_dirty = false;
         ui.set_appearance(theme::resolved_appearance(app.is_dark()));
+        if hwnd != 0 {
+            let want_anim = platform::animations_enabled();
+            if (ui.theme().motion > 0.0) != want_anim {
+                let (light, dark) = theme::themes_for_animations(want_anim);
+                ui.set_themes(light, dark);
+            }
+        }
     }
     if app.locale_sync_dirty {
         app.locale_sync_dirty = false;
@@ -31,7 +39,6 @@ pub fn render_window(app: &mut CpuiApp, ui: &mut Ui<'_>) {
         });
     }
 
-    let hwnd = shell::hwnd_from_ui(ui);
     if hwnd != 0 {
         platform::apply_native_dark_mode(hwnd, ui.theme().is_dark());
     }

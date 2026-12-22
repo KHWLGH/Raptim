@@ -22,19 +22,24 @@ use raptim_core::{i18n, icons, model::SystemAction};
 
 /// Renders the highest-priority active modal overlay on top of a full-window scrim.
 #[inline(never)]
-pub(super) fn render_active_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
+pub(super) fn render_active_modal(
+    app: &mut CpuiApp,
+    ui: &mut Ui<'_>,
+    palette: &FluentPalette,
+    progress: f32,
+) {
     if app.editor_state.discard_confirm {
-        render_discard_modal(app, ui, palette);
+        render_discard_modal(app, ui, palette, progress);
     } else if app.editor_state.collection_open {
-        render_category_tree_modal(app, ui, palette);
+        render_category_tree_modal(app, ui, palette, progress);
     } else if app.editor_state.action_picker_open {
-        render_system_action_modal(app, ui, palette);
+        render_system_action_modal(app, ui, palette, progress);
     } else if app.editor_state.key_picker_open {
-        render_key_picker_modal(app, ui, palette);
+        render_key_picker_modal(app, ui, palette, progress);
     } else if app.editor_state.icon_picker_open {
-        render_pe_icon_modal(app, ui, palette);
+        render_pe_icon_modal(app, ui, palette, progress);
     } else if app.editor_state.picker_open {
-        render_app_picker_modal(app, ui, palette);
+        render_app_picker_modal(app, ui, palette, progress);
     }
 }
 
@@ -45,6 +50,7 @@ fn render_scrim_modal(
     palette: &FluentPalette,
     inset_px: f32,
     centered_card: bool,
+    progress: f32,
     panel: impl FnOnce(&mut Ui<'_>),
 ) -> bool {
     let mut panel = Some(panel);
@@ -53,7 +59,7 @@ fn render_scrim_modal(
     } else {
         (12.0, 8.0)
     };
-    ui_helpers::scrim_modal(
+    ui_helpers::scrim_modal_animated(
         ui,
         palette,
         inset_px,
@@ -61,6 +67,7 @@ fn render_scrim_modal(
         380.0,
         pad,
         gap,
+        progress,
         &mut |ui| {
             if let Some(panel) = panel.take() {
                 panel(ui);
@@ -74,11 +81,16 @@ fn modal_header(ui: &mut Ui<'_>, palette: &FluentPalette, title: &str) -> bool {
 }
 
 #[inline(never)]
-fn render_discard_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
+fn render_discard_modal(
+    app: &mut CpuiApp,
+    ui: &mut Ui<'_>,
+    palette: &FluentPalette,
+    progress: f32,
+) {
     let mut keep = false;
     let mut discard = false;
 
-    let _ = render_scrim_modal(ui, palette, 18.0, true, |ui| {
+    let _ = render_scrim_modal(ui, palette, 18.0, true, progress, |ui| {
         ui_helpers::text_styled(
             ui,
             i18n::t("放弃未保存的更改？", "Discard unsaved changes?"),
@@ -117,7 +129,12 @@ fn render_discard_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPale
 }
 
 #[inline(never)]
-fn render_category_tree_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
+fn render_category_tree_modal(
+    app: &mut CpuiApp,
+    ui: &mut Ui<'_>,
+    palette: &FluentPalette,
+    progress: f32,
+) {
     let nodes = build_category_tree_nodes(
         &app.collections,
         &app.settings,
@@ -136,7 +153,7 @@ fn render_category_tree_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Flue
     let mut pick_leaf = None;
     let mut next_cursor = None;
 
-    let backdrop = render_scrim_modal(ui, palette, 12.0, false, |ui| {
+    let backdrop = render_scrim_modal(ui, palette, 12.0, false, progress, |ui| {
         if modal_header(ui, palette, i18n::t("选择所属分类", "Choose category")) {
             close = true;
         }
@@ -289,13 +306,18 @@ fn render_category_tree_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Flue
 }
 
 #[inline(never)]
-fn render_system_action_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
+fn render_system_action_modal(
+    app: &mut CpuiApp,
+    ui: &mut Ui<'_>,
+    palette: &FluentPalette,
+    progress: f32,
+) {
     let current_action = SystemAction::from_index(app.editor_state.system_action_index);
     let icon_edge = icons::target_physical_edge(20, ui.scale_factor());
     let mut close = false;
     let mut picked: Option<SystemAction> = None;
 
-    let backdrop = render_scrim_modal(ui, palette, 12.0, false, |ui| {
+    let backdrop = render_scrim_modal(ui, palette, 12.0, false, progress, |ui| {
         if modal_header(ui, palette, i18n::t("选择系统功能", "Choose system action")) {
             close = true;
         }
@@ -409,14 +431,19 @@ fn render_system_action_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Flue
 }
 
 #[inline(never)]
-fn render_key_picker_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
+fn render_key_picker_modal(
+    app: &mut CpuiApp,
+    ui: &mut Ui<'_>,
+    palette: &FluentPalette,
+    progress: f32,
+) {
     let current = app.editor_state.key_input.trim().to_ascii_uppercase();
     let en = i18n::is_en();
     let mut close = false;
     let mut clear_key = false;
     let mut picked: Option<&'static str> = None;
 
-    let backdrop = render_scrim_modal(ui, palette, 12.0, false, |ui| {
+    let backdrop = render_scrim_modal(ui, palette, 12.0, false, progress, |ui| {
         if modal_header(ui, palette, i18n::t("选择按键", "Choose key")) {
             close = true;
         }
@@ -513,12 +540,17 @@ fn render_key_picker_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentP
 }
 
 #[inline(never)]
-fn render_app_picker_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
+fn render_app_picker_modal(
+    app: &mut CpuiApp,
+    ui: &mut Ui<'_>,
+    palette: &FluentPalette,
+    progress: f32,
+) {
     let mut close = false;
     let mut confirm: Option<(String, String)> = None;
     let mut select_row: Option<(String, String)> = None;
 
-    let backdrop = render_scrim_modal(ui, palette, 12.0, false, |ui| {
+    let backdrop = render_scrim_modal(ui, palette, 12.0, false, progress, |ui| {
         if modal_header(
             ui,
             palette,
@@ -674,14 +706,25 @@ fn render_app_picker_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentP
 }
 
 #[inline(never)]
-fn render_pe_icon_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
+fn render_pe_icon_modal(
+    app: &mut CpuiApp,
+    ui: &mut Ui<'_>,
+    palette: &FluentPalette,
+    progress: f32,
+) {
     let target_pe = resolve_target_pe_path(
         app.editor_state.kind,
         &app.editor_state.target,
         &app.data_dir,
     );
     let preview_edge = icons::target_physical_edge(32, ui.scale_factor()).clamp(32, 64);
-    let outcome = render_pe_icon_modal_ui(&mut app.editor_state, ui, palette, target_pe.is_some());
+    let outcome = render_pe_icon_modal_ui(
+        &mut app.editor_state,
+        ui,
+        palette,
+        target_pe.is_some(),
+        progress,
+    );
 
     if let Some(idx) = outcome.select_index {
         app.editor_state.icon_picker_selected = idx;
@@ -718,6 +761,7 @@ pub(super) fn render_pe_icon_modal_ui(
     ui: &mut Ui<'_>,
     palette: &FluentPalette,
     has_target_pe: bool,
+    progress: f32,
 ) -> PeIconModalOutcome {
     let loading = state.icon_picker_loading;
     let selected = state.icon_picker_selected;
@@ -734,7 +778,7 @@ pub(super) fn render_pe_icon_modal_ui(
     let mut select_index: Option<i32> = None;
     let mut apply_index: Option<i32> = None;
 
-    let backdrop = render_scrim_modal(ui, palette, 12.0, false, |ui| {
+    let backdrop = render_scrim_modal(ui, palette, 12.0, false, progress, |ui| {
         if modal_header(ui, palette, i18n::t("选择图标资源", "Choose icon resource")) {
             close = true;
         }

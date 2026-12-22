@@ -2102,6 +2102,63 @@ impl Context {
         shown
     }
 
+    /// Eases a length in logical pixels toward `target` over `motion.seconds` using
+    /// `motion.easing`; disabled when the theme's `motion` is 0.
+    pub(crate) fn animate_length_with(
+        &mut self,
+        id: Id,
+        slot: u8,
+        target: f32,
+        motion: Motion,
+    ) -> f32 {
+        let seconds = if self.theme.motion > 0.0 {
+            motion.seconds
+        } else {
+            0.0
+        };
+        let frame = self.frames;
+        let entry = (self.anims.entry((id, slot))).or_insert((Transition::at(target), frame));
+        entry.1 = frame;
+        let starts = entry.0.to != target;
+        let dt = if starts { self.frame_dt } else { self.dt };
+        let far = (target - if starts { entry.0.shown } else { entry.0.from }).abs();
+        let shown = entry.0.step_with(
+            target,
+            dt,
+            if far > 0.0 { seconds / far } else { 0.0 },
+            motion.easing,
+        );
+        if shown != target {
+            self.repaint = true;
+        }
+        shown
+    }
+
+    /// Drives a one-way entrance progress (`0 -> 1`) when `open` transitions from `false` to
+    /// `true`. Snaps straight to `0.0` when closed, and starts settled at `1.0` when a fresh
+    /// context opens directly into an already-open state (such as offscreen previews).
+    pub(crate) fn animate_enter(&mut self, id: Id, slot: u8, open: bool, motion: Motion) -> f32 {
+        let frame = self.frames;
+        if !open {
+            self.anims.insert((id, slot), (Transition::at(0.0), frame));
+            return 0.0;
+        }
+        let seconds = if self.theme.motion > 0.0 {
+            motion.seconds
+        } else {
+            0.0
+        };
+        let entry = (self.anims.entry((id, slot))).or_insert((Transition::at(1.0), frame));
+        entry.1 = frame;
+        let starts = entry.0.to != 1.0;
+        let dt = if starts { self.frame_dt } else { self.dt };
+        let shown = entry.0.step_with(1.0, dt, seconds, motion.easing);
+        if shown != 1.0 {
+            self.repaint = true;
+        }
+        shown
+    }
+
     /// Eases toward 1 while `on` and back to 0 over `factor` times the theme's motion, keeping
     /// nothing for a value at rest at 0.
     pub(crate) fn fade(&mut self, id: Id, slot: u8, on: bool, factor: f32) -> f32 {

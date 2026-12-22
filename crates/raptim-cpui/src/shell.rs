@@ -106,7 +106,7 @@ pub fn window_zoom_for(
 /// shared zoom). Disables CPUI's background appearance-watcher thread because Raptim tracks
 /// `WM_SETTINGCHANGE` via its tray host and winit's `WindowEvent::ThemeChanged`.
 pub fn background_options(theme_mode: u8, ui_scale_percent: u16, en: bool) -> Options {
-    let (light, dark) = theme::themes();
+    let (light, dark) = theme::themes_for_animations(platform::animations_enabled());
     let zoom = window_zoom_for(1.0, ui_scale_percent, None, ScaleMode::Full);
     Options::new("Raptim")
         .themes(light, dark)

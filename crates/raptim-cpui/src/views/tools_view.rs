@@ -142,8 +142,10 @@ fn tools_modal_card(
     ui: &mut Ui<'_>,
     palette: &FluentPalette,
     insets: (f32, f32, f32, f32),
+    progress: f32,
     body: &mut dyn FnMut(&mut Ui<'_>),
 ) -> bool {
+    let t = progress.clamp(0.0, 1.0);
     let (pad_l, pad_r, pad_t, pad_b) = insets;
     let (_, scrim_resp) = ui
         .overlay(Place::Fill)
@@ -151,7 +153,7 @@ fn tools_modal_card(
         .pl(12.0 + pad_l)
         .pr(12.0 + pad_r)
         .pb(12.0 + pad_b)
-        .bg(palette.scrim)
+        .bg(palette.scrim.alpha(palette.scrim.a * t))
         .children_with_response(|ui| {
             let _ = ui
                 .column()
@@ -162,6 +164,8 @@ fn tools_modal_card(
                 .border(palette.hairline, palette.elevated_stroke)
                 .rounded(palette.radius_lg)
                 .shadow_md()
+                .opacity(t)
+                .offset(0.0, (1.0 - t) * 8.0)
                 .children_with_response(|ui| {
                     body(ui);
                 });
@@ -215,16 +219,16 @@ fn compact_outline_button(ui: &mut Ui<'_>, palette: &FluentPalette, label: &str)
 }
 
 #[inline(never)]
-pub fn render_overlays(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
+pub fn render_overlays(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette, progress: f32) {
     let was_open = app.tools_state.any_open();
     if app.tools_state.discover_open {
-        render_discover_overlay(app, ui, palette);
+        render_discover_overlay(app, ui, palette, progress);
     } else if app.tools_state.broken_open {
-        render_broken_overlay(app, ui, palette);
+        render_broken_overlay(app, ui, palette, progress);
     } else if app.tools_state.conversion_open {
-        render_conversion_overlay(app, ui, palette);
+        render_conversion_overlay(app, ui, palette, progress);
     } else if app.tools_state.import_open {
-        render_import_overlay(app, ui, palette);
+        render_import_overlay(app, ui, palette, progress);
     }
 
     // Handle Escape AFTER rendering widgets so any CPUI popup/select inside a tools overlay
@@ -252,7 +256,12 @@ pub fn render_overlays(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalet
 // =============================================================================
 
 #[inline(never)]
-fn render_discover_overlay(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
+fn render_discover_overlay(
+    app: &mut CpuiApp,
+    ui: &mut Ui<'_>,
+    palette: &FluentPalette,
+    progress: f32,
+) {
     // Sync when opened via `UiCommand::OpenDiscover` in `dock_loop.rs`.
     if app.tools_state.discover_init_gen != app.tools_state.discover_generation {
         app.tools_state.discover_init_gen = app.tools_state.discover_generation;
@@ -318,7 +327,7 @@ fn render_discover_overlay(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentP
         app.main_view.dock_edge,
         app.main_view.dock_overhang_dip,
     );
-    let backdrop_clicked = tools_modal_card(ui, palette, insets, &mut |ui| {
+    let backdrop_clicked = tools_modal_card(ui, palette, insets, progress, &mut |ui| {
         // Header
         ui.row()
             .w_fill()
@@ -586,7 +595,12 @@ fn render_discover_overlay(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentP
 // =============================================================================
 
 #[inline(never)]
-fn render_broken_overlay(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
+fn render_broken_overlay(
+    app: &mut CpuiApp,
+    ui: &mut Ui<'_>,
+    palette: &FluentPalette,
+    progress: f32,
+) {
     // Automatically kick off background inspection on open.
     if !app.tools_state.broken_started {
         logic::start_broken_check(app);
@@ -617,7 +631,7 @@ fn render_broken_overlay(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPal
         app.main_view.dock_edge,
         app.main_view.dock_overhang_dip,
     );
-    let backdrop_clicked = tools_modal_card(ui, palette, insets, &mut |ui| {
+    let backdrop_clicked = tools_modal_card(ui, palette, insets, progress, &mut |ui| {
         // Header
         ui.row()
             .w_fill()
@@ -860,7 +874,12 @@ fn render_broken_overlay(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPal
 // =============================================================================
 
 #[inline(never)]
-fn render_conversion_overlay(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
+fn render_conversion_overlay(
+    app: &mut CpuiApp,
+    ui: &mut Ui<'_>,
+    palette: &FluentPalette,
+    progress: f32,
+) {
     if !app.tools_state.conversion_initialized {
         logic::init_conversion_session(app);
         if !app.tools_state.conversion_open {
@@ -917,7 +936,7 @@ fn render_conversion_overlay(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fluen
         app.main_view.dock_edge,
         app.main_view.dock_overhang_dip,
     );
-    let backdrop_clicked = tools_modal_card(ui, palette, insets, &mut |ui| {
+    let backdrop_clicked = tools_modal_card(ui, palette, insets, progress, &mut |ui| {
         if ui_helpers::modal_header(
             ui,
             palette,
@@ -1234,7 +1253,12 @@ fn render_conversion_overlay(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fluen
 // =============================================================================
 
 #[inline(never)]
-fn render_import_overlay(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
+fn render_import_overlay(
+    app: &mut CpuiApp,
+    ui: &mut Ui<'_>,
+    palette: &FluentPalette,
+    progress: f32,
+) {
     let importers = raptim_core::data_import::importers();
     if app.tools_state.import_detected_paths.len() != importers.len() {
         app.tools_state.import_detected_paths = importers
@@ -1253,7 +1277,7 @@ fn render_import_overlay(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPal
     let mut do_close = false;
     let mut picked_source: Option<&'static str> = None;
 
-    let backdrop_clicked = tools_modal_card(ui, palette, insets, &mut |ui| {
+    let backdrop_clicked = tools_modal_card(ui, palette, insets, progress, &mut |ui| {
         // Header row
         ui.row()
             .w_fill()
@@ -1424,14 +1448,15 @@ mod tests {
         fn ui(&mut self, ui: &mut Ui<'_>) {
             let palette = FluentPalette::for_mode(false, 1.0);
             ui.stack().fill().bg(palette.canvas).children(|ui| {
-                let clicked_bg = tools_modal_card(ui, &palette, (0.0, 0.0, 0.0, 0.0), &mut |ui| {
-                    let (_, r) = ui.row().children_with_response(|ui| {
-                        if compact_outline_button(ui, &palette, "重定位") {
-                            self.btn_clicks += 1;
-                        }
+                let clicked_bg =
+                    tools_modal_card(ui, &palette, (0.0, 0.0, 0.0, 0.0), 1.0, &mut |ui| {
+                        let (_, r) = ui.row().children_with_response(|ui| {
+                            if compact_outline_button(ui, &palette, "重定位") {
+                                self.btn_clicks += 1;
+                            }
+                        });
+                        self.btn_rect = r.rect();
                     });
-                    self.btn_rect = r.rect();
-                });
                 if clicked_bg {
                     self.backdrop_clicks += 1;
                 }

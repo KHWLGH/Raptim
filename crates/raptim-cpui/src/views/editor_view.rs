@@ -619,8 +619,13 @@ pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
     app.editor_state.dirty = is_editor_dirty(&app.editor_state);
 
     // Render active modal overlay on top of full-window scrim.
+    let modal_t = ui.animate_enter(
+        "editor_modal",
+        app.editor_state.any_overlay_open(),
+        crate::theme::motion_overlay(),
+    );
     if app.editor_state.any_overlay_open() {
-        modals::render_active_modal(app, ui, &palette);
+        modals::render_active_modal(app, ui, &palette, modal_t);
     }
 
     // Handle modal default Enter and top-level Escape AFTER rendering widgets and modals so open

@@ -11,7 +11,7 @@ use crate::shell;
 use crate::state::{AppEvent, CpuiApp, DialogKind, UiCommand};
 use crate::theme::FluentPalette;
 use crate::ui_helpers::{self, transparent};
-use cpui::{CursorIcon, FontWeight, IconName, Sizing, Ui};
+use cpui::{CursorIcon, FontWeight, IconName, Scrollbar, Sizing, Ui};
 use raptim_core::{
     diagnostics, i18n,
     menus::{self, MenuContext, MenuDestination, MenuEntry, MenuNode, Region},
@@ -193,7 +193,7 @@ pub(super) fn render_titlebar(
         .pb(5)
         .gap(0)
         .items_center()
-        .bg(palette.canvas)
+        .bg(palette.navigation)
         .children(|ui| {
             let search_tip = i18n::t("搜索 · Ctrl+F", "Search · Ctrl+F");
             let idle_preedit = (app.settings.type_to_search
@@ -556,6 +556,205 @@ pub(super) fn render_titlebar(
     }
 }
 
+const SLIM_SB_GUTTER: f32 = 6.0;
+const SLIM_SB_PAD: f32 = 2.0;
+const SLIM_SB_MIN_THUMB: f32 = 24.0;
+const SLIM_SB_LINGER: Duration = Duration::from_millis(500);
+
+struct SlimScrollbar<'a> {
+    key: &'static str,
+    horizontal: bool,
+    scroll_resp: &'a cpui::Response,
+    container_hovered: bool,
+    disabled: bool,
+    allow_wheel: bool,
+    drag_grab: &'a mut Option<f32>,
+    last_offset: &'a mut f32,
+    palette: &'a FluentPalette,
+}
+
+/// Renders a dedicated 6 DIP scrollbar strictly outside a navigation scroll viewport so the thumb
+/// and its hit strip never overlap tab/category labels or steal pointer clicks.
+fn render_slim_scrollbar(ui: &mut Ui<'_>, args: SlimScrollbar<'_>) -> bool {
+    let metrics = ui.scroll_metrics(args.scroll_resp);
+    let max_offset = metrics.map_or(0.0, |m| m.max_offset());
+    let overflows = max_offset > 0.5;
+    if !overflows || args.disabled {
+        *args.drag_grab = None;
+    }
+
+    let mut interacted = false;
+    ui.key(args.key, |ui| {
+        if !overflows {
+            if args.horizontal {
+                ui.row().w_fill().h(SLIM_SB_GUTTER);
+            } else {
+                ui.column().w(SLIM_SB_GUTTER).h_fill();
+            }
+            return;
+        }
+        let Some(m) = metrics else {
+            return;
+        };
+
+        let sr = args.scroll_resp.rect();
+        let fallback_rect = if args.horizontal {
+            cpui::Rect::new(sr.x, sr.bottom(), sr.w, SLIM_SB_GUTTER)
+        } else {
+            cpui::Rect::new(sr.right(), sr.y, SLIM_SB_GUTTER, sr.h)
+        };
+        let saved_rect: cpui::Rect = ui.local(("sb_rect", args.key), cpui::Rect::default);
+        let rect = if saved_rect.w > 0.0 && saved_rect.h > 0.0 {
+            saved_rect
+        } else {
+            fallback_rect
+        };
+
+        let track_len = if args.horizontal { rect.w } else { rect.h };
+        let usable = (track_len - 2.0 * SLIM_SB_PAD).max(0.0);
+        let thumb_len = if usable > 0.0 && m.extent > 0.0 {
+            ((m.viewport / m.extent) * usable).clamp(SLIM_SB_MIN_THUMB.min(usable), usable)
+        } else {
+            0.0
+        };
+        let travel = (usable - thumb_len).max(0.0);
+
+        let pointer = ui.pointer();
+        let over_track = !args.disabled && pointer.is_some_and(|(px, py)| rect.contains(px, py));
+        let mut current_offset = m.offset;
+
+        if let Some(grab) = *args.drag_grab {
+            if !ui.input().down || ui.input().cancel {
+                *args.drag_grab = None;
+            } else if let Some((px, py)) = pointer
+                && travel > 0.0
+            {
+                let coord = if args.horizontal {
+                    px - rect.x - SLIM_SB_PAD
+                } else {
+                    py - rect.y - SLIM_SB_PAD
+                };
+                let t = ((coord - grab) / travel).clamp(0.0, 1.0);
+                let next = t * max_offset;
+                ui.set_scroll_offset(args.scroll_resp, next);
+                *args.last_offset = next;
+                current_offset = next;
+                interacted = true;
+            }
+        } else if over_track
+            && ui.input().pressed
+            && let Some((px, py)) = pointer
+            && travel > 0.0
+        {
+            let coord = if args.horizontal {
+                px - rect.x - SLIM_SB_PAD
+            } else {
+                py - rect.y - SLIM_SB_PAD
+            };
+            let cur_start = m.progress() * travel;
+            if coord >= cur_start && coord <= cur_start + thumb_len {
+                *args.drag_grab = Some(coord - cur_start);
+            } else {
+                let grab = thumb_len * 0.5;
+                *args.drag_grab = Some(grab);
+                let t = ((coord - grab) / travel).clamp(0.0, 1.0);
+                let next = t * max_offset;
+                ui.set_scroll_offset(args.scroll_resp, next);
+                *args.last_offset = next;
+                current_offset = next;
+                interacted = true;
+            }
+        } else if over_track
+            && args.allow_wheel
+            && (ui.input().scroll != 0.0 || ui.input().scroll_x != 0.0)
+        {
+            let delta = if args.horizontal {
+                if ui.input().scroll_x != 0.0 {
+                    ui.input().scroll_x
+                } else {
+                    ui.input().scroll
+                }
+            } else {
+                ui.input().scroll
+            };
+            let next = (m.offset + delta).clamp(0.0, max_offset);
+            ui.set_scroll_offset(args.scroll_resp, next);
+            *args.last_offset = next;
+            current_offset = next;
+            interacted = true;
+        }
+
+        let now = ui.input().time.unwrap_or_else(Instant::now);
+        let moved_at = ui.local_mut(
+            ("sb_moved", args.key),
+            || (current_offset, None::<Instant>),
+            |state| {
+                if (current_offset - state.0).abs() > 0.5 {
+                    state.0 = current_offset;
+                    state.1 = Some(now);
+                }
+                state.1
+            },
+        );
+        let emphasized = over_track || args.drag_grab.is_some();
+        let wanted = !args.disabled && (args.container_hovered || emphasized);
+        let lingers = !args.disabled
+            && moved_at.is_some_and(|at| now.saturating_duration_since(at) < SLIM_SB_LINGER);
+        if lingers
+            && !wanted
+            && let Some(at) = moved_at
+        {
+            ui.request_repaint_after(
+                SLIM_SB_LINGER.saturating_sub(now.saturating_duration_since(at)),
+            );
+        }
+        let shown = wanted || lingers;
+        let vis_t = ui.animate("vis", if shown { 1.0 } else { 0.0 });
+        let emp_t = ui.animate("emp", if emphasized { 1.0 } else { 0.0 });
+        let thickness = 3.5 + 1.5 * emp_t;
+        let alpha = (0.34 + 0.20 * emp_t) * vis_t;
+        let inset = (SLIM_SB_GUTTER - thickness) * 0.5;
+        let start = SLIM_SB_PAD + (current_offset / max_offset).clamp(0.0, 1.0) * travel;
+        let thumb_color = args.palette.foreground.alpha(alpha);
+
+        let track = if args.horizontal {
+            ui.stack().w_fill().h(SLIM_SB_GUTTER)
+        } else {
+            ui.stack().w(SLIM_SB_GUTTER).h_fill()
+        };
+        let (_, track_resp) = track.children_with_response(|ui| {
+            if thumb_len > 0.0 && alpha > 0.004 {
+                if args.horizontal {
+                    ui.row()
+                        .absolute()
+                        .left(start)
+                        .top(inset)
+                        .w(thumb_len)
+                        .h(thickness)
+                        .rounded(thickness * 0.5)
+                        .bg(thumb_color);
+                } else {
+                    ui.column()
+                        .absolute()
+                        .left(inset)
+                        .top(start)
+                        .w(thickness)
+                        .h(thumb_len)
+                        .rounded(thickness * 0.5)
+                        .bg(thumb_color);
+                }
+            }
+        });
+        let measured = track_resp.rect();
+        if measured.w > 0.0 && measured.h > 0.0 {
+            ui.local_mut(("sb_rect", args.key), cpui::Rect::default, |r| {
+                *r = measured
+            });
+        }
+    });
+    interacted
+}
+
 /// Renders the horizontal scrollable Group Tab Bar + `+` new group button.
 #[inline(never)]
 pub(super) fn render_group_tabs(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
@@ -580,237 +779,354 @@ pub(super) fn render_group_tabs(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fl
     let mut hovered_spring_group: Option<i64> = None;
 
     ui.column().w_fill().children(|ui| {
-        let (scroll_resp, bar_resp) = ui
+        let ((scroll_resp, slim_interacted), bar_resp) = ui
             .row()
             .w_fill()
             .h(34)
-            .pl(8)
+            .pl(6)
             .pr(6)
-            .pb(6)
             .gap(4)
-            .items_center()
-            .bg(palette.canvas)
+            .items_start()
+            .bg(palette.navigation)
             .children_with_response(|ui| {
-                let (_, scroll_resp) = ui
-                    .scroll()
-                    .flex_row()
-                    .w(Sizing::FILL)
-                    .h(28)
-                    .gap(4)
-                    .items_center()
-                    .children_with_response(|ui| {
-                        for (id, name) in &groups {
-                            let id = *id;
-                            let active = id == app.group;
-
-                            // Check if current active drag targets this group tab
-                            let mut drop_mode = 0i32;
-                            let mut insert_after = false;
-                            let mut entry_clash = false;
-
-                            ui.key(("group", id), |ui| {
-                                // Peek drop state based on previous frame's rect if pointer is inside
-                                let tab_id_key = ("group_rect", id);
-                                let prev_rect: cpui::Rect =
-                                    ui.local(tab_id_key, cpui::Rect::default);
-                                let pointer_over =
-                                    pointer.is_some_and(|(px, py)| prev_rect.contains(px, py));
-
-                                if pointer_over
-                                    && let Some(payload) = app.main_view.drag.active.clone()
-                                {
-                                    match payload {
-                                        DragPayload::Collection { id: src_id, .. } => {
-                                            drop_mode = nav_collection_drop_mode(
-                                                &app.collections,
-                                                src_id,
-                                                id,
-                                            );
-                                            if let Some((px, _)) = pointer {
-                                                insert_after = px > prev_rect.x + prev_rect.w * 0.5;
-                                            }
-                                            if drop_mode == 1 {
-                                                app.main_view.drag.drop_action =
-                                                    Some(DropAction::ReorderCollection {
-                                                        target_id: id,
-                                                        after: insert_after,
+                let (scroll_resp, slim_interacted) =
+                    ui.column().w(Sizing::FILL).h(34).gap(0).children(|ui| {
+                        let (_, scroll_resp) = ui
+                            .scroll()
+                            .flex_row()
+                            .w_fill()
+                            .h(28)
+                            .gap(0)
+                            .items_center()
+                            .scrollbar(Scrollbar::Never)
+                            .children_with_response(|ui| {
+                                let dragging_group = matches!(
+                                    app.main_view.drag.active,
+                                    Some(DragPayload::Collection { is_group: true, .. })
+                                );
+                                let strip_rect = app.main_view.group_strip_rect;
+                                let active_rect =
+                                    app.main_view.group_rects.get(&app.group).copied();
+                                let has_slider = !dragging_group
+                                    && strip_rect.w > 0.0
+                                    && active_rect.is_some_and(|r| r.w > 0.0);
+                                let (_, strip_resp) =
+                                    ui.stack().h(28).children_with_response(|ui| {
+                                        ui.key("grp_slider", |ui| {
+                                            if has_slider && let Some(ar) = active_rect {
+                                                let rel_x = (((ar.x - strip_rect.x).max(0.0))
+                                                    * 2.0)
+                                                    .round()
+                                                    * 0.5;
+                                                let rel_w = (ar.w * 2.0).round() * 0.5;
+                                                if app.main_view.group_slider_snap
+                                                    || app.main_view.group_slider_count
+                                                        != groups.len()
+                                                {
+                                                    ui.snap_length("grp_x", rel_x);
+                                                    ui.snap_length("grp_w", rel_w);
+                                                    app.main_view.group_slider_snap = false;
+                                                }
+                                                let slide = crate::theme::motion_nav_slide();
+                                                let sx =
+                                                    ui.animate_length_with("grp_x", rel_x, slide);
+                                                let sw =
+                                                    ui.animate_length_with("grp_w", rel_w, slide);
+                                                let bar_w = (sw - 20.0).clamp(14.0, 28.0);
+                                                ui.stack()
+                                                    .absolute()
+                                                    .left(sx)
+                                                    .top(0)
+                                                    .w(sw)
+                                                    .h(28)
+                                                    .rounded(palette.radius_md)
+                                                    .bg(palette.nav_active_bg)
+                                                    .border(
+                                                        palette.hairline,
+                                                        palette.nav_active_border,
+                                                    )
+                                                    .children(|ui| {
+                                                        ui.row()
+                                                            .absolute()
+                                                            .left((sw - bar_w) * 0.5)
+                                                            .bottom(1)
+                                                            .w(bar_w)
+                                                            .h(2.5)
+                                                            .rounded(1.5)
+                                                            .bg(palette.accent);
                                                     });
-                                                app.main_view.drag.drop_clash = false;
-                                                app.main_view.drag.drop_hint.clear();
-                                            } else if drop_mode == 3 {
-                                                app.main_view.drag.drop_action =
-                                                    Some(DropAction::MoveCategoryToGroup {
-                                                        group_id: id,
-                                                    });
-                                                app.main_view.drag.drop_clash = false;
-                                                app.main_view.drag.drop_hint = format!(
-                                                    "{} · {name}",
-                                                    i18n::t("移动到分组", "Move to group")
-                                                );
                                             }
-                                        }
-                                        DragPayload::Entry {
-                                            id: entry_id,
-                                            source_category,
-                                            ..
-                                        } => {
-                                            let dest_cat = app.category_for(id);
-                                            let copy = app.main_view.drag.copy_mode;
-                                            let (valid, clash, hint) = preview_entry_drop(
-                                                app,
-                                                entry_id,
-                                                source_category,
-                                                dest_cat,
-                                                copy,
-                                            );
-                                            entry_clash = clash;
-                                            app.main_view.drag.drop_clash = clash;
-                                            app.main_view.drag.drop_hint = hint;
-                                            if valid {
-                                                drop_mode = 2;
-                                                app.main_view.drag.drop_action =
-                                                    Some(DropAction::CategoryEnd { dest_cat });
-                                                if !active {
-                                                    hovered_spring_group = Some(id);
+                                        });
+                                        ui.key("grp_tabs_row", |ui| {
+                                            ui.row().h(28).gap(4).items_center().children(|ui| {
+                                                for (id, name) in &groups {
+                                                    let id = *id;
+                                                    let active = id == app.group;
+
+                                                    // Check if current active drag targets this group tab
+                                                    let mut drop_mode = 0i32;
+                                                    let mut insert_after = false;
+                                                    let mut entry_clash = false;
+
+                                                    ui.key(("group", id), |ui| {
+                                        // Peek drop state based on previous frame's rect if pointer is inside
+                                        let tab_id_key = ("group_rect", id);
+                                        let prev_rect: cpui::Rect =
+                                            ui.local(tab_id_key, cpui::Rect::default);
+                                        let pointer_over = pointer
+                                            .is_some_and(|(px, py)| prev_rect.contains(px, py));
+
+                                        if pointer_over
+                                            && let Some(payload) = app.main_view.drag.active.clone()
+                                        {
+                                            match payload {
+                                                DragPayload::Collection { id: src_id, .. } => {
+                                                    drop_mode = nav_collection_drop_mode(
+                                                        &app.collections,
+                                                        src_id,
+                                                        id,
+                                                    );
+                                                    if let Some((px, _)) = pointer {
+                                                        insert_after =
+                                                            px > prev_rect.x + prev_rect.w * 0.5;
+                                                    }
+                                                    if drop_mode == 1 {
+                                                        app.main_view.drag.drop_action =
+                                                            Some(DropAction::ReorderCollection {
+                                                                target_id: id,
+                                                                after: insert_after,
+                                                            });
+                                                        app.main_view.drag.drop_clash = false;
+                                                        app.main_view.drag.drop_hint.clear();
+                                                    } else if drop_mode == 3 {
+                                                        app.main_view.drag.drop_action =
+                                                            Some(DropAction::MoveCategoryToGroup {
+                                                                group_id: id,
+                                                            });
+                                                        app.main_view.drag.drop_clash = false;
+                                                        app.main_view.drag.drop_hint = format!(
+                                                            "{} · {name}",
+                                                            i18n::t("移动到分组", "Move to group")
+                                                        );
+                                                    }
+                                                }
+                                                DragPayload::Entry {
+                                                    id: entry_id,
+                                                    source_category,
+                                                    ..
+                                                } => {
+                                                    let dest_cat = app.category_for(id);
+                                                    let copy = app.main_view.drag.copy_mode;
+                                                    let (valid, clash, hint) = preview_entry_drop(
+                                                        app,
+                                                        entry_id,
+                                                        source_category,
+                                                        dest_cat,
+                                                        copy,
+                                                    );
+                                                    entry_clash = clash;
+                                                    app.main_view.drag.drop_clash = clash;
+                                                    app.main_view.drag.drop_hint = hint;
+                                                    if valid {
+                                                        drop_mode = 2;
+                                                        app.main_view.drag.drop_action =
+                                                            Some(DropAction::CategoryEnd {
+                                                                dest_cat,
+                                                            });
+                                                        if !active {
+                                                            hovered_spring_group = Some(id);
+                                                        }
+                                                    }
                                                 }
                                             }
                                         }
-                                    }
-                                }
 
-                                let highlight_drop = drop_mode >= 2;
-                                let bg_color = if active || highlight_drop {
-                                    palette.selection
-                                } else {
-                                    transparent()
-                                };
-                                let border_color = if entry_clash && pointer_over && dragging_active
-                                {
-                                    palette.danger
-                                } else if highlight_drop {
-                                    palette.accent
-                                } else {
-                                    transparent()
-                                };
-                                let border_w = if highlight_drop
-                                    || (entry_clash && pointer_over && dragging_active)
-                                {
-                                    1.0
-                                } else {
-                                    0.0
-                                };
-
-                                let (_, resp) = ui
-                                    .stack()
-                                    .min_w(52)
-                                    .h(28)
-                                    .center()
-                                    .rounded(palette.radius_md)
-                                    .bg(bg_color)
-                                    .border(border_w, border_color)
-                                    .hover(|s| {
-                                        if active || highlight_drop {
-                                            s
+                                        let highlight_drop = drop_mode >= 2;
+                                        let bg_color = if highlight_drop {
+                                            palette.selection
+                                        } else if active && !has_slider {
+                                            palette.nav_active_bg
                                         } else {
-                                            s.bg(palette.hover)
-                                        }
-                                    })
-                                    .active(|s| s.bg(palette.active))
-                                    .children_with_response(|ui| {
-                                        ui.row()
+                                            transparent()
+                                        };
+                                        let border_color =
+                                            if entry_clash && pointer_over && dragging_active {
+                                                palette.danger
+                                            } else if highlight_drop {
+                                                palette.accent
+                                            } else if active && !has_slider {
+                                                palette.nav_active_border
+                                            } else {
+                                                transparent()
+                                            };
+                                        let border_w = if highlight_drop
+                                            || (entry_clash && pointer_over && dragging_active)
+                                        {
+                                            1.0
+                                        } else if active && !has_slider {
+                                            palette.hairline
+                                        } else {
+                                            0.0
+                                        };
+
+                                        let (_, resp) = ui
+                                            .stack()
                                             .min_w(52)
                                             .h(28)
-                                            .px(8)
-                                            .items_center()
-                                            .justify_center()
-                                            .children(|ui| {
-                                                ui.text(name)
-                                                    .text_size(13)
-                                                    .text_color(if active || highlight_drop {
-                                                        palette.accent
+                                            .center()
+                                            .rounded(palette.radius_md)
+                                            .bg(bg_color)
+                                            .border(border_w, border_color)
+                                            .hover(|s| {
+                                                if active || highlight_drop {
+                                                    s
+                                                } else {
+                                                    s.bg(palette.hover)
+                                                }
+                                            })
+                                            .active(|s| s.bg(palette.active))
+                                            .children_with_response(|ui| {
+                                                ui.row()
+                                                    .min_w(52)
+                                                    .h(28)
+                                                    .px(10)
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .children(|ui| {
+                                                        ui.text(name)
+                                                            .text_size(13)
+                                                            .text_color(if highlight_drop {
+                                                                palette.accent
+                                                            } else if active {
+                                                                palette.foreground
+                                                            } else {
+                                                                palette.muted
+                                                            })
+                                                            .font_weight(if active {
+                                                                FontWeight::SEMIBOLD
+                                                            } else {
+                                                                FontWeight::NORMAL
+                                                            })
+                                                            .truncate();
+                                                    });
+                                                // Fallback underline when slider rect is unavailable
+                                                if active && !has_slider {
+                                                    ui.row()
+                                                        .absolute()
+                                                        .left(10)
+                                                        .right(10)
+                                                        .bottom(1)
+                                                        .h(2.5)
+                                                        .rounded(1.5)
+                                                        .bg(palette.accent);
+                                                }
+                                                // Reorder insertion bar
+                                                if drop_mode == 1 {
+                                                    let bar = ui
+                                                        .column()
+                                                        .absolute()
+                                                        .top(3)
+                                                        .bottom(3)
+                                                        .w(2.0)
+                                                        .rounded(1)
+                                                        .bg(palette.accent);
+                                                    if insert_after {
+                                                        bar.right(0);
                                                     } else {
-                                                        palette.foreground
-                                                    })
-                                                    .font_weight(FontWeight::NORMAL)
-                                                    .truncate();
+                                                        bar.left(0);
+                                                    }
+                                                }
                                             });
-                                        // Fluent active underline indicator
-                                        if active {
-                                            ui.row()
-                                                .absolute()
-                                                .left(8)
-                                                .right(8)
-                                                .bottom(0)
-                                                .h(2.5)
-                                                .rounded(2)
-                                                .bg(palette.accent);
+
+                                        let tab_rect = resp.rect();
+                                        ui.local_mut(tab_id_key, cpui::Rect::default, |r| {
+                                            *r = tab_rect
+                                        });
+                                        if tab_rect.w > 0.0 && tab_rect.h > 0.0 {
+                                            app.main_view.group_rects.insert(id, tab_rect);
                                         }
-                                        // Reorder insertion bar
-                                        if drop_mode == 1 {
-                                            let bar = ui
-                                                .column()
-                                                .absolute()
-                                                .top(3)
-                                                .bottom(3)
-                                                .w(2.0)
-                                                .rounded(1)
-                                                .bg(palette.accent);
-                                            if insert_after {
-                                                bar.right(0);
-                                            } else {
-                                                bar.left(0);
+
+                                        if active {
+                                            active_tab_resp = Some(resp);
+                                        }
+                                        if resp.hovered() {
+                                            if app.main_view.drag.active.is_none() {
+                                                ui.set_cursor(CursorIcon::Pointer);
+                                            }
+                                            if app.settings.hover_switch
+                                                && !interacting
+                                                && !dragging_active
+                                                && !active
+                                                && !app.main_view.search_open
+                                                && app.main_view.group_scroll_drag.is_none()
+                                            {
+                                                hovered_tab_for_switch = Some(id);
                                             }
                                         }
+                                        if resp.pressed()
+                                            && ui.input().pressed
+                                            && !interacting
+                                            && !app.main_view.batch_mode
+                                            && !app.main_view.search_open
+                                        {
+                                            pending_drag_press = Some((
+                                                DragPayload::Collection {
+                                                    id,
+                                                    name: name.clone(),
+                                                    is_group: true,
+                                                },
+                                                resp.rect(),
+                                            ));
+                                        }
+                                        if resp.clicked()
+                                            && !app.main_view.drag.suppress_click_until_release
+                                        {
+                                            app.main_view.nav_focus = Some(NavFocus::Group(id));
+                                            app.main_view.non_grid_focused = true;
+                                            if !active {
+                                                pending_select = Some(id);
+                                            }
+                                        }
+                                        if resp.secondary_clicked() {
+                                            app.main_view.nav_focus = Some(NavFocus::Group(id));
+                                            pending_menu = Some(id);
+                                        }
                                     });
-
-                                ui.local_mut(tab_id_key, cpui::Rect::default, |r| *r = resp.rect());
-
-                                if active {
-                                    active_tab_resp = Some(resp);
+                                                }
+                                            });
+                                        });
+                                    });
+                                let sr = strip_resp.rect();
+                                if sr.w > 0.0 && sr.h > 0.0 {
+                                    app.main_view.group_strip_rect = sr;
                                 }
-                                if resp.hovered() {
-                                    if app.main_view.drag.active.is_none() {
-                                        ui.set_cursor(CursorIcon::Pointer);
-                                    }
-                                    if app.settings.hover_switch
-                                        && !interacting
-                                        && !dragging_active
-                                        && !active
-                                        && !app.main_view.search_open
-                                    {
-                                        hovered_tab_for_switch = Some(id);
-                                    }
-                                }
-                                if resp.pressed()
-                                    && ui.input().pressed
-                                    && !interacting
-                                    && !app.main_view.batch_mode
-                                    && !app.main_view.search_open
-                                {
-                                    pending_drag_press = Some((
-                                        DragPayload::Collection {
-                                            id,
-                                            name: name.clone(),
-                                            is_group: true,
-                                        },
-                                        resp.rect(),
-                                    ));
-                                }
-                                if resp.clicked()
-                                    && !app.main_view.drag.suppress_click_until_release
-                                {
-                                    app.main_view.nav_focus = Some(NavFocus::Group(id));
-                                    app.main_view.non_grid_focused = true;
-                                    if !active {
-                                        pending_select = Some(id);
-                                    }
-                                }
-                                if resp.secondary_clicked() {
-                                    app.main_view.nav_focus = Some(NavFocus::Group(id));
-                                    pending_menu = Some(id);
+                                app.main_view.group_slider_count = groups.len();
+                                if app.main_view.group_rects.len() > groups.len() * 2 {
+                                    app.main_view
+                                        .group_rects
+                                        .retain(|gid, _| groups.iter().any(|(id, _)| id == gid));
                                 }
                             });
-                        }
+
+                        let bar_hovered = pointer
+                            .is_some_and(|(px, py)| app.main_view.group_bar_rect.contains(px, py));
+                        let slim_interacted = render_slim_scrollbar(
+                            ui,
+                            SlimScrollbar {
+                                key: "grp_slim_sb",
+                                horizontal: true,
+                                scroll_resp: &scroll_resp,
+                                container_hovered: bar_hovered,
+                                disabled: interacting
+                                    || dragging_active
+                                    || app.main_view.search_open,
+                                allow_wheel: !app.settings.wheel_switch_tabs,
+                                drag_grab: &mut app.main_view.group_scroll_drag,
+                                last_offset: &mut app.main_view.last_group_scroll_offset,
+                                palette,
+                            },
+                        );
+                        (scroll_resp, slim_interacted)
                     });
 
                 // Fixed "+" new group button (28x28 chrome icon button)
@@ -831,7 +1147,7 @@ pub(super) fn render_group_tabs(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fl
                     open_inline_new(app, true, 0);
                 }
 
-                scroll_resp
+                (scroll_resp, slim_interacted)
             });
 
         app.main_view.group_bar_rect = bar_resp.rect();
@@ -861,7 +1177,9 @@ pub(super) fn render_group_tabs(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fl
             && !app.main_view.search_open
             && !ui.input().command
             && (ui.input().scroll != 0.0 || ui.input().scroll_x != 0.0);
-        if let Some(target) = app.main_view.pending_group_scroll.take() {
+        if slim_interacted {
+            // Drag or wheel interaction on the slim scrollbar already updated scroll offset.
+        } else if let Some(target) = app.main_view.pending_group_scroll.take() {
             let clamped = ui
                 .scroll_metrics(&scroll_resp)
                 .map_or(target, |m| target.clamp(0.0, m.max_offset()));
@@ -909,8 +1227,6 @@ pub(super) fn render_group_tabs(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fl
         } else if scroll_active_group && let Some(tab) = active_tab_resp {
             ui.scroll_into_view(&tab);
         }
-
-        ui_helpers::hairline_h(ui, palette, palette.stroke);
     });
 
     // Apply deferred actions from group tabs
@@ -979,266 +1295,414 @@ pub(super) fn render_category_rail(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: 
     let mut hovered_spring_cat: Option<i64> = None;
     let mut ext_hit_cat: Option<i64> = None;
 
-    let (scroll_resp, rail_resp) = ui
+    if app.main_view.cat_slider_group != app.group {
+        app.main_view.cat_slider_group = app.group;
+        app.main_view.cat_rects.clear();
+        app.main_view.cat_slider_snap = true;
+    }
+
+    let ((scroll_resp, slim_interacted), rail_resp) = ui
         .column()
         .w(76)
         .h_fill()
-        .pl(5)
-        .pr(3)
-        .py(4)
+        .pl(6)
+        .pr(0)
+        .pt(0)
+        .pb(6)
         .gap(2)
         .bg(palette.navigation)
         .children_with_response(|ui| {
-            let (_, scroll_resp) = ui
-                .scroll()
-                .w_fill()
-                .h(Sizing::FILL)
-                .gap(2)
-                .children_with_response(|ui| {
-                    for (id, name, linked, linked_path) in &categories {
-                        let id = *id;
-                        let linked = *linked;
-                        let active = id == app.collection;
-
-                        ui.key(("cat", id), |ui| {
-                            let rect_key = ("cat_rect", id);
-                            let prev_rect: cpui::Rect = ui.local(rect_key, cpui::Rect::default);
-                            let pointer_over =
-                                pointer.is_some_and(|(px, py)| prev_rect.contains(px, py));
-                            let ext_inside = ext_hover
-                                && app.main_view.cat_rail_rect.contains(ext_x, ext_y)
-                                && prev_rect.contains(ext_x, ext_y);
-                            if ext_inside {
-                                ext_hit_cat = Some(id);
-                            }
-
-                            let mut drop_mode = 0i32;
-                            let mut insert_after = false;
-                            let mut entry_clash = false;
-
-                            if pointer_over && let Some(payload) = app.main_view.drag.active.clone()
-                            {
-                                match payload {
-                                    DragPayload::Collection { id: src_id, .. } => {
-                                        drop_mode =
-                                            nav_collection_drop_mode(&app.collections, src_id, id);
-                                        if let Some((_, py)) = pointer {
-                                            insert_after = py > prev_rect.y + prev_rect.h * 0.5;
-                                        }
-                                        if drop_mode == 1 {
-                                            app.main_view.drag.drop_action =
-                                                Some(DropAction::ReorderCollection {
-                                                    target_id: id,
-                                                    after: insert_after,
-                                                });
-                                            app.main_view.drag.drop_clash = false;
-                                            app.main_view.drag.drop_hint.clear();
-                                        }
-                                    }
-                                    DragPayload::Entry {
-                                        id: entry_id,
-                                        source_category,
+            let (scroll_resp, slim_interacted) =
+                ui.row().w_fill().h(Sizing::FILL).gap(0).children(|ui| {
+                    let (_, scroll_resp) =
+                        ui.scroll()
+                            .w(Sizing::FILL)
+                            .h_fill()
+                            .gap(0)
+                            .scrollbar(Scrollbar::Never)
+                            .children_with_response(|ui| {
+                                let dragging_cat = matches!(
+                                    app.main_view.drag.active,
+                                    Some(DragPayload::Collection {
+                                        is_group: false,
                                         ..
-                                    } => {
-                                        let copy = app.main_view.drag.copy_mode;
-                                        let (valid, clash, hint) = preview_entry_drop(
-                                            app,
-                                            entry_id,
-                                            source_category,
-                                            id,
-                                            copy,
-                                        );
-                                        entry_clash = clash;
-                                        app.main_view.drag.drop_clash = clash;
-                                        app.main_view.drag.drop_hint = hint;
-                                        if valid {
-                                            drop_mode = 2;
-                                            app.main_view.drag.drop_action =
-                                                Some(DropAction::CategoryEnd { dest_cat: id });
-                                            if !active {
-                                                hovered_spring_cat = Some(id);
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            let ext_blocked = ext_inside && linked;
-                            let drop_highlight = (ext_inside && !linked) || drop_mode >= 2;
-                            let bg = if active || drop_highlight {
-                                palette.selection
-                            } else {
-                                transparent()
-                            };
-                            let border_color = if ext_blocked
-                                || (entry_clash && pointer_over && dragging_active)
-                            {
-                                palette.danger
-                            } else if drop_highlight {
-                                palette.accent
-                            } else {
-                                transparent()
-                            };
-                            let border_w = if drop_highlight
-                                || ext_blocked
-                                || (entry_clash && pointer_over && dragging_active)
-                            {
-                                1.0
-                            } else {
-                                0.0
-                            };
-
-                            let pill_min_h = if linked { 38 } else { 28 };
-                            let (_, resp) = ui
-                                .stack()
-                                .w_fill()
-                                .min_h(pill_min_h)
-                                .rounded(palette.radius_md)
-                                .bg(bg)
-                                .border(border_w, border_color)
-                                .hover(|s| {
-                                    if active || drop_highlight {
-                                        s
-                                    } else {
-                                        s.bg(palette.hover)
-                                    }
-                                })
-                                .active(|s| s.bg(palette.active))
-                                .children_with_response(|ui| {
-                                    ui.column()
-                                        .w_fill()
-                                        .min_h(pill_min_h)
-                                        .pl(6)
-                                        .pr(6)
-                                        .py(4)
-                                        .gap(2)
-                                        .justify_center()
-                                        .children(|ui| {
-                                            // Wrapping category name (never truncated single-line)
-                                            ui.text(name)
-                                                .text_size(13)
-                                                .w_fill()
-                                                .text_color(if active || drop_highlight {
-                                                    palette.accent
-                                                } else {
-                                                    palette.foreground
-                                                })
-                                                .font_weight(FontWeight::NORMAL);
-                                            if linked {
-                                                ui.row().w_fill().gap(3).items_center().children(
-                                                    |ui| {
-                                                        ui.icon(IconName::Folder)
-                                                            .size(9)
-                                                            .text_color(if active {
-                                                                palette.accent
-                                                            } else {
-                                                                palette.muted
-                                                            });
-                                                        ui.text(i18n::t("镜像", "Link"))
-                                                            .text_size(9.5)
-                                                            .text_color(if active {
-                                                                palette.accent.alpha(0.85)
-                                                            } else {
-                                                                palette.muted
-                                                            })
-                                                            .truncate();
-                                                    },
-                                                );
+                                    })
+                                );
+                                let list_rect = app.main_view.cat_list_rect;
+                                let active_rect =
+                                    app.main_view.cat_rects.get(&app.collection).copied();
+                                let has_slider = !dragging_cat
+                                    && list_rect.h > 0.0
+                                    && active_rect.is_some_and(|r| r.h > 0.0);
+                                let mut slider_yh: Option<(f32, f32)> = None;
+                                let (_, list_resp) =
+                                    ui.stack().w_fill().children_with_response(|ui| {
+                                        ui.key("cat_slider_bg", |ui| {
+                                            if has_slider && let Some(ar) = active_rect {
+                                                let rel_y = (((ar.y - list_rect.y).max(0.0)) * 2.0)
+                                                    .round()
+                                                    * 0.5;
+                                                let rel_h = (ar.h * 2.0).round() * 0.5;
+                                                if app.main_view.cat_slider_snap
+                                                    || app.main_view.cat_slider_count
+                                                        != categories.len()
+                                                {
+                                                    ui.snap_length("cat_y", rel_y);
+                                                    ui.snap_length("cat_h", rel_h);
+                                                    app.main_view.cat_slider_snap = false;
+                                                }
+                                                let slide = crate::theme::motion_nav_slide();
+                                                let sy =
+                                                    ui.animate_length_with("cat_y", rel_y, slide);
+                                                let sh =
+                                                    ui.animate_length_with("cat_h", rel_h, slide);
+                                                slider_yh = Some((sy, sh));
+                                                ui.row()
+                                                    .absolute()
+                                                    .left(0)
+                                                    .right(0)
+                                                    .top(sy)
+                                                    .h(sh)
+                                                    .rounded(palette.radius_md)
+                                                    .bg(palette.nav_active_bg)
+                                                    .border(
+                                                        palette.hairline,
+                                                        palette.nav_active_border,
+                                                    );
                                             }
                                         });
-                                    // Fluent active vertical accent pill (`left(0)`, `w(3)`, fixed `h(16)`, centered)
-                                    if active {
-                                        ui.column()
-                                            .absolute()
-                                            .left(0)
-                                            .top(0)
-                                            .bottom(0)
-                                            .w(3)
-                                            .justify_center()
-                                            .children(|ui| {
-                                                ui.row().w(3).h(16).rounded(2).bg(palette.accent);
-                                            });
-                                    }
-                                    // Reorder insertion bar
-                                    if drop_mode == 1 {
-                                        let bar = ui
-                                            .row()
-                                            .absolute()
-                                            .left(2)
-                                            .right(2)
-                                            .h(2.0)
-                                            .rounded(1)
-                                            .bg(palette.accent);
-                                        if insert_after {
-                                            bar.bottom(0);
-                                        } else {
-                                            bar.top(0);
+                                        ui.key("cat_list_col", |ui| {
+                                            ui.column().w_fill().gap(2).children(|ui| {
+                                                for (id, name, linked, linked_path) in &categories {
+                                                    let id = *id;
+                                                    let linked = *linked;
+                                                    let active = id == app.collection;
+
+                                                    ui.key(("cat", id), |ui| {
+                                        let rect_key = ("cat_rect", id);
+                                        let prev_rect: cpui::Rect =
+                                            ui.local(rect_key, cpui::Rect::default);
+                                        let pointer_over = pointer
+                                            .is_some_and(|(px, py)| prev_rect.contains(px, py));
+                                        let ext_inside = ext_hover
+                                            && app.main_view.cat_rail_rect.contains(ext_x, ext_y)
+                                            && prev_rect.contains(ext_x, ext_y);
+                                        if ext_inside {
+                                            ext_hit_cat = Some(id);
                                         }
-                                    }
-                                });
 
-                            ui.local_mut(rect_key, cpui::Rect::default, |r| *r = resp.rect());
+                                        let mut drop_mode = 0i32;
+                                        let mut insert_after = false;
+                                        let mut entry_clash = false;
 
-                            if active {
-                                active_cat_resp = Some(resp);
-                            }
+                                        if pointer_over
+                                            && let Some(payload) = app.main_view.drag.active.clone()
+                                        {
+                                            match payload {
+                                                DragPayload::Collection { id: src_id, .. } => {
+                                                    drop_mode = nav_collection_drop_mode(
+                                                        &app.collections,
+                                                        src_id,
+                                                        id,
+                                                    );
+                                                    if let Some((_, py)) = pointer {
+                                                        insert_after =
+                                                            py > prev_rect.y + prev_rect.h * 0.5;
+                                                    }
+                                                    if drop_mode == 1 {
+                                                        app.main_view.drag.drop_action =
+                                                            Some(DropAction::ReorderCollection {
+                                                                target_id: id,
+                                                                after: insert_after,
+                                                            });
+                                                        app.main_view.drag.drop_clash = false;
+                                                        app.main_view.drag.drop_hint.clear();
+                                                    }
+                                                }
+                                                DragPayload::Entry {
+                                                    id: entry_id,
+                                                    source_category,
+                                                    ..
+                                                } => {
+                                                    let copy = app.main_view.drag.copy_mode;
+                                                    let (valid, clash, hint) = preview_entry_drop(
+                                                        app,
+                                                        entry_id,
+                                                        source_category,
+                                                        id,
+                                                        copy,
+                                                    );
+                                                    entry_clash = clash;
+                                                    app.main_view.drag.drop_clash = clash;
+                                                    app.main_view.drag.drop_hint = hint;
+                                                    if valid {
+                                                        drop_mode = 2;
+                                                        app.main_view.drag.drop_action =
+                                                            Some(DropAction::CategoryEnd {
+                                                                dest_cat: id,
+                                                            });
+                                                        if !active {
+                                                            hovered_spring_cat = Some(id);
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
 
-                            if linked {
-                                ui.tooltip(
-                                    &resp,
-                                    format!(
-                                        "{}\n{linked_path}",
-                                        i18n::t(
-                                            "关联文件夹（只读镜像）",
-                                            "Linked folder (read-only)"
-                                        )
-                                    ),
-                                );
-                            } else if resp.hovered() {
-                                ui.tooltip(&resp, name);
-                            }
+                                        let ext_blocked = ext_inside && linked;
+                                        let drop_highlight =
+                                            (ext_inside && !linked) || drop_mode >= 2;
+                                        let bg = if drop_highlight {
+                                            palette.selection
+                                        } else if active && !has_slider {
+                                            palette.nav_active_bg
+                                        } else {
+                                            transparent()
+                                        };
+                                        let border_color = if ext_blocked
+                                            || (entry_clash && pointer_over && dragging_active)
+                                        {
+                                            palette.danger
+                                        } else if drop_highlight {
+                                            palette.accent
+                                        } else if active && !has_slider {
+                                            palette.nav_active_border
+                                        } else {
+                                            transparent()
+                                        };
+                                        let border_w = if drop_highlight
+                                            || ext_blocked
+                                            || (entry_clash && pointer_over && dragging_active)
+                                        {
+                                            1.0
+                                        } else if active && !has_slider {
+                                            palette.hairline
+                                        } else {
+                                            0.0
+                                        };
 
-                            if resp.hovered() {
-                                if app.main_view.drag.active.is_none() {
-                                    ui.set_cursor(CursorIcon::Pointer);
+                                        let pill_min_h = if linked { 38 } else { 28 };
+                                        let (_, resp) = ui
+                                            .stack()
+                                            .w_fill()
+                                            .min_h(pill_min_h)
+                                            .rounded(palette.radius_md)
+                                            .bg(bg)
+                                            .border(border_w, border_color)
+                                            .hover(|s| {
+                                                if active || drop_highlight {
+                                                    s
+                                                } else {
+                                                    s.bg(palette.hover)
+                                                }
+                                            })
+                                            .active(|s| s.bg(palette.active))
+                                            .children_with_response(|ui| {
+                                                ui.column()
+                                                    .w_fill()
+                                                    .min_h(pill_min_h)
+                                                    .pl(7)
+                                                    .pr(5)
+                                                    .py(4)
+                                                    .gap(2)
+                                                    .justify_center()
+                                                    .children(|ui| {
+                                                        // Wrapping category name (never truncated single-line)
+                                                        ui.text(name)
+                                                            .text_size(12.5)
+                                                            .w_fill()
+                                                            .text_color(if drop_highlight {
+                                                                palette.accent
+                                                            } else {
+                                                                palette.foreground
+                                                            })
+                                                            .font_weight(if active {
+                                                                FontWeight::SEMIBOLD
+                                                            } else {
+                                                                FontWeight::NORMAL
+                                                            });
+                                                        if linked {
+                                                            ui.row()
+                                                                .w_fill()
+                                                                .gap(3)
+                                                                .items_center()
+                                                                .children(|ui| {
+                                                                    ui.icon(IconName::Folder)
+                                                                        .size(9)
+                                                                        .text_color(
+                                                                            if active
+                                                                                || drop_highlight
+                                                                            {
+                                                                                palette.accent
+                                                                            } else {
+                                                                                palette.muted
+                                                                            },
+                                                                        );
+                                                                    ui.text(i18n::t(
+                                                                        "镜像", "Link",
+                                                                    ))
+                                                                    .text_size(9.5)
+                                                                    .text_color(
+                                                                        if active || drop_highlight
+                                                                        {
+                                                                            palette.accent
+                                                                        } else {
+                                                                            palette.muted
+                                                                        },
+                                                                    )
+                                                                    .truncate();
+                                                                });
+                                                        }
+                                                    });
+                                                // Fallback active vertical accent pill when slider rect unavailable
+                                                if active && !has_slider {
+                                                    ui.column()
+                                                        .absolute()
+                                                        .left(0)
+                                                        .top(0)
+                                                        .bottom(0)
+                                                        .w(3)
+                                                        .justify_center()
+                                                        .children(|ui| {
+                                                            ui.row()
+                                                                .w(3)
+                                                                .h(16)
+                                                                .rounded(1.5)
+                                                                .bg(palette.accent);
+                                                        });
+                                                }
+                                                // Reorder insertion bar
+                                                if drop_mode == 1 {
+                                                    let bar = ui
+                                                        .row()
+                                                        .absolute()
+                                                        .left(2)
+                                                        .right(2)
+                                                        .h(2.0)
+                                                        .rounded(1)
+                                                        .bg(palette.accent);
+                                                    if insert_after {
+                                                        bar.bottom(0);
+                                                    } else {
+                                                        bar.top(0);
+                                                    }
+                                                }
+                                            });
+
+                                        let cat_rect = resp.rect();
+                                        ui.local_mut(rect_key, cpui::Rect::default, |r| {
+                                            *r = cat_rect
+                                        });
+                                        if cat_rect.w > 0.0 && cat_rect.h > 0.0 {
+                                            app.main_view.cat_rects.insert(id, cat_rect);
+                                        }
+
+                                        if active {
+                                            active_cat_resp = Some(resp);
+                                        }
+
+                                        if linked {
+                                            ui.tooltip(
+                                                &resp,
+                                                format!(
+                                                    "{}\n{linked_path}",
+                                                    i18n::t(
+                                                        "关联文件夹（只读镜像）",
+                                                        "Linked folder (read-only)"
+                                                    )
+                                                ),
+                                            );
+                                        } else if resp.hovered() {
+                                            ui.tooltip(&resp, name);
+                                        }
+
+                                        if resp.hovered() {
+                                            if app.main_view.drag.active.is_none() {
+                                                ui.set_cursor(CursorIcon::Pointer);
+                                            }
+                                            if app.settings.hover_switch
+                                                && !interacting
+                                                && !dragging_active
+                                                && !active
+                                                && !app.main_view.search_open
+                                                && app.main_view.cat_scroll_drag.is_none()
+                                            {
+                                                hovered_cat_for_switch = Some(id);
+                                            }
+                                        }
+                                        if resp.pressed()
+                                            && ui.input().pressed
+                                            && !interacting
+                                            && !app.main_view.batch_mode
+                                            && !app.main_view.search_open
+                                        {
+                                            pending_drag_press = Some((
+                                                DragPayload::Collection {
+                                                    id,
+                                                    name: name.clone(),
+                                                    is_group: false,
+                                                },
+                                                resp.rect(),
+                                            ));
+                                        }
+                                        if resp.clicked()
+                                            && !app.main_view.drag.suppress_click_until_release
+                                        {
+                                            app.main_view.nav_focus = Some(NavFocus::Category(id));
+                                            app.main_view.non_grid_focused = true;
+                                            if !active {
+                                                pending_select = Some(id);
+                                            }
+                                        }
+                                        if resp.secondary_clicked() {
+                                            app.main_view.nav_focus = Some(NavFocus::Category(id));
+                                            pending_menu = Some(id);
+                                        }
+                                    });
+                                                }
+                                            });
+                                        });
+                                        ui.key("cat_slider_bar", |ui| {
+                                            if let Some((sy, sh)) = slider_yh {
+                                                ui.row()
+                                                    .absolute()
+                                                    .left(0)
+                                                    .top(sy + (sh - 16.0).max(0.0) * 0.5)
+                                                    .w(3)
+                                                    .h(16)
+                                                    .rounded(1.5)
+                                                    .bg(palette.accent);
+                                            }
+                                        });
+                                    });
+                                let lr = list_resp.rect();
+                                if lr.w > 0.0 && lr.h > 0.0 {
+                                    app.main_view.cat_list_rect = lr;
                                 }
-                                if app.settings.hover_switch
-                                    && !interacting
-                                    && !dragging_active
-                                    && !active
-                                    && !app.main_view.search_open
-                                {
-                                    hovered_cat_for_switch = Some(id);
+                                app.main_view.cat_slider_count = categories.len();
+                                if app.main_view.cat_rects.len() > categories.len() * 2 {
+                                    app.main_view.cat_rects.retain(|cid, _| {
+                                        categories.iter().any(|(id, _, _, _)| id == cid)
+                                    });
                                 }
-                            }
-                            if resp.pressed()
-                                && ui.input().pressed
-                                && !interacting
-                                && !app.main_view.batch_mode
-                                && !app.main_view.search_open
-                            {
-                                pending_drag_press = Some((
-                                    DragPayload::Collection {
-                                        id,
-                                        name: name.clone(),
-                                        is_group: false,
-                                    },
-                                    resp.rect(),
-                                ));
-                            }
-                            if resp.clicked() && !app.main_view.drag.suppress_click_until_release {
-                                app.main_view.nav_focus = Some(NavFocus::Category(id));
-                                app.main_view.non_grid_focused = true;
-                                if !active {
-                                    pending_select = Some(id);
-                                }
-                            }
-                            if resp.secondary_clicked() {
-                                app.main_view.nav_focus = Some(NavFocus::Category(id));
-                                pending_menu = Some(id);
-                            }
-                        });
-                    }
+                            });
+                    let rail_hovered = pointer
+                        .is_some_and(|(px, py)| app.main_view.cat_rail_rect.contains(px, py));
+                    let slim_interacted = render_slim_scrollbar(
+                        ui,
+                        SlimScrollbar {
+                            key: "cat_slim_sb",
+                            horizontal: false,
+                            scroll_resp: &scroll_resp,
+                            container_hovered: rail_hovered,
+                            disabled: interacting || dragging_active || app.main_view.search_open,
+                            allow_wheel: !app.settings.wheel_switch_tabs,
+                            drag_grab: &mut app.main_view.cat_scroll_drag,
+                            last_offset: &mut app.main_view.last_cat_scroll_offset,
+                            palette,
+                        },
+                    );
+                    (scroll_resp, slim_interacted)
                 });
             // Bottom left-aligned 28x28 chrome icon button to create a new subcategory
             let add_cat_tip = i18n::t("新建子分类", "New Category");
@@ -1258,7 +1722,7 @@ pub(super) fn render_category_rail(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: 
                 open_inline_new(app, false, app.group);
             }
 
-            scroll_resp
+            (scroll_resp, slim_interacted)
         });
 
     app.main_view.cat_rail_rect = rail_resp.rect();
@@ -1289,7 +1753,9 @@ pub(super) fn render_category_rail(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: 
         && !app.main_view.search_open
         && !ui.input().command
         && ui.input().scroll != 0.0;
-    if let Some(target) = app.main_view.pending_cat_scroll.take() {
+    if slim_interacted {
+        // Drag or wheel interaction on the slim scrollbar already updated scroll offset.
+    } else if let Some(target) = app.main_view.pending_cat_scroll.take() {
         let clamped = ui
             .scroll_metrics(&scroll_resp)
             .map_or(target, |m| target.clamp(0.0, m.max_offset()));

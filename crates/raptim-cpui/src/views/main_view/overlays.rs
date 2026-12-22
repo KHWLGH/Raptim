@@ -188,7 +188,13 @@ pub(super) fn tick_toast_timers(app: &mut CpuiApp, ui: &mut Ui<'_>, now: Instant
 // -----------------------------------------------------------------------------
 
 #[inline(never)]
-pub(super) fn render_search_overlay(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
+pub(super) fn render_search_overlay(
+    app: &mut CpuiApp,
+    ui: &mut Ui<'_>,
+    palette: &FluentPalette,
+    progress: f32,
+) {
+    let t = progress.clamp(0.0, 1.0);
     let batch_mode = app.main_view.batch_mode;
     let scale = ui.scale_factor().max(0.5);
     let edge = target_physical_edge(24, scale);
@@ -217,7 +223,7 @@ pub(super) fn render_search_overlay(app: &mut CpuiApp, ui: &mut Ui<'_>, palette:
         .pt(6)
         .px(if wide_card_w.is_some() { 12 } else { 8 })
         .pb(if batch_mode { 56 } else { 8 })
-        .bg(palette.scrim);
+        .bg(palette.scrim.alpha(palette.scrim.a * t));
     if wide_card_w.is_some() {
         scrim = scrim.items_center();
     }
@@ -230,7 +236,9 @@ pub(super) fn render_search_overlay(app: &mut CpuiApp, ui: &mut Ui<'_>, palette:
             .bg(palette.elevated)
             .border(palette.hairline, palette.stroke)
             .rounded(palette.radius_lg)
-            .shadow_md();
+            .shadow_md()
+            .opacity(t)
+            .offset(0.0, (1.0 - t) * -8.0);
         card = if let Some(card_w) = wide_card_w {
             card.w(card_w).h_fill()
         } else {
@@ -671,15 +679,23 @@ pub(super) fn toast_close_button(
 // -----------------------------------------------------------------------------
 
 #[inline(never)]
-pub(super) fn render_batch_bar(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
+pub(super) fn render_batch_bar(
+    app: &mut CpuiApp,
+    ui: &mut Ui<'_>,
+    palette: &FluentPalette,
+    progress: f32,
+) {
+    let t = progress.clamp(0.0, 1.0);
     let (count, hidden, all_selected) = batch_selection_summary(app);
     if count == 0 {
         app.main_view.batch_popover_open = false;
     }
 
     // Selected items popover anchored right above the bottom batch bar
-    if app.main_view.batch_popover_open && count > 0 {
-        render_batch_selection_popover(app, ui, palette, count);
+    let pop_open = app.main_view.batch_popover_open && count > 0;
+    let pop_t = ui.animate_enter("batch_popover", pop_open, crate::theme::motion_overlay());
+    if pop_open {
+        render_batch_selection_popover(app, ui, palette, count, pop_t);
     }
 
     let mut toggle_popover = false;
@@ -706,6 +722,8 @@ pub(super) fn render_batch_bar(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Flu
         .border(palette.hairline, palette.elevated_stroke)
         .rounded(palette.radius_lg)
         .shadow_md()
+        .opacity(t)
+        .offset(0.0, (1.0 - t) * 10.0)
         .children_with_response(|ui| {
             // Clickable selected count pill (no chevron icon inside) -> toggles selected items popover
             let count_label = if hidden > 0 {
@@ -858,7 +876,9 @@ fn render_batch_selection_popover(
     ui: &mut Ui<'_>,
     palette: &FluentPalette,
     count: usize,
+    progress: f32,
 ) {
+    let t = progress.clamp(0.0, 1.0);
     let scale = ui.scale_factor().max(0.5);
     let edge = target_physical_edge(18, scale);
     let visible_ids = if app.main_view.search_open {
@@ -887,6 +907,8 @@ fn render_batch_selection_popover(
         .border(palette.hairline, palette.elevated_stroke)
         .rounded(palette.radius_lg)
         .shadow_md()
+        .opacity(t)
+        .offset(0.0, (1.0 - t) * 6.0)
         .children_with_response(|ui| {
             ui.row()
                 .w_fill()
@@ -1098,30 +1120,31 @@ pub(super) fn render_modals(
     ui: &mut Ui<'_>,
     palette: &FluentPalette,
     composing_blocked: bool,
+    progress: f32,
 ) {
     if app.main_view.inline_kind != 0 {
-        render_inline_name_modal(app, ui, palette, composing_blocked);
+        render_inline_name_modal(app, ui, palette, composing_blocked, progress);
     }
     if app.main_view.batch_target_open {
-        render_batch_target_modal(app, ui, palette);
+        render_batch_target_modal(app, ui, palette, progress);
     }
     if app.main_view.batch_confirm {
-        render_batch_confirm_modal(app, ui, palette);
+        render_batch_confirm_modal(app, ui, palette, progress);
     }
     if app.main_view.delete_collection.is_some() {
-        render_delete_collection_modal(app, ui, palette);
+        render_delete_collection_modal(app, ui, palette, progress);
     }
     if app.main_view.confirm_delete.is_some() {
-        render_delete_item_modal(app, ui, palette);
+        render_delete_item_modal(app, ui, palette, progress);
     }
     if app.main_view.confirm_action.is_some() {
-        render_confirm_action_modal(app, ui, palette);
+        render_confirm_action_modal(app, ui, palette, progress);
     }
     if app.main_view.confirm_link.is_some() {
-        render_confirm_link_modal(app, ui, palette);
+        render_confirm_link_modal(app, ui, palette, progress);
     }
     if app.main_view.relocate_notice.is_some() {
-        render_relocate_modal(app, ui, palette);
+        render_relocate_modal(app, ui, palette, progress);
     }
 }
 
@@ -1131,6 +1154,7 @@ fn render_inline_name_modal(
     ui: &mut Ui<'_>,
     palette: &FluentPalette,
     composing_blocked: bool,
+    progress: f32,
 ) {
     let title = match app.main_view.inline_kind {
         1 => i18n::t("修改名称", "Rename"),
@@ -1140,7 +1164,7 @@ fn render_inline_name_modal(
     let mut commit = false;
     let mut cancel = false;
 
-    ui_helpers::centered_modal_card(ui, palette, 320.0, &mut |ui| {
+    ui_helpers::centered_modal_card_animated(ui, palette, 320.0, progress, &mut |ui| {
         ui.text(title)
             .text_size(14)
             .font_semibold()
@@ -1201,7 +1225,12 @@ fn render_inline_name_modal(
 }
 
 #[inline(never)]
-fn render_batch_target_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
+fn render_batch_target_modal(
+    app: &mut CpuiApp,
+    ui: &mut Ui<'_>,
+    palette: &FluentPalette,
+    progress: f32,
+) {
     let nodes = build_destination_nodes(app);
     let (_, hidden, _) = batch_selection_summary(app);
     let is_copy = app.main_view.batch_action == 1;
@@ -1224,13 +1253,14 @@ fn render_batch_target_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fluen
     let (pad_l, pad_r, pad_t, pad_b) =
         super::dock_insets(app.main_view.dock_edge, app.main_view.dock_overhang_dip);
 
+    let t = progress.clamp(0.0, 1.0);
     let _ = ui
         .overlay(Place::Fill)
         .pl(12.0 + pad_l)
         .pr(12.0 + pad_r)
         .pt(38.0 + pad_t)
         .pb(12.0 + pad_b)
-        .bg(palette.scrim)
+        .bg(palette.scrim.alpha(palette.scrim.a * t))
         .children_with_response(|ui| {
             let _ = ui
                 .column()
@@ -1241,6 +1271,8 @@ fn render_batch_target_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fluen
                 .border(palette.hairline, palette.elevated_stroke)
                 .rounded(palette.radius_lg)
                 .shadow_md()
+                .opacity(t)
+                .offset(0.0, (1.0 - t) * 8.0)
                 .children_with_response(|ui| {
                     if ui_helpers::modal_header(ui, palette, title) {
                         close_modal = true;
@@ -1408,7 +1440,12 @@ fn render_batch_target_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fluen
 }
 
 #[inline(never)]
-fn render_batch_confirm_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
+fn render_batch_confirm_modal(
+    app: &mut CpuiApp,
+    ui: &mut Ui<'_>,
+    palette: &FluentPalette,
+    progress: f32,
+) {
     let (count, hidden, _) = batch_selection_summary(app);
     let title = if i18n::is_en() {
         format!(
@@ -1425,7 +1462,7 @@ fn render_batch_confirm_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Flue
     let mut cancel = false;
     let mut confirm = false;
 
-    ui_helpers::centered_modal_card(ui, palette, 340.0, &mut |ui| {
+    ui_helpers::centered_modal_card_animated(ui, palette, 340.0, progress, &mut |ui| {
         ui_helpers::text_styled(ui, &title, 14.0, true, palette.foreground);
         ui_helpers::text_styled(
             ui,
@@ -1471,7 +1508,12 @@ fn render_batch_confirm_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Flue
 }
 
 #[inline(never)]
-fn render_delete_collection_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
+fn render_delete_collection_modal(
+    app: &mut CpuiApp,
+    ui: &mut Ui<'_>,
+    palette: &FluentPalette,
+    progress: f32,
+) {
     let Some(mut modal) = app.main_view.delete_collection.clone() else {
         return;
     };
@@ -1491,7 +1533,7 @@ fn render_delete_collection_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &
     let mut cancel = false;
     let mut confirm = false;
 
-    ui_helpers::centered_modal_card(ui, palette, 340.0, &mut |ui| {
+    ui_helpers::centered_modal_card_animated(ui, palette, 340.0, progress, &mut |ui| {
         ui.text(title)
             .text_size(14)
             .font_semibold()
@@ -1669,14 +1711,19 @@ pub(super) fn commit_delete_collection(app: &mut CpuiApp) {
 }
 
 #[inline(never)]
-fn render_delete_item_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
+fn render_delete_item_modal(
+    app: &mut CpuiApp,
+    ui: &mut Ui<'_>,
+    palette: &FluentPalette,
+    progress: f32,
+) {
     let Some((id, name)) = app.main_view.confirm_delete.clone() else {
         return;
     };
     let mut cancel = false;
     let mut confirm = false;
 
-    ui_helpers::centered_modal_card(ui, palette, 330.0, &mut |ui| {
+    ui_helpers::centered_modal_card_animated(ui, palette, 330.0, progress, &mut |ui| {
         ui_helpers::text_styled(
             ui,
             i18n::t("删除项目？", "Delete item?"),
@@ -1716,14 +1763,19 @@ fn render_delete_item_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fluent
 }
 
 #[inline(never)]
-fn render_confirm_action_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
+fn render_confirm_action_modal(
+    app: &mut CpuiApp,
+    ui: &mut Ui<'_>,
+    palette: &FluentPalette,
+    progress: f32,
+) {
     let Some((_, label)) = app.main_view.confirm_action.clone() else {
         return;
     };
     let mut cancel = false;
     let mut confirm = false;
 
-    ui_helpers::centered_modal_card(ui, palette, 340.0, &mut |ui| {
+    ui_helpers::centered_modal_card_animated(ui, palette, 340.0, progress, &mut |ui| {
         ui_helpers::text_styled(
             ui,
             i18n::t("执行系统操作？", "Run system action?"),
@@ -1763,7 +1815,12 @@ fn render_confirm_action_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Flu
 }
 
 #[inline(never)]
-fn render_confirm_link_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
+fn render_confirm_link_modal(
+    app: &mut CpuiApp,
+    ui: &mut Ui<'_>,
+    palette: &FluentPalette,
+    progress: f32,
+) {
     let Some(modal) = app.main_view.confirm_link.clone() else {
         return;
     };
@@ -1786,7 +1843,7 @@ fn render_confirm_link_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fluen
     let mut cancel = false;
     let mut confirm = false;
 
-    ui_helpers::centered_modal_card(ui, palette, 350.0, &mut |ui| {
+    ui_helpers::centered_modal_card_animated(ui, palette, 350.0, progress, &mut |ui| {
         ui_helpers::text_styled(ui, &heading, 14.0, true, palette.foreground);
         ui_helpers::callout_box(
             ui,
@@ -1819,7 +1876,12 @@ fn render_confirm_link_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fluen
 }
 
 #[inline(never)]
-fn render_relocate_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
+fn render_relocate_modal(
+    app: &mut CpuiApp,
+    ui: &mut Ui<'_>,
+    palette: &FluentPalette,
+    progress: f32,
+) {
     let Some((entry_id, message, relocatable)) = app.main_view.relocate_notice.clone() else {
         return;
     };
@@ -1852,7 +1914,7 @@ fn render_relocate_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPal
     let mut choose = false;
     let mut edit = false;
 
-    ui_helpers::centered_modal_card(ui, palette, 350.0, &mut |ui| {
+    ui_helpers::centered_modal_card_animated(ui, palette, 350.0, progress, &mut |ui| {
         ui.text(&title)
             .text_size(14)
             .font_semibold()
@@ -1924,13 +1986,14 @@ fn render_relocate_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPal
 #[inline(never)]
 pub(super) fn render_undo_toast(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
     let count = app.main_view.undo_toast.count;
-    if count == 0
-        || app.main_view.modal_open()
-        || app.main_view.inline_kind != 0
-        || app.tools_state.discover_open
-        || app.tools_state.conversion_open
-        || app.tools_state.import_open
-    {
+    let visible = count > 0
+        && !app.main_view.modal_open()
+        && app.main_view.inline_kind == 0
+        && !app.tools_state.discover_open
+        && !app.tools_state.conversion_open
+        && !app.tools_state.import_open;
+    let t = ui.animate_enter("undo_toast", visible, crate::theme::motion_overlay());
+    if !visible {
         return;
     }
 
@@ -1958,7 +2021,7 @@ pub(super) fn render_undo_toast(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fl
     let toast_w = (win_w - pad_l - pad_r - 24.0).max(120.0);
 
     ui.overlay(Place::Edge(Side::Bottom))
-        .offset(pad_l + 12.0, -(pad_b + bottom_offset))
+        .offset(pad_l + 12.0, -(pad_b + bottom_offset) + (1.0 - t) * 8.0)
         .children(|ui| {
             let (_, resp) = ui
                 .row()
@@ -1972,6 +2035,7 @@ pub(super) fn render_undo_toast(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fl
                 .border(1.0, palette.elevated_stroke)
                 .rounded(palette.radius_lg)
                 .shadow_md()
+                .opacity(t)
                 .children_with_response(|ui| {
                     ui.row().w(3).h(16).rounded(1.5).bg(if has_error {
                         palette.danger
@@ -2026,7 +2090,9 @@ pub(super) fn render_undo_toast(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fl
 
 #[inline(never)]
 pub(super) fn render_status_toast(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
-    if app.main_view.status.is_empty() {
+    let visible = !app.main_view.status.is_empty();
+    let t = ui.animate_enter("status_toast", visible, crate::theme::motion_overlay());
+    if !visible {
         return;
     }
     let undo_visible = app.main_view.undo_toast.count > 0
@@ -2049,7 +2115,7 @@ pub(super) fn render_status_toast(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &
     let toast_w = (win_w - pad_l - pad_r - 20.0).max(120.0);
 
     ui.overlay(Place::Edge(Side::Bottom))
-        .offset(pad_l + 10.0, -(pad_b + bottom_offset))
+        .offset(pad_l + 10.0, -(pad_b + bottom_offset) + (1.0 - t) * 8.0)
         .children(|ui| {
             let (_, resp) = ui
                 .row()
@@ -2064,6 +2130,7 @@ pub(super) fn render_status_toast(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &
                 .border(palette.hairline, palette.elevated_stroke)
                 .rounded(palette.radius_lg)
                 .shadow_md()
+                .opacity(t)
                 .children_with_response(|ui| {
                     ui.row().w(3).h(14).rounded(1.5).bg(palette.accent);
                     ui.text(&app.main_view.status)

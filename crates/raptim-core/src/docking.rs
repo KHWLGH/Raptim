@@ -572,7 +572,8 @@ impl FocusHide {
         if elapsed < 0.1 {
             1.
         } else if animations {
-            (1. - (elapsed - 0.1) / 0.1).clamp(0., 1.)
+            let u = ((elapsed - 0.1) / 0.13).clamp(0., 1.);
+            (1. - u) * (1. - u)
         } else {
             0.
         }
@@ -728,7 +729,7 @@ impl Motion {
             to: if hidden { 1. } else { 0. },
             started: now,
             omega: if animated {
-                if hidden { 44. } else { 48. }
+                if hidden { 30. } else { 32. }
             } else {
                 0.
             },
@@ -738,7 +739,7 @@ impl Motion {
     /// velocity through a reversal. No bounce, initial speed jump or linear tail.
     pub fn sample(self, now: std::time::Instant) -> (f32, f32, bool) {
         let t = now.saturating_duration_since(self.started).as_secs_f32();
-        if self.omega == 0. || t >= 0.4 {
+        if self.omega == 0. || t >= 0.55 {
             return (self.to, 0., true);
         }
         if t == 0. && (self.from - self.to).abs() >= 0.0018 {
@@ -905,10 +906,19 @@ mod tests {
         let (mid, vel, done) = motion.sample(now + Duration::from_millis(25));
         assert!(!done && (0. ..=1.).contains(&mid));
         let rev = Motion::new(mid, vel, false, now + Duration::from_millis(25), true);
-        assert_eq!(rev.value(now + Duration::from_millis(400)), (0., true));
+        assert_eq!(rev.value(now + Duration::from_millis(600)), (0., true));
 
         let mut fade = FocusHide::default();
         assert_eq!(fade.opacity(true, false, true, now), 1.);
+        let mid_fade = fade.opacity(true, false, true, now + Duration::from_millis(165));
+        assert!(
+            (0.0..0.5).contains(&mid_fade),
+            "ease-out midpoint should be below 0.5, got {mid_fade}"
+        );
+        assert_eq!(
+            fade.opacity(true, false, true, now + Duration::from_millis(230)),
+            0.
+        );
         assert_eq!(
             fade.opacity(true, false, true, now + Duration::from_millis(300)),
             0.

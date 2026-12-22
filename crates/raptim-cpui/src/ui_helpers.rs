@@ -238,7 +238,38 @@ pub fn scrim_modal(
     gap: f32,
     panel: &mut dyn FnMut(&mut Ui<'_>),
 ) -> bool {
-    let mut scrim = ui.overlay(Place::Fill).bg(palette.scrim).p(inset_px);
+    scrim_modal_animated(
+        ui,
+        palette,
+        inset_px,
+        centered_card,
+        max_w,
+        pad,
+        gap,
+        1.0,
+        panel,
+    )
+}
+
+/// Like [`scrim_modal`], fading the scrim and easing the modal card in by `progress` (`0..=1`).
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+pub fn scrim_modal_animated(
+    ui: &mut Ui<'_>,
+    palette: &FluentPalette,
+    inset_px: f32,
+    centered_card: bool,
+    max_w: f32,
+    pad: f32,
+    gap: f32,
+    progress: f32,
+    panel: &mut dyn FnMut(&mut Ui<'_>),
+) -> bool {
+    let t = progress.clamp(0.0, 1.0);
+    let mut scrim = ui
+        .overlay(Place::Fill)
+        .bg(palette.scrim.alpha(palette.scrim.a * t))
+        .p(inset_px);
     scrim = if centered_card {
         scrim.center()
     } else {
@@ -250,7 +281,9 @@ pub fn scrim_modal(
             .bg(palette.elevated)
             .border(palette.hairline, palette.elevated_stroke)
             .rounded(palette.radius_lg)
-            .shadow(24, 8, palette.scrim)
+            .shadow(24, 8, palette.scrim.alpha(palette.scrim.a * t))
+            .opacity(t)
+            .offset(0.0, (1.0 - t) * 6.0)
             .p(pad)
             .gap(gap);
         card = if centered_card {
@@ -500,11 +533,24 @@ pub fn centered_modal_card(
     max_w: f32,
     body: &mut dyn FnMut(&mut Ui<'_>),
 ) {
+    centered_modal_card_animated(ui, palette, max_w, 1.0, body);
+}
+
+/// Like [`centered_modal_card`], fading the scrim and easing the modal card in by `progress` (`0..=1`).
+#[inline(never)]
+pub fn centered_modal_card_animated(
+    ui: &mut Ui<'_>,
+    palette: &FluentPalette,
+    max_w: f32,
+    progress: f32,
+    body: &mut dyn FnMut(&mut Ui<'_>),
+) {
+    let t = progress.clamp(0.0, 1.0);
     let _ = ui
         .overlay(Place::Fill)
         .center()
         .p(16)
-        .bg(palette.scrim)
+        .bg(palette.scrim.alpha(palette.scrim.a * t))
         .children_with_response(|ui| {
             let _ = ui
                 .column()
@@ -516,6 +562,8 @@ pub fn centered_modal_card(
                 .border(palette.hairline, palette.elevated_stroke)
                 .rounded(palette.radius_lg)
                 .shadow_md()
+                .opacity(t)
+                .offset(0.0, (1.0 - t) * 6.0)
                 .children_with_response(|ui| body(ui));
         });
 }

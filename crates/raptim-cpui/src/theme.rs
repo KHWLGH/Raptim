@@ -10,6 +10,13 @@ pub struct FluentPalette {
     pub canvas: Color,
     pub navigation: Color,
     pub surface: Color,
+    pub workspace: Color,
+    pub workspace_tiles: Color,
+    pub tile_bg: Color,
+    pub tile_hover: Color,
+    pub tile_border: Color,
+    pub nav_active_bg: Color,
+    pub nav_active_border: Color,
     pub elevated: Color,
     pub control_bg: Color,
     pub hover: Color,
@@ -60,6 +67,13 @@ impl FluentPalette {
                 canvas,
                 navigation: canvas.mix(foreground, 0.035),
                 surface: canvas.mix(white, 0.025),
+                workspace: Color::hex(0x2b2b2b),
+                workspace_tiles: Color::hex(0x2b2b2b),
+                tile_bg: Color::hex(0x333333),
+                tile_hover: Color::hex(0x3c3c3c),
+                tile_border: Color::hex(0x424242),
+                nav_active_bg: Color::hex(0x363636),
+                nav_active_border: Color::hex(0x484848),
                 elevated: canvas.mix(white, 0.08),
                 control_bg: Color::hex(0x3a3a3a),
                 hover: canvas.mix(foreground, 0.10),
@@ -91,6 +105,13 @@ impl FluentPalette {
                 canvas,
                 navigation: canvas.mix(foreground, 0.035),
                 surface: canvas.mix(white, 0.025),
+                workspace: white,
+                workspace_tiles: Color::hex(0xf7f7f7),
+                tile_bg: white,
+                tile_hover: Color::hex(0xf1f1f1),
+                tile_border: Color::hex(0xe2e2e2),
+                nav_active_bg: white,
+                nav_active_border: Color::hex(0xdfdfdf),
                 elevated: white,
                 control_bg: white,
                 hover: canvas.mix(foreground, 0.10),
@@ -190,18 +211,37 @@ impl FluentPalette {
             control_height_lg: 36.0,
             row_height: 28.0,
             spacing: 6.0,
-            motion: 0.10,
+            motion: 0.13,
             ..base
         }
     }
 }
 
+/// Returns the `(light, dark)` `cpui::Theme` pair for Raptim, disabling motion when the OS
+/// requests reduced animations (`animations_enabled == false`).
+pub fn themes_for_animations(animations_enabled: bool) -> (Theme, Theme) {
+    let mut light = FluentPalette::for_mode(false, 1.0).to_cpui_theme();
+    let mut dark = FluentPalette::for_mode(true, 1.0).to_cpui_theme();
+    if !animations_enabled {
+        light.motion = 0.0;
+        dark.motion = 0.0;
+    }
+    (light, dark)
+}
+
 /// Returns the `(light, dark)` `cpui::Theme` pair for Raptim.
 pub fn themes() -> (Theme, Theme) {
-    (
-        FluentPalette::for_mode(false, 1.0).to_cpui_theme(),
-        FluentPalette::for_mode(true, 1.0).to_cpui_theme(),
-    )
+    themes_for_animations(true)
+}
+
+/// Shared fast-out, gentle-settle curve for sliding navigation pills and active indicators.
+pub fn motion_nav_slide() -> cpui::Motion {
+    cpui::Motion::new(0.17).cubic_bezier(0.16, 1.0, 0.3, 1.0)
+}
+
+/// Shared entrance curve for overlays, search card, batch bar, toasts, and modals.
+pub fn motion_overlay() -> cpui::Motion {
+    cpui::Motion::new(0.15).cubic_bezier(0.16, 1.0, 0.3, 1.0)
 }
 
 /// Maps `Settings::theme_mode` (`0 = System`, `1 = Light`, `2 = Dark`) to `cpui::Appearance`.
@@ -315,7 +355,19 @@ mod tests {
             assert_eq!(t.radius_lg, 8.0);
             assert_eq!(t.control_height_sm, 26.0);
             assert_eq!(t.control_height, 28.0);
+            assert!((t.motion - 0.13).abs() < 1e-4);
         }
+
+        let (no_anim_light, no_anim_dark) = themes_for_animations(false);
+        assert_eq!(no_anim_light.motion, 0.0);
+        assert_eq!(no_anim_dark.motion, 0.0);
+
+        assert_ne!(light_pal.workspace, light_pal.navigation);
+        assert_ne!(light_pal.tile_bg, light_pal.workspace_tiles);
+        assert_ne!(light_pal.nav_active_bg, light_pal.navigation);
+        assert_ne!(dark_pal.workspace, dark_pal.navigation);
+        assert_ne!(dark_pal.tile_bg, dark_pal.workspace_tiles);
+        assert_ne!(dark_pal.nav_active_bg, dark_pal.navigation);
     }
 
     #[test]

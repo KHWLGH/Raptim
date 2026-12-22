@@ -1623,6 +1623,27 @@ impl<'a> Ui<'a> {
         self.ctx.animate_with(id, 0, target, motion)
     }
 
+    /// Eases a length in logical pixels toward `target` over `motion.seconds` using
+    /// `motion.easing`. A theme with `motion` 0 turns it off.
+    pub fn animate_length_with(&mut self, key: impl Hash, target: f32, motion: Motion) -> f32 {
+        let id = self.parent.with(("animate_len", key));
+        self.ctx.animate_length_with(id, 0, target, motion)
+    }
+
+    /// Snaps the length tracked by [`Ui::animate_length_with`] for `key` directly to `value`.
+    pub fn snap_length(&mut self, key: impl Hash, value: f32) {
+        let id = self.parent.with(("animate_len", key));
+        self.ctx.hold_length(id, 0, value);
+    }
+
+    /// Returns an entrance progress (`0 -> 1`) that animates when `open` switches from `false`
+    /// to `true`, resets immediately to `0.0` while closed, and starts settled at `1.0` in a
+    /// fresh context that begins already open.
+    pub fn animate_enter(&mut self, key: impl Hash, open: bool, motion: Motion) -> f32 {
+        let id = self.parent.with(("animate_enter", key));
+        self.ctx.animate_enter(id, 0, open, motion)
+    }
+
     /// Returns a copy of the state under `key`, created with `init` the first time.
     ///
     /// Kept while declared each frame. Keys are scoped to the container. See [`Ui::local_mut`].

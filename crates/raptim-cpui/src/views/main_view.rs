@@ -359,6 +359,8 @@ pub struct MainViewState {
     pub(super) last_cat_scroll_offset: f32,
     pub(super) pending_group_scroll: Option<f32>,
     pub(super) pending_cat_scroll: Option<f32>,
+    pub(super) group_scroll_drag: Option<f32>,
+    pub(super) cat_scroll_drag: Option<f32>,
     pub(super) was_fully_collapsed: bool,
     pub(super) last_grid_scope: Option<(i64, i64, bool)>,
     pub(super) last_grid_layout: GridLayout,
@@ -384,7 +386,16 @@ pub struct MainViewState {
     pub(super) status_toast: ToastTimerState,
     pub(super) undo_toast: UndoToastState,
     pub(super) group_bar_rect: Rect,
+    pub(super) group_strip_rect: Rect,
+    pub(super) group_rects: std::collections::HashMap<i64, Rect>,
+    pub(super) group_slider_count: usize,
+    pub(super) group_slider_snap: bool,
     pub(super) cat_rail_rect: Rect,
+    pub(super) cat_list_rect: Rect,
+    pub(super) cat_rects: std::collections::HashMap<i64, Rect>,
+    pub(super) cat_slider_group: i64,
+    pub(super) cat_slider_count: usize,
+    pub(super) cat_slider_snap: bool,
     pub(super) grid_area_rect: Rect,
     drop_clash_cache: Option<(u64, i64, i64, bool, bool)>,
 }
@@ -444,6 +455,12 @@ impl MainViewState {
         self.last_cat_scroll_offset = 0.0;
         self.pending_group_scroll = Some(0.0);
         self.last_group_scroll_offset = 0.0;
+        self.group_scroll_drag = None;
+        self.cat_scroll_drag = None;
+        self.group_rects.clear();
+        self.group_slider_snap = true;
+        self.cat_rects.clear();
+        self.cat_slider_snap = true;
         self.undo_toast = UndoToastState::default();
     }
 
@@ -565,7 +582,9 @@ pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
         }
         app.main_view.drag.cancel();
         app.main_view.hover_switch_target = None;
-        ui.stack().fill().bg(palette.canvas).children(|ui| {
+        app.main_view.group_slider_snap = true;
+        app.main_view.cat_slider_snap = true;
+        ui.stack().fill().bg(palette.navigation).children(|ui| {
             render_collapsed_edge_overlay(app, ui, &palette);
         });
         return;
@@ -625,10 +644,10 @@ pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
 
     let modal_or_tools_open = app.main_view.blocks_background() || app.tools_state.any_open();
     let edge_fade_visible = app.main_view.dock_edge.is_some()
-        && app.main_view.edge_progress > 0.65
+        && app.main_view.edge_progress > 0.78
         && app.main_view.edge_strip_dip > 0.0;
 
-    ui.stack().fill().bg(palette.canvas).children(|ui| {
+    ui.stack().fill().bg(palette.navigation).children(|ui| {
         // Inset frame so docked edges keep crisp hairline borders outside the off-screen overhang.
         ui.column()
             .fill()
@@ -642,7 +661,7 @@ pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
                     // overlay is open so pointer hits and Tab focus cannot leak behind scrims).
                     ui.column()
                         .fill()
-                        .bg(palette.canvas)
+                        .bg(palette.navigation)
                         .border(palette.hairline, palette.stroke)
                         .disabled(modal_or_tools_open)
                         .children(|ui| {
@@ -663,15 +682,25 @@ pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
                                     ui.row().fill().children(|ui| {
                                         if !app.settings.hide_category_rail {
                                             chrome::render_category_rail(app, ui, &palette);
-                                            ui.column()
-                                                .w(palette.hairline)
-                                                .h_fill()
-                                                .bg(palette.subtle_stroke);
                                         }
                                         grid::render_entry_area(app, ui, &palette, surface_w);
                                     });
                                 });
                         });
+
+                    // Track entrance animations unconditionally so closed views seed at 0.0.
+                    let overlay_motion = crate::theme::motion_overlay();
+                    let search_t =
+                        ui.animate_enter("main_search", app.main_view.search_open, overlay_motion);
+                    let batch_t =
+                        ui.animate_enter("main_batch", app.main_view.batch_mode, overlay_motion);
+                    let modal_t = ui.animate_enter(
+                        "main_modal",
+                        app.main_view.blocks_background(),
+                        overlay_motion,
+                    );
+                    let tools_t =
+                        ui.animate_enter("main_tools", app.tools_state.any_open(), overlay_motion);
 
                     // In-window Search Overlay (floating scrim + card over the body)
                     if app.main_view.search_open {
@@ -680,7 +709,7 @@ pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
                             .inset(0)
                             .disabled(modal_or_tools_open)
                             .children(|ui| {
-                                overlays::render_search_overlay(app, ui, &palette);
+                                overlays::render_search_overlay(app, ui, &palette, search_t);
                             });
                     }
 
@@ -691,7 +720,7 @@ pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
                             .inset(0)
                             .disabled(modal_or_tools_open)
                             .children(|ui| {
-                                overlays::render_batch_bar(app, ui, &palette);
+                                overlays::render_batch_bar(app, ui, &palette, batch_t);
                             });
                     }
 
@@ -701,11 +730,11 @@ pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
                     }
 
                     // Inline name / batch target / delete / confirm / link / relocate modals
-                    overlays::render_modals(app, ui, &palette, composing_blocked);
+                    overlays::render_modals(app, ui, &palette, composing_blocked, modal_t);
 
                     // Embedded tools overlays (Scan & Import, Broken Links, Path Conversion)
                     if app.tools_state.any_open() {
-                        tools_view::render_overlays(app, ui, &palette);
+                        tools_view::render_overlays(app, ui, &palette, tools_t);
                     }
 
                     // 8s Undo toast & 4.2s Status toast rendered AFTER modals & tools overlays
@@ -766,10 +795,10 @@ fn render_collapsed_edge_overlay(app: &CpuiApp, ui: &mut Ui<'_>, palette: &Fluen
         return;
     };
     let strip = app.main_view.edge_strip_dip;
-    if strip <= 0.0 || app.main_view.edge_progress <= 0.65 {
+    if strip <= 0.0 || app.main_view.edge_progress <= 0.78 {
         return;
     }
-    let opacity = ((app.main_view.edge_progress - 0.65) / 0.35).clamp(0.0, 1.0);
+    let opacity = ((app.main_view.edge_progress - 0.78) / 0.22).clamp(0.0, 1.0);
     let hairline = palette.hairline;
 
     match edge {
@@ -2979,5 +3008,351 @@ mod tests {
         harness.0.main_view.edge_progress = 1.0;
         ctx.frame(&mut narrow, &mut harness);
         assert!(harness.0.main_view.was_fully_collapsed);
+    }
+
+    #[test]
+    fn sliding_nav_indicators_settle_cleanly_and_tabs_remain_clickable_with_motion_enabled() {
+        use cpui::{App, Context, Offscreen};
+        struct MainHarness(CpuiApp);
+        impl App for MainHarness {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                render(&mut self.0, ui);
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut app =
+            CpuiApp::new_headless_for_preview(dir.path().to_path_buf(), false, false).unwrap();
+        let g1 = app.store.save_collection(None, None, "工作").unwrap();
+        let g2 = app.store.save_collection(None, None, "效率").unwrap();
+        let c1 = app
+            .store
+            .save_collection(None, Some(g1), "日常应用")
+            .unwrap();
+        let c2 = app
+            .store
+            .save_collection(None, Some(g1), "开发工具")
+            .unwrap();
+        let c3 = app.store.save_collection(None, Some(g2), "终端").unwrap();
+        app.group = g1;
+        app.collection = c1;
+        app.settings.hide_category_rail = false;
+        app.refresh().unwrap();
+
+        // Use real live theme (`motion > 0`) to verify sliding indicators settle and do not twitch.
+        let (light, _) = crate::theme::themes();
+        assert!(light.motion > 0.0);
+        let mut ctx = Context::new(light);
+        let mut target = Offscreen::new(396.0, 540.0, 1.0).unwrap();
+        let mut harness = MainHarness(app);
+        let mut clock = Instant::now();
+
+        let step = |ctx: &mut Context,
+                    target: &mut Offscreen,
+                    harness: &mut MainHarness,
+                    clock: &mut Instant| {
+            *clock += Duration::from_millis(16);
+            ctx.input.time = Some(*clock);
+            ctx.frame(target, harness)
+        };
+
+        // Initial settle frames: rects populate and sliding indicators must stop requesting repaints.
+        let mut settled = false;
+        for _ in 0..25 {
+            let out = step(&mut ctx, &mut target, &mut harness, &mut clock);
+            if !out.repaint && harness.0.main_view.group_rects.contains_key(&g2) {
+                settled = true;
+                break;
+            }
+        }
+        assert!(
+            settled,
+            "sliding group/category indicators must settle with repaint == false (no twitching)"
+        );
+
+        // Clicking 2nd group tab must emit SelectGroup(g2).
+        let g2_rect = harness.0.main_view.group_rects[&g2];
+        assert!(g2_rect.w > 20.0 && g2_rect.h > 10.0);
+        let gx = g2_rect.x + g2_rect.w * 0.5;
+        let gy = g2_rect.y + g2_rect.h * 0.5;
+        ctx.input.pointer = Some((gx, gy));
+        step(&mut ctx, &mut target, &mut harness, &mut clock);
+        ctx.input.pressed = true;
+        ctx.input.down = true;
+        step(&mut ctx, &mut target, &mut harness, &mut clock);
+        ctx.input.pressed = false;
+        ctx.input.down = false;
+        ctx.input.released = true;
+        step(&mut ctx, &mut target, &mut harness, &mut clock);
+        ctx.input.released = false;
+        ctx.input.pointer = None;
+
+        let mut selected_group = None;
+        while let Ok(ev) = harness.0.events_rx.try_recv() {
+            if let AppEvent::UiCommand(UiCommand::SelectGroup(id)) = ev {
+                selected_group = Some(id);
+            }
+        }
+        assert_eq!(selected_group, Some(g2), "clicking 2nd group tab must work");
+
+        // Clicking 2nd category while on g1 must emit SelectCategory(c2).
+        let c2_rect = harness.0.main_view.cat_rects[&c2];
+        assert!(c2_rect.w > 20.0 && c2_rect.h > 10.0);
+        let cx = c2_rect.x + c2_rect.w * 0.5;
+        let cy = c2_rect.y + c2_rect.h * 0.5;
+        ctx.input.pointer = Some((cx, cy));
+        step(&mut ctx, &mut target, &mut harness, &mut clock);
+        ctx.input.pressed = true;
+        ctx.input.down = true;
+        step(&mut ctx, &mut target, &mut harness, &mut clock);
+        ctx.input.pressed = false;
+        ctx.input.down = false;
+        ctx.input.released = true;
+        step(&mut ctx, &mut target, &mut harness, &mut clock);
+        ctx.input.released = false;
+        ctx.input.pointer = None;
+
+        let mut selected_cat = None;
+        while let Ok(ev) = harness.0.events_rx.try_recv() {
+            if let AppEvent::UiCommand(UiCommand::SelectCategory(id)) = ev {
+                selected_cat = Some(id);
+            }
+        }
+        assert_eq!(selected_cat, Some(c2), "clicking 2nd category must work");
+
+        // Switch active category & group and verify indicators glide and then cleanly settle.
+        harness.0.collection = c2;
+        let mut cat_settled = false;
+        for _ in 0..30 {
+            let out = step(&mut ctx, &mut target, &mut harness, &mut clock);
+            if !out.repaint {
+                cat_settled = true;
+                break;
+            }
+        }
+        assert!(cat_settled, "category indicator must settle after switch");
+
+        harness.0.group = g2;
+        harness.0.collection = c3;
+        let mut group_settled = false;
+        for _ in 0..30 {
+            let out = step(&mut ctx, &mut target, &mut harness, &mut clock);
+            if !out.repaint {
+                group_settled = true;
+                break;
+            }
+        }
+        assert!(group_settled, "group indicator must settle after switch");
+    }
+
+    #[test]
+    fn overflowing_nav_scrollbars_never_block_group_or_category_selection_and_support_drag() {
+        use cpui::{App, Context, Offscreen};
+        struct MainHarness(CpuiApp);
+        impl App for MainHarness {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                render(&mut self.0, ui);
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut app =
+            CpuiApp::new_headless_for_preview(dir.path().to_path_buf(), false, false).unwrap();
+        app.store.ensure_categories().unwrap();
+        app.refresh().unwrap();
+        let g1 = app
+            .collections
+            .iter()
+            .find(|c| c.parent_id.is_none())
+            .unwrap()
+            .id;
+        let c1 = app
+            .collections
+            .iter()
+            .find(|c| c.parent_id == Some(g1))
+            .unwrap()
+            .id;
+        let mut g2 = 0;
+        for g in 2..=12 {
+            let gid = app
+                .store
+                .save_collection(None, None, &format!("Group {g}"))
+                .unwrap();
+            if g == 2 {
+                g2 = gid;
+            }
+        }
+        let mut c2 = 0;
+        for c in 2..=16 {
+            let cid = app
+                .store
+                .save_collection(None, Some(g1), &format!("Cat {c}"))
+                .unwrap();
+            if c == 2 {
+                c2 = cid;
+            }
+        }
+        app.settings.wheel_switch_tabs = false;
+        app.settings.hide_category_rail = false;
+        app.group = g1;
+        app.collection = c1;
+        app.refresh().unwrap();
+
+        let (light, _) = crate::theme::themes();
+        assert!(light.motion > 0.0);
+        let mut ctx = Context::new(light);
+        let mut target = Offscreen::new(396.0, 420.0, 1.0).unwrap();
+        let mut harness = MainHarness(app);
+        let mut clock = Instant::now();
+
+        let step = |ctx: &mut Context,
+                    target: &mut Offscreen,
+                    harness: &mut MainHarness,
+                    clock: &mut Instant| {
+            *clock += Duration::from_millis(16);
+            ctx.input.time = Some(*clock);
+            ctx.frame(target, harness)
+        };
+
+        let mut settled = false;
+        for _ in 0..30 {
+            let out = step(&mut ctx, &mut target, &mut harness, &mut clock);
+            if !out.repaint && harness.0.main_view.group_rects.contains_key(&g2) {
+                settled = true;
+                break;
+            }
+        }
+        assert!(settled, "initial layout and indicators must settle");
+
+        // Clicking the very bottom edge of the 2nd group tab must emit SelectGroup(g2).
+        let g2_rect = harness.0.main_view.group_rects[&g2];
+        assert!(g2_rect.w > 20.0 && g2_rect.h > 10.0);
+        let gx = g2_rect.x + g2_rect.w * 0.5;
+        let gy = g2_rect.bottom() - 2.0;
+        ctx.input.pointer = Some((gx, gy));
+        step(&mut ctx, &mut target, &mut harness, &mut clock);
+        ctx.input.pressed = true;
+        ctx.input.down = true;
+        step(&mut ctx, &mut target, &mut harness, &mut clock);
+        ctx.input.pressed = false;
+        ctx.input.down = false;
+        ctx.input.released = true;
+        step(&mut ctx, &mut target, &mut harness, &mut clock);
+        ctx.input.released = false;
+        ctx.input.pointer = None;
+
+        let mut selected_group = None;
+        while let Ok(ev) = harness.0.events_rx.try_recv() {
+            if let AppEvent::UiCommand(UiCommand::SelectGroup(id)) = ev {
+                selected_group = Some(id);
+            }
+        }
+        assert_eq!(
+            selected_group,
+            Some(g2),
+            "bottom edge of overflowing group tab must remain clickable"
+        );
+
+        // Clicking the very right edge of the 2nd category pill must emit SelectCategory(c2).
+        let c2_rect = harness.0.main_view.cat_rects[&c2];
+        assert!(c2_rect.w > 20.0 && c2_rect.h > 10.0);
+        let cx = c2_rect.right() - 2.0;
+        let cy = c2_rect.y + c2_rect.h * 0.5;
+        ctx.input.pointer = Some((cx, cy));
+        step(&mut ctx, &mut target, &mut harness, &mut clock);
+        ctx.input.pressed = true;
+        ctx.input.down = true;
+        step(&mut ctx, &mut target, &mut harness, &mut clock);
+        ctx.input.pressed = false;
+        ctx.input.down = false;
+        ctx.input.released = true;
+        step(&mut ctx, &mut target, &mut harness, &mut clock);
+        ctx.input.released = false;
+        ctx.input.pointer = None;
+
+        let mut selected_cat = None;
+        while let Ok(ev) = harness.0.events_rx.try_recv() {
+            if let AppEvent::UiCommand(UiCommand::SelectCategory(id)) = ev {
+                selected_cat = Some(id);
+            }
+        }
+        assert_eq!(
+            selected_cat,
+            Some(c2),
+            "right edge of overflowing category pill must remain clickable"
+        );
+
+        // Drag the dedicated 6 DIP horizontal group scrollbar track.
+        let bar_rect = harness.0.main_view.group_bar_rect;
+        let g_track_y = bar_rect.bottom() - 3.0;
+        let g_start_x = bar_rect.x + 24.0;
+        let g_end_x = bar_rect.right() - 48.0;
+        ctx.input.pointer = Some((g_start_x, g_track_y));
+        step(&mut ctx, &mut target, &mut harness, &mut clock);
+        ctx.input.pressed = true;
+        ctx.input.down = true;
+        step(&mut ctx, &mut target, &mut harness, &mut clock);
+        ctx.input.pressed = false;
+        ctx.input.pointer = Some((g_end_x, g_track_y));
+        step(&mut ctx, &mut target, &mut harness, &mut clock);
+        ctx.input.down = false;
+        ctx.input.released = true;
+        step(&mut ctx, &mut target, &mut harness, &mut clock);
+        ctx.input.released = false;
+        ctx.input.pointer = None;
+
+        assert!(
+            harness.0.main_view.last_group_scroll_offset > 20.0,
+            "dragging slim group scrollbar must scroll, got {}",
+            harness.0.main_view.last_group_scroll_offset
+        );
+        while let Ok(ev) = harness.0.events_rx.try_recv() {
+            assert!(
+                !matches!(ev, AppEvent::UiCommand(UiCommand::SelectGroup(_))),
+                "dragging group scrollbar must not emit SelectGroup"
+            );
+        }
+
+        // Drag the dedicated 6 DIP vertical category scrollbar track.
+        let rail_rect = harness.0.main_view.cat_rail_rect;
+        let c_track_x = rail_rect.right() - 3.0;
+        let c_start_y = rail_rect.y + 20.0;
+        let c_end_y = rail_rect.bottom() - 48.0;
+        ctx.input.pointer = Some((c_track_x, c_start_y));
+        step(&mut ctx, &mut target, &mut harness, &mut clock);
+        ctx.input.pressed = true;
+        ctx.input.down = true;
+        step(&mut ctx, &mut target, &mut harness, &mut clock);
+        ctx.input.pressed = false;
+        ctx.input.pointer = Some((c_track_x, c_end_y));
+        step(&mut ctx, &mut target, &mut harness, &mut clock);
+        ctx.input.down = false;
+        ctx.input.released = true;
+        step(&mut ctx, &mut target, &mut harness, &mut clock);
+        ctx.input.released = false;
+        ctx.input.pointer = None;
+
+        assert!(
+            harness.0.main_view.last_cat_scroll_offset > 20.0,
+            "dragging slim category scrollbar must scroll, got {}",
+            harness.0.main_view.last_cat_scroll_offset
+        );
+        while let Ok(ev) = harness.0.events_rx.try_recv() {
+            assert!(
+                !matches!(ev, AppEvent::UiCommand(UiCommand::SelectCategory(_))),
+                "dragging category scrollbar must not emit SelectCategory"
+            );
+        }
+
+        // Animations and auto-hide linger timer must settle cleanly after pointer release.
+        let mut final_settled = false;
+        for _ in 0..60 {
+            let out = step(&mut ctx, &mut target, &mut harness, &mut clock);
+            if !out.repaint {
+                final_settled = true;
+                break;
+            }
+        }
+        assert!(final_settled, "slim scrollbars must settle after release");
     }
 }

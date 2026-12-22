@@ -2612,7 +2612,7 @@ impl CpuiApp {
                     }
                 }
                 self.sync_edge_appearance(app);
-                if done || self.edge_progress > 0.60 || prev_progress > 0.60 {
+                if done || (strip > 0 && (self.edge_progress > 0.76 || prev_progress > 0.76)) {
                     shell::request_redraw_hwnd(hwnd);
                 }
             }
@@ -2798,7 +2798,11 @@ impl CpuiApp {
 
     pub fn schedule_interaction(&mut self, app: &AppControl<'_>) {
         let visible = self.is_main_visible(app);
-        let animating = visible && self.edge_motion.is_some();
+        let docked = self.phase.dock_anchor().is_some();
+        let focus_hide = !docked && self.focus_hide_active(app);
+        let focus_fading = focus_hide && platform::animations_enabled();
+        let animating =
+            visible && self.frame_clock.is_some() && (self.edge_motion.is_some() || focus_fading);
         if let Some(fc) = &self.frame_clock {
             fc.set_active(animating);
         }
@@ -2808,14 +2812,12 @@ impl CpuiApp {
             }
             return;
         }
-        let docked = self.phase.dock_anchor().is_some();
         let edge_watch = docking::needs_edge_watch(
             docked,
             self.phase.is_collapsed(),
             self.settings.edge_hover_reveal,
         );
         let hwnd = self.main_hwnd(app);
-        let focus_hide = !docked && self.focus_hide_active(app);
         let interval = session::interaction_interval(
             visible,
             focus_hide,

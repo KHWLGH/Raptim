@@ -308,8 +308,8 @@ fn sync_viewport_icons(
     app.main_view.last_icon_band_sig = sig;
 }
 
-pub(super) fn grid_area_width(surface_w: f32, waterfall: bool, hairline: f32) -> f32 {
-    (surface_w - if waterfall { 0.0 } else { 76.0 + hairline }).max(0.0)
+pub(super) fn grid_area_width(surface_w: f32, waterfall: bool, _hairline: f32) -> f32 {
+    (surface_w - if waterfall { 12.0 } else { 76.0 + 6.0 }).max(0.0)
 }
 
 /// Renders the main item browsing area (Grid / Regular List / Compact List, standard or waterfall).
@@ -405,9 +405,10 @@ pub(super) fn render_entry_area(
     // Determine viewport width and adaptive column count deterministically from the current
     // surface width so horizontal drag-resizing and post-collapse remounts never lag by a frame.
     let area_w = grid_area_width(surface_w, waterfall, palette.hairline);
-    // Subtract scroll container right margin (5 DIP, clearing the 5 DIP native resize edge),
-    // left padding (8 DIP), and the dedicated 14 DIP scrollbar gutter (`5 + 8 + 14 = 27`).
-    let avail_w = (area_w - 27.0).max(120.0);
+    // Subtract scroll container right margin (1 DIP inside 6 DIP shell gutter clears 5 DIP
+    // native resize edge), left padding (8 DIP), and the dedicated 14 DIP scrollbar gutter
+    // (`1 + 8 + 14 = 23`).
+    let avail_w = (area_w - 23.0).max(120.0);
     let (columns, row_height) = grid_metrics(
         avail_w,
         list_view,
@@ -490,13 +491,27 @@ pub(super) fn render_entry_area(
         app.collection
     };
 
-    // Main entry stack (scroll area + sticky waterfall header overlay + drag hint bar)
-    let ((scroll_resp, empty_clicked_add, empty_clicked_scan, empty_linked_act), area_resp) = ui
-        .stack()
-        .fill()
-        .overflow_hidden()
-        .bg(palette.surface)
-        .children_with_response(|ui| {
+    let workspace_bg = if tile_view {
+        palette.workspace_tiles
+    } else {
+        palette.workspace
+    };
+
+    // Outer shell gutter holding the inset rounded Fluent workspace card
+    let (((scroll_resp, empty_clicked_add, empty_clicked_scan, empty_linked_act), area_resp), _) =
+        ui.column()
+            .fill()
+            .pl(if waterfall { 6 } else { 0 })
+            .pr(6)
+            .pb(6)
+            .children_with_response(|ui| {
+                ui.stack()
+                    .fill()
+                    .overflow_hidden()
+                    .bg(workspace_bg)
+                    .border(palette.hairline, palette.subtle_stroke)
+                    .rounded(palette.radius_lg)
+                    .children_with_response(|ui| {
             let mut empty_add = false;
             let mut empty_scan = false;
             let mut empty_linked: Option<i32> = None;
@@ -645,7 +660,7 @@ pub(super) fn render_entry_area(
             let (_, scroll_resp) = ui
                 .scroll()
                 .fill()
-                .mr(5)
+                .mr(1)
                 .pl(8)
                 .pr(0)
                 .py(8)
@@ -1180,9 +1195,9 @@ pub(super) fn render_entry_area(
                         ui.column()
                             .absolute()
                             .left(8)
-                            .right(19)
+                            .right(15)
                             .top(sticky_top)
-                            .bg(palette.surface)
+                            .bg(workspace_bg)
                             .children(|ui| {
                                 ui.key(("whdr_sticky", sec.category_id), |ui| {
                                     render_waterfall_header_bar(
@@ -1273,7 +1288,7 @@ pub(super) fn render_entry_area(
                     .row()
                     .absolute()
                     .left(8)
-                    .right(19)
+                    .right(15)
                     .h(28)
                     .px(10)
                     .items_center()
@@ -1305,7 +1320,8 @@ pub(super) fn render_entry_area(
             }
 
             (scroll_resp, empty_add, empty_scan, empty_linked)
-        });
+                    })
+            });
 
     app.main_view.grid_area_rect = area_resp.rect();
 
@@ -1843,13 +1859,9 @@ fn render_tile_item(
     } else if batch_mode && checked {
         palette.accent.alpha(0.5)
     } else {
-        palette.subtle_stroke
+        palette.tile_border
     };
-    let hover_bg = if palette.dark {
-        palette.elevated.mix(palette.foreground, 0.07)
-    } else {
-        palette.canvas.mix(palette.foreground, 0.06)
-    };
+    let hover_bg = palette.tile_hover;
 
     let (_, resp) = ui
         .stack()
@@ -1859,7 +1871,7 @@ fn render_tile_item(
         .bg(if show_sel_bg {
             palette.selection
         } else {
-            palette.elevated
+            palette.tile_bg
         })
         .border(if show_ring { 1.5 } else { palette.hairline }, border_color)
         .opacity(if is_drag_source { 0.4 } else { 1.0 })

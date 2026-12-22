@@ -367,21 +367,27 @@ pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
                 });
             });
 
+            let overlay_motion = crate::theme::motion_overlay();
+            let modal_t = ui.animate_enter("settings_modal", modal_open, overlay_motion);
+            let toast_visible = !app.settings_state.status.is_empty()
+                && (!app.settings_state.restore_confirm || app.settings_state.legal_open);
+            let toast_t = ui.animate_enter("settings_toast", toast_visible, overlay_motion);
+
             if !app.settings_state.status.is_empty()
                 && !app.settings_state.restore_confirm
                 && !app.settings_state.legal_open
             {
-                render_status_toast(app, ui, &palette);
+                render_status_toast(app, ui, &palette, toast_t);
             }
 
             if app.settings_state.restore_confirm {
-                render_restore_confirm_modal(app, ui, &palette);
+                render_restore_confirm_modal(app, ui, &palette, modal_t);
             }
 
             if app.settings_state.legal_open {
-                render_legal_modal(app, ui, &palette);
+                render_legal_modal(app, ui, &palette, modal_t);
                 if !app.settings_state.status.is_empty() {
-                    render_status_toast(app, ui, &palette);
+                    render_status_toast(app, ui, &palette, toast_t);
                 }
             }
         });
@@ -421,7 +427,6 @@ fn header_tab_pill(
     width: f32,
     active: bool,
 ) -> (bool, i32, cpui::Response) {
-    let border_col = control_border(ui, palette);
     let resp = ui.stack().w(width).h(26).children(|ui| {
         let resp = ui
             .canvas(width, 26)
@@ -432,7 +437,7 @@ fn header_tab_pill(
             .aria_label(label)
             .paint(|_| {});
         let bg = if active {
-            palette.control_bg
+            ui_helpers::transparent()
         } else if resp.hovered() {
             palette.surface
         } else {
@@ -440,11 +445,8 @@ fn header_tab_pill(
         };
         // Rely solely on the focusable canvas's outer `focus_ring` (`response.ring > 0.0`)
         // for keyboard focus so mouse clicks never draw a blue box and Tab focus renders one
-        // clean focus ring with no double border.
-        let mut pill = ui.row().fill().px(4).center().rounded(5).bg(bg);
-        if active {
-            pill = pill.border(palette.hairline, border_col);
-        }
+        // clean focus ring with no double border. Active fill/border is drawn by the sliding pill.
+        let pill = ui.row().fill().px(4).center().rounded(5).bg(bg);
         pill.children(|ui| {
             let mut txt = ui
                 .text(label)
@@ -516,26 +518,60 @@ fn render_header(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
         .items_center()
         .bg(palette.navigation)
         .children(|ui| {
-            // Compact 4-pill track matching `ui/app.slint` SettingsWindow header.
+            // Compact 4-pill track matching `ui/app.slint` SettingsWindow header, with a
+            // sliding active raised pill underneath the tabs.
+            let target_x: f32 = tabs[..current_page as usize]
+                .iter()
+                .map(|t| t.3 + 2.0)
+                .sum();
+            let target_w = tabs[current_page as usize].3;
+            let border_col = control_border(ui, palette);
+            let prev_en = ui.local("settings_tabs_en", || en);
             ui.row()
                 .h(30)
                 .p(2)
-                .gap(2)
                 .items_center()
                 .bg(palette.hover)
                 .border(palette.hairline, palette.subtle_stroke)
                 .rounded(7)
                 .children(|ui| {
-                    for &(idx, label, tip, width) in &tabs {
-                        let (activated, step, _) =
-                            header_tab_pill(ui, palette, label, tip, width, idx == current_page);
-                        if activated {
-                            next_page = idx;
-                        } else if step != 0 {
-                            next_page = (current_page + step + 4) % 4;
-                        }
+                    if prev_en != en {
+                        ui.snap_length("settings_tab_x", target_x);
+                        ui.snap_length("settings_tab_w", target_w);
                     }
+                    let slide = crate::theme::motion_nav_slide();
+                    let anim_x = ui.animate_length_with("settings_tab_x", target_x, slide);
+                    let anim_w = ui.animate_length_with("settings_tab_w", target_w, slide);
+                    ui.stack().h(26).children(|ui| {
+                        ui.row()
+                            .absolute()
+                            .left(anim_x)
+                            .top(0)
+                            .w(anim_w)
+                            .h(26)
+                            .rounded(5)
+                            .bg(palette.control_bg)
+                            .border(palette.hairline, border_col);
+                        ui.row().h(26).gap(2).items_center().children(|ui| {
+                            for &(idx, label, tip, width) in &tabs {
+                                let (activated, step, _) = header_tab_pill(
+                                    ui,
+                                    palette,
+                                    label,
+                                    tip,
+                                    width,
+                                    idx == current_page,
+                                );
+                                if activated {
+                                    next_page = idx;
+                                } else if step != 0 {
+                                    next_page = (current_page + step + 4) % 4;
+                                }
+                            }
+                        });
+                    });
                 });
+            ui.local_mut("settings_tabs_en", || en, |v| *v = en);
 
             // Draggable titlebar spacer + transient "Saved" indicator.
             ui.row()
@@ -2681,12 +2717,17 @@ fn render_data_about_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPal
 // =============================================================================
 
 #[inline(never)]
-fn render_restore_confirm_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
+fn render_restore_confirm_modal(
+    app: &mut CpuiApp,
+    ui: &mut Ui<'_>,
+    palette: &FluentPalette,
+    progress: f32,
+) {
     let counts = app.pending_import.as_ref().map(|p| p.counts());
     let mut confirm = false;
     let mut cancel = false;
 
-    ui_helpers::centered_modal_card(ui, palette, 360.0, &mut |ui| {
+    ui_helpers::centered_modal_card_animated(ui, palette, 360.0, progress, &mut |ui| {
         ui_helpers::text_styled(
             ui,
             i18n::t("确认恢复备份？", "Restore backup?"),
@@ -2751,7 +2792,7 @@ fn render_restore_confirm_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fl
 }
 
 #[inline(never)]
-fn render_legal_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
+fn render_legal_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette, progress: f32) {
     let mut next_tab = app.settings_state.legal_tab.clamp(0, 1);
     let mut copy_license = false;
     let mut close_modal = false;
@@ -2764,147 +2805,158 @@ fn render_legal_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalett
             logic::third_party_notices_text().lines().collect();
     }
 
-    let _ = ui_helpers::scrim_modal(ui, palette, 12.0, false, 0.0, 12.0, 8.0, &mut |ui| {
-        // Header tabs + Copy + Close
-        ui.row()
-            .w_fill()
-            .h(28)
-            .gap(6)
-            .items_center()
-            .children(|ui| {
-                ui.segmented(&mut next_tab)
-                    .aria_label(i18n::t("许可与声明", "License and notices"))
-                    .children(|g| {
-                        g.item(0, i18n::t("Apache-2.0 许可证", "Apache-2.0"));
-                        g.item(1, i18n::t("第三方组件", "Third-party"));
-                    });
-                ui.spacer();
-                if next_tab == 0 && ui.button(i18n::t("复制全文", "Copy")).outline().clicked() {
-                    copy_license = true;
-                } else if next_tab == 1 {
-                    let toggle_label = if app.settings_state.legal_show_raw_notices {
-                        i18n::t("组件清单", "Summary")
-                    } else {
-                        i18n::t("完整原文", "Full text")
-                    };
-                    if ui.button(toggle_label).outline().clicked() {
-                        app.settings_state.legal_show_raw_notices =
-                            !app.settings_state.legal_show_raw_notices;
-                    }
-                }
-                let close = i18n::t("关闭", "Close");
-                if ui_helpers::chrome_icon_button(
-                    ui,
-                    palette,
-                    IconName::Close,
-                    close,
-                    false,
-                    true,
-                    true,
-                )
-                .clicked()
-                {
-                    close_modal = true;
-                }
-            });
-
-        // Body
-        if next_tab == 0 {
-            let lines = &app.settings_state.legal_license_lines;
-            ui.column()
-                .fill()
-                .p(6)
-                .bg(palette.canvas)
-                .border(palette.hairline, palette.subtle_stroke)
-                .rounded(palette.radius_md)
-                .children(|ui| {
-                    ui.scroll()
-                        .flex_row()
-                        .fill()
-                        .scrollbar(Scrollbar::Auto)
-                        .children(|ui| {
-                            ui.list(lines.len())
-                                .row_height(17)
-                                .w(580)
-                                .h_fill()
-                                .scrollbar(Scrollbar::Auto)
-                                .show(|ui, row| {
-                                    ui.text(lines[row])
-                                        .mono()
-                                        .text_size(11)
-                                        .text_color(palette.foreground);
-                                });
-                        });
-                });
-        } else if app.settings_state.legal_show_raw_notices {
-            let lines = &app.settings_state.legal_notices_lines;
-            ui.column()
-                .fill()
-                .p(6)
-                .bg(palette.canvas)
-                .border(palette.hairline, palette.subtle_stroke)
-                .rounded(palette.radius_md)
-                .children(|ui| {
-                    ui.list(lines.len())
-                        .estimated_row_height(18)
-                        .fill()
-                        .scrollbar(Scrollbar::Auto)
-                        .show(|ui, row| {
-                            ui.text(lines[row])
-                                .mono()
-                                .text_size(11)
-                                .text_color(palette.foreground);
-                        });
-                });
-        } else {
-            let entries = logic::third_party_entries();
-            ui.scroll()
-                .fill()
-                .p(6)
+    let _ = ui_helpers::scrim_modal_animated(
+        ui,
+        palette,
+        12.0,
+        false,
+        0.0,
+        12.0,
+        8.0,
+        progress,
+        &mut |ui| {
+            // Header tabs + Copy + Close
+            ui.row()
+                .w_fill()
+                .h(28)
                 .gap(6)
-                .bg(palette.canvas)
-                .border(palette.hairline, palette.subtle_stroke)
-                .rounded(palette.radius_md)
-                .scrollbar(Scrollbar::Auto)
+                .items_center()
                 .children(|ui| {
-                    for entry in entries {
-                        ui.column()
-                            .w_fill()
-                            .px(10)
-                            .py(7)
-                            .gap(3)
-                            .bg(palette.navigation)
-                            .border(palette.hairline, palette.subtle_stroke)
-                            .rounded(palette.radius_md)
+                    ui.segmented(&mut next_tab)
+                        .aria_label(i18n::t("许可与声明", "License and notices"))
+                        .children(|g| {
+                            g.item(0, i18n::t("Apache-2.0 许可证", "Apache-2.0"));
+                            g.item(1, i18n::t("第三方组件", "Third-party"));
+                        });
+                    ui.spacer();
+                    if next_tab == 0 && ui.button(i18n::t("复制全文", "Copy")).outline().clicked()
+                    {
+                        copy_license = true;
+                    } else if next_tab == 1 {
+                        let toggle_label = if app.settings_state.legal_show_raw_notices {
+                            i18n::t("组件清单", "Summary")
+                        } else {
+                            i18n::t("完整原文", "Full text")
+                        };
+                        if ui.button(toggle_label).outline().clicked() {
+                            app.settings_state.legal_show_raw_notices =
+                                !app.settings_state.legal_show_raw_notices;
+                        }
+                    }
+                    let close = i18n::t("关闭", "Close");
+                    if ui_helpers::chrome_icon_button(
+                        ui,
+                        palette,
+                        IconName::Close,
+                        close,
+                        false,
+                        true,
+                        true,
+                    )
+                    .clicked()
+                    {
+                        close_modal = true;
+                    }
+                });
+
+            // Body
+            if next_tab == 0 {
+                let lines = &app.settings_state.legal_license_lines;
+                ui.column()
+                    .fill()
+                    .p(6)
+                    .bg(palette.canvas)
+                    .border(palette.hairline, palette.subtle_stroke)
+                    .rounded(palette.radius_md)
+                    .children(|ui| {
+                        ui.scroll()
+                            .flex_row()
+                            .fill()
+                            .scrollbar(Scrollbar::Auto)
                             .children(|ui| {
-                                ui.row().w_fill().gap(6).items_center().children(|ui| {
-                                    ui.text(entry.name)
-                                        .text_size(12.5)
-                                        .font_semibold()
-                                        .text_color(palette.foreground);
-                                    ui.text(entry.version)
+                                ui.list(lines.len())
+                                    .row_height(17)
+                                    .w(580)
+                                    .h_fill()
+                                    .scrollbar(Scrollbar::Auto)
+                                    .show(|ui, row| {
+                                        ui.text(lines[row])
+                                            .mono()
+                                            .text_size(11)
+                                            .text_color(palette.foreground);
+                                    });
+                            });
+                    });
+            } else if app.settings_state.legal_show_raw_notices {
+                let lines = &app.settings_state.legal_notices_lines;
+                ui.column()
+                    .fill()
+                    .p(6)
+                    .bg(palette.canvas)
+                    .border(palette.hairline, palette.subtle_stroke)
+                    .rounded(palette.radius_md)
+                    .children(|ui| {
+                        ui.list(lines.len())
+                            .estimated_row_height(18)
+                            .fill()
+                            .scrollbar(Scrollbar::Auto)
+                            .show(|ui, row| {
+                                ui.text(lines[row])
+                                    .mono()
+                                    .text_size(11)
+                                    .text_color(palette.foreground);
+                            });
+                    });
+            } else {
+                let entries = logic::third_party_entries();
+                ui.scroll()
+                    .fill()
+                    .p(6)
+                    .gap(6)
+                    .bg(palette.canvas)
+                    .border(palette.hairline, palette.subtle_stroke)
+                    .rounded(palette.radius_md)
+                    .scrollbar(Scrollbar::Auto)
+                    .children(|ui| {
+                        for entry in entries {
+                            ui.column()
+                                .w_fill()
+                                .px(10)
+                                .py(7)
+                                .gap(3)
+                                .bg(palette.navigation)
+                                .border(palette.hairline, palette.subtle_stroke)
+                                .rounded(palette.radius_md)
+                                .children(|ui| {
+                                    ui.row().w_fill().gap(6).items_center().children(|ui| {
+                                        ui.text(entry.name)
+                                            .text_size(12.5)
+                                            .font_semibold()
+                                            .text_color(palette.foreground);
+                                        ui.text(entry.version)
+                                            .text_size(11.5)
+                                            .text_color(palette.muted);
+                                        ui.spacer();
+                                        ui.text(entry.license)
+                                            .text_size(11)
+                                            .text_color(palette.accent);
+                                    });
+                                    ui.text(i18n::t(entry.detail_zh, entry.detail_en))
                                         .text_size(11.5)
                                         .text_color(palette.muted);
-                                    ui.spacer();
-                                    ui.text(entry.license)
-                                        .text_size(11)
-                                        .text_color(palette.accent);
                                 });
-                                ui.text(i18n::t(entry.detail_zh, entry.detail_en))
-                                    .text_size(11.5)
-                                    .text_color(palette.muted);
-                            });
-                    }
-                });
+                        }
+                    });
 
-            ui.text(i18n::t(
+                ui.text(i18n::t(
                             "其余传递依赖均采用与 Apache-2.0 兼容的宽松开源许可。Rust 标志采用 CC BY 4.0，CPUI 标志仅作「Built with CPUI」指称性归属（受上游 TRADEMARKS.md 保护）。运行期提取的本机与网页图标仅保存在本地数据库中，不随软件分发。",
                             "All other transitive dependencies use permissive licenses compatible with Apache-2.0. The Rust logo is CC BY 4.0 and the CPUI logo is shown for referential \"Built with CPUI\" attribution per upstream TRADEMARKS.md. Icons extracted at runtime stay in your local database and are not redistributed.",
                         ))
                         .text_size(11)
                         .text_color(palette.muted);
-        }
-    });
+            }
+        },
+    );
 
     if close_modal {
         app.settings_state.close_legal();
@@ -2926,7 +2978,8 @@ fn render_legal_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalett
 }
 
 #[inline(never)]
-fn render_status_toast(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
+fn render_status_toast(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette, progress: f32) {
+    let t = progress.clamp(0.0, 1.0);
     let mut dismiss = false;
     ui.row()
         .absolute()
@@ -2943,6 +2996,8 @@ fn render_status_toast(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalet
         .border(palette.hairline, palette.elevated_stroke)
         .rounded(palette.radius_lg)
         .shadow_md()
+        .opacity(t)
+        .offset(0.0, (1.0 - t) * 8.0)
         .children(|ui| {
             ui.row().w(3).h(14).rounded(1.5).bg(palette.accent);
             ui.text(&app.settings_state.status)
