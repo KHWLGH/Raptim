@@ -33,7 +33,9 @@ fn parse_primary_key(upper: &str, mode: ParseMode) -> Option<(u32, String)> {
         "DOWN" | "ARROWDOWN" | "下" if extended_allowed => Some((0x28, "Down".into())),
         "LEFT" | "ARROWLEFT" | "左" if extended_allowed => Some((0x25, "Left".into())),
         "RIGHT" | "ARROWRIGHT" | "右" if extended_allowed => Some((0x27, "Right".into())),
-        "PRINTSCREEN" | "PRTSC" | "截图" if extended_allowed => Some((0x2c, "PrintScreen".into())),
+        "PRINTSCREEN" | "PRTSC" | "截图" if extended_allowed => {
+            Some((0x2c, "PrintScreen".into()))
+        }
         "PAUSE" if extended_allowed => Some((0x13, "Pause".into())),
         "SCROLLLOCK" if extended_allowed => Some((0x91, "ScrollLock".into())),
         "CAPSLOCK" if mode == ParseMode::Keystroke => Some((0x14, "CapsLock".into())),
@@ -45,9 +47,7 @@ fn parse_primary_key(upper: &str, mode: ParseMode) -> Option<(u32, String)> {
         {
             Some((0xae, "VolumeDown".into()))
         }
-        "VOLUMEUP" | "AUDIOVOLUMEUP" | "音量加" | "增大音量"
-            if mode == ParseMode::Keystroke =>
-        {
+        "VOLUMEUP" | "AUDIOVOLUMEUP" | "音量加" | "增大音量" if mode == ParseMode::Keystroke => {
             Some((0xaf, "VolumeUp".into()))
         }
         "MEDIANEXT" | "MEDIATRACKNEXT" | "下一曲" if mode == ParseMode::Keystroke => {

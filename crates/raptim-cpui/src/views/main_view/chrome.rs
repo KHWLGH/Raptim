@@ -340,13 +340,7 @@ pub(super) fn render_titlebar(
                     .items_center()
                     .children_with_response(|ui| {
                         if let Some(preedit) = &idle_preedit {
-                            ui_helpers::text_truncate(
-                                ui,
-                                preedit,
-                                12.5,
-                                false,
-                                palette.foreground,
-                            );
+                            ui_helpers::text_truncate(ui, preedit, 12.5, false, palette.foreground);
                         }
                     });
                 if drag_resp.pressed() && !app.main_view.titlebar_pressed {
