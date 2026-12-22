@@ -14,7 +14,7 @@ use crate::{
 };
 use std::{
     collections::{HashMap, HashSet},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 /// Maximum external launcher config file size accepted for parsing (32 MiB).
@@ -587,8 +587,8 @@ impl DataImporter for RolanImporter {
             name_en: "Rolan 1.x",
             data_file_zh: "Rolan.cfg",
             data_file_en: "Rolan.cfg",
-            location_zh: "Rolan 程序所在目录（通常与 Rolan.exe 同级，便携版配置文件）",
-            location_en: "Rolan program folder (usually next to Rolan.exe; portable config file)",
+            location_zh: "Rolan 程序所在目录（通常与 Rolan.exe 同级）；支持 %rp%（该目录）、%rr%（所在分区根目录）便携路径",
+            location_en: "Rolan program folder (usually next to Rolan.exe); portable %rp% (that folder) and %rr% (drive root) are supported",
             extensions: &["cfg", "ini"],
             group_name: "Rolan",
         }
@@ -690,12 +690,51 @@ fn decode_rolan_chunk(chunk: &str) -> Option<Vec<u8>> {
     STANDARD.decode(&swapped).ok()
 }
 
-/// Expands `%rolan%` (case-insensitive) against `cfg_dir`, expands `%VAR%` environment variables,
-/// and resolves leading `.\` / `..\` paths relative to `cfg_dir`.
-fn expand_rolan_path(raw: &str, cfg_dir: Option<&Path>) -> String {
-    let trimmed = raw.trim().trim_matches('"');
+/// Returns the root of the drive/UNC share that `path` lives on (`D:\`, `\\server\share\`).
+fn rolan_drive_root(path: &Path) -> Option<PathBuf> {
+    let mut parts = path.components();
+    let prefix = match parts.next() {
+        Some(Component::Prefix(prefix)) => prefix.as_os_str().to_string_lossy().into_owned(),
+        _ => return None,
+    };
+    Some(match parts.next() {
+        Some(Component::RootDir) => PathBuf::from(format!("{prefix}\\")),
+        _ => PathBuf::from(prefix),
+    })
+}
+
+/// True for opaque targets that already carry their own scheme (`shell:AppsFolder\…`,
+/// `steam://…`) and must not be treated as a filesystem path. A Windows drive prefix such as
+/// `C:\` is not a scheme.
+fn has_uri_scheme(value: &str) -> bool {
+    let Some((scheme, _rest)) = value.split_once(':') else {
+        return false;
+    };
+    scheme.len() > 1
+        && scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+        && scheme
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+}
+
+/// Strips one pair of surrounding double quotes, leaving inner quotes untouched so that
+/// arguments such as `/run "C:\Tools\x.exe"` survive.
+fn unquote_matched(value: &str) -> &str {
+    let trimmed = value.trim();
+    if let Some(inner) = trimmed.strip_prefix('"').and_then(|v| v.strip_suffix('"')) {
+        inner
+    } else {
+        trimmed
+    }
+}
+
+/// Expands Rolan's portable placeholders and `%VAR%` environment variables without touching the
+/// path shape: `%rp%` (and the legacy `%rolan%`) is the Rolan program folder holding `Rolan.cfg`,
+/// `%rr%` is the root of the drive/UNC share Rolan lives on.
+fn expand_rolan_vars(raw: &str, cfg_dir: Option<&Path>) -> String {
+    let trimmed = unquote_matched(raw);
     let lower = trimmed.to_ascii_lowercase();
-    if lower.starts_with("http://") || lower.starts_with("https://") {
+    if lower.starts_with("http://") || lower.starts_with("https://") || has_uri_scheme(trimmed) {
         return trimmed.to_string();
     }
     let mut out = String::with_capacity(trimmed.len());
@@ -705,14 +744,17 @@ fn expand_rolan_path(raw: &str, cfg_dir: Option<&Path>) -> String {
         let after = &rest[start + 1..];
         if let Some(end) = after.find('%') {
             let name = &after[..end];
-            if name.eq_ignore_ascii_case("rolan") {
-                if let Some(dir) = cfg_dir {
-                    out.push_str(&dir.to_string_lossy());
+            // Rolan's own portable placeholders win over same-named environment variables.
+            let placeholder =
+                if name.eq_ignore_ascii_case("rp") || name.eq_ignore_ascii_case("rolan") {
+                    cfg_dir.map(Path::to_path_buf)
+                } else if name.eq_ignore_ascii_case("rr") {
+                    cfg_dir.and_then(rolan_drive_root)
                 } else {
-                    out.push('%');
-                    out.push_str(name);
-                    out.push('%');
-                }
+                    None
+                };
+            if let Some(dir) = placeholder {
+                push_placeholder(&mut out, &dir);
             } else if !name.is_empty()
                 && let Some(val) = std::env::var_os(name)
             {
@@ -729,24 +771,47 @@ fn expand_rolan_path(raw: &str, cfg_dir: Option<&Path>) -> String {
         }
     }
     out.push_str(rest);
+    out
+}
 
-    if let Some(dir) = cfg_dir
-        && (out.starts_with(r".\")
-            || out.starts_with(r"..\")
-            || out.starts_with("./")
-            || out.starts_with("../"))
-    {
-        return paths::normal_path(&dir.join(&out))
+/// Appends a placeholder value without doubling the separator the template already supplies
+/// (`%rr%\tool.exe` → `D:\tool.exe`, `%rp%/bin` → `D:\Apps/bin`).
+fn push_placeholder(out: &mut String, dir: &Path) {
+    let text = dir.to_string_lossy();
+    let ends_with_sep = text.ends_with('\\') || text.ends_with('/');
+    // Only drop the placeholder's own trailing separator when the template already wrote one
+    // before it; a bare `%rr%` must stay `D:\` rather than collapse into drive-relative `D:`.
+    let template_has_sep = !out.is_empty() && (out.ends_with('\\') || out.ends_with('/'));
+    if ends_with_sep && template_has_sep {
+        out.push_str(text.trim_end_matches(['\\', '/']));
+    } else {
+        out.push_str(&text);
+    }
+}
+
+/// Expands portable placeholders/environment variables and rewrites the result to a clean
+/// absolute path resolved against `cfg_dir`, so imported items never depend on Rolan's own
+/// working directory.
+fn expand_rolan_path(raw: &str, cfg_dir: Option<&Path>) -> String {
+    let expanded = expand_rolan_vars(raw, cfg_dir);
+    if expanded.is_empty() || has_uri_scheme(&expanded) {
+        return expanded;
+    }
+    if let Some(dir) = cfg_dir {
+        // Both `.\x` / `..\x` and bare relative paths (`bin\app.exe`) are Rolan-relative.
+        return paths::absolute(&expanded, dir)
             .to_string_lossy()
             .into_owned();
     }
-    out
+    paths::normal_path(Path::new(&expanded))
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// Expands variables in `IcoPath` and strips trailing `,N` / `,-N` icon resource index suffixes.
 fn normalize_icon_source(raw: &str, cfg_dir: Option<&Path>) -> Option<PathBuf> {
     let expanded = expand_rolan_path(raw, cfg_dir);
-    let trimmed = expanded.trim().trim_matches('"');
+    let trimmed = unquote_matched(&expanded);
     if trimmed.is_empty() {
         return None;
     }
@@ -759,7 +824,7 @@ fn normalize_icon_source(raw: &str, cfg_dir: Option<&Path>) -> Option<PathBuf> {
                 .chars()
                 .all(|c| c.is_ascii_digit());
         if is_index && !path_part.trim().is_empty() {
-            path_part.trim().trim_matches('"')
+            unquote_matched(path_part)
         } else {
             trimmed
         }
@@ -827,8 +892,18 @@ fn parse_rolan_fields(decoded: &str) -> Option<RolanFields> {
     Some(fields)
 }
 
+/// Parses Rolan's `shell:AppsFolder\Package_1.0_x64!App` form into the AUMID Raptim activates.
+fn rolan_app_aumid(raw: &str) -> Option<&str> {
+    let (scheme, rest) = raw.split_once(':')?;
+    if !scheme.eq_ignore_ascii_case("shell") {
+        return None;
+    }
+    let rest = rest.strip_prefix("AppsFolder\\")?;
+    rest.contains('!').then_some(rest)
+}
+
 fn rolan_target(path: &str, parm: &str) -> Result<Target> {
-    let raw = path.trim().trim_matches('"');
+    let raw = unquote_matched(path);
     if raw.is_empty() {
         return Err(Error::Invalid("missing path".into()));
     }
@@ -837,6 +912,11 @@ fn rolan_target(path: &str, parm: &str) -> Result<Target> {
         let url = normalize_url(raw)
             .ok_or_else(|| Error::Invalid(i18n::t("网址格式无效", "Invalid URL").into()))?;
         return Ok(Target::Url { url });
+    }
+    if let Some(aumid) = rolan_app_aumid(raw) {
+        return Ok(Target::App {
+            aumid: aumid.to_string(),
+        });
     }
     let extension = Path::new(raw)
         .extension()
@@ -860,6 +940,15 @@ fn rolan_target(path: &str, parm: &str) -> Result<Target> {
             path: raw.to_string(),
             show: ShowMode::default(),
         });
+    }
+    if has_uri_scheme(raw) {
+        return Err(Error::Invalid(
+            i18n::t(
+                "不支持的链接协议，已跳过",
+                "Unsupported link scheme; item skipped",
+            )
+            .into(),
+        ));
     }
     let path_buf = Path::new(raw);
     let is_dir = match std::fs::metadata(path_buf) {
@@ -886,13 +975,16 @@ fn rolan_target(path: &str, parm: &str) -> Result<Target> {
 
 fn build_rolan_entry(fields: RolanFields, cfg_dir: Option<&Path>) -> Result<ImportedEntry> {
     let expanded_path = expand_rolan_path(&fields.path, cfg_dir);
-    let path = expanded_path.trim().trim_matches('"');
+    let path = unquote_matched(&expanded_path);
     if path.is_empty() {
         return Err(Error::Invalid(
             i18n::t("项目缺少路径", "Item has no path").into(),
         ));
     }
-    let mut target = rolan_target(path, &fields.parm)?;
+    // Arguments may embed portable placeholders too, but keep them as arguments (no
+    // absolutisation of their own).
+    let parm = expand_rolan_vars(&fields.parm, cfg_dir);
+    let mut target = rolan_target(path, &parm)?;
     if let Target::Url { url } = &mut target {
         *url = normalize_url(url).unwrap_or_else(|| url.clone());
     }
@@ -928,7 +1020,13 @@ fn parse_rolan_cfg(path: &Path) -> Result<ImportedData> {
     let bytes = std::fs::read(path)?;
     let has_utf8_bom = bytes.starts_with(&[0xEF, 0xBB, 0xBF]);
     let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes);
-    let cfg_dir = path.parent();
+    // Portable placeholders are relative to the config file itself, so resolve that folder to an
+    // absolute path once; `path` may be relative when it came from the command line.
+    let cfg_dir = path.parent().map(|dir| {
+        let cwd = std::env::current_dir().unwrap_or_default();
+        paths::absolute(&dir.to_string_lossy(), &cwd)
+    });
+    let cfg_dir = cfg_dir.as_deref();
 
     enum RawChunk {
         Decoded(Vec<u8>),
@@ -1198,6 +1296,188 @@ mod tests {
         assert_eq!(entry.icon_source.as_deref(), Some(expected_ico.as_path()));
         assert!(check_import_size(MAX_IMPORT_BYTES + 1, MAX_IMPORT_BYTES).is_err());
         assert!(check_import_size(MAX_IMPORT_BYTES, MAX_IMPORT_BYTES).is_ok());
+    }
+
+    #[test]
+    fn portable_placeholders_resolve_to_absolute_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg_path = dir.path().join("Rolan.cfg");
+        // Each entry is one comma-separated chunk, as Rolan writes them.
+        let payloads: [&[u8]; 5] = [
+            br#"Title:"Portable",Path:"%rp%\bin\app.exe",IcoPath:"%rp%\icons\app.ico",Parm:"",Count:"0","#,
+            br#"Title:"Root",Path:"%rr%\tool.exe",IcoPath:"%RR%\tool.exe",Parm:"",Count:"0","#,
+            br#"Title:"Relative",Path:".\bin\rel.exe",IcoPath:"..\shared\rel.ico",Parm:"",Count:"0","#,
+            br#"Title:"Parent",Path:"%rp%\..\up.exe",IcoPath:"",Parm:"",Count:"0","#,
+            br#"Title:"Bare",Path:"bin\bare.exe",IcoPath:"bin\bare.ico",Parm:"",Count:"0","#,
+        ];
+        let chunks: Vec<String> = payloads
+            .iter()
+            .map(|payload| encode_rolan_chunk(payload))
+            .collect();
+        std::fs::write(
+            &cfg_path,
+            format!("[Data]\r\nTools={}\r\n", chunks.join(",")),
+        )
+        .unwrap();
+
+        let data = parse_rolan_cfg(&cfg_path).unwrap();
+        let entries = &data.categories[0].entries;
+        assert_eq!(entries.len(), 5, "{:?}", data.warnings);
+        let cfg_dir = dir.path();
+        let drive_root = rolan_drive_root(cfg_dir).expect("drive root");
+
+        let program_path = |entry: &ImportedEntry| match &entry.target {
+            Target::Program { path, .. } => PathBuf::from(path),
+            other => panic!("expected program, got {other:?}"),
+        };
+        for path in entries.iter().map(program_path) {
+            assert!(path.is_absolute(), "{path:?} should be absolute");
+            assert!(!path.to_string_lossy().contains(".."), "{path:?}");
+        }
+        assert_eq!(
+            program_path(&entries[0]),
+            cfg_dir.join("bin").join("app.exe")
+        );
+        assert_eq!(
+            entries[0].icon_source.as_deref(),
+            Some(cfg_dir.join("icons").join("app.ico").as_path())
+        );
+        assert_eq!(program_path(&entries[1]), drive_root.join("tool.exe"));
+        assert_eq!(
+            program_path(&entries[2]),
+            cfg_dir.join("bin").join("rel.exe")
+        );
+        assert_eq!(
+            entries[2].icon_source.as_deref(),
+            Some(
+                cfg_dir
+                    .parent()
+                    .unwrap()
+                    .join("shared")
+                    .join("rel.ico")
+                    .as_path()
+            )
+        );
+        assert_eq!(
+            program_path(&entries[3]),
+            cfg_dir.parent().unwrap().join("up.exe")
+        );
+        assert!(entries[3].icon_source.is_none());
+        assert_eq!(
+            program_path(&entries[4]),
+            cfg_dir.join("bin").join("bare.exe")
+        );
+        assert_eq!(
+            entries[4].icon_source.as_deref(),
+            Some(cfg_dir.join("bin").join("bare.ico").as_path())
+        );
+    }
+
+    #[test]
+    fn absolute_and_scheme_targets_are_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg_path = dir.path().join("Rolan.cfg");
+        let payloads: [&[u8]; 3] = [
+            br#"Title:"Abs",Path:"C:\Tools\app.exe",IcoPath:"C:\Tools\app.exe",Parm:"",Count:"0","#,
+            br#"Title:"App",Path:"shell:AppsFolder\Example.App_1!Entry",IcoPath:"",Parm:"",Count:"0","#,
+            br#"Title:"Site",Path:"https://example.com/a?b=1",IcoPath:"",Parm:"",Count:"0","#,
+        ];
+        let chunks: Vec<String> = payloads
+            .iter()
+            .map(|payload| encode_rolan_chunk(payload))
+            .collect();
+        std::fs::write(
+            &cfg_path,
+            format!("[Data]\r\nTools={}\r\n", chunks.join(",")),
+        )
+        .unwrap();
+
+        let data = parse_rolan_cfg(&cfg_path).unwrap();
+        let entries = &data.categories[0].entries;
+        assert_eq!(entries.len(), 3, "{:?}", data.warnings);
+        assert!(
+            matches!(&entries[0].target, Target::Program { path, .. } if path == r"C:\Tools\app.exe")
+        );
+        assert_eq!(
+            entries[0].icon_source.as_deref(),
+            Some(Path::new(r"C:\Tools\app.exe"))
+        );
+        assert!(
+            matches!(&entries[1].target, Target::App { aumid } if aumid == "Example.App_1!Entry")
+        );
+        assert!(
+            matches!(&entries[2].target, Target::Url { url } if url == "https://example.com/a?b=1")
+        );
+    }
+
+    #[test]
+    fn unsupported_schemes_are_skipped_with_a_warning() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg_path = dir.path().join("Rolan.cfg");
+        let payloads: [&[u8]; 2] = [
+            br#"Title:"Custom",Path:"myapp://open?id=1",IcoPath:"",Parm:"",Count:"0","#,
+            br#"Title:"Folder",Path:"%rp%\docs",IcoPath:"",Parm:"",Count:"0","#,
+        ];
+        let chunks: Vec<String> = payloads
+            .iter()
+            .map(|payload| encode_rolan_chunk(payload))
+            .collect();
+        std::fs::write(
+            &cfg_path,
+            format!("[Data]\r\nTools={}\r\n", chunks.join(",")),
+        )
+        .unwrap();
+
+        let data = parse_rolan_cfg(&cfg_path).unwrap();
+        assert_eq!(data.entry_count(), 1);
+        assert_eq!(data.warnings.len(), 1);
+        assert_eq!(
+            data.categories[0].entries[0].target,
+            Target::Folder {
+                path: dir.path().join("docs").to_string_lossy().into_owned()
+            }
+        );
+    }
+
+    #[test]
+    fn expands_placeholders_inside_arguments_but_keeps_quoting() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg_path = dir.path().join("Rolan.cfg");
+        let payload = br#"Title:"Args",Path:"%rp%\bin\app.exe",IcoPath:"",Parm:"--config %rp%\conf\a.ini",Count:"0","#;
+        let chunk = encode_rolan_chunk(payload);
+        std::fs::write(&cfg_path, format!("[Data]\r\nTools={chunk}\r\n")).unwrap();
+
+        let data = parse_rolan_cfg(&cfg_path).unwrap();
+        let expected = format!(r#"--config {}\conf\a.ini"#, dir.path().display());
+        match &data.categories[0].entries[0].target {
+            Target::Program { arguments, .. } => assert_eq!(arguments, &expected),
+            other => panic!("expected program, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn portable_expansion_without_cfg_dir_keeps_placeholders() {
+        assert_eq!(
+            expand_rolan_vars("%rp%\\bin\\a.exe", None),
+            r"%rp%\bin\a.exe"
+        );
+        assert_eq!(expand_rolan_vars("%rr%\\a.exe", None), r"%rr%\a.exe");
+        let cfg_dir = Path::new(r"D:\Apps");
+        assert_eq!(
+            expand_rolan_vars("%rp%\\bin\\a.exe", Some(cfg_dir)),
+            r"D:\Apps\bin\a.exe"
+        );
+        assert_eq!(expand_rolan_path("%rr%\\a.exe", Some(cfg_dir)), r"D:\a.exe");
+        assert_eq!(expand_rolan_path("%Rr%\\a.exe", Some(cfg_dir)), r"D:\a.exe");
+        assert_eq!(expand_rolan_path("%rr%", Some(cfg_dir)), r"D:\");
+        assert_eq!(
+            expand_rolan_path("bin\\a.exe", Some(cfg_dir)),
+            r"D:\Apps\bin\a.exe"
+        );
+        assert!(has_uri_scheme("steam://run/1"));
+        assert!(has_uri_scheme(r"shell:AppsFolder\App"));
+        assert!(!has_uri_scheme(r"D:\a.exe"));
+        assert!(!has_uri_scheme(r".\a.exe"));
     }
 
     #[test]
