@@ -6,8 +6,8 @@
 //! - Async PE Icon Library gallery (`icon_picker_open`)
 
 use super::logic::{
-    build_category_tree_nodes, filter_installed_apps, resolve_target_pe_path, system_action_groups,
-    system_icon_dll,
+    build_category_tree_nodes, filter_installed_apps, resolve_target_pe_path, special_key_groups,
+    system_action_groups, system_icon_dll,
 };
 use super::{
     apply_pe_icon, close_app_picker, close_editor_clean, close_icon_picker, confirm_app_picker,
@@ -29,6 +29,8 @@ pub(super) fn render_active_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &
         render_category_tree_modal(app, ui, palette);
     } else if app.editor_state.action_picker_open {
         render_system_action_modal(app, ui, palette);
+    } else if app.editor_state.key_picker_open {
+        render_key_picker_modal(app, ui, palette);
     } else if app.editor_state.icon_picker_open {
         render_pe_icon_modal(app, ui, palette);
     } else if app.editor_state.picker_open {
@@ -403,6 +405,74 @@ fn render_system_action_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Flue
         app.editor_state.action_picker_open = false;
     } else if close || backdrop {
         app.editor_state.action_picker_open = false;
+    }
+}
+
+#[inline(never)]
+fn render_key_picker_modal(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
+    let current = app.editor_state.key_input.trim().to_ascii_uppercase();
+    let en = i18n::is_en();
+    let groups = special_key_groups();
+    let mut close = false;
+    let mut picked: Option<&'static str> = None;
+
+    let backdrop = render_scrim_modal(ui, palette, 12.0, false, |ui| {
+        if modal_header(ui, palette, i18n::t("选择按键", "Choose key")) {
+            close = true;
+        }
+        ui.column()
+            .fill()
+            .bg(palette.navigation)
+            .border(palette.hairline, palette.subtle_stroke)
+            .rounded(palette.radius_md)
+            .p(8)
+            .overflow_hidden()
+            .children(|ui| {
+                ui.scroll().fill().gap(8).scrollbar_gutter().children(|ui| {
+                    for (group_title, items) in &groups {
+                        ui.column().w_fill().gap(4).children(|ui| {
+                            ui.text(*group_title)
+                                .font_semibold()
+                                .text_size(11)
+                                .text_color(palette.muted);
+                            ui.row().w_fill().flex_wrap().gap(5).children(|ui| {
+                                for &(token, label_zh, label_en) in *items {
+                                    let selected = current == token.to_ascii_uppercase();
+                                    let label = if en { label_en } else { label_zh };
+                                    let btn = if selected {
+                                        ui.button(label).primary()
+                                    } else {
+                                        ui.button(label).outline()
+                                    };
+                                    if btn.clicked() {
+                                        picked = Some(token);
+                                    }
+                                }
+                            });
+                        });
+                    }
+                });
+            });
+        ui.row().w_fill().justify_end().children(|ui| {
+            ui.column().min_w(72).children(|ui| {
+                if ui
+                    .button(i18n::t("取消", "Cancel"))
+                    .outline()
+                    .w_fill()
+                    .clicked()
+                {
+                    close = true;
+                }
+            });
+        });
+    });
+
+    if let Some(token) = picked {
+        app.editor_state.key_input = token.to_string();
+        app.editor_state.error.clear();
+        app.editor_state.key_picker_open = false;
+    } else if close || backdrop {
+        app.editor_state.key_picker_open = false;
     }
 }
 

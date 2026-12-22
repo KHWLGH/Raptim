@@ -3,7 +3,7 @@
 
 use super::EditorState;
 use crate::theme::FluentPalette;
-use cpui::{Bitmap, Color, IconName};
+use cpui::{Bitmap, Color, IconName, Key, KeyCode, Shortcut};
 use raptim_core::{
     hotkey::{self, KeystrokeInput},
     i18n, icons,
@@ -157,6 +157,215 @@ pub(super) fn merge_keystroke_text(
         *primary = input.primary;
     }
     changed
+}
+
+/// Outcome of capturing a key event in the Editor's Keystroke recorder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum KeystrokeCapture {
+    Ignore,
+    Cancel,
+    Captured {
+        ctrl: bool,
+        alt: bool,
+        shift: bool,
+        win: bool,
+        primary: String,
+    },
+}
+
+/// Converts a CPUI key event plus native Windows modifier bitmask into a Keystroke capture.
+///
+/// `native_mods` bit layout matches `raptim_core::platform::key_modifiers()`:
+/// bit 1 = Alt, bit 2 = Ctrl, bit 4 = Shift, bit 8 = Win.
+/// Bare `Escape` cancels recording; `Escape` with modifiers is captured as `Esc`.
+pub(super) fn capture_keystroke(shortcut: Shortcut, native_mods: u32) -> KeystrokeCapture {
+    let ctrl = shortcut.mods.ctrl || (native_mods & 2 != 0);
+    let alt = shortcut.mods.alt || (native_mods & 1 != 0);
+    let shift = shortcut.mods.shift || (native_mods & 4 != 0);
+    let win = native_mods & 8 != 0;
+
+    let primary: String = match shortcut.key {
+        KeyCode::Named(Key::Escape) => {
+            if !ctrl && !alt && !shift && !win {
+                return KeystrokeCapture::Cancel;
+            }
+            "Esc".into()
+        }
+        KeyCode::Named(Key::Space) | KeyCode::Char(' ') => "Space".into(),
+        KeyCode::Named(Key::Tab) => "Tab".into(),
+        KeyCode::Named(Key::Enter) => "Enter".into(),
+        KeyCode::Named(Key::Insert) => "Insert".into(),
+        KeyCode::Named(Key::Delete) => "Delete".into(),
+        KeyCode::Named(Key::Home) => "Home".into(),
+        KeyCode::Named(Key::End) => "End".into(),
+        KeyCode::Named(Key::PageUp) => "PageUp".into(),
+        KeyCode::Named(Key::PageDown) => "PageDown".into(),
+        KeyCode::Named(Key::Backspace) => "Backspace".into(),
+        KeyCode::Named(Key::Up) => "Up".into(),
+        KeyCode::Named(Key::Down) => "Down".into(),
+        KeyCode::Named(Key::Left) => "Left".into(),
+        KeyCode::Named(Key::Right) => "Right".into(),
+        KeyCode::Named(Key::F1) => "F1".into(),
+        KeyCode::Named(Key::F2) => "F2".into(),
+        KeyCode::Named(Key::F3) => "F3".into(),
+        KeyCode::Named(Key::F4) => "F4".into(),
+        KeyCode::Named(Key::F5) => "F5".into(),
+        KeyCode::Named(Key::F6) => "F6".into(),
+        KeyCode::Named(Key::F7) => "F7".into(),
+        KeyCode::Named(Key::F8) => "F8".into(),
+        KeyCode::Named(Key::F9) => "F9".into(),
+        KeyCode::Named(Key::F10) => "F10".into(),
+        KeyCode::Named(Key::F11) => "F11".into(),
+        KeyCode::Named(Key::F12) => "F12".into(),
+        KeyCode::Char(c) if c.is_ascii_alphanumeric() => c.to_ascii_uppercase().to_string(),
+        KeyCode::Char(c)
+            if matches!(
+                c,
+                '`' | '-' | '=' | '[' | ']' | '\\' | ';' | '\'' | ',' | '.' | '/'
+            ) =>
+        {
+            c.to_string()
+        }
+        _ => return KeystrokeCapture::Ignore,
+    };
+
+    KeystrokeCapture::Captured {
+        ctrl,
+        alt,
+        shift,
+        win,
+        primary,
+    }
+}
+
+/// Ordered keycap tokens for rendering the current shortcut preview pills.
+pub(super) fn keystroke_tokens(
+    ctrl: bool,
+    alt: bool,
+    shift: bool,
+    win: bool,
+    primary: &str,
+) -> Vec<String> {
+    let raw = keystroke_value(ctrl, alt, shift, win, primary);
+    if raw.is_empty() {
+        return Vec::new();
+    }
+    raw.split('+')
+        .map(str::trim)
+        .filter(|tok| !tok.is_empty())
+        .map(ToString::to_string)
+        .collect()
+}
+
+/// Informational hint when a keystroke matches one of Raptim's built-in System Actions.
+pub(super) fn builtin_system_action_hint(keys: &str) -> Option<&'static str> {
+    match keys {
+        "Win+D" => Some(i18n::t(
+            "提示：「系统功能 → 显示桌面」已内置此操作并自带图标",
+            "Tip: System Action \"Show Desktop\" is built in with an icon.",
+        )),
+        "Win+Tab" => Some(i18n::t(
+            "提示：「系统功能 → 任务视图」已内置此操作并自带图标",
+            "Tip: System Action \"Task View\" is built in with an icon.",
+        )),
+        "Win+V" => Some(i18n::t(
+            "提示：「系统功能 → 剪贴板历史」已内置此操作并自带图标",
+            "Tip: System Action \"Clipboard History\" is built in with an icon.",
+        )),
+        "Win+." => Some(i18n::t(
+            "提示：「系统功能 → 表情符号面板」已内置此操作并自带图标",
+            "Tip: System Action \"Emoji Panel\" is built in with an icon.",
+        )),
+        _ => None,
+    }
+}
+
+/// One selectable special key entry: `(canonical_token, label_zh, label_en)`.
+pub(super) type SpecialKeyItem = (&'static str, &'static str, &'static str);
+
+const CONTROL_KEYS: &[SpecialKeyItem] = &[
+    ("Esc", "Esc", "Esc"),
+    ("Tab", "Tab", "Tab"),
+    ("Enter", "Enter", "Enter"),
+    ("Space", "Space 空格", "Space"),
+    ("Backspace", "Backspace 退格", "Backspace"),
+    ("Delete", "Delete 删除", "Delete"),
+    ("Insert", "Insert 插入", "Insert"),
+    ("PrintScreen", "PrintScreen 截图", "PrintScreen"),
+    ("Pause", "Pause", "Pause"),
+    ("CapsLock", "CapsLock", "CapsLock"),
+    ("ScrollLock", "ScrollLock", "ScrollLock"),
+];
+
+const NAV_KEYS: &[SpecialKeyItem] = &[
+    ("Up", "Up ↑", "Up ↑"),
+    ("Down", "Down ↓", "Down ↓"),
+    ("Left", "Left ←", "Left ←"),
+    ("Right", "Right →", "Right →"),
+    ("Home", "Home", "Home"),
+    ("End", "End", "End"),
+    ("PageUp", "PageUp", "PageUp"),
+    ("PageDown", "PageDown", "PageDown"),
+];
+
+const FUNCTION_AND_NUMPAD_KEYS: &[SpecialKeyItem] = &[
+    ("F1", "F1", "F1"),
+    ("F2", "F2", "F2"),
+    ("F3", "F3", "F3"),
+    ("F4", "F4", "F4"),
+    ("F5", "F5", "F5"),
+    ("F6", "F6", "F6"),
+    ("F7", "F7", "F7"),
+    ("F8", "F8", "F8"),
+    ("F9", "F9", "F9"),
+    ("F10", "F10", "F10"),
+    ("F11", "F11", "F11"),
+    ("F12", "F12", "F12"),
+    ("F13", "F13", "F13"),
+    ("F14", "F14", "F14"),
+    ("F15", "F15", "F15"),
+    ("F16", "F16", "F16"),
+    ("F17", "F17", "F17"),
+    ("F18", "F18", "F18"),
+    ("F19", "F19", "F19"),
+    ("F20", "F20", "F20"),
+    ("F21", "F21", "F21"),
+    ("F22", "F22", "F22"),
+    ("F23", "F23", "F23"),
+    ("F24", "F24", "F24"),
+    ("Numpad0", "Numpad0", "Numpad0"),
+    ("Numpad1", "Numpad1", "Numpad1"),
+    ("Numpad2", "Numpad2", "Numpad2"),
+    ("Numpad3", "Numpad3", "Numpad3"),
+    ("Numpad4", "Numpad4", "Numpad4"),
+    ("Numpad5", "Numpad5", "Numpad5"),
+    ("Numpad6", "Numpad6", "Numpad6"),
+    ("Numpad7", "Numpad7", "Numpad7"),
+    ("Numpad8", "Numpad8", "Numpad8"),
+    ("Numpad9", "Numpad9", "Numpad9"),
+];
+
+const MEDIA_KEYS: &[SpecialKeyItem] = &[
+    ("MediaPlayPause", "播放 / 暂停", "Play / Pause"),
+    ("MediaNext", "下一曲", "Next Track"),
+    ("MediaPrev", "上一曲", "Prev Track"),
+    ("MediaStop", "停止", "Stop"),
+    ("VolumeMute", "静音", "Mute"),
+    ("VolumeUp", "音量 +", "Volume +"),
+    ("VolumeDown", "音量 -", "Volume -"),
+];
+
+/// Returns grouped special-key entries for the Editor's key picker modal.
+pub(super) fn special_key_groups() -> Vec<(&'static str, &'static [SpecialKeyItem])> {
+    vec![
+        (i18n::t("常用控制", "Control"), CONTROL_KEYS),
+        (i18n::t("方向与翻页", "Navigation"), NAV_KEYS),
+        (
+            i18n::t("功能与小键盘", "Function & Numpad"),
+            FUNCTION_AND_NUMPAD_KEYS,
+        ),
+        (i18n::t("媒体控制", "Media"), MEDIA_KEYS),
+    ]
 }
 
 /// Produces the canonical or raw keystroke string from the 4 modifier toggles and primary key text.

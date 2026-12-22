@@ -20,40 +20,48 @@ fn parse_primary_key(upper: &str, mode: ParseMode) -> Option<(u32, String)> {
     match upper {
         "SPACE" | "空格" => Some((0x20, "Space".into())),
         "TAB" => Some((0x09, "Tab".into())),
-        "ENTER" | "RETURN" => Some((0x0d, "Enter".into())),
-        "INSERT" => Some((0x2d, "Insert".into())),
-        "DELETE" | "DEL" => Some((0x2e, "Delete".into())),
+        "ENTER" | "RETURN" | "回车" => Some((0x0d, "Enter".into())),
+        "INSERT" | "INS" | "插入" => Some((0x2d, "Insert".into())),
+        "DELETE" | "DEL" | "删除" => Some((0x2e, "Delete".into())),
         "HOME" => Some((0x24, "Home".into())),
         "END" => Some((0x23, "End".into())),
         "PAGEUP" => Some((0x21, "PageUp".into())),
         "PAGEDOWN" => Some((0x22, "PageDown".into())),
-        "BACKSPACE" if extended_allowed => Some((0x08, "Backspace".into())),
-        "ESCAPE" | "ESC" if mode == ParseMode::Keystroke => Some((0x1b, "Esc".into())),
-        "UP" | "ARROWUP" if extended_allowed => Some((0x26, "Up".into())),
-        "DOWN" | "ARROWDOWN" if extended_allowed => Some((0x28, "Down".into())),
-        "LEFT" | "ARROWLEFT" if extended_allowed => Some((0x25, "Left".into())),
-        "RIGHT" | "ARROWRIGHT" if extended_allowed => Some((0x27, "Right".into())),
-        "PRINTSCREEN" | "PRTSC" if extended_allowed => Some((0x2c, "PrintScreen".into())),
+        "BACKSPACE" | "退格" if extended_allowed => Some((0x08, "Backspace".into())),
+        "ESCAPE" | "ESC" | "退出" if mode == ParseMode::Keystroke => Some((0x1b, "Esc".into())),
+        "UP" | "ARROWUP" | "上" if extended_allowed => Some((0x26, "Up".into())),
+        "DOWN" | "ARROWDOWN" | "下" if extended_allowed => Some((0x28, "Down".into())),
+        "LEFT" | "ARROWLEFT" | "左" if extended_allowed => Some((0x25, "Left".into())),
+        "RIGHT" | "ARROWRIGHT" | "右" if extended_allowed => Some((0x27, "Right".into())),
+        "PRINTSCREEN" | "PRTSC" | "截图" if extended_allowed => Some((0x2c, "PrintScreen".into())),
         "PAUSE" if extended_allowed => Some((0x13, "Pause".into())),
         "SCROLLLOCK" if extended_allowed => Some((0x91, "ScrollLock".into())),
         "CAPSLOCK" if mode == ParseMode::Keystroke => Some((0x14, "CapsLock".into())),
-        "VOLUMEMUTE" | "AUDIOVOLUMEMUTE" if mode == ParseMode::Keystroke => {
+        "VOLUMEMUTE" | "AUDIOVOLUMEMUTE" | "静音" if mode == ParseMode::Keystroke => {
             Some((0xad, "VolumeMute".into()))
         }
-        "VOLUMEDOWN" | "AUDIOVOLUMEDOWN" if mode == ParseMode::Keystroke => {
+        "VOLUMEDOWN" | "AUDIOVOLUMEDOWN" | "音量减" | "减小音量"
+            if mode == ParseMode::Keystroke =>
+        {
             Some((0xae, "VolumeDown".into()))
         }
-        "VOLUMEUP" | "AUDIOVOLUMEUP" if mode == ParseMode::Keystroke => {
+        "VOLUMEUP" | "AUDIOVOLUMEUP" | "音量加" | "增大音量"
+            if mode == ParseMode::Keystroke =>
+        {
             Some((0xaf, "VolumeUp".into()))
         }
-        "MEDIANEXT" | "MEDIATRACKNEXT" if mode == ParseMode::Keystroke => {
+        "MEDIANEXT" | "MEDIATRACKNEXT" | "下一曲" if mode == ParseMode::Keystroke => {
             Some((0xb0, "MediaNext".into()))
         }
-        "MEDIAPREV" | "MEDIATRACKPREVIOUS" if mode == ParseMode::Keystroke => {
+        "MEDIAPREV" | "MEDIATRACKPREVIOUS" | "上一曲" if mode == ParseMode::Keystroke => {
             Some((0xb1, "MediaPrev".into()))
         }
-        "MEDIASTOP" if mode == ParseMode::Keystroke => Some((0xb2, "MediaStop".into())),
-        "MEDIAPLAYPAUSE" if mode == ParseMode::Keystroke => Some((0xb3, "MediaPlayPause".into())),
+        "MEDIASTOP" | "停止播放" if mode == ParseMode::Keystroke => {
+            Some((0xb2, "MediaStop".into()))
+        }
+        "MEDIAPLAYPAUSE" | "播放暂停" if mode == ParseMode::Keystroke => {
+            Some((0xb3, "MediaPlayPause".into()))
+        }
         "`" | "BACKQUOTE" => Some((0xc0, "`".into())),
         "-" | "MINUS" => Some((0xbd, "-".into())),
         "=" | "EQUAL" => Some((0xbb, "=".into())),
@@ -519,5 +527,34 @@ mod tests {
         assert!(is_extended_vk(0x5b));
         assert!(is_extended_vk(0x2c));
         assert!(!is_extended_vk(u32::from(b'D')));
+
+        for (alias, canonical) in [
+            ("回车", "Enter"),
+            ("退格", "Backspace"),
+            ("删除", "Delete"),
+            ("插入", "Insert"),
+            ("ins", "Insert"),
+            ("退出", "Esc"),
+            ("上", "Up"),
+            ("下", "Down"),
+            ("左", "Left"),
+            ("右", "Right"),
+            ("截图", "PrintScreen"),
+            ("静音", "VolumeMute"),
+            ("音量加", "VolumeUp"),
+            ("音量减", "VolumeDown"),
+            ("增大音量", "VolumeUp"),
+            ("减小音量", "VolumeDown"),
+            ("下一曲", "MediaNext"),
+            ("上一曲", "MediaPrev"),
+            ("停止播放", "MediaStop"),
+            ("播放暂停", "MediaPlayPause"),
+        ] {
+            assert_eq!(
+                parse_keystroke(alias).unwrap(),
+                parse_keystroke(canonical).unwrap(),
+                "alias={alias}"
+            );
+        }
     }
 }

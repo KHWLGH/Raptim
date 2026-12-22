@@ -405,6 +405,12 @@ impl CpuiApp {
                 self.settings_state.recording_hotkey || self.settings_state.recording_pin_shortcut,
             );
         }
+        if self.editor_hwnd_initialized {
+            shell::set_recording_shortcut(
+                self.editor_hwnd(app),
+                self.editor_state.recording_keystroke,
+            );
+        }
         if self.main_hwnd_initialized {
             let suppress_alt_space = self.settings.pin_shortcut_enabled
                 && raptim_core::hotkey::parse_pin_shortcut(&self.settings.pin_shortcut)
@@ -2854,8 +2860,9 @@ impl CpuiApp {
     }
 
     pub fn sync_summon_inputs(&mut self) {
-        let recording =
-            self.settings_state.recording_hotkey || self.settings_state.recording_pin_shortcut;
+        let recording = self.settings_state.recording_hotkey
+            || self.settings_state.recording_pin_shortcut
+            || self.editor_state.recording_keystroke;
         if let Some(hotkey) = &mut self.hotkey {
             hotkey.set_enabled(
                 &self.settings.hotkey,
@@ -2996,6 +3003,7 @@ impl CpuiApp {
         self.clear_grid_focus();
         self.settings_state.recording_hotkey = false;
         self.settings_state.recording_pin_shortcut = false;
+        self.editor_state.recording_keystroke = false;
         self.sync_summon_inputs();
         let was_visible = self.is_main_visible(app);
         self.edge_hold.clear();
@@ -4146,6 +4154,8 @@ impl CpuiApp {
         self.editor_open_pending = false;
         self.editor_state.dirty = false;
         self.editor_state.discard_confirm = false;
+        self.editor_state.recording_keystroke = false;
+        self.sync_summon_inputs();
         self.editor_state.error.clear();
         self.editor_state.icon_bytes.clear();
         self.editor_state.icon_bitmap = None;
