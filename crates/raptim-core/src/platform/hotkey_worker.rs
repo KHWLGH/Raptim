@@ -22,6 +22,13 @@ fn should_attempt(
     !matches(requested) && !matches(attempted)
 }
 
+fn registration_failed(
+    requested: &Option<(String, bool)>,
+    attempted: &Option<(String, bool)>,
+) -> bool {
+    !requested.as_ref().is_some_and(|(_, on)| *on) && attempted.as_ref().is_some_and(|(_, on)| *on)
+}
+
 pub struct Hotkey {
     thread_id: u32,
     join: Option<thread::JoinHandle<()>>,
@@ -128,6 +135,12 @@ impl Hotkey {
         self.requested.as_ref().is_some_and(|(_, on)| *on)
     }
 
+    /// Returns `true` only when the last enabled registration attempt actually failed (not while
+    /// intentionally disabled or paused during shortcut recording).
+    pub fn is_registration_failed(&self) -> bool {
+        registration_failed(&self.requested, &self.attempted)
+    }
+
     fn configure_inner(&mut self, shortcut: &str, enabled: bool) -> Result<(), String> {
         let spec = crate::hotkey::parse(shortcut)?;
         let (reply, rx) = mpsc::sync_channel(1);
@@ -211,6 +224,35 @@ mod tests {
             true,
             &requested,
             &Some(("Alt+Space".into(), true))
+        ));
+    }
+
+    #[test]
+    fn registration_failed_distinguishes_intentional_pause_from_real_failure() {
+        // Registered normally.
+        assert!(!registration_failed(
+            &Some(("Ctrl+Alt+Space".into(), true)),
+            &Some(("Ctrl+Alt+Space".into(), true)),
+        ));
+        // Intentionally disabled or suspended while recording shortcuts.
+        assert!(!registration_failed(
+            &Some(("Ctrl+Alt+Space".into(), false)),
+            &None,
+        ));
+        // Initial registration failure.
+        assert!(registration_failed(
+            &None,
+            &Some(("Ctrl+Alt+Space".into(), true)),
+        ));
+        // Re-registration failure after suspend.
+        assert!(registration_failed(
+            &Some(("Ctrl+Alt+Space".into(), false)),
+            &Some(("Ctrl+Alt+Space".into(), true)),
+        ));
+        // Conflict when replacing hotkey retains the previous active binding.
+        assert!(!registration_failed(
+            &Some(("Ctrl+Alt+Space".into(), true)),
+            &Some(("Alt+Space".into(), true)),
         ));
     }
 }

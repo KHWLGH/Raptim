@@ -1600,14 +1600,12 @@ impl View {
             WinitKey::Named(NamedKey::BrowserForward) => input.forward = true,
             _ => {}
         }
-        let code = match &event.logical_key {
-            WinitKey::Named(named) => named_key(*named).map(KeyCode::Named),
-            WinitKey::Character(_) => platform::shortcut_key(event).map(|c| {
-                let command = modifiers.control_key() || modifiers.super_key();
-                KeyCode::Char(platform::shortcut_char(c, event.physical_key, command))
-            }),
-            _ => None,
-        };
+        let code = shortcut_code_for_key(
+            &event.logical_key,
+            event.physical_key,
+            platform::shortcut_key(event),
+            modifiers,
+        );
         if let Some(key) = code {
             let shortcut = Shortcut {
                 mods: platform::mods(modifiers),
@@ -1751,6 +1749,28 @@ fn frame_interval(millihertz: Option<u32>) -> Duration {
     Duration::from_micros(1_000_000_000 / u64::from(rate))
 }
 
+fn shortcut_code_for_key(
+    logical_key: &WinitKey,
+    physical_key: winit::keyboard::PhysicalKey,
+    key_without_modifiers: Option<char>,
+    modifiers: ModifiersState,
+) -> Option<KeyCode> {
+    let command = modifiers.control_key() || modifiers.super_key();
+    match logical_key {
+        WinitKey::Named(named) => named_key(*named).map(KeyCode::Named),
+        WinitKey::Character(_) => key_without_modifiers
+            .map(|c| KeyCode::Char(platform::shortcut_char(c, physical_key, command))),
+        // On Windows, `Ctrl+Alt` is treated as AltGr by winit's layout mapping and produces
+        // `Unidentified(NativeKey::Windows(vk))` (or `Dead` on Alt+dead keys) when ToUnicodeEx
+        // yields no character; fall back to `key_without_modifiers` when a modifier is held.
+        WinitKey::Dead(_) | WinitKey::Unidentified(_) if command || modifiers.alt_key() => {
+            key_without_modifiers
+                .map(|c| KeyCode::Char(platform::shortcut_char(c, physical_key, command)))
+        }
+        _ => None,
+    }
+}
+
 fn named_key(key: NamedKey) -> Option<Key> {
     Some(match key {
         NamedKey::Backspace => Key::Backspace,
@@ -1846,5 +1866,48 @@ mod tests {
             assert_eq!(frame_interval(rate), sixty);
         }
         assert_eq!(frame_interval(Some(120_000)), Duration::from_micros(8_333));
+    }
+
+    #[test]
+    fn shortcut_code_recovers_ctrl_alt_unidentified_and_dead_keys() {
+        use winit::keyboard::{KeyCode as PhysicalCode, NativeKey, PhysicalKey};
+
+        let ctrl_alt = ModifiersState::CONTROL | ModifiersState::ALT;
+        assert_eq!(
+            shortcut_code_for_key(
+                &WinitKey::Unidentified(NativeKey::Windows(0x41)),
+                PhysicalKey::Code(PhysicalCode::KeyA),
+                Some('a'),
+                ctrl_alt,
+            ),
+            Some(KeyCode::Char('a'))
+        );
+        assert_eq!(
+            shortcut_code_for_key(
+                &WinitKey::Dead(Some('\'')),
+                PhysicalKey::Code(PhysicalCode::Quote),
+                Some('\''),
+                ModifiersState::ALT,
+            ),
+            Some(KeyCode::Char('\''))
+        );
+        assert_eq!(
+            shortcut_code_for_key(
+                &WinitKey::Unidentified(NativeKey::Windows(0x41)),
+                PhysicalKey::Code(PhysicalCode::KeyA),
+                Some('a'),
+                ModifiersState::empty(),
+            ),
+            None
+        );
+        assert_eq!(
+            shortcut_code_for_key(
+                &WinitKey::Named(NamedKey::Process),
+                PhysicalKey::Code(PhysicalCode::KeyA),
+                Some('a'),
+                ctrl_alt,
+            ),
+            None
+        );
     }
 }

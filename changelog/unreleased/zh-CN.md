@@ -9,6 +9,8 @@
 ## 修复
 
 - **快捷键录制系统菜单与长按干扰**：在设置窗与编辑窗录制快捷键期间拦截 `WM_SYSCOMMAND(SC_KEYMENU)`（覆盖 `Alt+Space`、`Alt+<字母>` 及单按 `Alt`），并在录制结束时若 `Alt` 仍按住则锁存抑制至 `Alt` 抬起（同时在 `on_update` 之前即时同步标志并忽略该按住期间反弹的 `HotkeyPressed`），修复长按 `Alt+Space` 仍弹出系统菜单的问题；当局部临时固定快捷键设为 `Alt+Space` 时，主窗口仅在对应命令下抑制系统菜单。
+- **录制快捷键期间误报「当前呼出热键未注册」**：在 `Hotkey` 新增 `is_registration_failed` 区分主动暂停/关闭与真实注册失败，并在设置页录制任意快捷键期间抑制未注册红字提示。
+- **无法录制 `Ctrl+Alt+<按键>` 快捷键**：Windows 下 `winit` 将 `Ctrl+Alt` 视为 AltGr，字符键的 `logical_key` 会报告为 `Unidentified`；在随仓 CPUI 的 `shortcut_code_for_key` 中，当按下修饰键遇到 `Unidentified`/`Dead` 时回退到 `key_without_modifiers`（不影响 `NamedKey::Process` 等 IME 键与无修饰键事件），使设置页与编辑页均可正常录制和触发 `Ctrl+Alt+*` 组合键。
 - **微软拼音输入法下「获焦后直接打字搜索」失效**：允许非文本控件（按钮、分类/分组标签）持焦时继续保持被动窗口 IME 启用；在随仓 CPUI 增加 `ime_committed` 标志并在首次显示前与窗口重新获焦时重申 `set_ime_allowed(true)`；返回主窗口时主动清理残留工具栏焦点并请求重绘，支持直出短语（含空格）提交搜索且组合取消时的 `Escape` 不会误收起窗口；窄窗下拼音预编辑以圆角药丸展示并贴靠候选窗锚点。
 - **打字触发搜索重复字符**：在随仓 CPUI 增加 `clear_text`，修复通过 `type_to_search`（中文 IME 提交与 ASCII 首字）唤出搜索框时，焦点切换重放同一帧文本导致首字/提交词重复（如 `"笔记笔记"`、`"vv"`）的问题。
 - **搜索态呼出热键快速隐藏**：搜索浮层打开时，再次按下全局呼出热键现在可直接清空搜索并隐藏或贴边收起主窗口，并完整复位 `search_input_focused`、`search_from_typing` 等瞬态焦点标志。

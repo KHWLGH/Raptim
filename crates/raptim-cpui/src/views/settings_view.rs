@@ -1442,6 +1442,15 @@ fn render_general_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalett
 // Tab 1 — Summon & Window
 // =============================================================================
 
+fn should_show_unregistered_hotkey_warning(
+    hotkey_enabled: bool,
+    policy_allows: bool,
+    recording_any: bool,
+    registration_failed: bool,
+) -> bool {
+    hotkey_enabled && policy_allows && !recording_any && registration_failed
+}
+
 #[inline(never)]
 fn render_summon_window_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
     // Card 1: Summon
@@ -1498,6 +1507,9 @@ fn render_summon_window_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fluent
             );
         }
 
+        let recording_any = app.settings_state.recording_hotkey
+            || app.settings_state.recording_pin_shortcut
+            || app.editor_state.recording_keystroke;
         if !app.settings_state.hotkey_error.is_empty() {
             ui.row().w_fill().px(14).py(4).children(|ui| {
                 ui.text(&app.settings_state.hotkey_error)
@@ -1506,10 +1518,14 @@ fn render_summon_window_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fluent
                     .w_fill();
             });
             card_divider(ui, palette);
-        } else if app.settings.hotkey_enabled
-            && app.policy.hotkey_enabled()
-            && app.hotkey.as_ref().is_some_and(|hk| !hk.is_registered())
-        {
+        } else if should_show_unregistered_hotkey_warning(
+            app.settings.hotkey_enabled,
+            app.policy.hotkey_enabled(),
+            recording_any,
+            app.hotkey
+                .as_ref()
+                .is_some_and(|hk| hk.is_registration_failed()),
+        ) {
             ui.row()
                 .w_fill()
                 .px(14)
@@ -3240,5 +3256,28 @@ mod tests {
         ctx.input.keys.push(Key::Enter);
         ctx.frame(&mut renderer, &mut harness);
         assert_eq!(harness.resets, 1);
+    }
+
+    #[test]
+    fn unregistered_hotkey_warning_suppressed_while_recording_or_paused() {
+        // Genuine failure while enabled, allowed, and not recording -> show warning.
+        assert!(should_show_unregistered_hotkey_warning(
+            true, true, false, true
+        ));
+        // Recording active -> never show warning even if a prior failure flag was set.
+        assert!(!should_show_unregistered_hotkey_warning(
+            true, true, true, true
+        ));
+        // Intentionally suspended (registration_failed == false) -> never show warning.
+        assert!(!should_show_unregistered_hotkey_warning(
+            true, true, false, false
+        ));
+        // Disabled or blocked by policy -> never show warning.
+        assert!(!should_show_unregistered_hotkey_warning(
+            false, true, false, true
+        ));
+        assert!(!should_show_unregistered_hotkey_warning(
+            true, false, false, true
+        ));
     }
 }
