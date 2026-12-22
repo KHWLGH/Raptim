@@ -2,7 +2,7 @@
 
 # Usage Guide
 
-This guide covers Raptim 0.3.3, including its CLI flags, daily interactions, keyboard shortcuts, settings, and database backup and restore. For internal design details see [Architecture](ARCHITECTURE.md); for build and verify instructions see [Development & Build](DEVELOPMENT.md).
+This guide covers Raptim 0.3.4, including its CLI flags, daily interactions, keyboard shortcuts, settings, and database backup and restore. For internal design details see [Architecture](ARCHITECTURE.md); for build and verify instructions see [Development & Build](DEVELOPMENT.md).
 
 - [Getting Started and CLI Flags](#getting-started-and-cli-flags)
 - [Window Layout & Browsing](#window-layout--browsing)
@@ -58,7 +58,7 @@ Empty categories offer direct **Add item** and **Scan & import** buttons plus dr
 
 ### Item Types & Editor
 
-Click **+** or press `Ctrl+N` to open the editor window:
+Click **+** or press `Ctrl+N` to open the editor window (`472 × 492` default, matching Settings):
 
 | Type | Notes & Dedicated Fields |
 | --- | --- |

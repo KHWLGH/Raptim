@@ -92,7 +92,7 @@ powershell -File scripts/verify.ps1 -Prune
 在仓库根目录执行。`-TargetDir` 指定 Cargo 构建目录，`-OutDir` 指定预览输出目录。两种语言分开生成，避免相互覆盖。
 
 ```powershell
-$build = 'target/verify-0.3.3'
+$build = 'target/verify-0.3.4'
 if (Test-Path -LiteralPath $build) { throw '请选择尚不存在的构建目录' }
 powershell -NoProfile -File scripts/verify.ps1 -Release -TargetDir $build
 if ($LASTEXITCODE) { throw 'Release 验证失败' }
@@ -105,6 +105,8 @@ foreach ($lang in 'zh', 'en') {
 1. 对照 `docs/previews/` 和 `docs/previews/en/` 检查截图。每种语言生成 32 个场景的浅色、深色图和两张总览，共 66 张；仓库只收录 README 引用的子集（共 52 张）。检查文档链接、版本号和 `git diff --check`。
 2. 在构建目录之外的 `target/dist/<version>/` 准备发布包。Windows x64 ZIP 根目录只放本次生成的 `$build/release/raptim.exe`、`LICENSE` 和 `THIRD_PARTY_NOTICES.md`。源码 ZIP 使用 `Raptim-<version>/` 前缀，包含本次构建对应的源码、资源、`Cargo.lock`、`.cargo/config.toml` 和双语文档。排除构建目录、运行数据和日志。
 3. 重新打开两份 ZIP，比对文件清单和各项内容，尤其是程序哈希。将两份 ZIP 的 SHA-256 写入 `SHA256SUMS.txt` 并复核。确认发布包和需保留的程序已放在 `$build` 之外，检查 `$build` 的绝对路径及内容后，才可用 `cargo clean --locked --target-dir $build` 回收该次构建。验证脚本不会自动打包、提交或发布。
+
+**0.3.4 发布构建核对（2026-12-22，`Apache-2.0`，GNU/Zig）**：`x86_64-pc-windows-gnu`（Zig CC，Rust 1.100.1）下 `scripts/verify.ps1 -Release -TargetDir target/verify-0.3.4` 全套无头门禁通过——`rustfmt`、`clippy --workspace --release --all-targets --locked -- -D warnings`（0 告警）、`test --workspace --release --all-targets --locked` 共 **342 项测试全部通过**（`raptim-core` 222、`raptim-cpui` 93、`examples/ui_preview` 11、`raptim-icons-vec` 9、`tests/compat_v023` 7；另随仓 `vendor/cpui` **162** 项〔156 项单测 + 6 项 `zero_alloc`〕通过），`raptim.exe` 体积 **5,047,808 B（4.81 MiB）**，`Cargo.lock` 仅更新 4 个工作区包版本（仍为 **300** 个包）。已无头重新生成双语 66+66 张全场景预览并刷新 README 引用的 52 张双语预览截图（含新版 `editor-keystroke`、`main-import` 与对齐 `472 × 492` 的编辑窗截图及双语总览）；[真机回归项目](#测试与回归边界)尚需人工实机验收。
 
 **0.3.3 发布构建核对（2026-12-22，`Apache-2.0`，GNU/Zig）**：`x86_64-pc-windows-gnu`（Zig CC，Rust 1.100.1）下 `scripts/verify.ps1 -Release -TargetDir target/verify-0.3.3` 全套无头门禁通过——`rustfmt`、`clippy --workspace --release --all-targets --locked -- -D warnings`（0 告警）、`test --workspace --release --all-targets --locked` 共 **319 项测试全部通过**（`raptim-core` 205、`raptim-cpui` 87、`examples/ui_preview` 11、`raptim-icons-vec` 9、`tests/compat_v023` 7），`raptim.exe` 体积 **4,983,808 B（4.75 MiB）**，`Cargo.lock` 仅更新 4 个工作区包版本（仍为 **300** 个包）。已无头重新生成双语 66+66 张全场景预览并刷新 README 引用的 52 张双语预览截图（新增 `main-import` 与 `settings-edge`）；[真机回归项目](#测试与回归边界)尚需人工实机验收。
 
@@ -206,7 +208,7 @@ cargo run --release --locked --example ui_preview -- --help
   - `gestures` / `diagnostics` / `platform`：180 ms/12 DIP 拖拽防误触、IME 组合保护、最长前缀优先日志脱敏与按行半段截断、WIC 编解码与预乘 Alpha 重采样、软件发现/图标提取、`IDropTarget` 效果协商与 `text/x-moz-url` 解析、Fluent 菜单 `MFT_SEPARATOR` 标记、保护判定与 `SPI_SETWORKAREA` → `DisplayChanged` 路由、`.lnk` `%VAR%` 工作目录展开与 `.url` 快捷方式导出、网页图标标签解析与状态校验、`ShellExecuteExW` 前网址净化、`save_window` 相位守卫、120 ms 保护评估尾部节流与关联同步代际校验。
 - **需人工真机验收的边界**：
   - 真实桌面运行期冷启动首帧、静默/可见空闲 Private 内存与句柄/对象计数（新 CPUI 二进制可于真机运行 `scripts/perf-baseline.ps1` 采集对照）。
-  - 快捷键项目与聚焦释放类系统动作：点选 `Win` 并留空主键，再分别试选 `Win` 输入 `D`、粘贴 `Ctrl+Shift+S`、取消已选修饰键，确认配置时不触发系统动作、保存重开回填正确；在贴边未固定状态下启动快捷键/截图/剪贴板历史等项目，验证 Win32 前台焦点正确交还、动作完成后无焦点恢复贴边收纳条，以及 UAC/UIPI 提权目标拦截表现。另在设置页验证呼出热键与临时固定快捷键的录制和取消。
+  - 快捷键项目与聚焦释放类系统动作：点击键帽框测试录制与 `Esc` 取消（含长按 `Alt+Space` 与 `Ctrl+Alt+*` 组合键），再通过「选择按键」面板与 `Win/Ctrl/Alt/Shift` 开关组合（含仅选 `Win` 留空主键、设置 `Win+D`、取消已选修饰键），确认配置时不触发系统动作、保存重开回填正确；在贴边未固定状态下启动快捷键/截图/剪贴板历史等项目，验证 Win32 前台焦点正确交还、动作完成后无焦点恢复贴边收纳条，以及 UAC/UIPI 提权目标拦截表现。另在设置页验证呼出热键与临时固定快捷键的录制和取消。
   - 置顶状态下的原生文件/文件夹选择框：开启「始终置顶」或图钉固定后，从设置/编辑/主界面打开备份、恢复、浏览等原生选择器，验证对话框稳定位于 Raptim 窗口前方且关闭后正确恢复置顶层级。
   - 真实浏览器（Edge / Chrome / Firefox 等）OLE 拖入交互、仅允许 `DROPEFFECT_LINK` 的拖源以及含点号/`#` 标题的 `text/x-moz-url` 标签页拖入。
   - 多显示器共享边贴边 `HRGN` 裁切、收起态混合 DPI 显示器热插拔、任务栏自动隐藏/改高/移边后的工作区重对齐，以及隐藏到托盘/进入保护/退出重启后的停靠态持久化。
