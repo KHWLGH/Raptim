@@ -142,7 +142,7 @@ pub trait DataImporter: Send + Sync {
 
 pub type ImporterRef = &'static (dyn DataImporter + Send + Sync);
 
-static IMPORTERS: &[ImporterRef] = &[&ROLAN_IMPORTER];
+static IMPORTERS: &[ImporterRef] = &[&ROLAN_IMPORTER, &MAYE_IMPORTER];
 
 /// Returns every registered importer in display order.
 pub fn importers() -> &'static [ImporterRef] {
@@ -691,7 +691,7 @@ fn decode_rolan_chunk(chunk: &str) -> Option<Vec<u8>> {
 }
 
 /// Returns the root of the drive/UNC share that `path` lives on (`D:\`, `\\server\share\`).
-fn rolan_drive_root(path: &Path) -> Option<PathBuf> {
+fn drive_root(path: &Path) -> Option<PathBuf> {
     let mut parts = path.components();
     let prefix = match parts.next() {
         Some(Component::Prefix(prefix)) => prefix.as_os_str().to_string_lossy().into_owned(),
@@ -728,31 +728,43 @@ fn unquote_matched(value: &str) -> &str {
     }
 }
 
-/// Expands Rolan's portable placeholders and `%VAR%` environment variables without touching the
-/// path shape: `%rp%` (and the legacy `%rolan%`) is the Rolan program folder holding `Rolan.cfg`,
-/// `%rr%` is the root of the drive/UNC share Rolan lives on.
-fn expand_rolan_vars(raw: &str, cfg_dir: Option<&Path>) -> String {
+/// Expands a launcher's portable placeholders and `%VAR%` environment variables without touching
+/// the path shape. `program_names` resolve to `program_dir` (the folder holding the data file),
+/// `root_names` to the root of the drive/UNC share that folder lives on. The flag reports whether
+/// a token could not be resolved at all.
+fn expand_portable_vars(
+    raw: &str,
+    program_dir: Option<&Path>,
+    program_names: &[&str],
+    root_names: &[&str],
+) -> (String, bool) {
     let trimmed = unquote_matched(raw);
     let lower = trimmed.to_ascii_lowercase();
     if lower.starts_with("http://") || lower.starts_with("https://") || has_uri_scheme(trimmed) {
-        return trimmed.to_string();
+        return (trimmed.to_string(), false);
     }
     let mut out = String::with_capacity(trimmed.len());
     let mut rest = trimmed;
+    let mut unresolved = false;
     while let Some(start) = rest.find('%') {
         out.push_str(&rest[..start]);
         let after = &rest[start + 1..];
         if let Some(end) = after.find('%') {
             let name = &after[..end];
-            // Rolan's own portable placeholders win over same-named environment variables.
-            let placeholder =
-                if name.eq_ignore_ascii_case("rp") || name.eq_ignore_ascii_case("rolan") {
-                    cfg_dir.map(Path::to_path_buf)
-                } else if name.eq_ignore_ascii_case("rr") {
-                    cfg_dir.and_then(rolan_drive_root)
-                } else {
-                    None
-                };
+            // The launcher's own portable placeholders win over same-named environment variables.
+            let placeholder = if program_names
+                .iter()
+                .any(|known| name.eq_ignore_ascii_case(known))
+            {
+                program_dir.map(Path::to_path_buf)
+            } else if root_names
+                .iter()
+                .any(|known| name.eq_ignore_ascii_case(known))
+            {
+                program_dir.and_then(drive_root)
+            } else {
+                None
+            };
             if let Some(dir) = placeholder {
                 push_placeholder(&mut out, &dir);
             } else if !name.is_empty()
@@ -760,6 +772,7 @@ fn expand_rolan_vars(raw: &str, cfg_dir: Option<&Path>) -> String {
             {
                 out.push_str(&val.to_string_lossy());
             } else {
+                unresolved = true;
                 out.push('%');
                 out.push_str(name);
                 out.push('%');
@@ -771,7 +784,87 @@ fn expand_rolan_vars(raw: &str, cfg_dir: Option<&Path>) -> String {
         }
     }
     out.push_str(rest);
-    out
+    (out, unresolved)
+}
+
+/// Expands portable placeholders/environment variables and rewrites the result to a clean
+/// absolute path resolved against `program_dir`, so imported items never depend on the launcher's
+/// own working directory. Values with an unresolvable `%token%` are left untouched instead of
+/// being turned into a bogus relative path.
+fn expand_portable_path(
+    raw: &str,
+    program_dir: Option<&Path>,
+    program_names: &[&str],
+    root_names: &[&str],
+) -> String {
+    let (expanded, unresolved) = expand_portable_vars(raw, program_dir, program_names, root_names);
+    if expanded.is_empty() || unresolved || has_uri_scheme(&expanded) {
+        return expanded;
+    }
+    if let Some(dir) = program_dir {
+        // Both `.\x` / `..\x` and bare relative paths (`bin\app.exe`) are launcher-relative.
+        return paths::absolute(&expanded, dir)
+            .to_string_lossy()
+            .into_owned();
+    }
+    paths::normal_path(Path::new(&expanded))
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// Portable-placeholder dialect of one supported launcher.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PortableSource {
+    /// Rolan 1.x: `%rp%` (legacy `%rolan%`) is the config folder, `%rr%` the drive root.
+    Rolan,
+    /// Maye / Maye Lite: `%mp%` is the program folder, `%mr%` the drive root.
+    Maye,
+}
+
+impl PortableSource {
+    fn program_names(self) -> &'static [&'static str] {
+        match self {
+            Self::Rolan => &["rp", "rolan"],
+            Self::Maye => &["mp"],
+        }
+    }
+
+    fn root_names(self) -> &'static [&'static str] {
+        match self {
+            Self::Rolan => &["rr"],
+            Self::Maye => &["mr"],
+        }
+    }
+
+    /// Expands placeholders without changing the path shape (used for argument strings).
+    fn vars(self, raw: &str, dir: Option<&Path>) -> String {
+        expand_portable_vars(raw, dir, self.program_names(), self.root_names()).0
+    }
+
+    /// Expands placeholders and normalizes the result to an absolute path.
+    fn path(self, raw: &str, dir: Option<&Path>) -> String {
+        expand_portable_path(raw, dir, self.program_names(), self.root_names())
+    }
+}
+
+/// Expands placeholders and normalizes the result to an absolute path.
+fn expand_rolan_path(raw: &str, cfg_dir: Option<&Path>) -> String {
+    PortableSource::Rolan.path(raw, cfg_dir)
+}
+
+/// Expands placeholders without changing the path shape (used for argument strings).
+fn expand_rolan_vars(raw: &str, cfg_dir: Option<&Path>) -> String {
+    PortableSource::Rolan.vars(raw, cfg_dir)
+}
+
+/// Expands Maye placeholders and normalizes the result to an absolute path.
+fn expand_maye_path(raw: &str, cfg_dir: Option<&Path>) -> String {
+    PortableSource::Maye.path(raw, cfg_dir)
+}
+
+/// Expands Maye placeholders without changing the path shape (used for argument strings).
+fn expand_maye_vars(raw: &str, cfg_dir: Option<&Path>) -> String {
+    PortableSource::Maye.vars(raw, cfg_dir)
 }
 
 /// Appends a placeholder value without doubling the separator the template already supplies
@@ -789,30 +882,16 @@ fn push_placeholder(out: &mut String, dir: &Path) {
     }
 }
 
-/// Expands portable placeholders/environment variables and rewrites the result to a clean
-/// absolute path resolved against `cfg_dir`, so imported items never depend on Rolan's own
-/// working directory.
-fn expand_rolan_path(raw: &str, cfg_dir: Option<&Path>) -> String {
-    let expanded = expand_rolan_vars(raw, cfg_dir);
-    if expanded.is_empty() || has_uri_scheme(&expanded) {
-        return expanded;
-    }
-    if let Some(dir) = cfg_dir {
-        // Both `.\x` / `..\x` and bare relative paths (`bin\app.exe`) are Rolan-relative.
-        return paths::absolute(&expanded, dir)
-            .to_string_lossy()
-            .into_owned();
-    }
-    paths::normal_path(Path::new(&expanded))
-        .to_string_lossy()
-        .into_owned()
-}
-
-/// Expands variables in `IcoPath` and strips trailing `,N` / `,-N` icon resource index suffixes.
-fn normalize_icon_source(raw: &str, cfg_dir: Option<&Path>) -> Option<PathBuf> {
-    let expanded = expand_rolan_path(raw, cfg_dir);
+/// Expands variables in an icon path and strips trailing `,N` / `,-N` icon resource index suffixes.
+/// Remote (`http(s)` / data-URI) icons are dropped because icon backfill stays offline.
+fn normalize_icon_source(
+    raw: &str,
+    cfg_dir: Option<&Path>,
+    source: PortableSource,
+) -> Option<PathBuf> {
+    let expanded = source.path(raw, cfg_dir);
     let trimmed = unquote_matched(&expanded);
-    if trimmed.is_empty() {
+    if trimmed.is_empty() || has_uri_scheme(trimmed) {
         return None;
     }
     let stripped = if let Some((path_part, idx_part)) = trimmed.rsplit_once(',') {
@@ -892,8 +971,8 @@ fn parse_rolan_fields(decoded: &str) -> Option<RolanFields> {
     Some(fields)
 }
 
-/// Parses Rolan's `shell:AppsFolder\Package_1.0_x64!App` form into the AUMID Raptim activates.
-fn rolan_app_aumid(raw: &str) -> Option<&str> {
+/// Parses `shell:AppsFolder\Package_1.0_x64!App` into the AUMID Raptim activates.
+fn app_aumid(raw: &str) -> Option<&str> {
     let (scheme, rest) = raw.split_once(':')?;
     if !scheme.eq_ignore_ascii_case("shell") {
         return None;
@@ -902,10 +981,14 @@ fn rolan_app_aumid(raw: &str) -> Option<&str> {
     rest.contains('!').then_some(rest)
 }
 
-fn rolan_target(path: &str, parm: &str) -> Result<Target> {
+/// Builds a Raptim [`Target`] from a launcher item's already-expanded path, arguments, working
+/// directory and elevation flag.
+fn portable_target(path: &str, parm: &str, work_dir: &str, elevated: bool) -> Result<Target> {
     let raw = unquote_matched(path);
     if raw.is_empty() {
-        return Err(Error::Invalid("missing path".into()));
+        return Err(Error::Invalid(
+            i18n::t("项目缺少路径", "Item has no path").into(),
+        ));
     }
     let lower = raw.to_ascii_lowercase();
     if lower.starts_with("http://") || lower.starts_with("https://") {
@@ -913,7 +996,7 @@ fn rolan_target(path: &str, parm: &str) -> Result<Target> {
             .ok_or_else(|| Error::Invalid(i18n::t("网址格式无效", "Invalid URL").into()))?;
         return Ok(Target::Url { url });
     }
-    if let Some(aumid) = rolan_app_aumid(raw) {
+    if let Some(aumid) = app_aumid(raw) {
         return Ok(Target::App {
             aumid: aumid.to_string(),
         });
@@ -930,8 +1013,8 @@ fn rolan_target(path: &str, parm: &str) -> Result<Target> {
         return Ok(Target::Program {
             path: raw.to_string(),
             arguments: parm.trim().to_string(),
-            working_dir: String::new(),
-            elevated: false,
+            working_dir: work_dir.trim().to_string(),
+            elevated,
             show: ShowMode::default(),
         });
     }
@@ -984,14 +1067,14 @@ fn build_rolan_entry(fields: RolanFields, cfg_dir: Option<&Path>) -> Result<Impo
     // Arguments may embed portable placeholders too, but keep them as arguments (no
     // absolutisation of their own).
     let parm = expand_rolan_vars(&fields.parm, cfg_dir);
-    let mut target = rolan_target(path, &parm)?;
+    let mut target = portable_target(path, &parm, "", false)?;
     if let Target::Url { url } = &mut target {
         *url = normalize_url(url).unwrap_or_else(|| url.clone());
     }
     target.validate()?;
     let name = entry_name(&fields.title, &target);
     validate_name(&name)?;
-    let icon_source = normalize_icon_source(&fields.ico_path, cfg_dir);
+    let icon_source = normalize_icon_source(&fields.ico_path, cfg_dir, PortableSource::Rolan);
     Ok(ImportedEntry {
         name,
         target,
@@ -1162,6 +1245,208 @@ fn parse_rolan_cfg(path: &Path) -> Result<ImportedData> {
     Ok(data)
 }
 
+// =============================================================================
+// Maye / Maye Lite (JDB.json) importer
+// =============================================================================
+
+pub const MAYE_ID: &str = "maye";
+
+static MAYE_IMPORTER: MayeImporter = MayeImporter;
+
+struct MayeImporter;
+
+impl DataImporter for MayeImporter {
+    fn descriptor(&self) -> ImporterDescriptor {
+        ImporterDescriptor {
+            id: MAYE_ID,
+            name_zh: "Maye / Maye Lite",
+            name_en: "Maye / Maye Lite",
+            data_file_zh: "JDB.json",
+            data_file_en: "JDB.json",
+            location_zh: "Maye 程序所在目录（通常与 Maye.exe 同级）；支持 %mp%（该目录）、%mr%（所在分区根目录）便携路径",
+            location_en: "Maye program folder (usually next to Maye.exe); portable %mp% (that folder) and %mr% (drive root) are supported",
+            extensions: &["json"],
+            group_name: "Maye",
+        }
+    }
+
+    fn detect_paths(&self) -> Vec<PathBuf> {
+        let mut paths = Vec::new();
+        for var in ["APPDATA", "LOCALAPPDATA"] {
+            if let Some(base) = std::env::var_os(var) {
+                let base = PathBuf::from(base);
+                paths.push(base.join("Maye").join("JDB.json"));
+                paths.push(base.join("MayeLite").join("JDB.json"));
+            }
+        }
+        if let Ok(cwd) = std::env::current_dir() {
+            paths.push(cwd.join("JDB.json"));
+        }
+        if let Ok(exe) = std::env::current_exe()
+            && let Some(dir) = exe.parent()
+        {
+            paths.push(dir.join("JDB.json"));
+        }
+        let mut seen = HashSet::new();
+        paths.retain(|path| seen.insert(path.to_string_lossy().to_lowercase()));
+        paths
+    }
+
+    fn parse(&self, path: &Path) -> Result<ImportedData> {
+        parse_maye_jdb(path)
+    }
+}
+
+/// One `item` entry of a Maye category. Field names follow `JDB.json`'s compact schema; unknown
+/// fields are ignored because the launcher keeps adding them.
+#[derive(serde::Deserialize)]
+struct MayeItem {
+    #[serde(default)]
+    n: String,
+    #[serde(default)]
+    u: String,
+    #[serde(default)]
+    p: String,
+    #[serde(default)]
+    d: String,
+    #[serde(default)]
+    ar: bool,
+    #[serde(default)]
+    ico: String,
+    #[serde(default)]
+    t: String,
+    #[serde(default)]
+    o: i64,
+}
+
+#[derive(serde::Deserialize)]
+struct MayeCategory {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    order: i64,
+    #[serde(default)]
+    item: HashMap<String, MayeItem>,
+}
+
+#[derive(serde::Deserialize)]
+struct MayeDatabase {
+    #[serde(default)]
+    data: HashMap<String, MayeCategory>,
+}
+
+fn parse_maye_jdb(path: &Path) -> Result<ImportedData> {
+    let meta = std::fs::metadata(path)?;
+    check_import_size(meta.len(), MAX_IMPORT_BYTES)?;
+    let bytes = std::fs::read(path)?;
+    let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes);
+    // Portable placeholders resolve against the folder holding `JDB.json`.
+    let cfg_dir = path.parent().map(|dir| {
+        let cwd = std::env::current_dir().unwrap_or_default();
+        paths::absolute(&dir.to_string_lossy(), &cwd)
+    });
+    let cfg_dir = cfg_dir.as_deref();
+
+    // Maye writes UTF-8 JSON; fall back to CP936 for hand-edited files.
+    let text = decode_bytes(bytes, std::str::from_utf8(bytes).is_ok());
+    let database: MayeDatabase = serde_json::from_str(&text).map_err(|_| {
+        Error::Invalid(
+            i18n::t(
+                "无法解析 JDB.json（不是有效的 Maye 数据库）",
+                "Cannot parse JDB.json (not a valid Maye database)",
+            )
+            .into(),
+        )
+    })?;
+
+    let mut categories: Vec<(i64, ImportedCategory)> = Vec::new();
+    let mut warnings: Vec<String> = Vec::new();
+
+    for category in database.data.into_values() {
+        let category_name = category.name.trim();
+        let category_name = if category_name.is_empty() {
+            i18n::t("未命名分类", "Unnamed category").to_string()
+        } else {
+            category_name.to_string()
+        };
+        let mut items: Vec<(i64, &String, &MayeItem)> = category
+            .item
+            .iter()
+            .map(|(item_id, item)| (item.o, item_id, item))
+            .collect();
+        // Maye stores explicit timestamps or indexes in `o`; keep its ordering stable.
+        items.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
+
+        let mut entries = Vec::new();
+        for (_, item_id, item) in items {
+            match build_maye_entry(item, cfg_dir) {
+                Ok(entry) => entries.push(entry),
+                Err(error) => warnings.push(format!("{category_name} [{item_id}]: {error}")),
+            }
+        }
+        if !entries.is_empty() {
+            categories.push((
+                category.order,
+                ImportedCategory {
+                    name: category_name,
+                    entries,
+                },
+            ));
+        }
+    }
+
+    categories.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.name.cmp(&b.1.name)));
+    let data = ImportedData {
+        source_id: MAYE_ID.to_string(),
+        suggested_group_name: MAYE_IMPORTER.descriptor().group_name.to_string(),
+        categories: categories
+            .into_iter()
+            .map(|(_, category)| category)
+            .collect(),
+        warnings,
+    };
+    if data.entry_count() == 0 {
+        return Err(Error::Invalid(
+            i18n::t(
+                "未在该文件中找到可导入的 Maye 数据",
+                "No importable Maye data was found in this file",
+            )
+            .into(),
+        ));
+    }
+    Ok(data)
+}
+
+fn build_maye_entry(item: &MayeItem, cfg_dir: Option<&Path>) -> Result<ImportedEntry> {
+    let path = expand_maye_path(&item.u, cfg_dir);
+    let path = unquote_matched(&path);
+    if path.is_empty() {
+        return Err(Error::Invalid(
+            i18n::t("项目缺少路径", "Item has no path").into(),
+        ));
+    }
+    // Arguments, working directory and icon may embed placeholders too; they keep their own
+    // shape (arguments stay arguments, `d` is expanded as a path).
+    let arguments = expand_maye_vars(&item.p, cfg_dir);
+    let work_dir = expand_maye_path(&item.d, cfg_dir);
+    let mut target = portable_target(path, &arguments, unquote_matched(&work_dir), item.ar)?;
+    if let Target::Url { url } = &mut target {
+        *url = normalize_url(url).unwrap_or_else(|| url.clone());
+    }
+    target.validate()?;
+    let name = entry_name(&item.n, &target);
+    validate_name(&name)?;
+    let icon_source = normalize_icon_source(&item.ico, cfg_dir, PortableSource::Maye);
+    let notes = item.t.trim().to_string();
+    Ok(ImportedEntry {
+        name,
+        target,
+        aliases: String::new(),
+        notes,
+        icon_source,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1324,7 +1609,7 @@ mod tests {
         let entries = &data.categories[0].entries;
         assert_eq!(entries.len(), 5, "{:?}", data.warnings);
         let cfg_dir = dir.path();
-        let drive_root = rolan_drive_root(cfg_dir).expect("drive root");
+        let drive_root = drive_root(cfg_dir).expect("drive root");
 
         let program_path = |entry: &ImportedEntry| match &entry.target {
             Target::Program { path, .. } => PathBuf::from(path),
@@ -1462,6 +1747,11 @@ mod tests {
             r"%rp%\bin\a.exe"
         );
         assert_eq!(expand_rolan_vars("%rr%\\a.exe", None), r"%rr%\a.exe");
+        assert_eq!(
+            expand_maye_vars("%mp%\\bin\\a.exe", None),
+            r"%mp%\bin\a.exe"
+        );
+        assert_eq!(expand_maye_vars("%mr%\\a.exe", None), r"%mr%\a.exe");
         let cfg_dir = Path::new(r"D:\Apps");
         assert_eq!(
             expand_rolan_vars("%rp%\\bin\\a.exe", Some(cfg_dir)),
@@ -1474,10 +1764,218 @@ mod tests {
             expand_rolan_path("bin\\a.exe", Some(cfg_dir)),
             r"D:\Apps\bin\a.exe"
         );
+        assert_eq!(
+            expand_maye_path("%mp%\\bin\\a.exe", Some(cfg_dir)),
+            r"D:\Apps\bin\a.exe"
+        );
+        assert_eq!(expand_maye_path("%Mr%\\a.exe", Some(cfg_dir)), r"D:\a.exe");
+        // Rolan's placeholders stay literal for Maye and vice versa.
+        assert_eq!(
+            expand_maye_path("%rp%\\a.exe", Some(cfg_dir)),
+            r"%rp%\a.exe"
+        );
+        assert_eq!(
+            expand_rolan_path("%mp%\\a.exe", Some(cfg_dir)),
+            r"%mp%\a.exe"
+        );
         assert!(has_uri_scheme("steam://run/1"));
         assert!(has_uri_scheme(r"shell:AppsFolder\App"));
         assert!(!has_uri_scheme(r"D:\a.exe"));
         assert!(!has_uri_scheme(r".\a.exe"));
+    }
+
+    /// One test category: `(order, name, [(item id, item JSON)])`.
+    type MayeTestCategory<'a> = (i64, &'a str, Vec<(u32, &'a str)>);
+
+    /// Builds a minimal `JDB.json` body for tests.
+    fn maye_jdb(categories: &[MayeTestCategory<'_>]) -> String {
+        let mut out = String::from(r#"{"CI":1005,"DI":1116,"data":{"#);
+        for (index, (order, name, items)) in categories.iter().enumerate() {
+            if index > 0 {
+                out.push(',');
+            }
+            out.push_str(&format!(
+                r#""{order}":{{"order":{order},"fixed":false,"name":"{name}","item":{{"#
+            ));
+            for (item_index, (id, item)) in items.iter().enumerate() {
+                if item_index > 0 {
+                    out.push(',');
+                }
+                out.push_str(&format!(r#""{id}":{item}"#));
+            }
+            out.push_str(r#"},"view":{"size":0}}"#);
+        }
+        out.push_str("}}");
+        out
+    }
+
+    #[test]
+    fn registry_lists_maye_with_its_data_file_and_portable_hint() {
+        let maye = find_importer(MAYE_ID).expect("maye registered");
+        let desc = maye.descriptor();
+        assert_eq!(desc.name_for(Locale::ZhCn), "Maye / Maye Lite");
+        assert_eq!(desc.name_for(Locale::EnUs), "Maye / Maye Lite");
+        assert_eq!(desc.data_file_name_for(Locale::ZhCn), "JDB.json");
+        assert_eq!(desc.data_file_name_for(Locale::EnUs), "JDB.json");
+        for locale in [Locale::ZhCn, Locale::EnUs] {
+            assert!(desc.location_for(locale).contains("%mp%"));
+            assert!(desc.location_for(locale).contains("%mr%"));
+        }
+        assert!(desc.extensions.contains(&"json"));
+        assert_eq!(desc.group_name, "Maye");
+    }
+
+    #[test]
+    fn parses_maye_jdb_categories_order_and_portable_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let jdb_path = dir.path().join("JDB.json");
+        let body = maye_jdb(&[
+            (
+                5,
+                "Second",
+                vec![(
+                    1100,
+                    r#"{"o":1,"n":"Tool","u":"%mr%\\softwares\\tool.exe","p":"","d":"","pc":"0","t":"note","ico":"","key":""}"#,
+                )],
+            ),
+            (
+                1,
+                "First",
+                vec![
+                    (
+                        1099,
+                        r#"{"o":0,"n":"Portable","u":"%mp%\\bin\\app.exe","p":"--flag","d":"%mp%\\bin","pc":"0","t":"","ico":"%mp%\\icons\\app.ico","key":""}"#,
+                    ),
+                    (
+                        1101,
+                        r#"{"o":2,"n":"Bare","u":"bin\\bare.exe","p":"","d":"","pc":"0","t":"","ico":"","key":""}"#,
+                    ),
+                ],
+            ),
+        ]);
+        std::fs::write(&jdb_path, body).unwrap();
+
+        let data = find_importer(MAYE_ID).unwrap().parse(&jdb_path).unwrap();
+        assert!(data.warnings.is_empty(), "{:?}", data.warnings);
+        assert_eq!(data.source_id, MAYE_ID);
+        assert_eq!(data.suggested_group_name, "Maye");
+        let names: Vec<_> = data.categories.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, vec!["First", "Second"], "categories follow `order`");
+
+        let cfg_dir = dir.path();
+        let first = &data.categories[0].entries;
+        assert_eq!(first[0].name, "Portable");
+        match &first[0].target {
+            Target::Program {
+                path,
+                arguments,
+                working_dir,
+                elevated,
+                ..
+            } => {
+                assert_eq!(PathBuf::from(path), cfg_dir.join("bin").join("app.exe"));
+                assert_eq!(arguments, "--flag");
+                assert_eq!(PathBuf::from(working_dir), cfg_dir.join("bin"));
+                assert!(!elevated);
+            }
+            other => panic!("expected program, got {other:?}"),
+        }
+        assert_eq!(
+            first[0].icon_source.as_deref(),
+            Some(cfg_dir.join("icons").join("app.ico").as_path())
+        );
+        assert_eq!(first[1].name, "Bare", "`o` orders items inside a category");
+        match &first[1].target {
+            Target::Program { path, .. } => {
+                assert_eq!(PathBuf::from(path), cfg_dir.join("bin").join("bare.exe"));
+            }
+            other => panic!("expected program, got {other:?}"),
+        }
+        match &data.categories[1].entries[0].target {
+            Target::Program { path, .. } => {
+                assert_eq!(
+                    PathBuf::from(path),
+                    drive_root(cfg_dir)
+                        .unwrap()
+                        .join("softwares")
+                        .join("tool.exe")
+                );
+            }
+            other => panic!("expected program, got {other:?}"),
+        }
+        assert_eq!(data.categories[1].entries[0].notes, "note");
+    }
+
+    #[test]
+    fn maye_items_support_elevation_urls_apps_and_unsupported_schemes() {
+        let dir = tempfile::tempdir().unwrap();
+        let jdb_path = dir.path().join("JDB.json");
+        let body = maye_jdb(&[(
+            1,
+            "Mixed",
+            vec![
+                (
+                    1,
+                    r#"{"o":0,"ar":true,"n":"Elevated","u":"%mp%\\elev.exe","p":"/x","d":"","pc":"0","t":"","ico":"","key":""}"#,
+                ),
+                (
+                    2,
+                    r#"{"o":1,"ar":false,"n":"Site","u":"https://example.com/a?b=1","p":"","d":"","pc":"0","t":"","ico":"","key":""}"#,
+                ),
+                (
+                    3,
+                    r#"{"o":2,"ar":false,"n":"App","u":"shell:AppsFolder\\Example.App_1!Entry","p":"","d":"","pc":"0","t":"","ico":"","key":""}"#,
+                ),
+                (
+                    4,
+                    r#"{"o":3,"ar":false,"n":"Custom","u":"myapp://open?id=1","p":"","d":"","pc":"0","t":"","ico":"","key":""}"#,
+                ),
+                (
+                    5,
+                    r#"{"o":4,"ar":false,"n":"Empty","u":"","p":"","d":"","pc":"0","t":"","ico":"","key":""}"#,
+                ),
+                (
+                    6,
+                    r#"{"o":5,"ar":false,"n":"RemoteIcon","u":"%mp%\\r.exe","p":"","d":"","pc":"0","t":"","ico":"https://example.com/a.png","key":""}"#,
+                ),
+            ],
+        )]);
+        std::fs::write(&jdb_path, body).unwrap();
+
+        let data = parse_maye_jdb(&jdb_path).unwrap();
+        let entries = &data.categories[0].entries;
+        assert_eq!(entries.len(), 4, "{:?}", data.warnings);
+        assert_eq!(data.warnings.len(), 2, "{:?}", data.warnings);
+        assert!(matches!(
+            &entries[0].target,
+            Target::Program {
+                elevated: true,
+                arguments,
+                ..
+            } if arguments == "/x"
+        ));
+        assert!(matches!(
+            &entries[1].target,
+            Target::Url { url } if url == "https://example.com/a?b=1"
+        ));
+        assert!(
+            matches!(&entries[2].target, Target::App { aumid } if aumid == "Example.App_1!Entry")
+        );
+        // Remote icon URLs are ignored so backfill stays offline.
+        assert_eq!(entries[3].name, "RemoteIcon");
+        assert!(entries[3].icon_source.is_none());
+    }
+
+    #[test]
+    fn maye_jdb_rejects_garbage_and_files_without_items() {
+        let dir = tempfile::tempdir().unwrap();
+        let jdb_path = dir.path().join("JDB.json");
+        std::fs::write(&jdb_path, b"{not json").unwrap();
+        assert!(parse_maye_jdb(&jdb_path).is_err());
+
+        std::fs::write(&jdb_path, maye_jdb(&[(1, "Empty", Vec::new())])).unwrap();
+        assert!(parse_maye_jdb(&jdb_path).is_err());
+        assert!(check_import_size(MAX_IMPORT_BYTES + 1, MAX_IMPORT_BYTES).is_err());
     }
 
     #[test]
