@@ -2451,7 +2451,7 @@ impl CpuiApp {
                 threshold_px,
                 saved_anchor,
             } => {
-                if !platform::mouse_down() {
+                if !platform::any_mouse_button_down() {
                     let moved = platform::take_drag_moved(hwnd);
                     platform::cancel_launcher_drag(hwnd);
                     self.drag = DragState::Idle;
@@ -2477,7 +2477,7 @@ impl CpuiApp {
                 return;
             }
             DragState::Active { .. } => {
-                if !platform::mouse_down() {
+                if !platform::any_mouse_button_down() {
                     let _ = platform::take_drag_moved(hwnd);
                     platform::cancel_launcher_drag(hwnd);
                     self.drag = DragState::Idle;

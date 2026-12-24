@@ -403,6 +403,7 @@ pub(super) fn render_search_overlay(
                                 if selected {
                                     selected_row_resp = Some(resp);
                                 }
+                                app.main_view.middle_drag_item_rects.push(resp.rect());
                                 attach_entry_tooltip(app, ui, &resp, &entry);
                                 if resp.hovered() {
                                     ui.set_cursor(CursorIcon::Pointer);

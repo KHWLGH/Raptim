@@ -1037,6 +1037,9 @@ pub(super) fn render_entry_area(
                                             ui.local_mut(item_rect_key, cpui::Rect::default, |r| {
                                                 *r = resp.rect()
                                             });
+                                            app.main_view
+                                                .middle_drag_item_rects
+                                                .push(resp.rect());
 
                                             if resp.hovered() && app.main_view.drag.active.is_none() {
                                                 ui.set_cursor(CursorIcon::Pointer);

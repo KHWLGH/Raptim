@@ -401,6 +401,9 @@ pub struct MainViewState {
     /// `blank_drag_zones_prev` on the next frame so hit-testing matches the last completed layout.
     pub(super) blank_drag_zones_cur: Vec<cpui::Id>,
     pub(super) blank_drag_zones_prev: Vec<cpui::Id>,
+    /// Item card / result row rects collected during the current frame; middle-button window
+    /// dragging is allowed everywhere inside the client area except inside these rects.
+    pub(super) middle_drag_item_rects: Vec<cpui::Rect>,
     drop_clash_cache: Option<(u64, i64, i64, bool, bool)>,
 }
 
@@ -549,6 +552,7 @@ pub(crate) fn main_surface_width(window_w: f32, edge: Option<Edge>, overhang_dip
 #[inline(never)]
 pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
     app.main_view.blank_drag_zones_prev = std::mem::take(&mut app.main_view.blank_drag_zones_cur);
+    app.main_view.middle_drag_item_rects.clear();
     let now = Instant::now();
     let dark = ui.theme().is_dark();
     let palette = FluentPalette::for_mode(dark, ui.zoom());
@@ -770,6 +774,7 @@ pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
     }
 
     handle_blank_window_drag(app, ui);
+    handle_middle_window_drag(app, ui);
 
     // Post-render Escape & modal default-confirm keys (after widgets, `ui.select`, and buttons).
     input::handle_post_render_keys(app, ui, composing_blocked, post_key_ctx);
@@ -827,6 +832,42 @@ fn handle_blank_window_drag(app: &mut CpuiApp, ui: &mut Ui<'_>) {
         blocked,
         topmost_id.is_some(),
         hit_is_blank,
+    ) {
+        emit(app, UiCommand::StartBlankDrag);
+    }
+}
+
+fn point_in_rect(r: &cpui::Rect, x: f32, y: f32) -> bool {
+    x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
+}
+
+fn middle_window_drag_allowed(
+    middle_pressed: bool,
+    middle_down: bool,
+    blocked: bool,
+    pointer: Option<(f32, f32)>,
+    item_rects: &[cpui::Rect],
+) -> bool {
+    if !middle_pressed || !middle_down || blocked {
+        return false;
+    }
+    let Some((px, py)) = pointer else {
+        return false;
+    };
+    !item_rects.iter().any(|r| point_in_rect(r, px, py))
+}
+
+fn handle_middle_window_drag(app: &mut CpuiApp, ui: &mut Ui<'_>) {
+    let blocked = app.main_view.blocks_background()
+        || app.tools_state.any_open()
+        || app.main_view.titlebar_pressed
+        || app.main_view.drag.active.is_some();
+    if middle_window_drag_allowed(
+        ui.input().middle_pressed,
+        ui.input().middle_down,
+        blocked,
+        ui.input().pointer,
+        &app.main_view.middle_drag_item_rects,
     ) {
         emit(app, UiCommand::StartBlankDrag);
     }
@@ -1597,6 +1638,180 @@ mod tests {
         assert!(
             blank_hits > 0,
             "workspace background should contain blank drag points"
+        );
+    }
+
+    #[test]
+    fn middle_window_drag_allowed_excludes_item_rects() {
+        let item_rects = [cpui::Rect::new(100.0, 100.0, 60.0, 60.0)];
+        // Middle pressed on blank/non-item position starts drag.
+        assert!(middle_window_drag_allowed(
+            true,
+            true,
+            false,
+            Some((20.0, 20.0)),
+            &item_rects
+        ));
+        // Inside item rect (including icon, label, padding) never starts window drag.
+        assert!(!middle_window_drag_allowed(
+            true,
+            true,
+            false,
+            Some((130.0, 130.0)),
+            &item_rects
+        ));
+        assert!(middle_window_drag_allowed(
+            true,
+            true,
+            false,
+            Some((160.0, 160.0)),
+            &item_rects
+        ));
+        // Requires middle button to be pressed AND held, and respects modal blocking.
+        assert!(!middle_window_drag_allowed(
+            false,
+            true,
+            false,
+            Some((20.0, 20.0)),
+            &item_rects
+        ));
+        assert!(!middle_window_drag_allowed(
+            true,
+            false,
+            false,
+            Some((20.0, 20.0)),
+            &item_rects
+        ));
+        assert!(!middle_window_drag_allowed(
+            true,
+            true,
+            true,
+            Some((20.0, 20.0)),
+            &item_rects
+        ));
+        assert!(!middle_window_drag_allowed(
+            true,
+            true,
+            false,
+            None,
+            &item_rects
+        ));
+    }
+
+    #[test]
+    fn middle_press_on_item_card_skips_drag_but_group_tab_triggers_it() {
+        use cpui::{App, Context, Offscreen};
+
+        struct MiddleHarness {
+            app: CpuiApp,
+        }
+        impl App for MiddleHarness {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                render(&mut self.app, ui);
+            }
+        }
+
+        let dir = tempdir().unwrap();
+        let mut app = CpuiApp::new_headless_for_preview(dir.path().to_path_buf(), false, true)
+            .expect("headless app");
+        app.store.ensure_categories().unwrap();
+        app.refresh().unwrap();
+        let collection_id = app
+            .store
+            .collections()
+            .unwrap()
+            .into_iter()
+            .find(|c| c.id == app.collection && c.parent_id.is_some())
+            .map(|c| c.id)
+            .or_else(|| {
+                app.store
+                    .collections()
+                    .unwrap()
+                    .into_iter()
+                    .find(|c| c.parent_id.is_some())
+                    .map(|c| c.id)
+            })
+            .expect("a subcategory exists");
+        app.store
+            .save_entry(&raptim_core::model::Entry {
+                icon: Vec::new(),
+                id: 0,
+                collection_id,
+                name: "Test Entry".into(),
+                aliases: String::new(),
+                notes: String::new(),
+                target: Target::Url {
+                    url: "https://example.com".into(),
+                },
+                position: 0,
+            })
+            .unwrap();
+        app.group = app
+            .collections
+            .iter()
+            .find(|c| c.id == collection_id)
+            .and_then(|c| c.parent_id)
+            .unwrap_or(app.group);
+        app.collection = collection_id;
+        app.refresh().unwrap();
+
+        let (light, _) = crate::theme::themes();
+        let mut surface = Offscreen::new(720.0, 420.0, 1.0).unwrap();
+        let mut ctx = Context::new(light);
+        let mut harness = MiddleHarness { app };
+        for _ in 0..4 {
+            ctx.frame(&mut surface, &mut harness);
+        }
+
+        let item_rects = harness.app.main_view.middle_drag_item_rects.clone();
+        assert!(
+            !item_rects.is_empty(),
+            "seeded entry card rect should be collected for middle-drag exclusion"
+        );
+
+        // 1) Middle press on the item card center: must NOT emit StartBlankDrag.
+        let ir = item_rects[0];
+        ctx.input.pointer = Some((ir.x + ir.w * 0.5, ir.y + ir.h * 0.5));
+        ctx.input.middle_pressed = true;
+        ctx.input.middle_down = true;
+        ctx.frame(&mut surface, &mut harness);
+        ctx.input.middle_pressed = false;
+        ctx.input.middle_down = false;
+        let mut got_item_drag = false;
+        while let Ok(ev) = harness.app.events_rx.try_recv() {
+            if matches!(ev, AppEvent::UiCommand(UiCommand::StartBlankDrag)) {
+                got_item_drag = true;
+            }
+        }
+        assert!(
+            !got_item_drag,
+            "middle press on an item card must not start window drag"
+        );
+
+        // 2) Middle press on a group tab (non-item chrome): must emit StartBlankDrag.
+        let tab_pt = harness
+            .app
+            .main_view
+            .group_rects
+            .values()
+            .map(|r| (r.x + r.w * 0.5, r.y + r.h * 0.5))
+            .find(|&(x, y)| !item_rects.iter().any(|r| point_in_rect(r, x, y)))
+            .expect("group tab point outside item rects");
+        ctx.input.pointer = Some(tab_pt);
+        ctx.input.middle_pressed = true;
+        ctx.input.middle_down = true;
+        ctx.frame(&mut surface, &mut harness);
+        ctx.input.middle_pressed = false;
+        ctx.input.middle_down = false;
+        let mut got_tab_drag = false;
+        while let Ok(ev) = harness.app.events_rx.try_recv() {
+            if matches!(ev, AppEvent::UiCommand(UiCommand::StartBlankDrag)) {
+                got_tab_drag = true;
+            }
+        }
+        assert!(
+            got_tab_drag,
+            "middle press on group tab chrome should start window drag"
         );
     }
 
