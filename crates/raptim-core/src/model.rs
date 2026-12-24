@@ -1203,6 +1203,9 @@ pub struct Settings {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hide_workspace_frame: bool,
     pub edge_hide: bool,
+    /// Keep the last docked edge/corner position when hiding after a hotkey/cursor summon.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_dock_on_summon: bool,
     pub edge_hover_reveal: bool,
     pub edge_strip_visible: bool,
     pub edge_strip_width_px: u32,
@@ -1350,6 +1353,7 @@ impl Default for Settings {
             hide_category_rail: false,
             hide_workspace_frame: false,
             edge_hide: true,
+            keep_dock_on_summon: false,
             edge_hover_reveal: true,
             edge_strip_visible: true,
             edge_strip_width_px: 1,
@@ -1537,6 +1541,23 @@ mod tests {
             some_screen_true.effective_summon_position(),
             Settings::SUMMON_POSITION_CURSOR_SCREEN
         );
+    }
+
+    #[test]
+    fn keep_dock_on_summon_defaults_false_and_skips_default_serialization() {
+        let defaults = Settings::default();
+        assert!(!defaults.keep_dock_on_summon);
+        let json = serde_json::to_value(&defaults).unwrap();
+        assert!(json.get("keep_dock_on_summon").is_none());
+
+        let enabled = Settings {
+            keep_dock_on_summon: true,
+            ..Settings::default()
+        };
+        let encoded = serde_json::to_string(&enabled).unwrap();
+        assert!(encoded.contains("\"keep_dock_on_summon\":true"));
+        let decoded: Settings = serde_json::from_str(&encoded).unwrap();
+        assert!(decoded.keep_dock_on_summon);
     }
     #[test]
     fn ui_scale_steps_cleanly_in_five_percent_increments() {

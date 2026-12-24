@@ -63,6 +63,22 @@ pub fn linked_sync_matches(
     current_epoch == reply_epoch && active_gen == Some(reply_gen)
 }
 
+pub(crate) fn can_return_to_dock_on_hide(
+    keep_dock_on_summon: bool,
+    edge_hide: bool,
+    pinned: bool,
+    position_restored: bool,
+    protection_normal: bool,
+    auxiliary_open: bool,
+) -> bool {
+    keep_dock_on_summon
+        && edge_hide
+        && !pinned
+        && position_restored
+        && protection_normal
+        && !auxiliary_open
+}
+
 pub(crate) fn should_defer_post_hide_cleanup(native_visible: bool) -> bool {
     native_visible
 }
@@ -3071,8 +3087,35 @@ impl CpuiApp {
     }
 
     pub fn hide_all(&mut self, app: &mut AppControl<'_>) {
+        if can_return_to_dock_on_hide(
+            self.settings.keep_dock_on_summon,
+            self.settings.effective_edge_hide(),
+            self.main_view.pinned,
+            self.position_restored,
+            self.policy.protection() == Protection::Normal,
+            self.settings_state.open || self.editor_state.open,
+        ) {
+            let anchor = self.phase.dock_anchor().cloned().or_else(|| {
+                self.saved_window
+                    .edge
+                    .and_then(Edge::from_id)
+                    .and_then(|edge| self.anchor_from_saved(edge))
+            });
+            if let Some(anchor) = anchor {
+                self.restore_dock_collapsed(Some(anchor), false, app);
+                self.save_window(true, app);
+                self.schedule_interaction(app);
+                return;
+            }
+        }
         self.save_window(true, app);
         self.phase.hide_to_tray();
+        if self.settings.keep_dock_on_summon
+            && self.settings.effective_edge_hide()
+            && let Some(edge) = self.saved_window.edge.and_then(Edge::from_id)
+        {
+            self.phase = MainWindowPhase::hidden(Some(edge));
+        }
         self.edge_motion = None;
         self.edge_progress = 0.0;
         self.dock_had_focus = false;
@@ -3428,6 +3471,10 @@ impl CpuiApp {
         self.apply_main_topmost(self.wants_topmost(), app);
         self.schedule_interaction(app);
         self.save_window(true, app);
+        if self.saved_window.edge.is_some() {
+            self.saved_window.edge = None;
+            let _ = self.store.save_window_state(&self.saved_window);
+        }
         shell::request_redraw_hwnd(hwnd);
     }
 
@@ -3518,7 +3565,11 @@ impl CpuiApp {
             && self.position_restored
             && self.settings.effective_edge_hide()
             && self.phase.dock_anchor().is_none()
-            && let Some(edge) = self.phase.persisted_edge()
+            && let Some(edge) = self.phase.persisted_edge().or_else(|| {
+                (self.settings.keep_dock_on_summon && self.settings.effective_edge_hide())
+                    .then(|| self.saved_window.edge.and_then(Edge::from_id))
+                    .flatten()
+            })
             && let Some(anchor) = self.anchor_from_saved(edge)
         {
             shell::launcher_window(hwnd);
@@ -3692,7 +3743,28 @@ impl CpuiApp {
             let Some((actual, work)) = self.main_geometry(app) else {
                 return;
             };
-            (actual, work, platform::monitor_name(actual), None)
+            if self.settings.keep_dock_on_summon
+                && self.settings.effective_edge_hide()
+                && let Some(saved_edge) = self.saved_window.edge.and_then(Edge::from_id)
+            {
+                // Temporary floating position after hotkey summon: retain original dock spot.
+                (
+                    Rect {
+                        x: self.saved_window.x,
+                        y: self.saved_window.y,
+                        ..actual
+                    },
+                    work,
+                    if self.saved_window.monitor.is_empty() {
+                        platform::monitor_name(actual)
+                    } else {
+                        self.saved_window.monitor.clone()
+                    },
+                    Some(saved_edge as u8),
+                )
+            } else {
+                (actual, work, platform::monitor_name(actual), None)
+            }
         };
         if work.width < 160 || work.height < 160 || rect.width < 100 || rect.height < 100 {
             return;
@@ -3809,7 +3881,11 @@ impl CpuiApp {
             }
             self.edge_since = Instant::now();
         }
-        if self.settings.effective_summon_position() != previous.effective_summon_position()
+        let keep_dock_active =
+            self.settings.keep_dock_on_summon && self.settings.effective_edge_hide();
+        if (self.settings.effective_summon_position() != previous.effective_summon_position()
+            || (previous.keep_dock_on_summon && !self.settings.keep_dock_on_summon))
+            && !keep_dock_active
             && self.settings.effective_summon_position() != Settings::SUMMON_POSITION_REMEMBER
             && (self.phase.dock_anchor().is_some()
                 || self.phase.persisted_edge().is_some()
@@ -6171,6 +6247,73 @@ mod tests {
             assert_eq!(app.phase.persisted_edge(), None);
             assert_eq!(app.saved_window.edge, None);
             assert_eq!(app.main_view.dock_edge, None);
+        }
+    }
+
+    #[test]
+    fn reconcile_settings_keeps_corner_dock_when_keep_dock_on_summon_enabled() {
+        for next_pos in [
+            Settings::SUMMON_POSITION_CURSOR_SCREEN,
+            Settings::SUMMON_POSITION_AT_CURSOR,
+        ] {
+            let (mut app, waker, _) = headless_with_waker();
+            let rect = Rect {
+                x: 0,
+                y: 0,
+                width: 400,
+                height: 540,
+            };
+            let work = Rect {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1040,
+            };
+            let anchor = DockAnchor::new(Edge::TopLeft, rect, work, 1.0, "DISPLAY1".into());
+            app.saved_window.edge = Some(Edge::TopLeft as u8);
+            app.saved_window.x = anchor.visible.x;
+            app.saved_window.y = anchor.visible.y;
+            app.saved_window.width = anchor.visible.width as f32;
+            app.saved_window.height = anchor.visible.height as f32;
+            app.saved_window.monitor = "DISPLAY1".into();
+            app.phase.dock_at(anchor.clone(), true, false);
+            app.main_view.dock_edge = Some(Edge::TopLeft);
+            app.settings.keep_dock_on_summon = true;
+            app.settings.edge_hide = true;
+            app.settings.summon_position = Some(Settings::SUMMON_POSITION_REMEMBER);
+
+            let previous = app.settings.clone();
+            app.settings.summon_position = Some(next_pos);
+            let _ = cpui::doctest::update_with(&[WINDOW_MAIN], &[], &waker, |ctrl| {
+                app.reconcile_settings(&previous, ctrl);
+            });
+
+            assert_eq!(app.phase.dock_anchor(), Some(&anchor));
+            assert_eq!(app.saved_window.edge, Some(Edge::TopLeft as u8));
+            assert_eq!(app.main_view.dock_edge, Some(Edge::TopLeft));
+
+            // Disabling keep_dock_on_summon while summon position is non-remember detaches cleanly.
+            let previous = app.settings.clone();
+            app.settings.keep_dock_on_summon = false;
+            let _ = cpui::doctest::update_with(&[WINDOW_MAIN], &[], &waker, |ctrl| {
+                app.reconcile_settings(&previous, ctrl);
+            });
+            assert_eq!(app.saved_window.edge, None);
+        }
+    }
+
+    #[test]
+    fn can_return_to_dock_on_hide_respects_all_guards() {
+        assert!(can_return_to_dock_on_hide(
+            true, true, false, true, true, false
+        ));
+        for flag_off in 0..6 {
+            let mut args = [true, true, false, true, true, false];
+            args[flag_off] = !args[flag_off];
+            assert!(
+                !can_return_to_dock_on_hide(args[0], args[1], args[2], args[3], args[4], args[5]),
+                "guard index {flag_off} must block return-to-dock"
+            );
         }
     }
 

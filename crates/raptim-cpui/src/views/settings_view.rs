@@ -1836,6 +1836,23 @@ fn render_summon_window_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fluent
                 commit(app, draft, SettingErrorTarget::Status, false);
             }
 
+            if let Some(v) = switch_row(
+                ui,
+                palette,
+                i18n::t("保持贴边/四角收纳位置", "Keep docked edge/corner position"),
+                Some(i18n::t(
+                    "呼出可居中或跟随光标，隐藏后回到原收纳边/角；手动改停靠位置时更新",
+                    "Summon to center/cursor and return to saved edge/corner on hide; manual re-dock updates it",
+                )),
+                app.settings.keep_dock_on_summon,
+                edge_on,
+                true,
+            ) {
+                let mut draft = app.settings.clone();
+                draft.keep_dock_on_summon = v;
+                commit(app, draft, SettingErrorTarget::Status, false);
+            }
+
             if edge_on {
                 let strip_vis = app.settings.edge_strip_visible;
                 if let Some(v) = switch_row(
