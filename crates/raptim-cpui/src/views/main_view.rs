@@ -18,7 +18,7 @@ use crate::icons::display_bitmap;
 use crate::state::{AppEvent, CpuiApp, UiCommand};
 use crate::theme::FluentPalette;
 use crate::views::tools_view;
-use cpui::{Bitmap, CursorIcon, Rect, Ui};
+use cpui::{Bitmap, CursorIcon, Place, Rect, Ui};
 use raptim_core::{
     docking::Edge,
     gestures::DragGuard,
@@ -404,6 +404,14 @@ pub struct MainViewState {
     /// Item card / result row rects collected during the current frame; middle-button window
     /// dragging is allowed everywhere inside the client area except inside these rects.
     pub(super) middle_drag_item_rects: Vec<cpui::Rect>,
+    pub(super) middle_drag_armed: bool,
+    pub(super) marquee_origin: Option<(f32, f32)>,
+    pub(super) marquee_active: bool,
+    pub(super) marquee_additive: bool,
+    pub(super) marquee_base: Vec<i64>,
+    pub(super) marquee_rect: Option<cpui::Rect>,
+    pub(super) marquee_item_rects: Vec<(i64, cpui::Rect)>,
+    pub(super) marquee_header_rects: Vec<cpui::Rect>,
     drop_clash_cache: Option<(u64, i64, i64, bool, bool)>,
 }
 
@@ -553,6 +561,8 @@ pub(crate) fn main_surface_width(window_w: f32, edge: Option<Edge>, overhang_dip
 pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
     app.main_view.blank_drag_zones_prev = std::mem::take(&mut app.main_view.blank_drag_zones_cur);
     app.main_view.middle_drag_item_rects.clear();
+    app.main_view.marquee_item_rects.clear();
+    app.main_view.marquee_header_rects.clear();
     let now = Instant::now();
     let dark = ui.theme().is_dark();
     let palette = FluentPalette::for_mode(dark, ui.zoom());
@@ -753,6 +763,17 @@ pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
 
                     // Floating drag preview rendered topmost and offset away from pointer
                     overlays::render_drag_preview(app, ui, &palette);
+                    if let Some(mr) = app.main_view.marquee_rect
+                        && mr.w > 0.0
+                        && mr.h > 0.0
+                    {
+                        ui.overlay(Place::At(mr.x, mr.y))
+                            .w(mr.w)
+                            .h(mr.h)
+                            .bg(palette.accent.alpha(0.14))
+                            .border(1.0, palette.accent)
+                            .children(|_| {});
+                    }
                 });
             });
 
@@ -773,6 +794,7 @@ pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
         ui.set_cursor(cursor);
     }
 
+    handle_marquee_selection(app, ui);
     handle_blank_window_drag(app, ui);
     handle_middle_window_drag(app, ui);
 
@@ -862,15 +884,135 @@ fn handle_middle_window_drag(app: &mut CpuiApp, ui: &mut Ui<'_>) {
         || app.tools_state.any_open()
         || app.main_view.titlebar_pressed
         || app.main_view.drag.active.is_some();
-    if middle_window_drag_allowed(
-        ui.input().middle_pressed,
-        ui.input().middle_down,
-        blocked,
-        ui.input().pointer,
-        &app.main_view.middle_drag_item_rects,
-    ) {
+    if ui.input().middle_pressed {
+        app.main_view.middle_drag_armed = middle_window_drag_allowed(
+            true,
+            true,
+            blocked,
+            ui.input().pointer,
+            &app.main_view.middle_drag_item_rects,
+        );
+    } else if !ui.input().middle_down {
+        app.main_view.middle_drag_armed = false;
+    }
+    // Re-emit on held frames until native drag engages (StartBlankDrag no-ops while engaged),
+    // so transient frame drops or capture timing never swallow a middle-button drag.
+    if app.main_view.middle_drag_armed && ui.input().middle_down && !blocked {
         emit(app, UiCommand::StartBlankDrag);
     }
+}
+
+fn rects_intersect(a: &cpui::Rect, b: &cpui::Rect) -> bool {
+    a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y
+}
+
+fn marquee_selection_ids(
+    item_rects: &[(i64, cpui::Rect)],
+    marquee: cpui::Rect,
+    base: &[i64],
+) -> std::collections::HashSet<i64> {
+    let mut out: std::collections::HashSet<i64> = base.iter().copied().collect();
+    for &(id, ref r) in item_rects {
+        if rects_intersect(r, &marquee) {
+            out.insert(id);
+        }
+    }
+    out
+}
+
+fn handle_marquee_selection(app: &mut CpuiApp, ui: &mut Ui<'_>) {
+    let blocked = app.main_view.blocks_background()
+        || app.tools_state.any_open()
+        || app.main_view.titlebar_pressed
+        || app.main_view.drag.active.is_some()
+        || app.main_view.search_open
+        || app.main_view.more_open;
+
+    let pointer = ui.input().pointer;
+    if ui.input().cancel || (ui.input().released && !ui.input().down) {
+        app.main_view.marquee_origin = None;
+        app.main_view.marquee_active = false;
+        app.main_view.marquee_rect = None;
+        return;
+    }
+
+    if ui.input().pressed {
+        let hit_grid_blank = !blocked
+            && pointer.is_some_and(|(px, py)| {
+                point_in_rect(&app.main_view.grid_area_rect, px, py)
+                    && !app
+                        .main_view
+                        .marquee_item_rects
+                        .iter()
+                        .any(|(_, r)| point_in_rect(r, px, py))
+                    && !app
+                        .main_view
+                        .marquee_header_rects
+                        .iter()
+                        .any(|r| point_in_rect(r, px, py))
+            });
+        if let (true, Some(pt)) = (hit_grid_blank, pointer) {
+            let additive = ui.input().command || (platform::key_modifiers() & 2 != 0);
+            app.main_view.marquee_origin = Some(pt);
+            app.main_view.marquee_active = false;
+            app.main_view.marquee_additive = additive;
+            app.main_view.marquee_base = app.browsing.selected.iter().copied().collect::<Vec<_>>();
+            app.main_view.marquee_rect = None;
+            if !additive {
+                app.browsing.clear_selection();
+            }
+        } else {
+            app.main_view.marquee_origin = None;
+            app.main_view.marquee_active = false;
+            app.main_view.marquee_rect = None;
+        }
+        return;
+    }
+
+    if !ui.input().down || app.main_view.marquee_origin.is_none() {
+        if !ui.input().down {
+            app.main_view.marquee_origin = None;
+            app.main_view.marquee_active = false;
+            app.main_view.marquee_rect = None;
+        }
+        return;
+    }
+
+    let Some((ox, oy)) = app.main_view.marquee_origin else {
+        return;
+    };
+    let Some((px, py)) = pointer else {
+        return;
+    };
+    if !app.main_view.marquee_active && ((px - ox).abs() > 4.0 || (py - oy).abs() > 4.0) {
+        app.main_view.marquee_active = true;
+    }
+    if !app.main_view.marquee_active {
+        return;
+    }
+
+    let mr = cpui::Rect::new(ox.min(px), oy.min(py), (px - ox).abs(), (py - oy).abs());
+    let base: Vec<i64> = if app.main_view.marquee_additive {
+        app.main_view.marquee_base.clone()
+    } else {
+        Vec::new()
+    };
+    let mut selected = marquee_selection_ids(&app.main_view.marquee_item_rects, mr, &base);
+    // Keep read-only linked-folder mirror entries out of multi-selection, matching batch rules.
+    let item_ids: Vec<i64> = selected.iter().copied().collect();
+    for id in item_ids {
+        let linked = app
+            .icon_index
+            .get(&id)
+            .and_then(|slot| app.entries.get(slot.index))
+            .is_some_and(|e| app.settings.is_linked_category(e.collection_id));
+        if linked {
+            selected.remove(&id);
+        }
+    }
+    app.browsing.selected = selected;
+    app.main_view.marquee_rect = Some(mr);
+    ui.request_repaint();
 }
 
 /// Renders the docked edge strip or corner indicator matching `ui/app.slint` lines 1667-1700.
@@ -1064,6 +1206,40 @@ fn execute_internal_drop(app: &mut CpuiApp, payload: DragPayload, action: DropAc
             },
             action @ (DropAction::CategoryEnd { dest_cat } | DropAction::CategoryTail { dest_cat }),
         ) => {
+            // Multi-selection drag: dropping one of the selected cards onto a group/category
+            // tab or category drop zone moves (or Ctrl-copies) the whole selection atomically.
+            if app.browsing.selected.contains(&id) && app.browsing.selected.len() > 1 {
+                let ids: Vec<i64> = app
+                    .entries
+                    .iter()
+                    .filter(|e| app.browsing.selected.contains(&e.id))
+                    .filter(|e| e.collection_id != dest_cat)
+                    .filter(|e| copy || !app.settings.is_linked_category(e.collection_id))
+                    .map(|e| e.id)
+                    .collect();
+                if ids.is_empty() {
+                    return;
+                }
+                match app.store.batch_entries(&ids, Some(dest_cat), copy) {
+                    Ok(()) => {
+                        let n = ids.len();
+                        app.browsing.clear_selection();
+                        app.main_view.selected_id = 0;
+                        app.browsing.collapsed.remove(&dest_cat);
+                        app.main_view.drop_clash_cache = None;
+                        app.defer_control(move |app, ctrl| {
+                            app.report_refresh(ctrl);
+                            app.status(if i18n::is_en() {
+                                format!("Processed {n} item(s)")
+                            } else {
+                                format!("{}{} 个项目", if copy { "已复制 " } else { "已移动 " }, n)
+                            });
+                        });
+                    }
+                    Err(e) => app.status(e),
+                }
+                return;
+            }
             if app.settings.is_linked_category(source_category)
                 || app.settings.is_linked_category(dest_cat)
             {
@@ -1635,10 +1811,219 @@ mod tests {
             .iter()
             .filter(|top| top.is_none_or(|id| blanks.contains(&id)))
             .count();
-        assert!(
-            blank_hits > 0,
-            "workspace background should contain blank drag points"
+        assert_eq!(
+            blank_hits, 0,
+            "workspace left-drag is reserved for marquee, not window move"
         );
+    }
+
+    #[test]
+    fn marquee_selection_ids_unions_base_and_intersections() {
+        let items = vec![
+            (1, cpui::Rect::new(10.0, 10.0, 50.0, 50.0)),
+            (2, cpui::Rect::new(70.0, 10.0, 50.0, 50.0)),
+            (3, cpui::Rect::new(130.0, 10.0, 50.0, 50.0)),
+        ];
+        // Box covers item 1 fully and overlaps item 2 slightly, misses item 3.
+        let m = cpui::Rect::new(5.0, 5.0, 70.0, 40.0);
+        let sel = marquee_selection_ids(&items, m, &[]);
+        assert_eq!(sel, std::collections::HashSet::from([1, 2]));
+        let additive = marquee_selection_ids(&items, m, &[3]);
+        assert_eq!(additive, std::collections::HashSet::from([1, 2, 3]));
+    }
+
+    #[test]
+    fn multi_selected_drop_to_category_moves_batch_and_preserves_on_clash() {
+        let dir = tempdir().unwrap();
+        let mut app =
+            CpuiApp::new_headless_for_preview(dir.path().to_path_buf(), false, true).unwrap();
+        app.store.ensure_categories().unwrap();
+        app.refresh().unwrap();
+        let cat_a = app.collection;
+        let group_id = app
+            .collections
+            .iter()
+            .find(|c| c.id == cat_a)
+            .and_then(|c| c.parent_id)
+            .unwrap();
+        let cat_b = app
+            .store
+            .save_collection(None, Some(group_id), "DestB")
+            .unwrap();
+        let cat_c = app
+            .store
+            .save_collection(None, Some(group_id), "DestC")
+            .unwrap();
+
+        let mut save = |cat: i64, name: &str, url: &str| -> i64 {
+            app.store
+                .save_entry(&Entry {
+                    id: 0,
+                    collection_id: cat,
+                    name: name.into(),
+                    target: Target::Url { url: url.into() },
+                    icon: Vec::new(),
+                    aliases: String::new(),
+                    notes: String::new(),
+                    position: 0,
+                })
+                .unwrap()
+        };
+        let id1 = save(cat_a, "One", "https://example.com/one");
+        let id2 = save(cat_a, "Two", "https://example.com/two");
+        let id3 = save(cat_a, "Three", "https://example.com/three");
+        let id4 = save(cat_a, "Four", "https://example.com/four");
+        save(cat_c, "DupThree", "https://example.com/three");
+        app.refresh().unwrap();
+
+        // Normal multi-selection drag to cat_b moves both selected items and clears selection.
+        app.browsing.selected = std::collections::HashSet::from([id1, id2]);
+        execute_internal_drop(
+            &mut app,
+            DragPayload::Entry {
+                id: id1,
+                name: "One".into(),
+                source_category: cat_a,
+                kind: 5,
+            },
+            DropAction::CategoryEnd { dest_cat: cat_b },
+            false,
+        );
+        let entries = app.store.entries().unwrap();
+        assert_eq!(
+            entries.iter().find(|e| e.id == id1).unwrap().collection_id,
+            cat_b
+        );
+        assert_eq!(
+            entries.iter().find(|e| e.id == id2).unwrap().collection_id,
+            cat_b
+        );
+        assert!(app.browsing.selected.is_empty());
+
+        // Conflicting batch drop to cat_c is atomic: neither moves and selection is kept.
+        app.browsing.selected = std::collections::HashSet::from([id3, id4]);
+        execute_internal_drop(
+            &mut app,
+            DragPayload::Entry {
+                id: id3,
+                name: "Three".into(),
+                source_category: cat_a,
+                kind: 5,
+            },
+            DropAction::CategoryEnd { dest_cat: cat_c },
+            false,
+        );
+        let entries = app.store.entries().unwrap();
+        assert_eq!(
+            entries.iter().find(|e| e.id == id3).unwrap().collection_id,
+            cat_a
+        );
+        assert_eq!(
+            entries.iter().find(|e| e.id == id4).unwrap().collection_id,
+            cat_a
+        );
+        assert_eq!(app.browsing.selected.len(), 2);
+    }
+
+    #[test]
+    fn marquee_drag_on_workspace_blank_selects_items_without_window_drag() {
+        use cpui::{App, Context, Offscreen};
+
+        struct MH {
+            app: CpuiApp,
+        }
+        impl App for MH {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                render(&mut self.app, ui);
+            }
+        }
+
+        let dir = tempdir().unwrap();
+        let mut app =
+            CpuiApp::new_headless_for_preview(dir.path().to_path_buf(), false, true).unwrap();
+        app.store.ensure_categories().unwrap();
+        app.refresh().unwrap();
+        let cat_a = app.collection;
+        for k in 0..4 {
+            app.store
+                .save_entry(&Entry {
+                    id: 0,
+                    collection_id: cat_a,
+                    name: format!("Item {k}"),
+                    target: Target::Url {
+                        url: format!("https://example.com/{k}"),
+                    },
+                    icon: Vec::new(),
+                    aliases: String::new(),
+                    notes: String::new(),
+                    position: k,
+                })
+                .unwrap();
+        }
+        app.refresh().unwrap();
+
+        let (light, _) = crate::theme::themes();
+        let mut surface = Offscreen::new(720.0, 420.0, 1.0).unwrap();
+        let mut ctx = Context::new(light);
+        let mut h = MH { app };
+        for _ in 0..4 {
+            ctx.frame(&mut surface, &mut h);
+        }
+
+        let mut ir: Vec<(i64, cpui::Rect)> = h.app.main_view.marquee_item_rects.clone();
+        assert!(ir.len() >= 4, "expected at least 4 rendered item cards");
+        ir.sort_by_key(|(id, _)| *id);
+        // Enclose target_a using a box extending 2px past its edges. Item cards have >=8px
+        // gaps, so a 2px margin stays within the gaps and never touches neighbor cards.
+        let target_a = ir[0];
+        let r0 = target_a.1;
+        let x0 = r0.x - 2.0;
+        let y0 = r0.y - 2.0;
+        let x1 = r0.x + r0.w + 2.0;
+        let y1 = r0.y + r0.h + 2.0;
+        let on_item = h
+            .app
+            .main_view
+            .marquee_item_rects
+            .iter()
+            .any(|(_, r)| point_in_rect(r, x0, y0));
+        assert!(!on_item, "start corner must lie in gap between cards");
+        let (sx, sy) = (x0, y0);
+
+        while h.app.events_rx.try_recv().is_ok() {}
+        ctx.input.pointer = Some((sx, sy));
+        ctx.input.pressed = true;
+        ctx.input.down = true;
+        ctx.frame(&mut surface, &mut h);
+        ctx.input.pressed = false;
+        // Drag to enclose target_a only (or sweep from a corner of target_a).
+        ctx.input.pointer = Some((x0, y0));
+        ctx.frame(&mut surface, &mut h);
+        ctx.input.pointer = Some((x1, y1));
+        ctx.frame(&mut surface, &mut h);
+        ctx.input.pointer = Some((x1, y1));
+        ctx.input.released = true;
+        ctx.input.down = false;
+        ctx.frame(&mut surface, &mut h);
+        ctx.input.released = false;
+
+        let mut got_window_drag = false;
+        while let Ok(ev) = h.app.events_rx.try_recv() {
+            if matches!(ev, AppEvent::UiCommand(UiCommand::StartBlankDrag)) {
+                got_window_drag = true;
+            }
+        }
+        assert!(!got_window_drag, "marquee must not start window drag");
+        assert!(
+            h.app.main_view.marquee_rect.is_none(),
+            "marquee box cleared on release"
+        );
+        assert_eq!(
+            h.app.browsing.selected.len(),
+            1,
+            "marquee enclosing one item rect should select exactly that 1 item"
+        );
+        assert!(h.app.browsing.selected.contains(&target_a.0));
     }
 
     #[test]
@@ -4026,5 +4411,125 @@ mod tests {
         assert!(flat_sidebar.right() > framed_sidebar.right());
         assert!(flat_sidebar.bottom() > framed_sidebar.bottom());
         assert_eq!(harness.0.main_view.last_grid_columns, framed_sidebar_cols);
+    }
+
+    #[test]
+    fn marquee_skips_waterfall_headers_and_adapts_to_borderless_workspace() {
+        use cpui::{App, Context, Offscreen};
+        struct MainHarness(CpuiApp);
+        impl App for MainHarness {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                render(&mut self.0, ui);
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut app =
+            CpuiApp::new_headless_for_preview(dir.path().to_path_buf(), false, false).unwrap();
+        app.store.ensure_categories().unwrap();
+        let g1 = app.store.save_collection(None, None, "Group 1").unwrap();
+        let c1 = app.store.save_collection(None, Some(g1), "Cat 1").unwrap();
+        let mut entry_id = 0;
+        for i in 0..6 {
+            let id = app
+                .store
+                .save_entry(&Entry {
+                    id: 0,
+                    collection_id: c1,
+                    name: format!("Item {i}"),
+                    aliases: String::new(),
+                    notes: String::new(),
+                    target: Target::Url {
+                        url: format!("https://example.com/borderless/{i}"),
+                    },
+                    position: i,
+                    icon: vec![],
+                })
+                .unwrap();
+            if i == 0 {
+                entry_id = id;
+            }
+        }
+        app.settings.hide_category_rail = true;
+        app.settings.hide_workspace_frame = true;
+        app.settings.list_view = false;
+        app.settings.tile_view = false;
+        app.group = g1;
+        app.collection = c1;
+        app.refresh().unwrap();
+        app.browsing.selected = std::collections::HashSet::from([entry_id]);
+
+        let (light, _) = crate::theme::themes();
+        let mut target = Offscreen::new(640.0, 420.0, 1.0).unwrap();
+        let mut ctx = Context::new(light);
+        let mut harness = MainHarness(app);
+        for _ in 0..8 {
+            ctx.frame(&mut target, &mut harness);
+        }
+
+        let area = harness.0.main_view.grid_area_rect;
+        assert!(area.w > 100.0 && area.h > 100.0);
+        assert!(
+            !harness.0.main_view.marquee_header_rects.is_empty(),
+            "waterfall headers must register exclusion rects"
+        );
+
+        // 1. Press and drag starting on a waterfall header: marquee must not arm or clear selection.
+        let header = harness.0.main_view.marquee_header_rects[0];
+        let (hx, hy) = (header.x + header.w * 0.5, header.y + header.h * 0.5);
+        ctx.input.pointer = Some((hx, hy));
+        ctx.input.pressed = true;
+        ctx.input.down = true;
+        ctx.frame(&mut target, &mut harness);
+        ctx.input.pressed = false;
+        ctx.input.pointer = Some((hx + 60.0, hy + 40.0));
+        for _ in 0..3 {
+            ctx.frame(&mut target, &mut harness);
+        }
+        assert!(!harness.0.main_view.marquee_active);
+        assert!(harness.0.main_view.marquee_origin.is_none());
+        ctx.input.released = true;
+        ctx.input.down = false;
+        ctx.frame(&mut target, &mut harness);
+        ctx.input.released = false;
+        assert!(
+            harness.0.browsing.selected.contains(&entry_id),
+            "dragging from waterfall header must not clear existing selection"
+        );
+
+        // 2. Drag in borderless grid blank space: marquee still works within expanded grid_area_rect.
+        let r0 = harness
+            .0
+            .main_view
+            .marquee_item_rects
+            .iter()
+            .find(|(id, _)| *id == entry_id)
+            .map(|(_, r)| *r)
+            .expect("target entry rendered");
+        let sx = r0.x - 3.0;
+        let sy = r0.y - 3.0;
+        assert!(
+            !harness
+                .0
+                .main_view
+                .marquee_header_rects
+                .iter()
+                .any(|r| point_in_rect(r, sx, sy))
+        );
+        harness.0.browsing.clear_selection();
+        ctx.input.pointer = Some((sx, sy));
+        ctx.input.pressed = true;
+        ctx.input.down = true;
+        ctx.frame(&mut target, &mut harness);
+        ctx.input.pressed = false;
+        ctx.input.pointer = Some((r0.right() + 3.0, r0.bottom() + 3.0));
+        ctx.frame(&mut target, &mut harness);
+        ctx.frame(&mut target, &mut harness);
+        assert!(harness.0.main_view.marquee_active);
+        assert!(harness.0.browsing.selected.contains(&entry_id));
+        ctx.input.released = true;
+        ctx.input.down = false;
+        ctx.frame(&mut target, &mut harness);
+        ctx.input.released = false;
     }
 }

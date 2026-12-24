@@ -28,7 +28,7 @@ pub(super) const MAX_VIEWPORT_ICONS: usize = 224;
 pub(super) const HEADER_HEIGHT_PX: i32 = 30;
 const AUTO_SCROLL_ZONE_DIP: f32 = 30.0;
 const AUTO_SCROLL_STEP_DIP: f32 = 10.0;
-const GRID_COL_GAP: f32 = 4.0;
+const GRID_COL_GAP: f32 = 8.0;
 const TILE_COL_GAP: f32 = 6.0;
 const TILE_MIN_CARD_W: f32 = 136.0;
 const TILE_ROW_H: i32 = 48;
@@ -909,7 +909,7 @@ pub(super) fn render_entry_area(
                                         } else if tile_view {
                                             6.0
                                         } else {
-                                            4.0
+                                            8.0
                                         };
 
                                     for col in 0..row.item_count {
@@ -1040,6 +1040,9 @@ pub(super) fn render_entry_area(
                                             app.main_view
                                                 .middle_drag_item_rects
                                                 .push(resp.rect());
+                                            app.main_view
+                                                .marquee_item_rects
+                                                .push((entry.id, resp.rect()));
 
                                             if resp.hovered() && app.main_view.drag.active.is_none() {
                                                 ui.set_cursor(CursorIcon::Pointer);
@@ -1054,6 +1057,9 @@ pub(super) fn render_entry_area(
                                                 && sortable
                                                 && !item_linked
                                             {
+                                                if !app.browsing.selected.contains(&entry.id) {
+                                                    app.browsing.clear_selection();
+                                                }
                                                 pending_drag_press = Some((
                                                     DragPayload::Entry {
                                                         id: entry.id,
@@ -1347,9 +1353,8 @@ pub(super) fn render_entry_area(
             });
 
     app.main_view.grid_area_rect = area_resp.rect();
-    app.main_view
-        .blank_drag_zones_cur
-        .extend([area_resp.id(), scroll_resp.id()]);
+    // Workspace blank left-drag is reserved for marquee selection; window can still be moved
+    // by left-dragging title bar / nav rails blank space or middle-dragging anywhere non-item.
 
     // Update scroll metrics & apply pending programmatic scroll requests
     if let Some(metrics) = ui.scroll_metrics(&scroll_resp) {
@@ -1632,6 +1637,7 @@ pub(super) fn handle_entry_pointer_click(
         return;
     }
 
+    app.browsing.clear_selection();
     if app.settings.double_click {
         if is_double {
             app.main_view.selected_id = id;
@@ -1681,11 +1687,11 @@ fn render_grid_item(
     insert_side: Option<bool>,
     palette: &FluentPalette,
 ) -> cpui::Response {
-    let show_sel_bg = batch_mode && checked;
-    let show_ring = (keyboard_focus && selected) || (batch_mode && checked);
+    let show_sel_bg = checked;
+    let show_ring = (keyboard_focus && selected) || checked;
     let border_color = if keyboard_focus && selected {
         palette.accent
-    } else if batch_mode && checked {
+    } else if checked {
         palette.accent.alpha(0.5)
     } else {
         transparent()
@@ -1778,11 +1784,11 @@ fn render_list_item(
     insert_side: Option<bool>,
     palette: &FluentPalette,
 ) -> cpui::Response {
-    let show_sel_bg = batch_mode && checked;
-    let show_ring = (keyboard_focus && selected) || (batch_mode && checked);
+    let show_sel_bg = checked;
+    let show_ring = (keyboard_focus && selected) || checked;
     let border_color = if keyboard_focus && selected {
         palette.accent
-    } else if batch_mode && checked {
+    } else if checked {
         palette.accent.alpha(0.5)
     } else {
         transparent()
@@ -1880,11 +1886,11 @@ fn render_tile_item(
     single_column: bool,
     palette: &FluentPalette,
 ) -> cpui::Response {
-    let show_sel_bg = batch_mode && checked;
-    let show_ring = (keyboard_focus && selected) || (batch_mode && checked);
+    let show_sel_bg = checked;
+    let show_ring = (keyboard_focus && selected) || checked;
     let border_color = if keyboard_focus && selected {
         palette.accent
-    } else if batch_mode && checked {
+    } else if checked {
         palette.accent.alpha(0.5)
     } else {
         palette.tile_border
@@ -2248,6 +2254,7 @@ fn render_waterfall_header_bar(
     let secondary_clicked = inner.secondary_clicked() || resp.secondary_clicked();
 
     ui.local_mut(rect_key, cpui::Rect::default, |r| *r = resp.rect());
+    app.main_view.marquee_header_rects.push(resp.rect());
 
     if props.linked {
         ui.tooltip(
