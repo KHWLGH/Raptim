@@ -310,7 +310,7 @@ For module layout, threading model, and Win32/DWM boundaries, see [Architecture]
 
 ### Download Pre-built Binary
 
-Download `Raptim-0.3.5-windows-x64.zip` and `SHA256SUMS.txt` from the same [GitHub release](https://github.com/KHWLGH/Raptim/releases). Run `Get-FileHash .\Raptim-0.3.5-windows-x64.zip -Algorithm SHA256` in the download folder. Compare the hash with the entry for that filename, ignoring case. If they match, extract the ZIP and run `raptim.exe`. By default, Raptim stores its data in `raptim.db` next to the executable. Starting with 0.3.5, future releases can update in-place directly from **Settings → Data & About** (manual download remains available).
+Download `Raptim-0.3.6-windows-x64.zip` and `SHA256SUMS.txt` from the same [GitHub release](https://github.com/KHWLGH/Raptim/releases). Run `Get-FileHash .\Raptim-0.3.6-windows-x64.zip -Algorithm SHA256` in the download folder. Compare the hash with the entry for that filename, ignoring case. If they match, extract the ZIP and run `raptim.exe`. By default, Raptim stores its data in `raptim.db` next to the executable. Starting with 0.3.5, future releases can update in-place directly from **Settings → Data & About** (manual download remains available).
 
 Before upgrading from 0.1.6, back up your database and exit Raptim before replacing `raptim.exe`. Older builds do not recognize the new item types and settings fields. Use the pre-upgrade backup to roll back.
 
@@ -346,7 +346,7 @@ The compiled executable is placed at `target/release/raptim.exe`. Supported laun
 | [Architecture](docs/en/ARCHITECTURE.md) | Module layout, threading & events, SQLite schema, `dup_key` deduplication, policy state machine, and Win32/DWM boundaries |
 | [Development & Build](docs/en/DEVELOPMENT.md) | Environment setup, Cargo/SQLite build config, headless verification gate, preview generator, tests, and changelog workflow |
 | [Performance & Boundaries](docs/en/PERFORMANCE.md) | Storage and startup benchmarks, icon cache budget, edge frame-write findings, and rejected optimizations |
-| [Changelog](CHANGELOG.md) | Release index (`zh-CN` & `en-US`; latest [0.3.5](changelog/0.3.5/en-US.md)) |
+| [Changelog](CHANGELOG.md) | Release index (`zh-CN` & `en-US`; latest [0.3.6](changelog/0.3.6/en-US.md)) |
 | [License (Apache-2.0)](LICENSE) · [Third-Party Notices](THIRD_PARTY_NOTICES.md) | Full Apache License 2.0 text, direct dependency license review, and asset attribution |
 
 <details>

@@ -2,7 +2,7 @@
 
 # 使用指南
 
-本文介绍 Raptim（当前版本 `0.3.5`）的日常操作、快捷键、设置项与数据管理方式。技术细节与内部边界见 [技术架构](ARCHITECTURE.md)，编译与验证流程见 [开发与构建](DEVELOPMENT.md)。
+本文介绍 Raptim（当前版本 `0.3.6`）的日常操作、快捷键、设置项与数据管理方式。技术细节与内部边界见 [技术架构](ARCHITECTURE.md)，编译与验证流程见 [开发与构建](DEVELOPMENT.md)。
 
 - [开始使用与启动参数](#开始使用与启动参数)
 - [界面布局与浏览](#界面布局与浏览)
@@ -171,6 +171,7 @@ Raptim 会结合前景窗口与系统通知状态评估是否处于需要免打�
 | | **外观** · 界面大小 | `80%–150%` 精细调节（步进 `5%`，支持滑块预览松手生效、`−`/`+` 微调与点击百分比重置为 `100%`，底层校验兼容 `80%–175%`）；主窗口与编辑窗口按选定比例实时缩放并自动适配屏幕工作区（切回默认比例无损恢复窗口逻辑尺寸）；设置窗口自动跟随同一参数并采用锚定系统 DPI 的 `0.80` 阻尼缩放曲线（限幅 `0.84×–1.40×`，不单独设置手动缩放项），高缩放倍率下仍清晰易读且保留工作区封顶防溢出；右键菜单/悬停提示（`0.92×–1.24×`）与下拉弹层（`0.92×–1.35×`）同步采用锚定系统 DPI 的阻尼缩放；如需强制覆写缩放系数，可设置环境变量 `RAPTIM_SCALE_FACTOR`（同时兼容旧环境变量 `SLINT_SCALE_FACTOR` 作为回退） |
 | | **外观** · 显示图标名称（图标模式） | 默认开启（也可在「视图」菜单中切换）；关闭后在小/中/大图标模式下隐藏图标下方文字并自动紧凑重排减少留白，悬停仍可通过提示卡查看完整名称、路径与备注，不影响列表模式及搜索结果 |
 | | **外观** · 瀑布流显示（隐藏左侧分类栏） | 隐藏左侧分类栏仅保留顶部分组栏（默认关闭）；当前分组下仅有 1 个子分类时显示简洁纯网格，存在多个子分类时自动以分类标题分段瀑布流展示并支持跨分类拖拽 |
+| | **外观** · 隐藏内容区边框（一体背景） | 移除主内容区外侧留白、圆角与卡片边框，并与导航栏共用同一底色呈一体纯色背景（默认关闭），同时保留右侧滚动条与窗口缩放边缘的安全间距 |
 | | **启动与系统** · 启动方式 / 打开项目后隐藏 | 启动方式可选 `单击`（默认）/ `双击`；「打开项目后隐藏」默认关闭，开启后在主视图、搜索或最近使用中启动项目时立即触发（已贴边时滑回边缘收起，未贴边时隐藏到托盘，启动失败会自动重显） |
 | | **启动与系统** · 在光标所在屏幕打开目标程序 | 启动外部项目时默认传入原生 `SEE_MASK_HMONITOR` 提示光标所在屏幕；开启此开关（默认关闭）后还会在启动后的短时间窗口内监测新创建并显示的常规顶层窗口（按 PID、`.lnk` 解析目标、UWP `ApplicationFrameWindow` 子窗口进程与文件夹窗口识别，避开管理员提权、已有同实例、最小化、全屏或命中「严格保护程序」的窗口），若未落在光标所在屏幕则按跨屏 DPI 与工作区比例自动迁回（含最大化状态保留与短暂位置回写校正） |
 | | **启动与系统** · 开机自动启动 | 写入当前用户注册表 `CurrentVersion\Run`（带 `--data-dir` 与 `--silent`），默认关闭；若移动过 exe、更换数据目录或在任务管理器被禁用会提示警告 |
@@ -247,7 +248,7 @@ Raptim 会结合前景窗口与系统通知状态评估是否处于需要免打�
 
 - `icon` 字段为 PNG 字节的 **base64** 编码字符串（可为空字符串）。
 - `target.kind` 支持 `program`（`path`、`arguments`、`working_dir`、`elevated`、`show`）、`file`（`path`）、`folder`（`path`）、`url`（`url`）、`shortcut`（`path`、`show`）、`app`（`aumid`）、`system_action`（`action`）与 `keystroke`（`keys`），其中 `show` 取值 `normal`、`maximized` 或 `minimized`。
-- `settings` 中新增的 `hotkey_enabled`、`summon_position`、`middle_click_summon`、`middle_click_long_press`、`middle_click_scope`、`show_icon_labels`、`tile_view`、`edge_hover_reveal`、`edge_reveal_delay_ms`、`launch_on_cursor_screen` 与 `linked_folders` 保持 `format_version = 2` 不变，旧导出中的 `summon_at_cursor` 会自动映射。
+- `settings` 中新增的 `hotkey_enabled`、`summon_position`、`middle_click_summon`、`middle_click_long_press`、`middle_click_scope`、`show_icon_labels`、`tile_view`、`hide_workspace_frame`、`edge_hover_reveal`、`edge_reveal_delay_ms`、`launch_on_cursor_screen` 与 `linked_folders` 保持 `format_version = 2` 不变，旧导出中的 `summon_at_cursor` 会自动映射。
 - 窗口几何、上次分组/分类及「窗口始终置顶」属于本机状态（保存在数据库 `local_state` 表中），**不随 JSON 导出**。
 
 ### 诊断日志文件

@@ -10,7 +10,7 @@ cpui-render = { path = "vendor/cpui-render" }
 
 [package]
 name = "raptim"
-version = "0.3.5"
+version = "0.3.6"
 edition = "2024"
 rust-version = "1.92"
 publish = false

@@ -2,7 +2,7 @@
 
 # Usage Guide
 
-This guide covers Raptim 0.3.5, including its CLI flags, daily interactions, keyboard shortcuts, settings, and database backup and restore. For internal design details see [Architecture](ARCHITECTURE.md); for build and verify instructions see [Development & Build](DEVELOPMENT.md).
+This guide covers Raptim 0.3.6, including its CLI flags, daily interactions, keyboard shortcuts, settings, and database backup and restore. For internal design details see [Architecture](ARCHITECTURE.md); for build and verify instructions see [Development & Build](DEVELOPMENT.md).
 
 - [Getting Started and CLI Flags](#getting-started-and-cli-flags)
 - [Window Layout & Browsing](#window-layout--browsing)
@@ -163,7 +163,7 @@ Settings uses a compact single-header, grouped-card layout (`472 × 492` default
 
 | Tab | Section & Setting | Description & Default |
 | --- | --- | --- |
-| **General** | **Appearance** · Theme / Language / UI size / Icon labels / Waterfall | Segmented controls for Theme (`Auto / Light / Dark`; **Auto** follows live Windows light/dark switches) and Language (`Auto / 中文 / EN`), fine-grained `80%–150%` UI size slider + steppers (Main/Editor direct scale; Settings `0.80` OS-anchored damped scale `0.84×–1.40×`; optionally overridden via `RAPTIM_SCALE_FACTOR`, with `SLINT_SCALE_FACTOR` accepted as a fallback), **Show icon labels (grid view)** (on by default; also toggleable from **View**, compacts Small/Medium/Large icon tiles while preserving hover tooltips and leaving list/search views unaffected), and **Waterfall view (hide sidebar)** (off by default) |
+| **General** | **Appearance** · Theme / Language / UI size / Icon labels / Waterfall | Segmented controls for Theme (`Auto / Light / Dark`; **Auto** follows live Windows light/dark switches) and Language (`Auto / 中文 / EN`), fine-grained `80%–150%` UI size slider + steppers (Main/Editor direct scale; Settings `0.80` OS-anchored damped scale `0.84×–1.40×`; optionally overridden via `RAPTIM_SCALE_FACTOR`, with `SLINT_SCALE_FACTOR` accepted as a fallback), **Show icon labels (grid view)** (on by default; also toggleable from **View**, compacts Small/Medium/Large icon tiles while preserving hover tooltips and leaving list/search views unaffected), **Waterfall view (hide sidebar)** (off by default), and **Hide workspace border (seamless background)** (off by default; removes the outer gutter, rounded corners, and card border around the item area and unifies its background with the navigation chrome while keeping right-edge scrollbar clearance) |
 | | **Launch & system** · Launch click / Hide after launch / Cursor screen / Startup | **Single click** (default) / **Double click**, **Hide after launch** (off; triggers immediately on launch from main view, Search, or Recent—collapses to docked edge when docked or hides to tray when floating, and re-shows on launch error), **Open launched apps on cursor's screen** (native `SEE_MASK_HMONITOR` + short post-launch relocation for standard windows; off), and **Launch at startup** (writes HKCU `CurrentVersion\Run` with `--data-dir` & `--silent`; warns on mismatch) |
 | | **Search & mouse** · Type to search / Recent items / Gestures & hover | **Type to search when focused** (off), **Show recent items** (on; last 10 launches this session), **Double-click blank space to add**, **Middle-click to show file location** (requires disabling middle-click summon), **Switch tabs with scroll wheel**, and **Switch categories on hover** (`100–2000 ms` slider, `50 ms` step, default `350 ms`, with `−`/`+` steppers and click-to-reset value) |
 | **Window** | **Summon** · Global hotkey / Middle-click / Position | **Enable global hotkey** (on, `Ctrl+Alt+Space`; shows an inline warning with a **Retry** button if unregistered/occupied without blocking saving other settings), **Middle-click to show/hide** (off; reveals **Long-press** / **Single click** and **Anywhere** / **Desktop**), and **Summon position** (`Last / Center / Cursor`; `Last` keeps edge docking and expands in place, while switching to or summoning with `Center / Cursor` detaches edge docking and repositions the window) |
@@ -226,7 +226,7 @@ Settings uses a compact single-header, grouped-card layout (`472 × 492` default
 ```
 
 - `target.kind` supports `program` (`path`, `arguments`, `working_dir`, `elevated`, `show`), `file` (`path`), `folder` (`path`), `url` (`url`), `shortcut` (`path`, `show`), `app` (`aumid`), `system_action` (`action`) and `keystroke` (`keys`). The `show` field accepts `normal`, `maximized` or `minimized`.
-- Optional `settings` fields (`hotkey_enabled`, `summon_position`, `middle_click_summon`, `middle_click_long_press`, `middle_click_scope`, `show_icon_labels`, `tile_view`, `edge_hover_reveal`, `edge_reveal_delay_ms`, `launch_on_cursor_screen`, `linked_folders`) preserve `format_version = 2`, and legacy `summon_at_cursor` exports map seamlessly.
+- Optional `settings` fields (`hotkey_enabled`, `summon_position`, `middle_click_summon`, `middle_click_long_press`, `middle_click_scope`, `show_icon_labels`, `tile_view`, `hide_workspace_frame`, `edge_hover_reveal`, `edge_reveal_delay_ms`, `launch_on_cursor_screen`, `linked_folders`) preserve `format_version = 2`, and legacy `summon_at_cursor` exports map seamlessly.
 
 ### Diagnostic Logs
 
