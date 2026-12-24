@@ -1306,14 +1306,14 @@ impl Settings {
     /// Stores only fields that differ from the global defaults; reverting to the defaults
     /// removes the override so future global changes apply again.
     pub fn set_view_for(&mut self, collection_id: i64, view: EffectiveView) {
-        let mut override_view = CollectionView::default();
-        override_view.icon_size = (view.icon_size != self.icon_size).then_some(view.icon_size);
-        override_view.show_icon_labels =
-            (view.show_icon_labels != self.show_icon_labels).then_some(view.show_icon_labels);
-        override_view.list_view = (view.list_view != self.list_view).then_some(view.list_view);
-        override_view.compact_list =
-            (view.compact_list != self.compact_list).then_some(view.compact_list);
-        override_view.tile_view = (view.tile_view != self.tile_view).then_some(view.tile_view);
+        let override_view = CollectionView {
+            icon_size: (view.icon_size != self.icon_size).then_some(view.icon_size),
+            show_icon_labels: (view.show_icon_labels != self.show_icon_labels)
+                .then_some(view.show_icon_labels),
+            list_view: (view.list_view != self.list_view).then_some(view.list_view),
+            compact_list: (view.compact_list != self.compact_list).then_some(view.compact_list),
+            tile_view: (view.tile_view != self.tile_view).then_some(view.tile_view),
+        };
         if override_view == CollectionView::default() {
             self.collection_views.remove(&collection_id);
         } else {
