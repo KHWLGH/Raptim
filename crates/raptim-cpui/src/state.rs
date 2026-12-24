@@ -75,6 +75,7 @@ pub enum UiCommand {
     ClearRecent,
     TogglePin,
     StartTitleDrag,
+    StartBlankDrag,
     RequestHideMain,
     OpenNativeMenu {
         kind: i32,

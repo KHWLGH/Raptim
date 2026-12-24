@@ -397,6 +397,10 @@ pub struct MainViewState {
     pub(super) cat_slider_count: usize,
     pub(super) cat_slider_snap: bool,
     pub(super) grid_area_rect: Rect,
+    /// Blank background widget ids collected during the current frame's render; swapped into
+    /// `blank_drag_zones_prev` on the next frame so hit-testing matches the last completed layout.
+    pub(super) blank_drag_zones_cur: Vec<cpui::Id>,
+    pub(super) blank_drag_zones_prev: Vec<cpui::Id>,
     drop_clash_cache: Option<(u64, i64, i64, bool, bool)>,
 }
 
@@ -544,6 +548,7 @@ pub(crate) fn main_surface_width(window_w: f32, edge: Option<Edge>, overhang_dip
 /// Top-level MainWindow render entry called by `CpuiApp::render`.
 #[inline(never)]
 pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
+    app.main_view.blank_drag_zones_prev = std::mem::take(&mut app.main_view.blank_drag_zones_cur);
     let now = Instant::now();
     let dark = ui.theme().is_dark();
     let palette = FluentPalette::for_mode(dark, ui.zoom());
@@ -764,6 +769,8 @@ pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
         ui.set_cursor(cursor);
     }
 
+    handle_blank_window_drag(app, ui);
+
     // Post-render Escape & modal default-confirm keys (after widgets, `ui.select`, and buttons).
     input::handle_post_render_keys(app, ui, composing_blocked, post_key_ctx);
 
@@ -786,6 +793,43 @@ pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
 
     // Update IME composition memory for next frame (also capturing widget-level IME if active).
     app.main_view.was_composing = app.main_view.composing;
+}
+
+fn blank_window_drag_allowed(
+    pressed: bool,
+    down: bool,
+    command: bool,
+    blocked: bool,
+    has_topmost_hit: bool,
+    hit_is_blank_background: bool,
+) -> bool {
+    pressed && down && !command && !blocked && (!has_topmost_hit || hit_is_blank_background)
+}
+
+fn handle_blank_window_drag(app: &mut CpuiApp, ui: &mut Ui<'_>) {
+    let blocked = app.main_view.blocks_background()
+        || app.tools_state.any_open()
+        || app.main_view.search_open
+        || app.main_view.batch_mode
+        || app.main_view.more_open
+        || app.main_view.titlebar_pressed
+        || app.main_view.drag.active.is_some();
+    let topmost_id = ui
+        .input()
+        .pointer
+        .and_then(|(px, py)| ui.topmost_widget_at(px, py));
+    let hit_is_blank =
+        topmost_id.is_none_or(|id| app.main_view.blank_drag_zones_prev.contains(&id));
+    if blank_window_drag_allowed(
+        ui.input().pressed,
+        ui.input().down,
+        ui.input().command,
+        blocked,
+        topmost_id.is_some(),
+        hit_is_blank,
+    ) {
+        emit(app, UiCommand::StartBlankDrag);
+    }
 }
 
 /// Renders the docked edge strip or corner indicator matching `ui/app.slint` lines 1667-1700.
@@ -1440,6 +1484,121 @@ mod tests {
         session::{GridLayout, GridNav},
     };
     use tempfile::tempdir;
+
+    #[test]
+    fn blank_window_drag_allowed_only_on_blank_background_press() {
+        // Plain press on a pure background (no hit widget) or a whitelisted blank container.
+        assert!(blank_window_drag_allowed(
+            true, true, false, false, false, false
+        ));
+        assert!(blank_window_drag_allowed(
+            true, true, false, false, true, true
+        ));
+
+        // Press on an interactive widget (tab, card, button, scrollbar) never drags the window.
+        assert!(!blank_window_drag_allowed(
+            true, true, false, false, true, false
+        ));
+        // No primary-button press, Ctrl held, or modal/overlay blocking background.
+        assert!(!blank_window_drag_allowed(
+            false, true, false, false, false, true
+        ));
+        assert!(!blank_window_drag_allowed(
+            true, false, false, false, false, true
+        ));
+        assert!(!blank_window_drag_allowed(
+            true, true, true, false, false, true
+        ));
+        assert!(!blank_window_drag_allowed(
+            true, true, false, true, false, true
+        ));
+    }
+
+    #[test]
+    fn blank_window_drag_zones_exclude_group_and_category_tabs() {
+        use cpui::{App, Context, Offscreen};
+
+        struct DragZoneHarness {
+            app: CpuiApp,
+            probes: Vec<(f32, f32)>,
+            topmost_ids: Vec<Option<cpui::Id>>,
+        }
+        impl App for DragZoneHarness {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                render(&mut self.app, ui);
+                self.topmost_ids = self
+                    .probes
+                    .iter()
+                    .map(|&(x, y)| ui.topmost_widget_at(x, y))
+                    .collect();
+            }
+        }
+
+        let dir = tempdir().unwrap();
+        let mut app = CpuiApp::new_headless_for_preview(dir.path().to_path_buf(), false, true)
+            .expect("headless app");
+        app.store.ensure_categories().unwrap();
+        app.refresh().unwrap();
+
+        let (light, _) = crate::theme::themes();
+        let mut surface = Offscreen::new(720.0, 420.0, 1.0).unwrap();
+        let mut ctx = Context::new(light);
+        let mut harness = DragZoneHarness {
+            app,
+            probes: Vec::new(),
+            topmost_ids: Vec::new(),
+        };
+        for _ in 0..3 {
+            ctx.frame(&mut surface, &mut harness);
+        }
+
+        let blanks = harness.app.main_view.blank_drag_zones_prev.clone();
+        assert!(
+            !blanks.is_empty(),
+            "blank background widgets should register"
+        );
+
+        let mut tab_centers = Vec::new();
+        for r in harness.app.main_view.group_rects.values() {
+            tab_centers.push((r.x + r.w * 0.5, r.y + r.h * 0.5));
+        }
+        for r in harness.app.main_view.cat_rects.values() {
+            tab_centers.push((r.x + r.w * 0.5, r.y + r.h * 0.5));
+        }
+        assert!(!tab_centers.is_empty(), "group/category tab rects exist");
+
+        // Sample a grid of points over the window: find ones that qualify as blank background.
+        let area = harness.app.main_view.grid_area_rect;
+        assert!(area.w > 0.0 && area.h > 0.0);
+        let mut blank_samples = Vec::new();
+        for i in 1..8 {
+            for j in 1..8 {
+                blank_samples.push((
+                    area.x + area.w * i as f32 / 8.0,
+                    area.y + area.h * j as f32 / 8.0,
+                ));
+            }
+        }
+
+        let n_tabs = tab_centers.len();
+        harness.probes = tab_centers.into_iter().chain(blank_samples).collect();
+        ctx.frame(&mut surface, &mut harness);
+        for (i, top) in harness.topmost_ids[..n_tabs].iter().enumerate() {
+            assert!(
+                top.is_none_or(|id| !blanks.contains(&id)),
+                "tab #{i} at {:?} must not be a blank drag zone",
+                harness.probes[i]
+            );
+        }
+        let blank_hits = harness.topmost_ids[n_tabs..]
+            .iter()
+            .filter(|top| top.is_none_or(|id| blanks.contains(&id)))
+            .count();
+        assert!(
+            blank_hits > 0,
+            "workspace background should contain blank drag points"
+        );
+    }
 
     #[test]
     fn app_logo_ico_decodes_into_bitmap() {

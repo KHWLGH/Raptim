@@ -1344,6 +1344,9 @@ pub(super) fn render_entry_area(
             });
 
     app.main_view.grid_area_rect = area_resp.rect();
+    app.main_view
+        .blank_drag_zones_cur
+        .extend([area_resp.id(), scroll_resp.id()]);
 
     // Update scroll metrics & apply pending programmatic scroll requests
     if let Some(metrics) = ui.scroll_metrics(&scroll_resp) {

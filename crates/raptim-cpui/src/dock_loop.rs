@@ -1191,6 +1191,19 @@ impl CpuiApp {
             UiCommand::StartTitleDrag => {
                 self.begin_title_drag(app);
             }
+            UiCommand::StartBlankDrag => {
+                let hwnd = self.main_hwnd(app);
+                if hwnd != 0 && !self.drag.is_engaged() {
+                    let cursor = platform::cursor();
+                    let inside_client =
+                        platform::geometry(hwnd).is_some_and(|(r, _)| docking::contains(r, cursor));
+                    if inside_client
+                        && !platform::cursor_on_resize_border(hwnd, cursor, self.main_resize_mask())
+                    {
+                        self.begin_title_drag(app);
+                    }
+                }
+            }
             UiCommand::RequestHideMain => {
                 self.hide_all(app);
             }
