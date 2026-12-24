@@ -15,7 +15,7 @@ use raptim_core::{
     icons::IconKey,
     importing::{ExternalDrop, ScannedFolder},
     launch::Failure,
-    model::{Collection, Entry, Settings},
+    model::{Collection, EffectiveView, Entry, Settings},
     platform::{self, DiscoveredApp, NativeSignal, ProtectionCache, UpdateStatus},
     policy::{DisplayPolicy, ShowSource},
     search::SearchIndex,
@@ -668,13 +668,28 @@ impl CpuiApp {
         }
     }
 
+    /// Collection whose view mode applies to the current main area: the active category in
+    /// sidebar mode, or the active group in waterfall (hidden sidebar) mode.
+    pub fn active_view_collection(&self) -> i64 {
+        if self.settings.hide_category_rail {
+            self.group
+        } else {
+            self.collection
+        }
+    }
+
+    pub fn effective_view(&self) -> EffectiveView {
+        self.settings.view_for(self.active_view_collection())
+    }
+
     pub fn grid_icon_logical_px(&self) -> u32 {
-        if self.settings.list_view {
-            if self.settings.compact_list { 18 } else { 24 }
-        } else if self.settings.tile_view {
+        let view = self.effective_view();
+        if view.list_view {
+            if view.compact_list { 18 } else { 24 }
+        } else if view.tile_view {
             24
         } else {
-            match self.settings.icon_size {
+            match view.icon_size {
                 0 => 26,
                 1 => 34,
                 _ => 44,

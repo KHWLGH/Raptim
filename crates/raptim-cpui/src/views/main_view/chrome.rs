@@ -1951,14 +1951,15 @@ fn build_menu_context(app: &CpuiApp, kind: i32, id: i64) -> MenuContext {
         },
         _ => (None, false, false),
     };
+    let view = app.effective_view();
     MenuContext {
         target,
-        list_view: app.settings.list_view,
-        compact_list: app.settings.compact_list,
-        tile_view: app.settings.tile_view,
-        show_icon_labels: app.settings.show_icon_labels,
+        list_view: view.list_view,
+        compact_list: view.compact_list,
+        tile_view: view.tile_view,
+        show_icon_labels: view.show_icon_labels,
         hide_category_rail: app.settings.hide_category_rail,
-        icon_size: i32::from(app.settings.icon_size),
+        icon_size: i32::from(view.icon_size),
         batch_blocked: app.editor_state.open || app.importing || app.file_dialog_open(),
         can_move_up,
         can_move_down,

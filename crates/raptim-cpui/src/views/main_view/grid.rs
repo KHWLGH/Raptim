@@ -331,10 +331,11 @@ pub(super) fn render_entry_area(
     let icon_logical = app.grid_icon_logical_px();
     let grid_edge = target_physical_edge(icon_logical, scale);
     let search_edge = target_physical_edge(24, scale);
-    let list_view = app.settings.list_view;
-    let compact_list = app.settings.compact_list;
-    let tile_view = !list_view && app.settings.tile_view;
-    let show_icon_labels = app.settings.show_icon_labels;
+    let view = app.effective_view();
+    let list_view = view.list_view;
+    let compact_list = view.compact_list;
+    let tile_view = !list_view && view.tile_view;
+    let show_icon_labels = view.show_icon_labels;
     let waterfall = app.settings.hide_category_rail;
     let hide_frame = app.settings.hide_workspace_frame;
     let grid_scope = (app.group, app.collection, waterfall);
@@ -423,7 +424,7 @@ pub(super) fn render_entry_area(
         list_view,
         compact_list,
         tile_view,
-        app.settings.icon_size,
+        view.icon_size,
         show_icon_labels,
     );
 
@@ -1440,8 +1441,8 @@ pub(super) fn render_entry_area(
         if app.main_view.grid_pinch_accum.abs() >= 0.14 {
             let zoom_in = app.main_view.grid_pinch_accum > 0.0;
             app.main_view.grid_pinch_accum = 0.0;
-            let next = step_icon_size(app.settings.icon_size, zoom_in);
-            if next != app.settings.icon_size {
+            let next = step_icon_size(view.icon_size, zoom_in);
+            if next != view.icon_size {
                 emit(app, UiCommand::SetViewMode(i32::from(next)));
             }
         }

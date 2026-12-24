@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -1145,6 +1146,32 @@ pub struct LinkedFolder {
     pub path: String,
 }
 
+/// View overrides for a single group or category. `None` inherits the global default in `Settings`.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct CollectionView {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon_size: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub show_icon_labels: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub list_view: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compact_list: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tile_view: Option<bool>,
+}
+
+/// Resolved view parameters for one collection (global defaults + its override).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EffectiveView {
+    pub icon_size: u8,
+    pub show_icon_labels: bool,
+    pub list_view: bool,
+    pub compact_list: bool,
+    pub tile_view: bool,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
@@ -1201,6 +1228,9 @@ pub struct Settings {
     /// Subcategories bound to local folders as read-only mirrors (event-driven sync).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub linked_folders: Vec<LinkedFolder>,
+    /// Per-group / per-category view overrides keyed by collection ID.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub collection_views: HashMap<i64, CollectionView>,
 }
 impl Settings {
     pub const SUMMON_POSITION_REMEMBER: u8 = 0;
@@ -1242,6 +1272,53 @@ impl Settings {
 
     pub fn is_linked_category(&self, collection_id: i64) -> bool {
         self.linked_folder(collection_id).is_some()
+    }
+
+    /// Returns the effective view for a group or category, inheriting global defaults for unset fields.
+    pub fn view_for(&self, collection_id: i64) -> EffectiveView {
+        let mut view = EffectiveView {
+            icon_size: self.icon_size,
+            show_icon_labels: self.show_icon_labels,
+            list_view: self.list_view,
+            compact_list: self.compact_list,
+            tile_view: self.tile_view,
+        };
+        if let Some(override_view) = self.collection_views.get(&collection_id) {
+            if let Some(v) = override_view.icon_size {
+                view.icon_size = v;
+            }
+            if let Some(v) = override_view.show_icon_labels {
+                view.show_icon_labels = v;
+            }
+            if let Some(v) = override_view.list_view {
+                view.list_view = v;
+            }
+            if let Some(v) = override_view.compact_list {
+                view.compact_list = v;
+            }
+            if let Some(v) = override_view.tile_view {
+                view.tile_view = v;
+            }
+        }
+        view
+    }
+
+    /// Stores only fields that differ from the global defaults; reverting to the defaults
+    /// removes the override so future global changes apply again.
+    pub fn set_view_for(&mut self, collection_id: i64, view: EffectiveView) {
+        let mut override_view = CollectionView::default();
+        override_view.icon_size = (view.icon_size != self.icon_size).then_some(view.icon_size);
+        override_view.show_icon_labels =
+            (view.show_icon_labels != self.show_icon_labels).then_some(view.show_icon_labels);
+        override_view.list_view = (view.list_view != self.list_view).then_some(view.list_view);
+        override_view.compact_list =
+            (view.compact_list != self.compact_list).then_some(view.compact_list);
+        override_view.tile_view = (view.tile_view != self.tile_view).then_some(view.tile_view);
+        if override_view == CollectionView::default() {
+            self.collection_views.remove(&collection_id);
+        } else {
+            self.collection_views.insert(collection_id, override_view);
+        }
     }
 }
 impl Default for Settings {
@@ -1292,6 +1369,7 @@ impl Default for Settings {
             protection_log: false,
             protected_apps: vec![],
             linked_folders: vec![],
+            collection_views: HashMap::new(),
         }
     }
 }
@@ -1949,5 +2027,52 @@ mod tests {
             entry.list_detail(),
             std::borrow::Cow::Borrowed("基准项目 中文")
         ));
+    }
+
+    #[test]
+    fn collection_views_are_independent_and_inherit_global_defaults() {
+        let mut settings = Settings::default();
+        assert_eq!(
+            settings.view_for(2),
+            EffectiveView {
+                icon_size: 1,
+                show_icon_labels: true,
+                list_view: false,
+                compact_list: false,
+                tile_view: false,
+            }
+        );
+
+        // Category 2 switches to standard list; category 3 stays on the global grid default.
+        let mut list_view = settings.view_for(2);
+        list_view.list_view = true;
+        settings.set_view_for(2, list_view);
+        assert!(settings.view_for(2).list_view);
+        assert!(!settings.view_for(3).list_view);
+        assert_eq!(settings.collection_views.len(), 1);
+        assert_eq!(settings.collection_views[&2].list_view, Some(true));
+        assert!(settings.collection_views[&2].icon_size.is_none());
+
+        // Group 1 (waterfall) keeps its own compact list while category 2 is untouched.
+        let mut compact = settings.view_for(1);
+        compact.list_view = true;
+        compact.compact_list = true;
+        settings.set_view_for(1, compact);
+        assert!(settings.view_for(1).compact_list);
+        assert!(!settings.view_for(2).compact_list);
+        assert!(settings.view_for(2).list_view);
+
+        // Reverting to the global default drops the override entirely.
+        let defaults = settings.view_for(3);
+        settings.set_view_for(2, defaults);
+        assert!(!settings.collection_views.contains_key(&2));
+        assert_eq!(settings.collection_views.len(), 1);
+        assert!(settings.view_for(1).compact_list);
+
+        // Old settings payloads without `collection_views` remain valid.
+        let legacy: Settings = serde_json::from_str(r#"{"icon_size":2,"list_view":true}"#).unwrap();
+        assert!(legacy.collection_views.is_empty());
+        assert!(legacy.view_for(9).list_view);
+        assert_eq!(legacy.view_for(9).icon_size, 2);
     }
 }

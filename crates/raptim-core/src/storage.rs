@@ -954,6 +954,23 @@ impl Store {
         }
         Ok(())
     }
+    fn prune_collection_views_in(conn: &Connection, removed_ids: &[i64]) -> Result<()> {
+        if removed_ids.is_empty() {
+            return Ok(());
+        }
+        let mut settings = Self::settings_in(conn)?;
+        let before = settings.collection_views.len();
+        for id in removed_ids {
+            settings.collection_views.remove(id);
+        }
+        if settings.collection_views.len() != before {
+            conn.execute(
+                "UPDATE settings SET payload=?1 WHERE id=1",
+                [serde_json::to_string(&settings)?],
+            )?;
+        }
+        Ok(())
+    }
     pub fn set_linked_folder(
         &mut self,
         collection_id: i64,
@@ -1173,11 +1190,13 @@ impl Store {
         let tx = self
             .conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let subcategory_ids: HashSet<i64> = Self::collections_in(&tx)?
-            .into_iter()
+        let collections = Self::collections_in(&tx)?;
+        let subcategory_ids: HashSet<i64> = collections
+            .iter()
             .filter(|c| c.parent_id.is_some())
             .map(|c| c.id)
             .collect();
+        let collection_ids: HashSet<i64> = collections.iter().map(|c| c.id).collect();
         // `linked_folders` is owned by `set_linked_folder` / collection cleanup; preserve the
         // DB-authoritative links and filter against live subcategories so stale in-memory settings
         // can never write dangling IDs or hijack a reused category ID.
@@ -1185,6 +1204,9 @@ impl Store {
         authoritative.retain(|link| subcategory_ids.contains(&link.collection_id));
         let mut to_save = settings.clone();
         to_save.linked_folders = authoritative;
+        to_save
+            .collection_views
+            .retain(|id, _| collection_ids.contains(id));
         to_save.edge_hide = to_save.effective_edge_hide();
         to_save.legacy_corner_enabled = false;
         validate_settings(&to_save)?;
@@ -1412,6 +1434,7 @@ impl Store {
         let tx = self.conn.transaction()?;
         tx.execute("DELETE FROM collections WHERE id=?1", [id])?;
         Self::prune_linked_folders_in(&tx, &[id])?;
+        Self::prune_collection_views_in(&tx, &[id])?;
         normalize_categories(&tx)?;
         tx.commit()?;
         Ok(())
@@ -1441,6 +1464,7 @@ impl Store {
         tx.execute("DELETE FROM collections WHERE parent_id=?1", [id])?;
         tx.execute("DELETE FROM collections WHERE id=?1", [id])?;
         Self::prune_linked_folders_in(&tx, &ids)?;
+        Self::prune_collection_views_in(&tx, &ids)?;
         normalize_categories(&tx)?;
         tx.commit()?;
         Ok(())
@@ -2588,6 +2612,17 @@ pub fn validate_settings(settings: &Settings) -> Result<()> {
             path: link.path.clone(),
         }
         .validate()?;
+    }
+    for view in settings.collection_views.values() {
+        if view.icon_size.is_some_and(|size| size > 2) {
+            return Err(Error::Invalid(
+                crate::i18n::t(
+                    "分组视图的图标大小必须为小、中或大",
+                    "Collection view icon size must be Small, Medium, or Large.",
+                )
+                .into(),
+            ));
+        }
     }
     Ok(())
 }
@@ -4345,5 +4380,42 @@ mod tests {
                 .is_empty(),
             "replacement entry must not inherit deleted entry's icon bytes"
         );
+    }
+
+    #[test]
+    fn collection_view_overrides_persist_and_prune_with_collections() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("raptim.db");
+        let mut store = Store::open(&path).unwrap();
+        let cat = store.save_collection(None, Some(1), "分类1").unwrap();
+        let mut settings = store.settings().unwrap();
+        let mut list_view = settings.view_for(cat);
+        list_view.list_view = true;
+        settings.set_view_for(cat, list_view);
+        settings.collection_views.insert(
+            9999,
+            CollectionView {
+                list_view: Some(true),
+                ..CollectionView::default()
+            },
+        );
+        store.save_settings(&settings).unwrap();
+
+        let reloaded = store.settings().unwrap();
+        assert!(reloaded.view_for(cat).list_view);
+        assert!(!reloaded.collection_views.contains_key(&9999));
+
+        let mut invalid = reloaded.clone();
+        invalid.collection_views.insert(
+            cat,
+            CollectionView {
+                icon_size: Some(9),
+                ..CollectionView::default()
+            },
+        );
+        assert!(validate_settings(&invalid).is_err());
+
+        store.delete_collection_with_contents(cat).unwrap();
+        assert!(store.settings().unwrap().collection_views.is_empty());
     }
 }

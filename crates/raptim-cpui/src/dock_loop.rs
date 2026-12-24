@@ -4798,14 +4798,15 @@ impl CpuiApp {
             },
             _ => (None, false, false),
         };
+        let view = self.effective_view();
         MenuContext {
             target,
-            list_view: self.settings.list_view,
-            compact_list: self.settings.compact_list,
-            tile_view: self.settings.tile_view,
-            show_icon_labels: self.settings.show_icon_labels,
+            list_view: view.list_view,
+            compact_list: view.compact_list,
+            tile_view: view.tile_view,
+            show_icon_labels: view.show_icon_labels,
             hide_category_rail: self.settings.hide_category_rail,
-            icon_size: i32::from(self.settings.icon_size),
+            icon_size: i32::from(view.icon_size),
             batch_blocked: self.editor_state.open || self.importing || self.file_dialog_open(),
             can_move_up,
             can_move_down,
@@ -5002,24 +5003,29 @@ impl CpuiApp {
             return;
         }
         let mut settings = self.settings.clone();
+        let target = self.active_view_collection();
+        let mut view = settings.view_for(target);
         match mode {
             3 | 4 => {
-                settings.list_view = true;
-                settings.compact_list = mode == 4;
-                settings.tile_view = false;
+                view.list_view = true;
+                view.compact_list = mode == 4;
+                view.tile_view = false;
             }
             0..=2 => {
-                settings.icon_size = mode as u8;
-                settings.list_view = false;
-                settings.tile_view = false;
+                view.icon_size = mode as u8;
+                view.list_view = false;
+                view.tile_view = false;
             }
             5 => settings.hide_category_rail = !settings.hide_category_rail,
-            8 => settings.show_icon_labels = !settings.show_icon_labels,
+            8 => view.show_icon_labels = !view.show_icon_labels,
             9 => {
-                settings.list_view = false;
-                settings.tile_view = true;
+                view.list_view = false;
+                view.tile_view = true;
             }
             _ => return,
+        }
+        if matches!(mode, 0..=4 | 8 | 9) {
+            settings.set_view_for(target, view);
         }
         match self.store.save_settings(&settings) {
             Ok(()) => {

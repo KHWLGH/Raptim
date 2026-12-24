@@ -1322,6 +1322,30 @@ fn render_general_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalett
             draft.hide_workspace_frame = v;
             commit(app, draft, SettingErrorTarget::Status, false);
         }
+
+        // Per-collection view overrides note & reset
+        ui.column().w_fill().gap(8).px(14).pt(8).pb(10).children(|ui| {
+            ui_helpers::text_styled(
+                ui,
+                i18n::t(
+                    "「视图」菜单与 Ctrl+滚轮仅调整当前分类（瀑布流下为当前分组）的视图；以上图标大小、图标名称与瀑布流开关为未单独设置分类的默认视图。",
+                    "The View menu and Ctrl+wheel only change the current category (or group in waterfall mode); icon size, icon labels, and waterfall above are defaults for categories without their own view.",
+                ),
+                11.5,
+                false,
+                palette.muted,
+            );
+            if !app.settings.collection_views.is_empty()
+                && ui
+                    .button(i18n::t("重置各分类独立视图", "Reset per-category views"))
+                    .outline()
+                    .clicked()
+            {
+                let mut draft = app.settings.clone();
+                draft.collection_views.clear();
+                commit(app, draft, SettingErrorTarget::Status, false);
+            }
+        });
     });
 
     // Card 2: Launch & System
