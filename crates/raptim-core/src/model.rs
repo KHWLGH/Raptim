@@ -1173,6 +1173,8 @@ pub struct Settings {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tile_view: bool,
     pub hide_category_rail: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hide_workspace_frame: bool,
     pub edge_hide: bool,
     pub edge_hover_reveal: bool,
     pub edge_strip_visible: bool,
@@ -1269,6 +1271,7 @@ impl Default for Settings {
             compact_list: false,
             tile_view: false,
             hide_category_rail: false,
+            hide_workspace_frame: false,
             edge_hide: true,
             edge_hover_reveal: true,
             edge_strip_visible: true,
@@ -1489,6 +1492,25 @@ mod tests {
         assert!(enabled_json.contains(r#""tile_view":true"#));
         let parsed: Settings = serde_json::from_str(&enabled_json).unwrap();
         assert!(parsed.tile_view);
+    }
+    #[test]
+    fn hide_workspace_frame_defaults_false_omits_when_false_and_roundtrips_when_true() {
+        let defaults = Settings::default();
+        assert!(!defaults.hide_workspace_frame);
+        let default_json = serde_json::to_string(&defaults).unwrap();
+        assert!(!default_json.contains("hide_workspace_frame"));
+
+        let legacy: Settings = serde_json::from_str(r#"{"hide_category_rail":false}"#).unwrap();
+        assert!(!legacy.hide_workspace_frame);
+
+        let enabled = Settings {
+            hide_workspace_frame: true,
+            ..Settings::default()
+        };
+        let enabled_json = serde_json::to_string(&enabled).unwrap();
+        assert!(enabled_json.contains(r#""hide_workspace_frame":true"#));
+        let parsed: Settings = serde_json::from_str(&enabled_json).unwrap();
+        assert!(parsed.hide_workspace_frame);
     }
     /// What a person types in the address box, or drags in from a browser tab, has to be enough on
     /// its own; anything that is not a host must stay None so it is never launched.

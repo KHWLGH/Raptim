@@ -308,8 +308,15 @@ fn sync_viewport_icons(
     app.main_view.last_icon_band_sig = sig;
 }
 
-pub(super) fn grid_area_width(surface_w: f32, waterfall: bool, _hairline: f32) -> f32 {
-    (surface_w - if waterfall { 12.0 } else { 76.0 + 6.0 }).max(0.0)
+pub(super) fn grid_area_width(surface_w: f32, waterfall: bool, hide_frame: bool) -> f32 {
+    let chrome_w = if hide_frame {
+        if waterfall { 0.0 } else { 76.0 }
+    } else if waterfall {
+        12.0
+    } else {
+        76.0 + 6.0
+    };
+    (surface_w - chrome_w).max(0.0)
 }
 
 /// Renders the main item browsing area (Grid / Regular List / Compact List, standard or waterfall).
@@ -329,6 +336,7 @@ pub(super) fn render_entry_area(
     let tile_view = !list_view && app.settings.tile_view;
     let show_icon_labels = app.settings.show_icon_labels;
     let waterfall = app.settings.hide_category_rail;
+    let hide_frame = app.settings.hide_workspace_frame;
     let grid_scope = (app.group, app.collection, waterfall);
     if app
         .main_view
@@ -404,11 +412,12 @@ pub(super) fn render_entry_area(
 
     // Determine viewport width and adaptive column count deterministically from the current
     // surface width so horizontal drag-resizing and post-collapse remounts never lag by a frame.
-    let area_w = grid_area_width(surface_w, waterfall, palette.hairline);
-    // Subtract scroll container right margin (1 DIP inside 6 DIP shell gutter clears 5 DIP
-    // native resize edge), left padding (8 DIP), and the dedicated 14 DIP scrollbar gutter
-    // (`1 + 8 + 14 = 23`).
-    let avail_w = (area_w - 23.0).max(120.0);
+    let area_w = grid_area_width(surface_w, waterfall, hide_frame);
+    let scroll_pl: f32 = 8.0;
+    // Keep the scrollbar at least 7 DIP from the right window edge to clear the 5 DIP Win32
+    // `HTRIGHT` native resize border even when the 6 DIP outer frame gutter is removed.
+    let scroll_mr: f32 = if hide_frame { 7.0 } else { 1.0 };
+    let avail_w = (area_w - (scroll_pl + scroll_mr + 14.0)).max(120.0);
     let (columns, row_height) = grid_metrics(
         avail_w,
         list_view,
@@ -491,26 +500,36 @@ pub(super) fn render_entry_area(
         app.collection
     };
 
-    let workspace_bg = if tile_view {
+    let workspace_bg = if hide_frame {
+        palette.navigation
+    } else if tile_view {
         palette.workspace_tiles
     } else {
         palette.workspace
     };
 
-    // Outer shell gutter holding the inset rounded Fluent workspace card
+    // Outer shell gutter holding the inset rounded Fluent workspace card (or flush seamless
+    // surface when `hide_workspace_frame` is enabled)
     let (((scroll_resp, empty_clicked_add, empty_clicked_scan, empty_linked_act), area_resp), _) =
         ui.column()
             .fill()
-            .pl(if waterfall { 6 } else { 0 })
-            .pr(6)
-            .pb(6)
+            .pl(if !hide_frame && waterfall { 6 } else { 0 })
+            .pr(if hide_frame { 0 } else { 6 })
+            .pb(if hide_frame { 0 } else { 6 })
             .children_with_response(|ui| {
                 ui.stack()
                     .fill()
                     .overflow_hidden()
                     .bg(workspace_bg)
-                    .border(palette.hairline, palette.subtle_stroke)
-                    .rounded(palette.radius_lg)
+                    .border(
+                        if hide_frame { 0.0 } else { palette.hairline },
+                        if hide_frame {
+                            transparent()
+                        } else {
+                            palette.subtle_stroke
+                        },
+                    )
+                    .rounded(if hide_frame { 0.0 } else { palette.radius_lg })
                     .children_with_response(|ui| {
             let mut empty_add = false;
             let mut empty_scan = false;
@@ -660,8 +679,8 @@ pub(super) fn render_entry_area(
             let (_, scroll_resp) = ui
                 .scroll()
                 .fill()
-                .mr(1)
-                .pl(8)
+                .mr(scroll_mr)
+                .pl(scroll_pl)
                 .pr(0)
                 .py(8)
                 .gap(0)
@@ -1194,8 +1213,8 @@ pub(super) fn render_entry_area(
                             selected_counts.get(&sec.category_id).copied().unwrap_or(0);
                         ui.column()
                             .absolute()
-                            .left(8)
-                            .right(15)
+                            .left(scroll_pl)
+                            .right(scroll_mr + 14.0)
                             .top(sticky_top)
                             .bg(workspace_bg)
                             .children(|ui| {
@@ -1287,8 +1306,8 @@ pub(super) fn render_entry_area(
                 let banner = ui
                     .row()
                     .absolute()
-                    .left(8)
-                    .right(15)
+                    .left(scroll_pl)
+                    .right(scroll_mr + 14.0)
                     .h(28)
                     .px(10)
                     .items_center()
@@ -1457,7 +1476,7 @@ pub(super) fn render_entry_area(
     }
 
     // Save live layout & IDs for keyboard nav
-    let prev_layout = std::mem::replace(&mut app.main_view.last_grid_layout, layout);
+    app.main_view.last_grid_layout = layout;
     app.main_view.last_grid_ids = grid_ids;
     app.main_view.last_grid_columns = columns;
 
@@ -1509,12 +1528,13 @@ pub(super) fn render_entry_area(
             &app.browsing.collapsed,
         );
         let anchored_neg = next_layout.anchored_scroll_y(
-            &prev_layout,
+            &app.main_view.last_grid_layout,
             cat_id,
             -app.main_view.last_grid_scroll_offset,
             app.main_view.last_grid_viewport_h.max(360.0),
         );
         app.main_view.pending_grid_scroll = Some((-anchored_neg).max(0.0));
+        ui.request_repaint();
         // Persist collapsed state in `local_state` and sync linked folder when expanding
         let should_sync_linked = expanded && app.settings.is_linked_category(cat_id);
         app.defer_control(move |app, ctrl| {
@@ -1543,6 +1563,7 @@ pub(super) fn render_entry_area(
             .collect();
         if !cat_ids.is_empty() {
             app.browsing.toggle_visible(&cat_ids);
+            ui.request_repaint();
         }
     }
     if let Some((id, is_double, ctrl, shift)) = pending_entry_click {
@@ -2065,8 +2086,9 @@ fn render_waterfall_header_bar(
     let highlight =
         (ext_inside && !props.linked) || drop_mode >= 2 || (props.batch_mode && select_state == 2);
     let mut add_clicked = false;
+    let mut add_pressed = false;
 
-    let (_, resp) = ui
+    let (inner, resp) = ui
         .stack()
         .w_fill()
         .h(HEADER_HEIGHT_PX as f32)
@@ -2172,6 +2194,7 @@ fn render_waterfall_header_bar(
                             .center()
                             .rounded(palette.radius_sm)
                             .opacity(if show_add { 1.0 } else { 0.0 })
+                            .disabled(!show_add)
                             .bg(transparent())
                             .hover(|s| s.bg(palette.hover))
                             .active(|s| s.bg(palette.active))
@@ -2185,6 +2208,9 @@ fn render_waterfall_header_bar(
                                 ui.set_cursor(CursorIcon::Pointer);
                             }
                             ui.tooltip(&add_resp, tip);
+                            if add_resp.pressed() {
+                                add_pressed = true;
+                            }
                             if add_resp.clicked() {
                                 add_clicked = true;
                             }
@@ -2208,8 +2234,11 @@ fn render_waterfall_header_bar(
                     bar.top(0);
                 }
             }
-            let _ = inner;
+            inner
         });
+
+    let clicked = inner.clicked() || resp.clicked();
+    let secondary_clicked = inner.secondary_clicked() || resp.secondary_clicked();
 
     ui.local_mut(rect_key, cpui::Rect::default, |r| *r = resp.rect());
 
@@ -2241,6 +2270,7 @@ fn render_waterfall_header_bar(
         && props.sortable
         && !props.batch_mode
         && props.category_id > 0
+        && !add_pressed
     {
         *actions.on_drag_press = Some((
             DragPayload::Collection {
@@ -2252,7 +2282,7 @@ fn render_waterfall_header_bar(
         ));
     }
 
-    if resp.clicked() && !app.main_view.drag.suppress_click_until_release {
+    if clicked && !app.main_view.drag.suppress_click_until_release {
         app.main_view.nav_focus = Some(NavFocus::WaterfallHeader(props.category_id));
         if props.batch_mode {
             if !empty && !props.linked {
@@ -2263,7 +2293,7 @@ fn render_waterfall_header_bar(
         }
     }
 
-    if resp.secondary_clicked() && !props.batch_mode {
+    if secondary_clicked && !props.batch_mode {
         app.main_view.nav_focus = Some(NavFocus::WaterfallHeader(props.category_id));
         *actions.on_menu = Some((3, props.category_id));
     }

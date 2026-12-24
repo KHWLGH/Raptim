@@ -3355,4 +3355,302 @@ mod tests {
         }
         assert!(final_settled, "slim scrollbars must settle after release");
     }
+
+    #[test]
+    fn waterfall_header_click_toggles_collapse_and_expand() {
+        use cpui::{App, Context, Offscreen};
+        struct MainHarness(CpuiApp);
+        impl App for MainHarness {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                render(&mut self.0, ui);
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut app =
+            CpuiApp::new_headless_for_preview(dir.path().to_path_buf(), false, false).unwrap();
+        let g1 = app.store.save_collection(None, None, "Group 1").unwrap();
+        let c1 = app.store.save_collection(None, Some(g1), "Cat 1").unwrap();
+        let c2 = app.store.save_collection(None, Some(g1), "Cat 2").unwrap();
+        let mut c1_ids = Vec::new();
+        for i in 0..12 {
+            let id = app
+                .store
+                .save_entry(&Entry {
+                    id: 0,
+                    collection_id: c1,
+                    name: format!("C1 Item {i}"),
+                    aliases: String::new(),
+                    notes: String::new(),
+                    target: Target::Url {
+                        url: format!("https://example.com/c1/{i}"),
+                    },
+                    position: i,
+                    icon: vec![],
+                })
+                .unwrap();
+            c1_ids.push(id);
+        }
+        for i in 0..2 {
+            app.store
+                .save_entry(&Entry {
+                    id: 0,
+                    collection_id: c2,
+                    name: format!("C2 Item {i}"),
+                    aliases: String::new(),
+                    notes: String::new(),
+                    target: Target::Url {
+                        url: format!("https://example.com/c2/{i}"),
+                    },
+                    position: i,
+                    icon: vec![],
+                })
+                .unwrap();
+        }
+        app.settings.hide_category_rail = true;
+        app.settings.list_view = false;
+        app.settings.tile_view = false;
+        app.group = g1;
+        app.collection = c1;
+        app.refresh().unwrap();
+
+        let (light, _) = crate::theme::themes();
+        let mut ctx = Context::new(light);
+        let mut target = Offscreen::new(400.0, 320.0, 1.0).unwrap();
+        let mut harness = MainHarness(app);
+        let mut clock = Instant::now();
+
+        let step = |ctx: &mut Context,
+                    target: &mut Offscreen,
+                    harness: &mut MainHarness,
+                    clock: &mut Instant| {
+            *clock += Duration::from_millis(16);
+            ctx.input.time = Some(*clock);
+            ctx.frame(target, harness)
+        };
+        let click = |ctx: &mut Context,
+                     target: &mut Offscreen,
+                     harness: &mut MainHarness,
+                     clock: &mut Instant,
+                     x: f32,
+                     y: f32| {
+            ctx.input.pointer = Some((x, y));
+            step(ctx, target, harness, clock);
+            ctx.input.pressed = true;
+            ctx.input.down = true;
+            step(ctx, target, harness, clock);
+            ctx.input.pressed = false;
+            ctx.input.down = false;
+            ctx.input.released = true;
+            step(ctx, target, harness, clock);
+            ctx.input.released = false;
+            // Let the updated fold/selection render on the following frame.
+            step(ctx, target, harness, clock);
+        };
+
+        for _ in 0..8 {
+            step(&mut ctx, &mut target, &mut harness, &mut clock);
+        }
+        let area = harness.0.main_view.grid_area_rect;
+        assert!(area.w > 100.0 && area.h > 100.0);
+        let hdr_x = area.x + 80.0;
+        let header_y_for = |app: &CpuiApp, cat_id: i64| {
+            let sec_y = app.main_view.last_grid_layout.section_y(cat_id).unwrap() as f32;
+            area.y
+                + 8.0
+                + (sec_y - app.main_view.last_grid_scroll_offset)
+                + grid::HEADER_HEIGHT_PX as f32 * 0.5
+        };
+        assert!(
+            harness
+                .0
+                .main_view
+                .last_grid_ids
+                .iter()
+                .any(|id| c1_ids.contains(id)),
+            "c1 entries must start expanded"
+        );
+
+        // 1. Click center of c1's waterfall header to collapse it.
+        let hdr_y = header_y_for(&harness.0, c1);
+        click(
+            &mut ctx,
+            &mut target,
+            &mut harness,
+            &mut clock,
+            hdr_x,
+            hdr_y,
+        );
+        assert!(
+            harness.0.browsing.collapsed.contains(&c1),
+            "clicking waterfall header must collapse c1"
+        );
+        assert!(
+            harness
+                .0
+                .main_view
+                .last_grid_ids
+                .iter()
+                .all(|id| !c1_ids.contains(id)),
+            "collapsing c1 must remove its items from last_grid_ids"
+        );
+
+        // 2. Click c1's header again to expand it (move away briefly to avoid double-click).
+        ctx.input.pointer = None;
+        clock += Duration::from_millis(500);
+        step(&mut ctx, &mut target, &mut harness, &mut clock);
+        let hdr_y = header_y_for(&harness.0, c1);
+        click(
+            &mut ctx,
+            &mut target,
+            &mut harness,
+            &mut clock,
+            hdr_x,
+            hdr_y,
+        );
+        assert!(
+            !harness.0.browsing.collapsed.contains(&c1),
+            "clicking collapsed waterfall header must expand c1"
+        );
+        assert!(
+            harness
+                .0
+                .main_view
+                .last_grid_ids
+                .iter()
+                .any(|id| c1_ids.contains(id)),
+            "expanding c1 must restore its items in last_grid_ids"
+        );
+
+        // 3. Scroll down inside c1 so its sticky header is active, then click the sticky header.
+        let c1_y = harness.0.main_view.last_grid_layout.section_y(c1).unwrap() as f32;
+        harness.0.main_view.pending_grid_scroll = Some(c1_y + 48.0);
+        for _ in 0..4 {
+            step(&mut ctx, &mut target, &mut harness, &mut clock);
+        }
+        assert!(
+            harness.0.main_view.last_grid_scroll_offset > c1_y + 10.0,
+            "grid must scroll into c1 so sticky header activates, got {} (c1_y={c1_y})",
+            harness.0.main_view.last_grid_scroll_offset
+        );
+        let sticky_y = area.y + grid::HEADER_HEIGHT_PX as f32 * 0.5;
+        ctx.input.pointer = None;
+        clock += Duration::from_millis(500);
+        step(&mut ctx, &mut target, &mut harness, &mut clock);
+        click(
+            &mut ctx,
+            &mut target,
+            &mut harness,
+            &mut clock,
+            hdr_x,
+            sticky_y,
+        );
+        assert!(
+            harness.0.browsing.collapsed.contains(&c1),
+            "clicking sticky waterfall header must collapse c1"
+        );
+
+        // 4. Expand c1 again, hover its header to reveal `+`, and verify clicking `+` adds
+        //    instead of collapsing.
+        ctx.input.pointer = None;
+        clock += Duration::from_millis(500);
+        step(&mut ctx, &mut target, &mut harness, &mut clock);
+        let hdr_y = header_y_for(&harness.0, c1);
+        click(
+            &mut ctx,
+            &mut target,
+            &mut harness,
+            &mut clock,
+            hdr_x,
+            hdr_y,
+        );
+        assert!(!harness.0.browsing.collapsed.contains(&c1));
+        harness.0.deferred_control.clear();
+        let hdr_y = header_y_for(&harness.0, c1);
+        let add_x = area.right() - 15.0 - 15.0;
+        clock += Duration::from_millis(500);
+        ctx.input.pointer = Some((add_x, hdr_y));
+        step(&mut ctx, &mut target, &mut harness, &mut clock);
+        click(
+            &mut ctx,
+            &mut target,
+            &mut harness,
+            &mut clock,
+            add_x,
+            hdr_y,
+        );
+        assert!(
+            !harness.0.browsing.collapsed.contains(&c1),
+            "clicking quick-add '+' button must not collapse c1"
+        );
+        assert!(
+            !harness.0.deferred_control.is_empty(),
+            "clicking quick-add '+' button must enqueue deferred open_editor action"
+        );
+    }
+
+    #[test]
+    fn hide_workspace_frame_removes_outer_gutter_while_preserving_layout() {
+        use cpui::{App, Context, Offscreen};
+        struct MainHarness(CpuiApp);
+        impl App for MainHarness {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                render(&mut self.0, ui);
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut app =
+            CpuiApp::new_headless_for_preview(dir.path().to_path_buf(), false, false).unwrap();
+        let g1 = app.store.save_collection(None, None, "Group 1").unwrap();
+        let c1 = app.store.save_collection(None, Some(g1), "Cat 1").unwrap();
+        app.settings.hide_category_rail = true;
+        app.settings.hide_workspace_frame = false;
+        app.settings.list_view = false;
+        app.settings.tile_view = false;
+        app.group = g1;
+        app.collection = c1;
+        app.refresh().unwrap();
+
+        let (light, _) = crate::theme::themes();
+        let mut ctx = Context::new(light);
+        let mut target = Offscreen::new(400.0, 320.0, 1.0).unwrap();
+        let mut harness = MainHarness(app);
+
+        for _ in 0..4 {
+            ctx.frame(&mut target, &mut harness);
+        }
+        let framed_waterfall = harness.0.main_view.grid_area_rect;
+        let framed_waterfall_cols = harness.0.main_view.last_grid_columns;
+
+        harness.0.settings.hide_workspace_frame = true;
+        for _ in 0..4 {
+            ctx.frame(&mut target, &mut harness);
+        }
+        let flat_waterfall = harness.0.main_view.grid_area_rect;
+        assert!(flat_waterfall.x < framed_waterfall.x);
+        assert!(flat_waterfall.right() > framed_waterfall.right());
+        assert!(flat_waterfall.bottom() > framed_waterfall.bottom());
+        assert!(flat_waterfall.w > framed_waterfall.w + 10.0);
+        assert_eq!(harness.0.main_view.last_grid_columns, framed_waterfall_cols);
+
+        // Sidebar mode also drops the right & bottom 6 DIP gutters while keeping column count.
+        harness.0.settings.hide_category_rail = false;
+        harness.0.settings.hide_workspace_frame = false;
+        for _ in 0..4 {
+            ctx.frame(&mut target, &mut harness);
+        }
+        let framed_sidebar = harness.0.main_view.grid_area_rect;
+        let framed_sidebar_cols = harness.0.main_view.last_grid_columns;
+
+        harness.0.settings.hide_workspace_frame = true;
+        for _ in 0..4 {
+            ctx.frame(&mut target, &mut harness);
+        }
+        let flat_sidebar = harness.0.main_view.grid_area_rect;
+        assert!((flat_sidebar.x - framed_sidebar.x).abs() < 0.1);
+        assert!(flat_sidebar.right() > framed_sidebar.right());
+        assert!(flat_sidebar.bottom() > framed_sidebar.bottom());
+        assert_eq!(harness.0.main_view.last_grid_columns, framed_sidebar_cols);
+    }
 }

@@ -1298,10 +1298,28 @@ fn render_general_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalett
             None,
             app.settings.hide_category_rail,
             true,
-            false,
+            true,
         ) {
             let mut draft = app.settings.clone();
             draft.hide_category_rail = v;
+            commit(app, draft, SettingErrorTarget::Status, false);
+        }
+
+        // Seamless borderless workspace (`hide_workspace_frame`)
+        if let Some(v) = switch_row(
+            ui,
+            palette,
+            i18n::t(
+                "隐藏内容区边框（一体背景）",
+                "Hide workspace border (seamless background)",
+            ),
+            None,
+            app.settings.hide_workspace_frame,
+            true,
+            false,
+        ) {
+            let mut draft = app.settings.clone();
+            draft.hide_workspace_frame = v;
             commit(app, draft, SettingErrorTarget::Status, false);
         }
     });
