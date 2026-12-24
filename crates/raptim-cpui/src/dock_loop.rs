@@ -179,6 +179,35 @@ fn flush_icon_batch(
     true
 }
 
+/// Cycles through subcategories of `group_id` only, wrapping inside that group and
+/// never switching the active top-level group. Returns `None` when the group has
+/// fewer than two subcategories.
+fn step_category_in_group(
+    collections: &[Collection],
+    group_id: i64,
+    current_category: i64,
+    step: i32,
+) -> Option<i64> {
+    let ids: Vec<i64> = collections
+        .iter()
+        .filter(|c| c.parent_id == Some(group_id))
+        .map(|c| c.id)
+        .collect();
+    if ids.len() <= 1 {
+        return None;
+    }
+    let current = ids
+        .iter()
+        .position(|&id| id == current_category)
+        .unwrap_or(0);
+    let next = if step >= 0 {
+        (current + 1) % ids.len()
+    } else {
+        (current + ids.len() - 1) % ids.len()
+    };
+    Some(ids[next])
+}
+
 /// Resolves the best writable target category for importing discovered software,
 /// falling back to the first non-linked subcategory when `preferred` is read-only.
 pub(crate) fn resolve_discover_target_category(
@@ -5275,32 +5304,13 @@ impl CpuiApp {
     }
 
     fn step_category(&mut self, step: i32, app: &AppControl<'_>) {
-        let mut ordered = Vec::new();
-        for group in self.collections.iter().filter(|c| c.parent_id.is_none()) {
-            for cat in self
-                .collections
-                .iter()
-                .filter(|c| c.parent_id == Some(group.id))
-            {
-                ordered.push((group.id, cat.id));
-            }
-        }
-        if ordered.len() <= 1 {
+        let Some(category) =
+            step_category_in_group(&self.collections, self.group, self.collection, step)
+        else {
             return;
-        }
-        let current = ordered
-            .iter()
-            .position(|&(g, c)| g == self.group && c == self.collection)
-            .unwrap_or(0);
-        let next = if step >= 0 {
-            (current + 1) % ordered.len()
-        } else {
-            (current + ordered.len() - 1) % ordered.len()
         };
-        let (group, category) = ordered[next];
-        self.group = group;
         self.collection = category;
-        self.browsing.group_categories.insert(group, category);
+        self.browsing.group_categories.insert(self.group, category);
         self.rebuild_navigation();
         self.update_visible_icons(app);
         self.sync_visible_linked_categories(false);
@@ -5747,6 +5757,73 @@ mod tests {
         assert!(!linked_sync_matches(4, 3, Some(9), 9));
         assert!(!linked_sync_matches(3, 3, Some(10), 9));
         assert!(!linked_sync_matches(3, 3, None, 9));
+    }
+
+    #[test]
+    fn step_category_in_group_wraps_without_crossing_groups() {
+        let cols = vec![
+            Collection {
+                id: 1,
+                parent_id: None,
+                name: "G1".into(),
+                position: 0,
+            },
+            Collection {
+                id: 11,
+                parent_id: Some(1),
+                name: "A".into(),
+                position: 0,
+            },
+            Collection {
+                id: 12,
+                parent_id: Some(1),
+                name: "B".into(),
+                position: 1,
+            },
+            Collection {
+                id: 2,
+                parent_id: None,
+                name: "G2".into(),
+                position: 1,
+            },
+            Collection {
+                id: 21,
+                parent_id: Some(2),
+                name: "C".into(),
+                position: 0,
+            },
+            Collection {
+                id: 22,
+                parent_id: Some(2),
+                name: "D".into(),
+                position: 1,
+            },
+            Collection {
+                id: 3,
+                parent_id: None,
+                name: "G3".into(),
+                position: 2,
+            },
+            Collection {
+                id: 31,
+                parent_id: Some(3),
+                name: "Only".into(),
+                position: 0,
+            },
+        ];
+
+        // Forward wraps inside group 1 and never lands on group 2's categories.
+        assert_eq!(step_category_in_group(&cols, 1, 11, 1), Some(12));
+        assert_eq!(step_category_in_group(&cols, 1, 12, 1), Some(11));
+        // Backward wraps inside group 1 only.
+        assert_eq!(step_category_in_group(&cols, 1, 11, -1), Some(12));
+        assert_eq!(step_category_in_group(&cols, 1, 12, -1), Some(11));
+
+        // A single-subcategory group never steps out to another group.
+        assert_eq!(step_category_in_group(&cols, 3, 31, 1), None);
+        assert_eq!(step_category_in_group(&cols, 3, 31, -1), None);
+        // Group with no subcategories is a no-op.
+        assert_eq!(step_category_in_group(&cols, 999, 0, 1), None);
     }
 
     #[test]
