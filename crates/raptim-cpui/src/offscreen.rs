@@ -7,7 +7,7 @@
 //! mutex instance, scheduler thread, or network call.
 
 use crate::icons::IconStore;
-use crate::state::{CpuiApp, EDITOR_DEFAULT_LOGICAL, EventSink, SETTINGS_DEFAULT_LOGICAL};
+use crate::state::{ChildWindowSlot, CpuiApp, EventSink};
 use crate::theme;
 use cpui::{App, Context, Locale, Offscreen, Theme, Ui};
 use raptim_core::{
@@ -205,18 +205,13 @@ impl CpuiApp {
             silent_startup: true,
             position_restored: true,
             main_hwnd_initialized: false,
-            settings_hwnd_initialized: false,
-            editor_hwnd_initialized: false,
-            settings_open_pending: false,
-            editor_open_pending: false,
+            settings_window: ChildWindowSlot::settings(1.0),
+            editor_window: ChildWindowSlot::editor(1.0),
             saved_window: WindowState::default(),
             window_candidate: None,
             main_base_logical: None,
-            settings_base_logical: SETTINGS_DEFAULT_LOGICAL,
-            editor_base_logical: EDITOR_DEFAULT_LOGICAL,
             main_effective_scale: 1.0,
             main_target_zoom: 1.0,
-            settings_target_zoom: 1.0,
             theme_sync_dirty: false,
             locale_sync_dirty: false,
             phase: MainWindowPhase::hidden(None),

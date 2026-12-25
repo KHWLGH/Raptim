@@ -21,6 +21,7 @@ use raptim_core::{
     search::SearchIndex,
     session::{Browsing, DragState, MainWindowPhase, NoticeQueue, SearchScope, WindowState},
     storage::{InitialState, PreparedRestore, Store},
+    windowing::ScaleMode,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -39,6 +40,50 @@ pub const SETTINGS_MIN_LOGICAL: (f32, f32) = (420.0, 380.0);
 pub const SETTINGS_DEFAULT_LOGICAL: (f32, f32) = (472.0, 492.0);
 pub const EDITOR_MIN_LOGICAL: (f32, f32) = (420.0, 380.0);
 pub const EDITOR_DEFAULT_LOGICAL: (f32, f32) = (472.0, 492.0);
+
+/// Per-window lifecycle, logical size memory, and scale curve for a secondary child window
+/// (`SettingsWindow` or `EditorWindow`).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ChildWindowSlot {
+    pub hwnd_initialized: bool,
+    pub open_pending: bool,
+    pub base_logical: (f32, f32),
+    pub min_logical: (f32, f32),
+    pub target_zoom: f32,
+    pub scale_mode: ScaleMode,
+    pub reconcile_base: bool,
+}
+
+impl ChildWindowSlot {
+    pub const fn settings(initial_zoom: f32) -> Self {
+        Self {
+            hwnd_initialized: false,
+            open_pending: false,
+            base_logical: SETTINGS_DEFAULT_LOGICAL,
+            min_logical: SETTINGS_MIN_LOGICAL,
+            target_zoom: initial_zoom,
+            scale_mode: ScaleMode::Damped,
+            reconcile_base: true,
+        }
+    }
+
+    pub const fn editor(initial_zoom: f32) -> Self {
+        Self {
+            hwnd_initialized: false,
+            open_pending: false,
+            base_logical: EDITOR_DEFAULT_LOGICAL,
+            min_logical: EDITOR_MIN_LOGICAL,
+            target_zoom: initial_zoom,
+            scale_mode: ScaleMode::Full,
+            reconcile_base: false,
+        }
+    }
+
+    pub fn mark_closed(&mut self) {
+        self.open_pending = false;
+        self.hwnd_initialized = false;
+    }
+}
 
 /// Spawns a named background worker thread using the standard OS thread stack (safe for Win32
 /// Shell extensions, WIC, and WinHTTP) and logs any thread creation error via `diagnostics`.
@@ -479,18 +524,13 @@ pub struct CpuiApp {
     pub(crate) silent_startup: bool,
     pub(crate) position_restored: bool,
     pub(crate) main_hwnd_initialized: bool,
-    pub(crate) settings_hwnd_initialized: bool,
-    pub(crate) editor_hwnd_initialized: bool,
-    pub(crate) settings_open_pending: bool,
-    pub(crate) editor_open_pending: bool,
+    pub(crate) settings_window: ChildWindowSlot,
+    pub(crate) editor_window: ChildWindowSlot,
     pub(crate) saved_window: WindowState,
     pub(crate) window_candidate: Option<(WindowState, Instant)>,
     pub(crate) main_base_logical: Option<(f32, f32)>,
-    pub(crate) settings_base_logical: (f32, f32),
-    pub(crate) editor_base_logical: (f32, f32),
     pub(crate) main_effective_scale: f32,
     pub(crate) main_target_zoom: f32,
-    pub(crate) settings_target_zoom: f32,
     pub(crate) theme_sync_dirty: bool,
     pub(crate) locale_sync_dirty: bool,
     pub(crate) phase: MainWindowPhase,
@@ -557,6 +597,14 @@ impl CpuiApp {
 
     pub fn is_data_import_busy(&self) -> bool {
         self.tools_state.import_busy_source.is_some() || self.import_apply_inflight
+    }
+
+    pub(crate) fn any_child_pending(&self) -> bool {
+        self.settings_window.open_pending || self.editor_window.open_pending
+    }
+
+    pub(crate) fn any_child_open_or_pending(&self) -> bool {
+        self.settings_state.open || self.editor_state.open || self.any_child_pending()
     }
 
     /// Clears transient non-batch marquee/`Ctrl` multi-selection while leaving explicit

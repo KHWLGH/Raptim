@@ -14,10 +14,7 @@ pub use raptim_core;
 
 use crate::icons::IconStore;
 use crate::shell::{WINDOW_MAIN, window_editor, window_settings};
-use crate::state::{
-    AppEvent, CpuiApp, EDITOR_DEFAULT_LOGICAL, EventSink, SETTINGS_DEFAULT_LOGICAL, Scheduler,
-    UiCommand,
-};
+use crate::state::{AppEvent, ChildWindowSlot, CpuiApp, EventSink, Scheduler, UiCommand};
 use cpui::{App, AppControl, Ui, Window};
 use raptim_core::{
     diagnostics,
@@ -415,20 +412,15 @@ fn run_at_with_launch(
         silent_startup,
         position_restored: false,
         main_hwnd_initialized: false,
-        settings_hwnd_initialized: false,
-        editor_hwnd_initialized: false,
-        settings_open_pending: false,
-        editor_open_pending: false,
+        settings_window: ChildWindowSlot::settings(initial_settings_zoom),
+        editor_window: ChildWindowSlot::editor(initial_zoom),
         main_base_logical: saved_window
             .valid_geometry()
             .then_some((saved_window.width, saved_window.height)),
-        settings_base_logical: SETTINGS_DEFAULT_LOGICAL,
-        editor_base_logical: EDITOR_DEFAULT_LOGICAL,
         saved_window,
         window_candidate: None,
         main_effective_scale: initial_zoom,
         main_target_zoom: initial_zoom,
-        settings_target_zoom: initial_settings_zoom,
         theme_sync_dirty: false,
         locale_sync_dirty: false,
         phase: MainWindowPhase::hidden(initial_dock),

@@ -53,9 +53,9 @@ pub fn render_window(app: &mut CpuiApp, ui: &mut Ui<'_>) {
         // SettingsWindow keeps its own 0.80 damped zoom override independent of shared zoom.
         if ui
             .window_zoom()
-            .is_none_or(|z| (z - app.settings_target_zoom).abs() > 0.001)
+            .is_none_or(|z| (z - app.settings_window.target_zoom).abs() > 0.001)
         {
-            ui.set_window_zoom(Some(app.settings_target_zoom));
+            ui.set_window_zoom(Some(app.settings_window.target_zoom));
         }
         settings_view::render(app, ui);
     } else if window == window_editor() {
