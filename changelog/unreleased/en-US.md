@@ -22,3 +22,9 @@
 - Fixed `migrate_delete` (including dropped empty default categories) and `replace_library` backup restore leaving dangling per-collection view overrides that could leak onto newly created categories reusing the freed ID.
 - Fixed **Keep docked edge/corner position** skipping true `SW_HIDE` focus handoff for focus-releasing `Keystroke`/system actions, bypassing `DisplayPolicy::allows`, and preventing manual drag-off undocking.
 - Removed middle-button window dragging (which conflicted with global middle-click summon hook interception) and switched blank drag-zone tracking to double-buffered swap/clear to reuse vector capacity across frames.
+
+## Performance & Maintenance
+
+- Removed leftover frontend-migration dead code and all module-level `#[allow(dead_code)]` suppressions, consolidated native file/folder pickers onto `run_file_dialog`, and standardized background workers on named `spawn_bg` / `spawn_callback` helpers with diagnostic spawn-error logging.
+- Replaced legacy integer menu and UI action protocols with strong types (`LayoutMode`, `MenuKind`, `MenuCommand`, `BuiltMenu`), unified mutually exclusive main-window dialogs into a single `MainModal` enum, and extracted a shared non-generic category-tree selector into `ui_helpers`.
+- Modularized `dock_loop`, `settings_view`, and `platform/windows_impl` into focused submodules, unified `SettingsWindow` / `EditorWindow` lifecycle under `ChildWindowSlot`, and consolidated 15 scattered `Raptim.*` Win32 `SetPropW` window properties in `0xD1A5` `frame_proc` into a single `dwRefData`-backed `FrameState` freed deterministically on `WM_NCDESTROY` (eliminating hot-path `GetPropW` lookups and dead legacy `OS_DIRTY` tracking).

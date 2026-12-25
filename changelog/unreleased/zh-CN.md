@@ -22,3 +22,9 @@
 - 修复 `migrate_delete` 迁移删除分类（含附带清理的空默认分类）与 `replace_library` 恢复备份时未清理悬空独立视图覆盖项，导致新建分类复用 ID 后继承旧视图的问题。
 - 修复开启「保持贴边/四角收纳位置」后执行「快捷键」等需释焦项目跳过真正隐藏导致焦点交还异常，以及绕过 `DisplayPolicy` 门控和无法手动拖离边缘取消贴边的问题。
 - 移除与全局中键呼出存在事件拦截冲突的中键拖窗逻辑，并将空白拖窗热区缓冲改为双缓冲交换复用容量以减少逐帧分配。
+
+## 性能与维护
+
+- 移除前端迁移期残留的无用代码与全部模块级 `#[allow(dead_code)]` 抑制，将文件/文件夹对话框统一收敛至 `run_file_dialog`，并通过具名工作线程辅助函数 `spawn_bg` / `spawn_callback` 统一后台异步回调与线程创建错误日志记录。
+- 重写上下文菜单构建与内部动作路由：引入强类型 `LayoutMode`、`MenuKind`、`MenuCommand` 与 `BuiltMenu`，彻底消除魔术命令号基数偏移运算；将主窗互斥弹窗状态收敛为单一 `MainModal` 枚举，并在 `ui_helpers` 中复用非泛型分类树选择组件。
+- 模块化拆分大型源文件并收敛窗口状态机：封装 `ChildWindowSlot` 统一设置窗与编辑窗生命周期，将 `dock_loop`、`settings_view` 与 `platform/windows_impl` 按职责拆分为内聚子模块；将 `0xD1A5` `frame_proc` 子类中散落的 15 项 `Raptim.*` HWND 字符串属性收敛为经 `dwRefData` 直连且在 `WM_NCDESTROY` 确定性释放的单一 `FrameState`（热路径鼠标移动/命中测试零 `GetPropW` 调用，并移除旧渲染器遗留的无用 `OS_DIRTY` 脏区追踪）。
