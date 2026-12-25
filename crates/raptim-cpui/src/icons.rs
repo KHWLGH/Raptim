@@ -12,10 +12,17 @@ use raptim_core::{
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
 
+const APP_LOGO_PNG: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/app_logo.png"));
 const MAX_SYSTEM_BITMAP_CACHE: usize = 256;
+
+/// Returns the cached 64x64 Raptim logo `Bitmap` decoded once from `OUT_DIR/app_logo.png`.
+pub fn app_logo_bitmap() -> Option<Bitmap> {
+    static LOGO: OnceLock<Option<Bitmap>> = OnceLock::new();
+    LOGO.get_or_init(|| display_bitmap(APP_LOGO_PNG)).clone()
+}
 
 /// Converts an RGBA buffer from `raptim-core` into a `cpui::Bitmap` without copying pixels.
 pub fn decoded_to_bitmap(decoded: &DecodedRgba) -> Option<Bitmap> {

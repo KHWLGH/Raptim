@@ -18,7 +18,6 @@ use std::{
 };
 
 #[derive(Clone, Debug, Default)]
-#[allow(dead_code)]
 pub struct BrokenItem {
     pub id: i64,
     pub name: String,
@@ -29,22 +28,21 @@ pub struct BrokenItem {
 
 /// Tools overlay state (owned by `views/tools_view.rs`).
 #[derive(Default)]
-#[allow(dead_code)]
 pub struct ToolsState {
-    pub discover_open: bool,
-    pub discover_loading: bool,
-    pub discover_filter: String,
-    pub discovered: Vec<DiscoveredApp>,
-    pub discovered_checked: Vec<bool>,
-    pub discover_generation: u64,
-    pub discover_collection: i64,
-    pub broken_open: bool,
-    pub broken_loading: bool,
-    pub broken_items: Vec<BrokenItem>,
-    pub broken_generation: u64,
-    pub conversion_open: bool,
-    pub conversion_relative: bool,
-    pub conversion_preview: Option<ConversionPreview>,
+    pub(crate) discover_open: bool,
+    pub(crate) discover_loading: bool,
+    pub(crate) discover_filter: String,
+    pub(crate) discovered: Vec<DiscoveredApp>,
+    pub(crate) discovered_checked: Vec<bool>,
+    pub(crate) discover_generation: u64,
+    pub(crate) discover_collection: i64,
+    pub(crate) broken_open: bool,
+    pub(crate) broken_loading: bool,
+    pub(crate) broken_items: Vec<BrokenItem>,
+    pub(crate) broken_generation: u64,
+    pub(crate) conversion_open: bool,
+    pub(crate) conversion_relative: bool,
+    pub(crate) conversion_preview: Option<ConversionPreview>,
 
     // Extended M4 internal state (all `Default`-initialized).
     pub(crate) discover_init_gen: u64,
@@ -58,9 +56,9 @@ pub struct ToolsState {
     pub(crate) conversion_scope: HashSet<i64>,
     pub(crate) conversion_expanded: HashSet<i64>,
     pub(crate) conversion_status: String,
-    pub import_open: bool,
-    pub import_busy_source: Option<String>,
-    pub import_generation: u64,
+    pub(crate) import_open: bool,
+    pub(crate) import_busy_source: Option<String>,
+    pub(crate) import_generation: u64,
     pub(crate) import_detected_paths: Vec<(String, Option<std::path::PathBuf>)>,
 }
 

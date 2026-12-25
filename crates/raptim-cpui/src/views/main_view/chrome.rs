@@ -8,7 +8,7 @@ use super::{
     selectable_ids_for_view,
 };
 use crate::shell;
-use crate::state::{AppEvent, CpuiApp, DialogKind, UiCommand};
+use crate::state::{CpuiApp, UiCommand};
 use crate::theme::FluentPalette;
 use crate::ui_helpers::{self, transparent};
 use cpui::{CursorIcon, FontWeight, IconName, Scrollbar, Sizing, Ui};
@@ -2060,7 +2060,7 @@ pub(super) fn open_context_menu(app: &mut CpuiApp, kind: i32, id: i64) {
                     return;
                 }
                 41 if id > 0 && app.settings.hide_category_rail => {
-                    app.dialog_in(DialogKind::AddFiles, target_cat, ctrl);
+                    app.pick_and_add_files(target_cat);
                     return;
                 }
                 47 if id > 0 && app.settings.hide_category_rail => {
@@ -2084,7 +2084,7 @@ pub(super) fn open_context_menu(app: &mut CpuiApp, kind: i32, id: i64) {
                     }
                 }
                 40 => app.open_editor(0, ctrl),
-                41 => app.dialog_in(DialogKind::AddFiles, app.collection, ctrl),
+                41 => app.pick_and_add_files(app.collection),
                 42..=45 => app.handle_ui_command(UiCommand::SetViewMode(command as i32 - 42), ctrl),
                 46 => app.handle_ui_command(UiCommand::SortCurrentScope, ctrl),
                 47 => app.handle_ui_command(UiCommand::OpenDiscover, ctrl),
@@ -2102,11 +2102,11 @@ pub(super) fn open_context_menu(app: &mut CpuiApp, kind: i32, id: i64) {
             Some(Region::App) => match command {
                 1 => {
                     app.open_settings(Some(3), ctrl);
-                    app.dialog_in(DialogKind::BackupDatabase, app.collection, ctrl);
+                    crate::views::settings_view::open_backup_dialog(app);
                 }
                 2 => {
                     app.open_settings(Some(3), ctrl);
-                    app.dialog_in(DialogKind::RestoreBackup, app.collection, ctrl);
+                    crate::views::settings_view::open_restore_dialog(app);
                 }
                 3 => app.handle_ui_command(UiCommand::OpenBroken, ctrl),
                 4 => app.handle_ui_command(UiCommand::OpenDataDir, ctrl),
@@ -2348,6 +2348,3 @@ pub(super) fn apply_linked_folder_binding(
         Err(e) => app.status(e),
     }
 }
-
-#[allow(dead_code)]
-fn _keep_event_import(_: AppEvent) {}

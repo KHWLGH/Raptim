@@ -244,15 +244,6 @@ pub fn motion_overlay() -> cpui::Motion {
     cpui::Motion::new(0.15).cubic_bezier(0.16, 1.0, 0.3, 1.0)
 }
 
-/// Maps `Settings::theme_mode` (`0 = System`, `1 = Light`, `2 = Dark`) to `cpui::Appearance`.
-pub fn appearance_for_theme_mode(theme_mode: u8) -> Appearance {
-    match theme_mode {
-        1 => Appearance::Light,
-        2 => Appearance::Dark,
-        _ => Appearance::System,
-    }
-}
-
 /// Maps a resolved dark-mode boolean to an explicit `cpui::Appearance` so live Windows
 /// system-theme changes propagate through CPUI even when `native_appearance_watch` is disabled.
 pub fn resolved_appearance(dark: bool) -> Appearance {
@@ -378,11 +369,7 @@ mod tests {
     }
 
     #[test]
-    fn appearance_mapping_covers_system_light_dark() {
-        assert_eq!(appearance_for_theme_mode(0), Appearance::System);
-        assert_eq!(appearance_for_theme_mode(1), Appearance::Light);
-        assert_eq!(appearance_for_theme_mode(2), Appearance::Dark);
-        assert_eq!(appearance_for_theme_mode(99), Appearance::System);
+    fn appearance_mapping_covers_resolved_light_dark() {
         assert_eq!(resolved_appearance(false), Appearance::Light);
         assert_eq!(resolved_appearance(true), Appearance::Dark);
     }

@@ -222,7 +222,6 @@ impl Url {
         self.host_start.is_some()
     }
 
-    #[allow(dead_code)]
     pub(crate) fn port(&self) -> Option<u16> {
         self.port
     }
@@ -245,7 +244,6 @@ impl Url {
         Some(&self.serialization[q_start + 1..end])
     }
 
-    #[allow(dead_code)]
     pub(crate) fn as_str(&self) -> &str {
         &self.serialization
     }

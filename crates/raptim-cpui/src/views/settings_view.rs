@@ -3,7 +3,7 @@
 
 mod logic;
 
-use crate::icons::display_bitmap;
+use crate::icons::app_logo_bitmap;
 use crate::shell;
 use crate::state::{AppEvent, CpuiApp, UiCommand};
 use crate::theme::FluentPalette;
@@ -13,6 +13,7 @@ use logic::{
     CaptureAction, SAVED_INDICATOR_DURATION, SettingErrorTarget, URL_CHANGELOG, URL_CPUI,
     URL_ISSUES, URL_REPO, URL_RUST,
 };
+pub(crate) use logic::{open_backup_dialog, open_restore_dialog};
 use raptim_core::{
     diagnostics, hotkey, i18n,
     model::{
@@ -26,14 +27,6 @@ use std::{
     sync::{Arc, Mutex, OnceLock, atomic::AtomicBool},
     time::Instant,
 };
-
-const APP_LOGO_PNG: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/app_logo.png"));
-
-/// Returns the cached 64x64 Raptim logo `Bitmap` decoded once from `OUT_DIR/app_logo.png`.
-fn app_logo_bitmap() -> Option<Bitmap> {
-    static LOGO: OnceLock<Option<Bitmap>> = OnceLock::new();
-    LOGO.get_or_init(|| display_bitmap(APP_LOGO_PNG)).clone()
-}
 
 fn color_to_rgb(c: Color) -> [u8; 3] {
     [
@@ -132,20 +125,19 @@ impl UpdateInstallPhase {
 
 /// Settings child window state (owned by `views/settings_view.rs`).
 #[derive(Default)]
-#[allow(dead_code)]
 pub struct SettingsState {
     pub open: bool,
     pub page: i32,
-    pub status: String,
-    pub recording_hotkey: bool,
-    pub recording_pin_shortcut: bool,
-    pub restore_confirm: bool,
-    pub legal_open: bool,
-    pub checking_update: bool,
-    pub update_version: String,
-    pub update_release_url: Option<String>,
-    pub update_release: Option<platform::ReleaseInfo>,
-    pub update_install: UpdateInstallPhase,
+    pub(crate) status: String,
+    pub(crate) recording_hotkey: bool,
+    pub(crate) recording_pin_shortcut: bool,
+    pub(crate) restore_confirm: bool,
+    pub(crate) legal_open: bool,
+    pub(crate) checking_update: bool,
+    pub(crate) update_version: String,
+    pub(crate) update_release_url: Option<String>,
+    pub(crate) update_release: Option<platform::ReleaseInfo>,
+    pub(crate) update_install: UpdateInstallPhase,
 
     // Extended M4 internal state (all `Default`-initialized).
     pub(crate) active_hwnd: isize,
@@ -2641,14 +2633,15 @@ fn render_data_about_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPal
             }
             if open_err_log {
                 if let Some(path) = diagnostics::error_log_path().filter(|p| p.exists()) {
-                    let sink = app.events.clone();
-                    std::thread::spawn(move || {
-                        if let Err(err) = platform::reveal_file(&path) {
-                            sink.send(AppEvent::Callback(Box::new(move |app| {
+                    app.spawn_callback(
+                        "raptim-reveal-log",
+                        move || platform::reveal_file(&path),
+                        |app, res| {
+                            if let Err(err) = res {
                                 app.settings_state.status = err;
-                            })));
-                        }
-                    });
+                            }
+                        },
+                    );
                 } else {
                     app.settings_state.has_error_log = false;
                 }

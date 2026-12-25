@@ -14,11 +14,10 @@ mod grid;
 mod input;
 mod overlays;
 
-use crate::icons::display_bitmap;
 use crate::state::{AppEvent, CpuiApp, UiCommand};
 use crate::theme::FluentPalette;
 use crate::views::tools_view;
-use cpui::{Bitmap, CursorIcon, Place, Rect, Ui};
+use cpui::{CursorIcon, Place, Rect, Ui};
 use raptim_core::{
     docking::Edge,
     gestures::DragGuard,
@@ -30,12 +29,8 @@ use raptim_core::{
 };
 use std::{
     collections::HashSet,
-    sync::OnceLock,
     time::{Duration, Instant},
 };
-
-#[allow(dead_code)]
-const APP_LOGO_PNG: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/app_logo.png"));
 
 pub(super) type IconBandSig = (
     u64,
@@ -50,14 +45,6 @@ pub(super) type IconBandSig = (
     bool,
     usize,
 );
-
-/// Returns the cached 64x64 app logo `Bitmap` decoded once from the PNG extracted out of
-/// `ui/icons/raptim.ico` at build time.
-#[allow(dead_code)]
-pub(super) fn app_logo_bitmap() -> Option<Bitmap> {
-    static LOGO: OnceLock<Option<Bitmap>> = OnceLock::new();
-    LOGO.get_or_init(|| display_bitmap(APP_LOGO_PNG)).clone()
-}
 
 /// Which navigation control most recently received focus (for `F2` rename and `Delete`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -301,39 +288,38 @@ pub(super) struct UndoToastState {
 ///
 /// All existing `pub` fields and `modal_open(&self)` are preserved for `state.rs` & `dock_loop.rs`.
 #[derive(Default)]
-#[allow(dead_code)]
 pub struct MainViewState {
-    // --- Existing public fields (contract with state.rs / dock_loop.rs) ---
+    // --- Public preview & cross-module fields ---
     pub pinned: bool,
     pub search_open: bool,
     /// `true` when the active search overlay was opened automatically by `type_to_search`.
-    pub search_from_typing: bool,
+    pub(crate) search_from_typing: bool,
     pub search_query: String,
     pub search_scope: SearchScope,
-    pub focus_search_next: bool,
-    pub composing: bool,
+    pub(crate) focus_search_next: bool,
+    pub(crate) composing: bool,
     pub selected_id: i64,
     pub keyboard_focus: bool,
     pub batch_mode: bool,
-    pub busy: bool,
-    pub more_open: bool,
-    pub drop_hover: bool,
-    pub external_pos: (f32, f32),
-    pub external_category: i64,
-    pub status: String,
-    pub dock_edge: Option<Edge>,
-    pub dock_overhang_dip: f32,
-    pub edge_progress: f32,
-    pub edge_strip_dip: f32,
-    pub edge_moving: bool,
+    pub(crate) busy: bool,
+    pub(crate) more_open: bool,
+    pub(crate) drop_hover: bool,
+    pub(crate) external_pos: (f32, f32),
+    pub(crate) external_category: i64,
+    pub(crate) status: String,
+    pub(crate) dock_edge: Option<Edge>,
+    pub(crate) dock_overhang_dip: f32,
+    pub(crate) edge_progress: f32,
+    pub(crate) edge_strip_dip: f32,
+    pub(crate) edge_moving: bool,
     pub inline_kind: i32,
     pub inline_id: i64,
     pub inline_text: String,
-    pub inline_error: String,
-    pub confirm_delete: Option<(i64, String)>,
-    pub confirm_action: Option<(i64, String)>,
-    pub relocate_notice: Option<(i64, String, bool)>,
-    pub titlebar_pressed: bool,
+    pub(crate) inline_error: String,
+    pub(crate) confirm_delete: Option<(i64, String)>,
+    pub(crate) confirm_action: Option<(i64, String)>,
+    pub(crate) relocate_notice: Option<(i64, String, bool)>,
+    pub(crate) titlebar_pressed: bool,
 
     // --- M3 internal UI/interaction state (all Default) ---
     pub(crate) was_composing: bool,
@@ -2409,7 +2395,7 @@ mod tests {
 
     #[test]
     fn app_logo_ico_decodes_into_bitmap() {
-        let bmp = app_logo_bitmap().expect("embedded raptim.ico should decode");
+        let bmp = crate::icons::app_logo_bitmap().expect("embedded raptim.ico should decode");
         let (w, h) = bmp.size();
         assert!(w > 0 && h > 0);
     }

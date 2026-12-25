@@ -457,7 +457,7 @@ mod win32_subclass {
     /// Installs the lightweight CPUI shell subclass (`0xD1A6`) once per HWND for dynamic
     /// physical minimum size (`WM_GETMINMAXINFO`), move/resize/deactivation notices, OLE teardown
     /// safety net, and collapsed-dock `WM_DPICHANGED` protection.
-    pub fn install_shell_subclass(window: NativeWindow, is_main: bool, events: EventSink) {
+    pub(crate) fn install_shell_subclass(window: NativeWindow, is_main: bool, events: EventSink) {
         let Some(hwnd) = to_hwnd(window) else {
             return;
         };
@@ -757,7 +757,7 @@ mod win32_subclass {
 }
 
 #[cfg(windows)]
-pub use win32_subclass::{
+pub(crate) use win32_subclass::{
     install_shell_subclass, is_recording_alt_held, request_redraw_hwnd, set_dock_state_flags,
     set_min_physical_size, set_recording_shortcut, set_suppress_alt_space_menu,
 };

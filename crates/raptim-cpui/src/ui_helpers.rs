@@ -20,12 +20,6 @@ pub fn hairline_h(ui: &mut Ui<'_>, palette: &FluentPalette, color: Color) {
     ui.row().w_fill().h(palette.hairline).bg(color);
 }
 
-/// Full-height vertical hairline divider.
-#[inline(never)]
-pub fn hairline_v(ui: &mut Ui<'_>, palette: &FluentPalette, color: Color) {
-    ui.column().w(palette.hairline).h_fill().bg(color);
-}
-
 /// Concrete styled text (`&str`) avoiding per-type `impl Display` / `impl Length` bloat.
 #[inline(never)]
 pub fn text_styled(ui: &mut Ui<'_>, text: &str, size: f32, semibold: bool, color: Color) {
@@ -49,29 +43,6 @@ pub fn text_truncate(ui: &mut Ui<'_>, text: &str, size: f32, semibold: bool, col
         el = el.font_semibold();
     }
     drop(el);
-}
-
-/// Small ghost icon-only button with tooltip (commonly used for modal close / rescan / inline actions).
-#[inline(never)]
-pub fn icon_button(
-    ui: &mut Ui<'_>,
-    icon: IconName,
-    tooltip: &str,
-    small: bool,
-    ghost: bool,
-    disabled: bool,
-) -> bool {
-    let mut btn = ui
-        .button(tooltip)
-        .icon(icon)
-        .icon_only()
-        .disabled(disabled)
-        .tooltip(tooltip);
-    btn = if ghost { btn.ghost() } else { btn.outline() };
-    if small {
-        btn = btn.small();
-    }
-    btn.clicked()
 }
 
 /// Chrome icon button matching `ui/chrome.slint`'s `IconButton` (`28x28`, `rounded(6)`, `14px`
@@ -224,34 +195,8 @@ pub fn modal_header(ui: &mut Ui<'_>, palette: &FluentPalette, title: &str) -> bo
         })
 }
 
-/// Full-window overlay scrim + elevated Fluent modal card, returning whether the outer backdrop
-/// was clicked.
-#[inline(never)]
-#[allow(clippy::too_many_arguments)]
-pub fn scrim_modal(
-    ui: &mut Ui<'_>,
-    palette: &FluentPalette,
-    inset_px: f32,
-    centered_card: bool,
-    max_w: f32,
-    pad: f32,
-    gap: f32,
-    panel: &mut dyn FnMut(&mut Ui<'_>),
-) -> bool {
-    scrim_modal_animated(
-        ui,
-        palette,
-        inset_px,
-        centered_card,
-        max_w,
-        pad,
-        gap,
-        1.0,
-        panel,
-    )
-}
-
-/// Like [`scrim_modal`], fading the scrim and easing the modal card in by `progress` (`0..=1`).
+/// Full-window overlay scrim + elevated Fluent modal card fading in by `progress` (`0..=1`),
+/// returning whether the outer backdrop was clicked.
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 pub fn scrim_modal_animated(
@@ -492,51 +437,11 @@ pub fn error_banner(ui: &mut Ui<'_>, palette: &FluentPalette, text: &str) {
         });
 }
 
-/// Full-fill scrim overlay card used by tools and legal modals.
-#[inline(never)]
-pub fn overlay_card(
-    ui: &mut Ui<'_>,
-    palette: &FluentPalette,
-    max_w: Option<f32>,
-    body: &mut dyn FnMut(&mut Ui<'_>),
-) {
-    let mut scrim = ui.overlay(Place::Fill).p(12).bg(palette.scrim);
-    if max_w.is_some() {
-        scrim = scrim.center();
-    } else {
-        scrim = scrim.items_stretch().justify_center();
-    }
-    let _ = scrim.children_with_response(|ui| {
-        let mut card = ui
-            .column()
-            .fill()
-            .p(12)
-            .gap(8)
-            .bg(palette.elevated)
-            .border(palette.hairline, palette.elevated_stroke)
-            .rounded(palette.radius_lg);
-        if let Some(w) = max_w {
-            card = card.max_w(w);
-        }
-        let _ = card.children_with_response(|ui| body(ui));
-    });
-}
-
-/// Full-window centered confirmation modal card (`main_view` / `settings_view` style).
+/// Full-window centered confirmation modal card (`main_view` / `settings_view` style),
+/// fading the scrim and easing the modal card in by `progress` (`0..=1`).
 ///
 /// Uses a `Place::Fill` floating overlay + interactive card container so pointer clicks, hovers,
 /// and wheel scroll events never leak through to underlying controls or scroll areas.
-#[inline(never)]
-pub fn centered_modal_card(
-    ui: &mut Ui<'_>,
-    palette: &FluentPalette,
-    max_w: f32,
-    body: &mut dyn FnMut(&mut Ui<'_>),
-) {
-    centered_modal_card_animated(ui, palette, max_w, 1.0, body);
-}
-
-/// Like [`centered_modal_card`], fading the scrim and easing the modal card in by `progress` (`0..=1`).
 #[inline(never)]
 pub fn centered_modal_card_animated(
     ui: &mut Ui<'_>,
@@ -736,7 +641,7 @@ mod tests {
                     });
 
                     if self.modal_open {
-                        centered_modal_card(ui, &palette, 240.0, &mut |ui| {
+                        centered_modal_card_animated(ui, &palette, 240.0, 1.0, &mut |ui| {
                             let ok = ui.button("ModalOK").response();
                             self.modal_btn_focused = ok.focused();
                         });

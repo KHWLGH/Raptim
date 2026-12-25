@@ -3,10 +3,10 @@
 mod dock_loop;
 pub mod icons;
 pub mod offscreen;
-pub mod shell;
+pub(crate) mod shell;
 pub mod state;
-pub mod theme;
-pub mod ui_helpers;
+pub(crate) mod theme;
+pub(crate) mod ui_helpers;
 pub mod views;
 
 pub use cpui;
@@ -445,10 +445,8 @@ fn run_at_with_launch(
         focus_hide: Default::default(),
         edge_hold: Default::default(),
         edge_since: Instant::now(),
-        file_dialog_kind: None,
-        custom_file_dialog_open: false,
+        file_dialog_active: false,
         pending_file_dialog: false,
-        dialog_collection: 0,
         pending_files: Vec::new(),
         last_drop: Instant::now(),
         importing: false,
@@ -616,15 +614,15 @@ mod tests {
         assert!(!app.close_requested(WINDOW_MAIN));
         assert!(matches!(app.events_rx.try_recv(), Ok(AppEvent::HideToTray)));
 
-        // SettingsWindow rejects close while a custom file dialog (`run_file_dialog`) is open.
+        // SettingsWindow rejects close while a native file dialog (`run_file_dialog`) is open.
         app.settings_state.open = true;
-        app.custom_file_dialog_open = true;
+        app.file_dialog_active = true;
         assert!(!app.close_requested(window_settings()));
         assert!(app.events_rx.try_recv().is_err());
         assert!(!app.main_view.status.is_empty());
 
         // SettingsWindow routes clean close through `UiCommand::CloseSettings`.
-        app.custom_file_dialog_open = false;
+        app.file_dialog_active = false;
         assert!(!app.close_requested(window_settings()));
         assert!(matches!(
             app.events_rx.try_recv(),
@@ -633,12 +631,12 @@ mod tests {
 
         // EditorWindow rejects close while a file dialog is open.
         app.editor_state.open = true;
-        app.custom_file_dialog_open = true;
+        app.file_dialog_active = true;
         assert!(!app.close_requested(window_editor()));
         assert!(app.events_rx.try_recv().is_err());
 
         // EditorWindow with unsaved edits raises `discard_confirm` instead of closing.
-        app.custom_file_dialog_open = false;
+        app.file_dialog_active = false;
         app.editor_state.dirty = true;
         app.editor_state.discard_confirm = false;
         assert!(!app.close_requested(window_editor()));

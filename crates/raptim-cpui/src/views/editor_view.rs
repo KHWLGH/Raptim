@@ -7,7 +7,7 @@
 mod logic;
 mod modals;
 
-use crate::state::{AppEvent, CpuiApp};
+use crate::state::CpuiApp;
 use crate::theme::FluentPalette;
 use crate::ui_helpers;
 use cpui::{Bitmap, CursorIcon, IconName, Key, KeyCode, Scrollbar, Ui};
@@ -31,20 +31,19 @@ use std::{collections::HashSet, path::PathBuf};
 
 /// Editor child window state (all pre-existing `pub` fields preserved for `state.rs`/`dock_loop.rs`).
 #[derive(Default)]
-#[allow(dead_code)]
 pub struct EditorState {
     pub open: bool,
     pub editing_id: i64,
     pub generation: u64,
-    pub dirty: bool,
+    pub(crate) dirty: bool,
     pub name: String,
     pub target: String,
     pub aliases: String,
-    pub notes: String,
+    pub(crate) notes: String,
     pub kind: i32,
     pub collection_id: i64,
-    pub error: String,
-    pub discard_confirm: bool,
+    pub(crate) error: String,
+    pub(crate) discard_confirm: bool,
     pub icon_bytes: Vec<u8>,
     pub icon_bitmap: Option<Bitmap>,
 
@@ -62,7 +61,7 @@ pub struct EditorState {
     key_shift: bool,
     key_win: bool,
     key_input: String,
-    pub recording_keystroke: bool,
+    pub(crate) recording_keystroke: bool,
     key_picker_open: bool,
     key_picker_filter: String,
 
@@ -1808,10 +1807,10 @@ fn extract_local_icon_preview(app: &mut CpuiApp, is_initial_hydrate: bool) {
     let epoch = app.editor_state.icon_epoch;
     let generation = app.editor_state.generation;
     let base = app.data_dir.clone();
-    let sink = app.events.clone();
-    std::thread::spawn(move || {
-        let icon = platform::icon_for(&target, &base);
-        sink.send(AppEvent::Callback(Box::new(move |app| {
+    if !app.spawn_callback(
+        "raptim-editor-icon",
+        move || platform::icon_for(&target, &base),
+        move |app, icon| {
             if !app.editor_state.open
                 || app.editor_state.generation != generation
                 || app.editor_state.icon_epoch != epoch
@@ -1833,8 +1832,10 @@ fn extract_local_icon_preview(app: &mut CpuiApp, is_initial_hydrate: bool) {
                 orig.icon = app.editor_state.icon_bytes.clone();
             }
             app.editor_state.dirty = is_editor_dirty(&app.editor_state);
-        })));
-    });
+        },
+    ) {
+        app.editor_state.icon_pending = false;
+    }
 }
 
 fn start_browse_target(app: &mut CpuiApp) {
@@ -2014,10 +2015,10 @@ fn apply_icon_file(app: &mut CpuiApp, path: PathBuf, preview_edge: u32, auto_app
     app.editor_state.icon_pending = true;
     let epoch = app.editor_state.icon_epoch;
     let generation = app.editor_state.generation;
-    let sink = app.events.clone();
-    std::thread::spawn(move || {
-        let result = icons::from_file(&path).map_err(|e| e.to_string());
-        sink.send(AppEvent::Callback(Box::new(move |app| {
+    if !app.spawn_callback(
+        "raptim-editor-icon-file",
+        move || icons::from_file(&path).map_err(|e| e.to_string()),
+        move |app, result| {
             if !app.editor_state.open
                 || app.editor_state.generation != generation
                 || app.editor_state.icon_epoch != epoch
@@ -2045,8 +2046,10 @@ fn apply_icon_file(app: &mut CpuiApp, path: PathBuf, preview_edge: u32, auto_app
                     }
                 }
             }
-        })));
-    });
+        },
+    ) {
+        app.editor_state.icon_pending = false;
+    }
 }
 
 fn open_icon_picker(app: &mut CpuiApp, preview_edge: u32) {
@@ -2076,11 +2079,14 @@ pub(super) fn load_pe_icons(
 
     let epoch = app.editor_state.icon_picker_epoch;
     let generation = app.editor_state.generation;
-    let sink = app.events.clone();
-    std::thread::spawn(move || {
-        let result =
-            icons::list_pe_icon_previews(&path, preview_edge, 1024).map_err(|e| e.to_string());
-        sink.send(AppEvent::Callback(Box::new(move |app| {
+    let path_for_work = path.clone();
+    if !app.spawn_callback(
+        "raptim-pe-icons",
+        move || {
+            icons::list_pe_icon_previews(&path_for_work, preview_edge, 1024)
+                .map_err(|e| e.to_string())
+        },
+        move |app, result| {
             if !app.editor_state.open
                 || app.editor_state.generation != generation
                 || app.editor_state.icon_picker_epoch != epoch
@@ -2121,8 +2127,10 @@ pub(super) fn load_pe_icons(
                     app.editor_state.icon_picker_selected = -1;
                 }
             }
-        })));
-    });
+        },
+    ) {
+        app.editor_state.icon_picker_loading = false;
+    }
 }
 
 pub(super) fn apply_pe_icon(app: &mut CpuiApp, index: i32) {
@@ -2137,10 +2145,10 @@ pub(super) fn apply_pe_icon(app: &mut CpuiApp, index: i32) {
     app.editor_state.icon_picker_error.clear();
     let epoch = app.editor_state.icon_picker_epoch;
     let generation = app.editor_state.generation;
-    let sink = app.events.clone();
-    std::thread::spawn(move || {
-        let result = icons::extract_pe_icon_encoded(&source, index).map_err(|e| e.to_string());
-        sink.send(AppEvent::Callback(Box::new(move |app| {
+    if !app.spawn_callback(
+        "raptim-pe-icon-apply",
+        move || icons::extract_pe_icon_encoded(&source, index).map_err(|e| e.to_string()),
+        move |app, result| {
             if !app.editor_state.open
                 || app.editor_state.generation != generation
                 || app.editor_state.icon_picker_epoch != epoch
@@ -2164,8 +2172,10 @@ pub(super) fn apply_pe_icon(app: &mut CpuiApp, index: i32) {
                     app.editor_state.icon_picker_error = err;
                 }
             }
-        })));
-    });
+        },
+    ) {
+        app.editor_state.icon_picker_loading = false;
+    }
 }
 
 pub(super) fn close_icon_picker(app: &mut CpuiApp) {
@@ -2189,10 +2199,10 @@ fn open_app_picker(app: &mut CpuiApp) {
 
     let epoch = app.editor_state.picker_epoch;
     let generation = app.editor_state.generation;
-    let sink = app.events.clone();
-    std::thread::spawn(move || {
-        let apps = platform::installed_apps();
-        sink.send(AppEvent::Callback(Box::new(move |app| {
+    if !app.spawn_callback(
+        "raptim-app-picker",
+        platform::installed_apps,
+        move |app, apps| {
             if !app.editor_state.open
                 || app.editor_state.generation != generation
                 || app.editor_state.picker_epoch != epoch
@@ -2202,8 +2212,10 @@ fn open_app_picker(app: &mut CpuiApp) {
             }
             app.editor_state.installed_apps = apps;
             app.editor_state.picker_loading = false;
-        })));
-    });
+        },
+    ) {
+        app.editor_state.picker_loading = false;
+    }
 }
 
 pub(super) fn close_app_picker(app: &mut CpuiApp) {
@@ -2299,14 +2311,11 @@ fn spawn_post_save_icon_fill(app: &CpuiApp, saved_id: i64, target: Target) {
     let base = app.data_dir.clone();
     let epoch = app.data_epoch;
     let expected_key = target.duplicate_key();
-    let sink = app.events.clone();
-    std::thread::spawn(move || {
-        let icon = platform::icon_for(&target, &base);
-        if icon.is_empty() {
-            return;
-        }
-        sink.send(AppEvent::Callback(Box::new(move |app| {
-            if app.data_epoch != epoch {
+    app.spawn_callback(
+        "raptim-post-save-icon",
+        move || platform::icon_for(&target, &base),
+        move |app, icon| {
+            if icon.is_empty() || app.data_epoch != epoch {
                 return;
             }
             let usable = app
@@ -2321,8 +2330,8 @@ fn spawn_post_save_icon_fill(app: &CpuiApp, saved_id: i64, target: Target) {
                     app.update_visible_icons(ctrl);
                 });
             }
-        })));
-    });
+        },
+    );
 }
 
 #[cfg(test)]

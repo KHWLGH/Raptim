@@ -3,8 +3,8 @@
 
 use super::{
     DestinationNode, MainViewState, NavFocus, close_search_and_restore, emit, enter_batch_mode,
-    exit_batch_mode, open_delete_collection_modal, open_inline_rename, open_search_with_text,
-    remove_entries_with_undo, selectable_ids_for_view,
+    exit_batch_mode, open_inline_rename, open_search_with_text, remove_entries_with_undo,
+    selectable_ids_for_view,
 };
 use crate::state::{CpuiApp, UiCommand};
 use cpui::{Key, KeyCode, Shortcut, Ui};
@@ -858,9 +858,4 @@ pub(super) fn try_enter_batch_mode(app: &mut CpuiApp) {
         return;
     }
     enter_batch_mode(app);
-}
-
-#[allow(dead_code)]
-pub(super) fn trigger_collection_delete_dialog(app: &mut CpuiApp, id: i64) {
-    open_delete_collection_modal(app, id);
 }

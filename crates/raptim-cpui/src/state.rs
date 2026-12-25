@@ -2,7 +2,6 @@
 //! per-window view state structs designed for parallel Wave 3 feature work.
 
 use crate::icons::IconStore;
-#[allow(unused_imports)]
 pub use crate::views::{
     editor_view::EditorState,
     main_view::MainViewState,
@@ -11,17 +10,16 @@ pub use crate::views::{
 };
 use cpui::{AppControl, Waker};
 use raptim_core::{
+    diagnostics,
     docking::{DockAnchor, Edge, EdgeHold, FocusHide, Motion},
     icons::IconKey,
     importing::{ExternalDrop, ScannedFolder},
     launch::Failure,
     model::{Collection, EffectiveView, Entry, Settings},
-    platform::{self, DiscoveredApp, NativeSignal, ProtectionCache, UpdateStatus},
+    platform::{self, DiscoveredApp, NativeSignal, ProtectionCache},
     policy::{DisplayPolicy, ShowSource},
     search::SearchIndex,
-    session::{
-        Browsing, DragState, GridNav, MainWindowPhase, NoticeQueue, SearchScope, WindowState,
-    },
+    session::{Browsing, DragState, MainWindowPhase, NoticeQueue, SearchScope, WindowState},
     storage::{InitialState, PreparedRestore, Store},
 };
 use std::{
@@ -42,26 +40,22 @@ pub const SETTINGS_DEFAULT_LOGICAL: (f32, f32) = (472.0, 492.0);
 pub const EDITOR_MIN_LOGICAL: (f32, f32) = (420.0, 380.0);
 pub const EDITOR_DEFAULT_LOGICAL: (f32, f32) = (472.0, 492.0);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)]
-pub enum DialogKind {
-    EditorTarget,
-    ProtectedApp,
-    BackupDatabase,
-    RestoreBackup,
-    AddFiles,
-    EditorIcon,
-    EditorPeIcon,
-    RelocateTarget,
-    EditorWorkingDir,
-    LinkFolder,
+/// Spawns a named background worker thread using the standard OS thread stack (safe for Win32
+/// Shell extensions, WIC, and WinHTTP) and logs any thread creation error via `diagnostics`.
+pub(crate) fn spawn_bg(name: &str, f: impl FnOnce() + Send + 'static) -> bool {
+    match std::thread::Builder::new().name(name.into()).spawn(f) {
+        Ok(_) => true,
+        Err(err) => {
+            diagnostics::error("thread-spawn", &format!("{name}: {err}"));
+            false
+        }
+    }
 }
 
 /// Typed commands emitted by views during `App::ui` and executed in `App::update` with full
 /// `&mut AppControl<'_>` access (safe for window visibility changes and modal Win32 menus).
 #[derive(Clone)]
-#[allow(dead_code)]
-pub enum UiCommand {
+pub(crate) enum UiCommand {
     SelectGroup(i64),
     SelectCategory(i64),
     LaunchEntry {
@@ -69,35 +63,22 @@ pub enum UiCommand {
         elevated: bool,
         confirmed: bool,
     },
-    ToggleSearch,
-    CloseSearch,
     SetSearchScope(SearchScope),
     ClearRecent,
     TogglePin,
     StartTitleDrag,
     StartBlankDrag,
     RequestHideMain,
-    OpenNativeMenu {
-        kind: i32,
-        id: i64,
-    },
     OpenEditor(i64),
     CloseEditor,
-    SaveEditor,
     OpenSettings(Option<i32>),
     CloseSettings,
-    SaveSettings(Box<Settings>),
     StepUiScale(i32),
     SetViewMode(i32),
-    ToggleWaterfallFold(i64),
-    StartAddFiles(i64),
     OpenDiscover,
     OpenBroken,
     OpenConversion(bool),
     OpenImport,
-    RemoveEntry(i64),
-    ConfirmDeleteEntry(i64, String),
-    CancelDeleteEntry,
     ConfirmDestructiveAction,
     CancelDestructiveAction,
     MoveEntry {
@@ -115,9 +96,6 @@ pub enum UiCommand {
     SortCurrentScope,
     RestoreMainPosition,
     OpenDataDir,
-    RequestQuit,
-    DismissStatus,
-    NavigateGrid(GridNav),
     StepGroup(i32),
     StepCategory(i32),
     ItemAction {
@@ -133,14 +111,11 @@ pub enum UiCommand {
         category_id: i64,
         action: i32,
     },
-    CommitInlineName,
     CancelInlineName,
-    CloseToolsOverlay,
     CollapseOrHideOnEscape,
 }
 
-#[allow(dead_code)]
-pub enum AppEvent {
+pub(crate) enum AppEvent {
     StartupShow,
     FinishStartup,
     PostShowSync {
@@ -174,16 +149,10 @@ pub enum AppEvent {
         new_icon: Vec<u8>,
     },
     FilesReady(Result<Vec<Entry>, String>),
-    FileSelected {
-        kind: DialogKind,
-        value: String,
-    },
-    FilesPicked(Vec<PathBuf>),
     RestorePrepared {
         generation: u64,
         result: Result<Box<PreparedRestore>, String>,
     },
-    BackupFinished(Result<(), String>),
     ImportParsed {
         generation: u64,
         source_id: String,
@@ -209,10 +178,6 @@ pub enum AppEvent {
         collection_id: i64,
         apps: Vec<DiscoveredApp>,
     },
-    UpdateCheckReady {
-        generation: u64,
-        status: UpdateStatus,
-    },
     /// View-owned async completion callback delivered on the UI thread inside `App::update`.
     Callback(Box<dyn FnOnce(&mut CpuiApp) + Send>),
 }
@@ -222,14 +187,14 @@ pub enum AppEvent {
 /// Events pushed before `attach_waker` remain queued in the FIFO `mpsc` channel and trigger a wake
 /// as soon as `App::update` attaches the live event-loop waker.
 #[derive(Clone)]
-pub struct EventSink {
+pub(crate) struct EventSink {
     tx: mpsc::Sender<AppEvent>,
     waker: Arc<Mutex<Option<Waker>>>,
     wake_pending: Arc<AtomicBool>,
 }
 
 impl EventSink {
-    pub fn new(tx: mpsc::Sender<AppEvent>) -> Self {
+    pub(crate) fn new(tx: mpsc::Sender<AppEvent>) -> Self {
         Self {
             tx,
             waker: Arc::new(Mutex::new(None)),
@@ -237,7 +202,7 @@ impl EventSink {
         }
     }
 
-    pub fn attach_waker(&self, waker: Waker) {
+    pub(crate) fn attach_waker(&self, waker: Waker) {
         let mut slot = self.waker.lock().unwrap();
         *slot = Some(waker.clone());
         drop(slot);
@@ -246,7 +211,7 @@ impl EventSink {
         }
     }
 
-    pub fn send(&self, event: AppEvent) {
+    pub(crate) fn send(&self, event: AppEvent) {
         if self.tx.send(event).is_ok() {
             std::sync::atomic::fence(Ordering::SeqCst);
             if should_schedule_wake(&self.wake_pending) {
@@ -258,18 +223,35 @@ impl EventSink {
         }
     }
 
-    pub fn mark_flushed(&self) {
+    /// Runs `work` on a named background thread and delivers `on_done` on the UI thread via
+    /// [`AppEvent::Callback`].
+    pub(crate) fn spawn_callback<T, W, C>(&self, name: &str, work: W, on_done: C) -> bool
+    where
+        T: Send + 'static,
+        W: FnOnce() -> T + Send + 'static,
+        C: FnOnce(&mut CpuiApp, T) + Send + 'static,
+    {
+        let sink = self.clone();
+        spawn_bg(name, move || {
+            let output = work();
+            sink.send(AppEvent::Callback(Box::new(move |app| {
+                on_done(app, output);
+            })));
+        })
+    }
+
+    pub(crate) fn mark_flushed(&self) {
         self.wake_pending.store(false, Ordering::SeqCst);
         std::sync::atomic::fence(Ordering::SeqCst);
     }
 
-    pub fn mark_scheduled(&self) {
+    pub(crate) fn mark_scheduled(&self) {
         self.wake_pending.store(true, Ordering::SeqCst);
     }
 
     /// Unconditionally wakes the CPUI event loop (even when called from inside `App::update`),
     /// ensuring deferred control tasks and newly opened child HWNDs run on the very next turn.
-    pub fn wake_now(&self) {
+    pub(crate) fn wake_now(&self) {
         self.wake_pending.store(true, Ordering::SeqCst);
         let waker = self.waker.lock().unwrap().clone();
         if let Some(waker) = waker {
@@ -290,7 +272,7 @@ struct RepeatingSlot {
 
 /// Timers that reached or passed their deadline during a single [`Scheduler::take_due`] poll.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct DueTimers {
+pub(crate) struct DueTimers {
     pub eval: bool,
     pub interaction: bool,
     pub poll: bool,
@@ -302,7 +284,7 @@ pub struct DueTimers {
 /// debounce without spawning any helper thread. When all slots are disarmed, `next_deadline()`
 /// returns `None` so the event loop parks indefinitely with zero CPU wakeups.
 #[derive(Default)]
-pub struct Scheduler {
+pub(crate) struct Scheduler {
     poll: Option<RepeatingSlot>,
     interaction: Option<RepeatingSlot>,
     eval_debounce: Option<Instant>,
@@ -411,22 +393,21 @@ impl Scheduler {
 }
 
 /// Deferred UI-thread task invoked inside `App::update` with full `&mut AppControl<'_>` access.
-pub type DeferredControl = Box<dyn FnOnce(&mut CpuiApp, &mut AppControl<'_>)>;
+pub(crate) type DeferredControl = Box<dyn FnOnce(&mut CpuiApp, &mut AppControl<'_>)>;
 
 /// Root CPUI application object implementing `cpui::App`.
-#[allow(dead_code)]
 pub struct CpuiApp {
-    pub bootstrapped: bool,
-    pub main_opened: bool,
-    pub quitting: bool,
-    pub events: EventSink,
-    pub events_rx: mpsc::Receiver<AppEvent>,
-    pub scheduler: Option<Scheduler>,
-    pub store: Store,
+    pub(crate) bootstrapped: bool,
+    pub(crate) main_opened: bool,
+    pub(crate) quitting: bool,
+    pub(crate) events: EventSink,
+    pub(crate) events_rx: mpsc::Receiver<AppEvent>,
+    pub(crate) scheduler: Option<Scheduler>,
+    pub(crate) store: Store,
     pub data_dir: PathBuf,
-    pub initial: Option<InitialState>,
-    pub data_epoch: u64,
-    pub data_epoch_atomic: Arc<AtomicU64>,
+    pub(crate) initial: Option<InitialState>,
+    pub(crate) data_epoch: u64,
+    pub(crate) data_epoch_atomic: Arc<AtomicU64>,
 
     // Domain library
     pub collections: Vec<Collection>,
@@ -434,98 +415,96 @@ pub struct CpuiApp {
     pub settings: Settings,
     pub group: i64,
     pub collection: i64,
-    pub recent: Vec<i64>,
+    pub(crate) recent: Vec<i64>,
     pub browsing: Browsing,
-    pub search_index: SearchIndex,
-    pub search_dirty: bool,
+    pub(crate) search_index: SearchIndex,
+    pub(crate) search_dirty: bool,
     pub search_results: Vec<i64>,
 
     // Icon cache
     pub icon_store: IconStore,
-    pub icon_index: HashMap<i64, IconKey>,
-    pub has_icon: HashSet<i64>,
-    pub icon_revs: HashMap<i64, u64>,
-    pub icon_rev_counter: u64,
-    pub visible_icons: HashSet<(i64, u32)>,
-    pub collection_names: HashMap<i64, String>,
+    pub(crate) icon_index: HashMap<i64, IconKey>,
+    pub(crate) has_icon: HashSet<i64>,
+    pub(crate) icon_revs: HashMap<i64, u64>,
+    pub(crate) icon_rev_counter: u64,
+    pub(crate) visible_icons: HashSet<(i64, u32)>,
+    pub(crate) collection_names: HashMap<i64, String>,
 
     // Native shell & background workers
-    pub policy: DisplayPolicy,
-    pub protection_cache: ProtectionCache,
-    pub native_epoch: Arc<AtomicU64>,
-    pub native_notify: Option<platform::Notify>,
-    pub startup_error: Arc<Mutex<Option<String>>>,
-    pub hotkey: Option<platform::Hotkey>,
-    pub mouse_hook: Option<platform::MouseHook>,
-    pub _foreground: Option<platform::ForegroundWatch>,
-    pub frame_clock: Option<platform::FrameClock>,
-    pub tray: Option<platform::Tray>,
-    pub _instance: Option<platform::Instance>,
-    pub external_drop: Option<platform::drop_target::Registration>,
-    pub editor_drop: Option<platform::drop_target::Registration>,
-    pub last_evaluated: Instant,
-    pub notices: NoticeQueue,
+    pub(crate) policy: DisplayPolicy,
+    pub(crate) protection_cache: ProtectionCache,
+    pub(crate) native_epoch: Arc<AtomicU64>,
+    pub(crate) native_notify: Option<platform::Notify>,
+    pub(crate) startup_error: Arc<Mutex<Option<String>>>,
+    pub(crate) hotkey: Option<platform::Hotkey>,
+    pub(crate) mouse_hook: Option<platform::MouseHook>,
+    pub(crate) _foreground: Option<platform::ForegroundWatch>,
+    pub(crate) frame_clock: Option<platform::FrameClock>,
+    pub(crate) tray: Option<platform::Tray>,
+    pub(crate) _instance: Option<platform::Instance>,
+    pub(crate) external_drop: Option<platform::drop_target::Registration>,
+    pub(crate) editor_drop: Option<platform::drop_target::Registration>,
+    pub(crate) last_evaluated: Instant,
+    pub(crate) notices: NoticeQueue,
 
     // Window / docking / scaling lifecycle
-    pub silent_startup: bool,
-    pub position_restored: bool,
-    pub main_hwnd_initialized: bool,
-    pub settings_hwnd_initialized: bool,
-    pub editor_hwnd_initialized: bool,
-    pub settings_open_pending: bool,
-    pub editor_open_pending: bool,
-    pub saved_window: WindowState,
-    pub window_candidate: Option<(WindowState, Instant)>,
-    pub main_base_logical: Option<(f32, f32)>,
-    pub settings_base_logical: (f32, f32),
-    pub editor_base_logical: (f32, f32),
-    pub main_effective_scale: f32,
-    pub main_target_zoom: f32,
-    pub settings_target_zoom: f32,
-    pub theme_sync_dirty: bool,
-    pub locale_sync_dirty: bool,
-    pub phase: MainWindowPhase,
-    pub drag: DragState,
-    pub was_sizing: bool,
-    pub resize_grace_until: Option<Instant>,
-    pub dock_overhang: Option<(Edge, i32)>,
-    pub restore_dock_after_launch: Option<DockAnchor>,
-    pub summon_return_anchor: Option<DockAnchor>,
-    pub collapsed_far: bool,
-    pub dock_had_focus: bool,
-    pub edge_progress: f32,
-    pub edge_motion: Option<Motion>,
-    pub focus_hide: FocusHide,
-    pub edge_hold: EdgeHold,
-    pub edge_since: Instant,
+    pub(crate) silent_startup: bool,
+    pub(crate) position_restored: bool,
+    pub(crate) main_hwnd_initialized: bool,
+    pub(crate) settings_hwnd_initialized: bool,
+    pub(crate) editor_hwnd_initialized: bool,
+    pub(crate) settings_open_pending: bool,
+    pub(crate) editor_open_pending: bool,
+    pub(crate) saved_window: WindowState,
+    pub(crate) window_candidate: Option<(WindowState, Instant)>,
+    pub(crate) main_base_logical: Option<(f32, f32)>,
+    pub(crate) settings_base_logical: (f32, f32),
+    pub(crate) editor_base_logical: (f32, f32),
+    pub(crate) main_effective_scale: f32,
+    pub(crate) main_target_zoom: f32,
+    pub(crate) settings_target_zoom: f32,
+    pub(crate) theme_sync_dirty: bool,
+    pub(crate) locale_sync_dirty: bool,
+    pub(crate) phase: MainWindowPhase,
+    pub(crate) drag: DragState,
+    pub(crate) was_sizing: bool,
+    pub(crate) resize_grace_until: Option<Instant>,
+    pub(crate) dock_overhang: Option<(Edge, i32)>,
+    pub(crate) restore_dock_after_launch: Option<DockAnchor>,
+    pub(crate) summon_return_anchor: Option<DockAnchor>,
+    pub(crate) collapsed_far: bool,
+    pub(crate) dock_had_focus: bool,
+    pub(crate) edge_progress: f32,
+    pub(crate) edge_motion: Option<Motion>,
+    pub(crate) focus_hide: FocusHide,
+    pub(crate) edge_hold: EdgeHold,
+    pub(crate) edge_since: Instant,
 
     // Dialog / import / linked-folder async state
-    pub file_dialog_kind: Option<DialogKind>,
-    pub custom_file_dialog_open: bool,
-    pub pending_file_dialog: bool,
-    pub dialog_collection: i64,
-    pub pending_files: Vec<(PathBuf, i64)>,
-    pub last_drop: Instant,
-    pub importing: bool,
-    pub pending_import: Option<PreparedRestore>,
-    pub pending_update: Arc<Mutex<Option<platform::StagedUpdate>>>,
-    pub updated_from_version: Option<String>,
-    pub restore_generation: u64,
-    pub import_task_seq: u64,
-    pub import_apply_inflight: bool,
-    pub library_mutation_seq: u64,
-    pub import_apply_start_seq: u64,
-    pub linked_sync_inflight: HashSet<i64>,
-    pub linked_sync_last: HashMap<i64, Instant>,
-    pub linked_sync_gen: HashMap<i64, u64>,
-    pub linked_sync_seq: u64,
+    pub(crate) file_dialog_active: bool,
+    pub(crate) pending_file_dialog: bool,
+    pub(crate) pending_files: Vec<(PathBuf, i64)>,
+    pub(crate) last_drop: Instant,
+    pub(crate) importing: bool,
+    pub(crate) pending_import: Option<PreparedRestore>,
+    pub(crate) pending_update: Arc<Mutex<Option<platform::StagedUpdate>>>,
+    pub(crate) updated_from_version: Option<String>,
+    pub(crate) restore_generation: u64,
+    pub(crate) import_task_seq: u64,
+    pub(crate) import_apply_inflight: bool,
+    pub(crate) library_mutation_seq: u64,
+    pub(crate) import_apply_start_seq: u64,
+    pub(crate) linked_sync_inflight: HashSet<i64>,
+    pub(crate) linked_sync_last: HashMap<i64, Instant>,
+    pub(crate) linked_sync_gen: HashMap<i64, u64>,
+    pub(crate) linked_sync_seq: u64,
 
     // Deferred UI-thread callbacks requiring `&mut AppControl<'_>` (drained in `App::update`).
-    pub deferred_control: Vec<DeferredControl>,
+    pub(crate) deferred_control: Vec<DeferredControl>,
     /// Events queued strictly for the NEXT `App::update` turn (after `Runner::apply` completes).
-    pub next_turn_events: Vec<AppEvent>,
+    pub(crate) next_turn_events: Vec<AppEvent>,
     /// Actions queued while lazily opening `WINDOW_MAIN`, drained once its HWND exists.
-    pub pending_main_ready: Vec<DeferredControl>,
+    pub(crate) pending_main_ready: Vec<DeferredControl>,
 
     // Modular per-window view states (Wave 3 parallel ownership)
     pub main_view: MainViewState,
@@ -535,7 +514,7 @@ pub struct CpuiApp {
 }
 
 /// Snapshot payload returned by a background external-launcher import transaction.
-pub struct ImportApplyPayload {
+pub(crate) struct ImportApplyPayload {
     pub snapshot: raptim_core::data_import::ImportSnapshot,
     pub source_id: String,
     pub path: PathBuf,
@@ -545,7 +524,7 @@ pub struct ImportApplyPayload {
 
 impl CpuiApp {
     pub fn file_dialog_open(&self) -> bool {
-        self.file_dialog_kind.is_some() || self.custom_file_dialog_open
+        self.file_dialog_active
     }
 
     pub fn is_data_import_busy(&self) -> bool {
@@ -558,9 +537,18 @@ impl CpuiApp {
             .store(self.data_epoch, Ordering::Release);
     }
 
+    /// Runs `work` on a named background worker and delivers `on_done` on the UI thread.
+    pub(crate) fn spawn_callback<T, W, C>(&self, name: &str, work: W, on_done: C) -> bool
+    where
+        T: Send + 'static,
+        W: FnOnce() -> T + Send + 'static,
+        C: FnOnce(&mut CpuiApp, T) + Send + 'static,
+    {
+        self.events.spawn_callback(name, work, on_done)
+    }
+
     /// Enqueues a closure to execute on the next `App::update` turn with full `&mut AppControl<'_>`
     /// access and schedules an immediate event-loop wakeup.
-    #[allow(dead_code)]
     pub fn defer_control(&mut self, f: impl FnOnce(&mut CpuiApp, &mut AppControl<'_>) + 'static) {
         self.deferred_control.push(Box::new(f));
         self.events.wake_now();
@@ -571,9 +559,8 @@ impl CpuiApp {
     /// thread via `AppEvent::Callback` and restores topmost/protection state.
     ///
     /// Gates through `DisplayPolicy::allows(ShowSource::Settings, ...)` BEFORE setting
-    /// `custom_file_dialog_open = true` so fullscreen/strict protection can never be bypassed.
+    /// `file_dialog_active = true` so fullscreen/strict protection can never be bypassed.
     /// Returns `false` without spawning when another native file dialog is already open or queued.
-    #[allow(dead_code)]
     pub fn run_file_dialog<T, F, C>(&mut self, pick: F, on_done: C) -> bool
     where
         T: Send + 'static,
@@ -589,17 +576,17 @@ impl CpuiApp {
             if app.file_dialog_open() || !app.allowed(ShowSource::Settings, ctrl) {
                 return;
             }
-            app.custom_file_dialog_open = true;
+            app.file_dialog_active = true;
             app.user_summon_edge(ctrl);
             app.apply_main_topmost(false, ctrl);
             let sink = app.events.clone();
-            std::thread::spawn(move || {
+            if !spawn_bg("raptim-file-dialog", move || {
                 struct PanicReset(Option<EventSink>);
                 impl Drop for PanicReset {
                     fn drop(&mut self) {
                         if let Some(sink) = self.0.take() {
                             sink.send(AppEvent::Callback(Box::new(|app| {
-                                app.custom_file_dialog_open = false;
+                                app.file_dialog_active = false;
                                 app.focus_hide.reset();
                                 app.edge_since = Instant::now();
                                 app.defer_control(|app, ctrl| {
@@ -616,7 +603,7 @@ impl CpuiApp {
                 let result = pick();
                 guard.0 = None;
                 sink.send(AppEvent::Callback(Box::new(move |app| {
-                    app.custom_file_dialog_open = false;
+                    app.file_dialog_active = false;
                     app.focus_hide.reset();
                     app.edge_since = Instant::now();
                     on_done(app, result);
@@ -627,7 +614,10 @@ impl CpuiApp {
                         app.sync_poll_timer(ctrl);
                     });
                 })));
-            });
+            }) {
+                app.file_dialog_active = false;
+                app.restore_topmost_after_dialog(ctrl);
+            }
         });
         true
     }
@@ -759,6 +749,44 @@ mod tests {
         assert_eq!(wakes.load(Ordering::SeqCst), 1);
         sink.wake_now();
         assert_eq!(wakes.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn spawn_callback_runs_named_worker_and_queues_ui_callback() {
+        let (tx, rx) = mpsc::channel();
+        let sink = EventSink::new(tx);
+        let (wake_tx, wake_rx) = mpsc::channel();
+        sink.attach_waker(Waker::new(move || {
+            let _ = wake_tx.send(());
+        }));
+
+        assert!(sink.spawn_callback(
+            "raptim-test-worker",
+            || {
+                let name = std::thread::current()
+                    .name()
+                    .unwrap_or_default()
+                    .to_string();
+                (name, 42i32)
+            },
+            |app, (thread_name, val)| {
+                app.main_view.status = format!("{thread_name}:{val}");
+            },
+        ));
+
+        wake_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("waker should fire after background send");
+        let event = rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("background callback should arrive");
+        let AppEvent::Callback(cb) = event else {
+            panic!("expected AppEvent::Callback");
+        };
+        let mut app = CpuiApp::new_headless_for_preview(PathBuf::from(r"C:\Temp"), false, true)
+            .expect("headless app");
+        cb(&mut app);
+        assert_eq!(app.main_view.status, "raptim-test-worker:42");
     }
 
     #[test]

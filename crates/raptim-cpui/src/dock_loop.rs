@@ -3,8 +3,8 @@
 
 use crate::shell::{self, WINDOW_MAIN, window_editor, window_settings};
 use crate::state::{
-    AppEvent, CpuiApp, DialogKind, EDITOR_MIN_LOGICAL, EventSink, MAIN_DEFAULT_LOGICAL,
-    MAIN_MIN_LOGICAL, SETTINGS_MIN_LOGICAL, UiCommand,
+    AppEvent, CpuiApp, EDITOR_MIN_LOGICAL, EventSink, MAIN_DEFAULT_LOGICAL, MAIN_MIN_LOGICAL,
+    SETTINGS_MIN_LOGICAL, UiCommand, spawn_bg,
 };
 use cpui::AppControl;
 use raptim_core::{
@@ -14,7 +14,6 @@ use raptim_core::{
     icons::{self, IconKey},
     importing::{self, ExternalDrop, ScannedFolder},
     launch::Failure,
-    menus::{self, MenuContext, MenuDestination, MenuEntry, MenuNode, Region},
     model::{Collection, Entry, Error, Result, Settings, Target, step_ui_scale_percent},
     paths,
     platform::{
@@ -22,7 +21,7 @@ use raptim_core::{
     },
     policy::{AutoHideGuard, Protection, ShowSource, decide},
     session::{self, DragState, MainWindowPhase, SearchScope, WindowState},
-    storage::{PreparedRestore, Store},
+    storage::Store,
     windowing::{self, Rect, ScaleMode},
 };
 use std::{
@@ -147,13 +146,6 @@ pub(crate) fn can_toggle_summon_off(
             || trigger_for_source(source).is_some_and(SummonTrigger::dismisses_search_on_toggle))
         && !batch_mode
         && !more_open
-}
-
-fn movement(ids: &[i64], id: i64) -> (bool, bool) {
-    match ids.iter().position(|other| *other == id) {
-        Some(index) => (index > 0, index + 1 < ids.len()),
-        None => (false, false),
-    }
 }
 
 fn flush_icon_batch(
@@ -286,7 +278,7 @@ impl CpuiApp {
 
     /// Queues an event strictly for the next `App::update` turn (after `Runner::apply` completes
     /// any pending window creation, `ShowWindow`, or focus changes from this turn).
-    pub fn post_apply(&mut self, event: AppEvent) {
+    pub(crate) fn post_apply(&mut self, event: AppEvent) {
         self.next_turn_events.push(event);
     }
 
@@ -648,7 +640,7 @@ impl CpuiApp {
         }
     }
 
-    pub fn handle_event(&mut self, event: AppEvent, app: &mut AppControl<'_>) {
+    pub(crate) fn handle_event(&mut self, event: AppEvent, app: &mut AppControl<'_>) {
         match event {
             AppEvent::StartupShow => {
                 self.ensure_main_hwnd_subclass(app);
@@ -956,32 +948,6 @@ impl CpuiApp {
                     Err(e) => self.status(format!("{}: {e}", i18n::t("未添加", "Not added"))),
                 }
             }
-            AppEvent::FileSelected { kind, value } => {
-                self.file_dialog_kind = None;
-                self.restore_topmost_after_dialog(app);
-                self.focus_hide.reset();
-                self.edge_since = Instant::now();
-                if let Err(e) = self.handle_file_selected(kind, value, app) {
-                    self.status(e);
-                }
-                self.evaluate(app);
-                self.schedule_interaction(app);
-                self.sync_poll_timer(app);
-            }
-            AppEvent::FilesPicked(paths) => {
-                self.file_dialog_kind = None;
-                self.restore_topmost_after_dialog(app);
-                self.focus_hide.reset();
-                self.edge_since = Instant::now();
-                if !paths.is_empty()
-                    && let Err(e) = self.queue_files(paths, self.dialog_collection, app)
-                {
-                    self.status(e);
-                }
-                self.evaluate(app);
-                self.schedule_interaction(app);
-                self.sync_poll_timer(app);
-            }
             AppEvent::RestorePrepared { generation, result } => {
                 if generation == self.restore_generation {
                     match result {
@@ -996,12 +962,6 @@ impl CpuiApp {
                         Err(error) => self.settings_state.status = error,
                     }
                 }
-            }
-            AppEvent::BackupFinished(result) => {
-                self.settings_state.status = match result {
-                    Ok(()) => i18n::t("已备份", "Backup saved").into(),
-                    Err(error) => error,
-                };
             }
             AppEvent::ImportParsed {
                 generation,
@@ -1138,17 +1098,13 @@ impl CpuiApp {
                     self.tools_state.discover_loading = false;
                 }
             }
-            AppEvent::UpdateCheckReady { generation, status } => {
-                let _ = (generation, status);
-                self.settings_state.checking_update = false;
-            }
             AppEvent::Callback(cb) => {
                 cb(self);
             }
         }
     }
 
-    pub fn handle_ui_command(&mut self, cmd: UiCommand, app: &mut AppControl<'_>) {
+    pub(crate) fn handle_ui_command(&mut self, cmd: UiCommand, app: &mut AppControl<'_>) {
         match cmd {
             UiCommand::SelectGroup(id) => {
                 self.group = id;
@@ -1184,23 +1140,6 @@ impl CpuiApp {
             } => {
                 self.launch_entry(id, elevated, confirmed, app);
             }
-            UiCommand::ToggleSearch => {
-                if self.main_view.search_open {
-                    self.dismiss_search_state(app);
-                } else {
-                    if !self.main_view.batch_mode {
-                        self.browsing.clear_selection();
-                    }
-                    self.main_view.search_open = true;
-                    self.main_view.search_from_typing = false;
-                    self.main_view.focus_search_next = true;
-                    self.refresh_search_results();
-                    self.update_visible_icons(app);
-                }
-            }
-            UiCommand::CloseSearch => {
-                self.dismiss_search_state(app);
-            }
             UiCommand::SetSearchScope(scope) => {
                 self.main_view.search_scope = scope;
                 self.refresh_search_results();
@@ -1234,9 +1173,6 @@ impl CpuiApp {
             UiCommand::RequestHideMain => {
                 self.hide_all(app);
             }
-            UiCommand::OpenNativeMenu { kind, id } => {
-                self.open_native_menu(kind, id, app);
-            }
             UiCommand::OpenEditor(id) => {
                 self.open_editor(id, app);
             }
@@ -1252,44 +1188,17 @@ impl CpuiApp {
                     self.close_editor(app);
                 }
             }
-            UiCommand::SaveEditor => {
-                self.save_editor_basic(app);
-            }
             UiCommand::OpenSettings(page) => {
                 self.open_settings(page, app);
             }
             UiCommand::CloseSettings => {
                 self.close_settings(app);
             }
-            UiCommand::SaveSettings(next) => {
-                let previous = self.settings.clone();
-                match self.store.save_settings(&next) {
-                    Ok(()) => {
-                        let mut resolved = *next;
-                        paths::resolve_protected_apps(&mut resolved, &self.data_dir);
-                        self.settings = resolved;
-                        self.reconcile_settings(&previous, app);
-                    }
-                    Err(e) => {
-                        self.settings_state.status = e.to_string();
-                        self.status(e);
-                    }
-                }
-            }
             UiCommand::StepUiScale(delta) => {
                 self.step_ui_scale(delta, app);
             }
             UiCommand::SetViewMode(mode) => {
                 self.apply_view_mode(mode, app);
-            }
-            UiCommand::ToggleWaterfallFold(category_id) => {
-                if !self.browsing.collapsed.remove(&category_id) {
-                    self.browsing.collapsed.insert(category_id);
-                }
-                self.update_visible_icons(app);
-            }
-            UiCommand::StartAddFiles(cat) => {
-                self.dialog_in(DialogKind::AddFiles, cat, app);
             }
             UiCommand::OpenDiscover => {
                 let requested = if self.tools_state.discover_collection != 0 {
@@ -1298,33 +1207,8 @@ impl CpuiApp {
                     self.collection
                 };
                 crate::views::tools_view::close_all_and_cleanup(self);
-                let Some(target) =
-                    resolve_discover_target_category(requested, &self.collections, &self.settings)
-                else {
-                    self.status(i18n::t(
-                        "所有子分类均已关联文件夹，请先新建普通子分类",
-                        "All subcategories are linked to folders; create a regular category first",
-                    ));
-                    return;
-                };
-                self.tools_state.discover_open = true;
-                self.tools_state.discover_loading = true;
-                self.tools_state.discover_collection = target;
-                self.tools_state.discover_focus_filter = true;
-                self.tools_state.discover_generation =
-                    self.tools_state.discover_generation.wrapping_add(1);
-                self.tools_state.discover_init_gen = self.tools_state.discover_generation;
-                self.tools_state.discover_filtered_gen = 0;
-                let generation = self.tools_state.discover_generation;
-                let sink = self.events.clone();
-                std::thread::spawn(move || {
-                    let apps = platform::discover_installed_entries();
-                    sink.send(AppEvent::DiscoveredAppsReady {
-                        generation,
-                        collection_id: target,
-                        apps,
-                    });
-                });
+                self.tools_state.discover_collection = requested;
+                crate::views::tools_view::start_discover_scan(self);
             }
             UiCommand::OpenBroken => {
                 crate::views::tools_view::close_all_and_cleanup(self);
@@ -1377,27 +1261,6 @@ impl CpuiApp {
                 self.tools_state.open_preview_import();
                 app.focus_window(WINDOW_MAIN);
             }
-            UiCommand::ConfirmDeleteEntry(id, name) => {
-                self.main_view.confirm_delete = Some((id, name));
-            }
-            UiCommand::CancelDeleteEntry => {
-                self.main_view.confirm_delete = None;
-            }
-            UiCommand::RemoveEntry(id) => {
-                self.main_view.confirm_delete = None;
-                if self.editor_state.open && self.editor_state.editing_id == id {
-                    self.status(i18n::t(
-                        "请先关闭此项目的编辑窗口",
-                        "Close the editor window for this item first",
-                    ));
-                    return;
-                }
-                if let Err(e) = self.store.remove_with_undo(&[id]) {
-                    self.status(e);
-                } else {
-                    self.report_refresh(app);
-                }
-            }
             UiCommand::ConfirmDestructiveAction => {
                 if let Some((id, _)) = self.main_view.confirm_action.take() {
                     self.launch_entry(id, false, true, app);
@@ -1440,7 +1303,7 @@ impl CpuiApp {
             UiCommand::OpenDataDir => {
                 let data_dir = self.data_dir.clone();
                 let sink = self.events.clone();
-                std::thread::spawn(move || {
+                spawn_bg("raptim-open-data-dir", move || {
                     if let Err(e) = platform::launch(&Target::Folder {
                         path: data_dir.to_string_lossy().into_owned(),
                     }) {
@@ -1451,14 +1314,6 @@ impl CpuiApp {
                     }
                 });
             }
-            UiCommand::RequestQuit => {
-                self.request_quit(app);
-            }
-            UiCommand::DismissStatus => {
-                self.main_view.status.clear();
-                self.main_view.relocate_notice = None;
-            }
-            UiCommand::NavigateGrid(_) => {}
             UiCommand::StepGroup(step) => {
                 self.step_group(step, app);
             }
@@ -1477,17 +1332,9 @@ impl CpuiApp {
             } => {
                 self.handle_linked_folder_action(category_id, action, app);
             }
-            UiCommand::CommitInlineName => {
-                self.finish_inline(app);
-            }
             UiCommand::CancelInlineName => {
                 self.main_view.inline_kind = 0;
                 self.main_view.inline_error.clear();
-            }
-            UiCommand::CloseToolsOverlay => {
-                if !self.is_data_import_busy() && !self.file_dialog_open() {
-                    crate::views::tools_view::close_all_and_cleanup(self);
-                }
             }
             UiCommand::CollapseOrHideOnEscape => {
                 if self.tools_state.any_open() {
@@ -1540,22 +1387,6 @@ impl CpuiApp {
             shell::topmost(hwnd, enabled);
         }
         self.sync_child_layering(app);
-    }
-
-    #[allow(dead_code)]
-    pub fn set_file_dialog_open(&mut self, open: bool, app: &mut AppControl<'_>) {
-        self.custom_file_dialog_open = open;
-        if open {
-            self.user_summon_edge(app);
-            self.apply_main_topmost(false, app);
-        } else {
-            self.focus_hide.reset();
-            self.edge_since = Instant::now();
-            self.restore_topmost_after_dialog(app);
-            self.evaluate(app);
-            self.schedule_interaction(app);
-            self.sync_poll_timer(app);
-        }
     }
 
     pub fn restore_topmost_after_dialog(&self, app: &AppControl<'_>) {
@@ -4089,7 +3920,7 @@ impl CpuiApp {
         let settings = self.settings.clone();
         let bypass = self.policy.bypass();
         let cursor_point = platform::cursor();
-        std::thread::spawn(move || {
+        if !spawn_bg("raptim-launch", move || {
             let failure = if bypass || platform::protection(&settings) == Protection::Normal {
                 platform::launch_with_cursor_screen(
                     &target,
@@ -4115,7 +3946,9 @@ impl CpuiApp {
                 })
             };
             sink.send(AppEvent::LaunchFinished(id, failure));
-        });
+        }) {
+            self.main_view.busy = false;
+        }
     }
 
     pub fn open_settings(&mut self, page: Option<i32>, app: &mut AppControl<'_>) {
@@ -4441,50 +4274,6 @@ impl CpuiApp {
         }
         self.schedule_interaction(app);
         self.sync_poll_timer(app);
-    }
-
-    fn save_editor_basic(&mut self, app: &mut AppControl<'_>) {
-        let name = self.editor_state.name.trim().to_string();
-        let target_val = self.editor_state.target.trim().to_string();
-        if name.is_empty() {
-            self.editor_state.error = i18n::t("请输入项目名称", "Please enter an item name").into();
-            return;
-        }
-        if target_val.is_empty() {
-            self.editor_state.error =
-                i18n::t("请输入目标路径或网址", "Please enter a target").into();
-            return;
-        }
-        let target = if target_val.starts_with("http://") || target_val.starts_with("https://") {
-            Target::Url { url: target_val }
-        } else if std::path::Path::new(&target_val).is_dir() {
-            Target::Folder { path: target_val }
-        } else {
-            Target::File { path: target_val }
-        };
-        let entry = Entry {
-            id: self.editor_state.editing_id,
-            collection_id: self.editor_state.collection_id,
-            name,
-            aliases: self.editor_state.aliases.trim().to_string(),
-            notes: self.editor_state.notes.trim().to_string(),
-            target,
-            icon: self.editor_state.icon_bytes.clone(),
-            position: self
-                .entries
-                .iter()
-                .find(|e| e.id == self.editor_state.editing_id)
-                .map_or(self.entries.len() as i64, |e| e.position),
-        };
-        match self.store.save_entry(&entry) {
-            Ok(_) => {
-                self.close_editor(app);
-                self.report_refresh(app);
-            }
-            Err(e) => {
-                self.editor_state.error = e.to_string();
-            }
-        }
     }
 
     pub fn request_quit(&mut self, app: &mut AppControl<'_>) {
@@ -4882,7 +4671,7 @@ impl CpuiApp {
         let epoch = self.data_epoch;
         let epoch_atomic = Arc::clone(&self.data_epoch_atomic);
         let sink = self.events.clone();
-        std::thread::spawn(move || {
+        spawn_bg("raptim-icon-backfill", move || {
             let mut writer: Option<Store> = None;
             let mut batch = Vec::new();
             for (id, target, source) in wanted {
@@ -4926,257 +4715,6 @@ impl CpuiApp {
     // -------------------------------------------------------------------------
     // Native Fluent context menu integration & routing
     // -------------------------------------------------------------------------
-
-    fn menu_context(&self, kind: i32, id: i64) -> MenuContext {
-        let selected = self
-            .icon_index
-            .get(&id)
-            .and_then(|key| self.entries.get(key.index));
-        let destinations = self
-            .collections
-            .iter()
-            .filter_map(|c| Some((c, c.parent_id?)))
-            .map(|(c, parent)| MenuDestination {
-                id: c.id as i32,
-                name: c.name.clone(),
-                parent: parent as i32,
-                holds_entry: selected.is_some_and(|entry| entry.collection_id == c.id),
-                linked: self.settings.is_linked_category(c.id),
-            })
-            .collect();
-        let linked_target = match kind {
-            1 => selected.is_some_and(|e| self.settings.is_linked_category(e.collection_id)),
-            3 => self.settings.is_linked_category(id),
-            4 => {
-                let target_cat = if id > 0 {
-                    self.category_for(id)
-                } else {
-                    self.collection
-                };
-                self.settings.is_linked_category(target_cat)
-            }
-            _ => false,
-        };
-        let (target, can_move_up, can_move_down) = match kind {
-            1 => match selected {
-                Some(entry) => {
-                    let ids: Vec<i64> = self
-                        .entries
-                        .iter()
-                        .filter(|s| s.collection_id == entry.collection_id)
-                        .map(|s| s.id)
-                        .collect();
-                    let (up, down) = movement(&ids, id);
-                    (
-                        Some(MenuEntry {
-                            kind: entry.target.kind_index(),
-                        }),
-                        up,
-                        down,
-                    )
-                }
-                None => (None, false, false),
-            },
-            2 | 3 => match self.collections.iter().find(|c| c.id == id) {
-                Some(col) => {
-                    let ids: Vec<i64> = self
-                        .collections
-                        .iter()
-                        .filter(|c| c.parent_id == col.parent_id)
-                        .map(|c| c.id)
-                        .collect();
-                    let (up, down) = movement(&ids, id);
-                    (None, up, down)
-                }
-                None => (None, false, false),
-            },
-            _ => (None, false, false),
-        };
-        let view = self.effective_view();
-        MenuContext {
-            target,
-            list_view: view.list_view,
-            compact_list: view.compact_list,
-            tile_view: view.tile_view,
-            show_icon_labels: view.show_icon_labels,
-            hide_category_rail: self.settings.hide_category_rail,
-            icon_size: i32::from(view.icon_size),
-            batch_blocked: self.editor_state.open || self.importing || self.file_dialog_open(),
-            can_move_up,
-            can_move_down,
-            linked_target,
-            groups: self
-                .collections
-                .iter()
-                .filter(|c| c.parent_id.is_none())
-                .map(|c| MenuNode {
-                    id: c.id as i32,
-                    name: c.name.clone(),
-                })
-                .collect(),
-            destinations,
-        }
-    }
-
-    pub fn open_native_menu(&mut self, kind: i32, id: i64, app: &mut AppControl<'_>) {
-        if !self.allowed(ShowSource::NativeMenu, app) {
-            return;
-        }
-        let hwnd = self.main_hwnd(app);
-        if hwnd == 0 {
-            return;
-        }
-        let ctx = self.menu_context(kind, id);
-        let items = menus::tree(kind, &ctx);
-        if items.is_empty() {
-            return;
-        }
-        let entry_name = self
-            .entries
-            .iter()
-            .find(|e| e.id == id)
-            .map(|e| e.name.clone())
-            .unwrap_or_default();
-        self.main_view.more_open = true;
-        let selected =
-            shell::show_fluent_menu(hwnd, &items, self.main_effective_scale, self.is_dark());
-        self.main_view.more_open = false;
-        let Some(command) = selected else {
-            return;
-        };
-
-        if kind == 4 {
-            let target_cat = if id > 0 { id } else { self.collection };
-            match command {
-                53 => {
-                    self.handle_linked_folder_action(target_cat, 1, app);
-                    return;
-                }
-                54 => {
-                    self.handle_linked_folder_action(target_cat, 2, app);
-                    return;
-                }
-                40 if id > 0 && self.settings.hide_category_rail => {
-                    self.collection = self.category_for(id);
-                    self.open_editor(0, app);
-                    return;
-                }
-                41 if id > 0 && self.settings.hide_category_rail => {
-                    self.dialog_in(DialogKind::AddFiles, target_cat, app);
-                    return;
-                }
-                47 if id > 0 && self.settings.hide_category_rail => {
-                    self.tools_state.discover_collection = self.category_for(id);
-                    self.handle_ui_command(UiCommand::OpenDiscover, app);
-                    return;
-                }
-                _ => {}
-            }
-        }
-
-        match menus::region(kind, command) {
-            Some(Region::Manage) => match command {
-                30 => self.main_view.batch_mode = !self.main_view.batch_mode,
-                40 => self.open_editor(0, app),
-                41 => self.dialog_in(DialogKind::AddFiles, self.collection, app),
-                42..=45 => self.apply_view_mode(command as i32 - 42, app),
-                46 => self.handle_ui_command(UiCommand::SortCurrentScope, app),
-                47 => self.handle_ui_command(UiCommand::OpenDiscover, app),
-                48 => self.apply_view_mode(4, app),
-                49 => self.apply_view_mode(5, app),
-                50 => self.handle_collection_action(0, 1, 0, app),
-                51 | 52 => self.apply_view_mode(command as i32 - 45, app),
-                55 => self.apply_view_mode(8, app),
-                56 => self.apply_view_mode(9, app),
-                _ => {}
-            },
-            Some(Region::App) => match command {
-                1 => {
-                    self.open_settings(Some(3), app);
-                    self.dialog_in(DialogKind::BackupDatabase, self.collection, app);
-                }
-                2 => {
-                    self.open_settings(Some(3), app);
-                    self.dialog_in(DialogKind::RestoreBackup, self.collection, app);
-                }
-                3 => self.handle_ui_command(UiCommand::OpenBroken, app),
-                4 => self.handle_ui_command(UiCommand::OpenDataDir, app),
-                5 => self.restore_main_position(app),
-                6 | 7 => self.handle_ui_command(UiCommand::OpenConversion(command == 6), app),
-                8 => self.open_settings(None, app),
-                9 => self.request_quit(app),
-                10 => self.handle_ui_command(UiCommand::OpenImport, app),
-                _ => {}
-            },
-            Some(Region::Item) => {
-                let target_dest = |base: u32| {
-                    ctx.destinations
-                        .get((command - base) as usize)
-                        .map(|d| i64::from(d.id))
-                };
-                match command {
-                    1 => self.launch_entry(id, false, false, app),
-                    2 => self.handle_item_action(id, 0, app),
-                    3 => self.handle_item_action(id, 1, app),
-                    4 => self.open_editor(id, app),
-                    11 => self.handle_item_action(id, 7, app),
-                    12..=15 => self.handle_item_action(id, command as i32 - 9, app),
-                    6 | 7 => self.convert_entry_path(id, command == 6, app),
-                    8 | 9 => self.handle_ui_command(
-                        UiCommand::MoveEntry {
-                            id,
-                            direction: if command == 8 { -1 } else { 1 },
-                        },
-                        app,
-                    ),
-                    10 => self.main_view.confirm_delete = Some((id, entry_name)),
-                    _ if command >= menus::COPY_BASE => {
-                        if let Some(dest) = target_dest(menus::COPY_BASE) {
-                            self.handle_ui_command(
-                                UiCommand::CopyEntryTo {
-                                    id,
-                                    destination: dest,
-                                },
-                                app,
-                            );
-                        }
-                    }
-                    _ if command >= menus::MOVE_BASE => {
-                        if let Some(dest) = target_dest(menus::MOVE_BASE) {
-                            self.handle_ui_command(
-                                UiCommand::MoveEntryTo {
-                                    id,
-                                    destination: dest,
-                                },
-                                app,
-                            );
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            Some(Region::Collection) => match command {
-                1 => self.handle_collection_action(id, if kind == 2 { 0 } else { 1 }, 0, app),
-                2 => self.handle_collection_action(id, 1, 0, app),
-                3 => self.handle_collection_action(id, 2, 0, app),
-                4 | 5 => {
-                    self.handle_collection_action(id, 5, if command == 4 { -1 } else { 1 }, app)
-                }
-                6 => self.handle_collection_action(id, 3, 0, app),
-                7 => self.handle_linked_folder_action(id, 0, app),
-                8 => self.handle_linked_folder_action(id, 1, app),
-                9 => self.handle_linked_folder_action(id, 2, app),
-                10 => self.handle_linked_folder_action(id, 3, app),
-                n if n >= menus::MOVE_BASE => {
-                    if let Some(group) = ctx.groups.get((n - menus::MOVE_BASE) as usize) {
-                        self.handle_collection_action(id, 4, i64::from(group.id), app);
-                    }
-                }
-                _ => {}
-            },
-            None => diagnostics::error("menu-unrouted", &format!("kind {kind} command {command}")),
-        }
-    }
 
     fn apply_view_mode(&mut self, mode: i32, app: &AppControl<'_>) {
         if matches!(mode, 6 | 7) && self.settings.hide_category_rail {
@@ -5230,25 +4768,6 @@ impl CpuiApp {
         }
     }
 
-    fn convert_entry_path(&mut self, id: i64, relative: bool, app: &AppControl<'_>) {
-        if let Some(original) = self.entries.iter().find(|e| e.id == id).cloned() {
-            match paths::convert_target(&original.target, &self.data_dir, relative) {
-                Ok(target) => {
-                    let mut entry = original.clone();
-                    entry.target = target;
-                    if let Err(e) = self
-                        .store
-                        .update_targets_checked(&[entry], std::slice::from_ref(&original))
-                    {
-                        self.status(e);
-                    }
-                    self.report_refresh(app);
-                }
-                Err(e) => self.status(e),
-            }
-        }
-    }
-
     fn handle_item_action(&mut self, id: i64, action: i32, app: &mut AppControl<'_>) {
         let Some(entry) = self.entries.iter().find(|e| e.id == id).cloned() else {
             return;
@@ -5257,7 +4776,7 @@ impl CpuiApp {
             0 => {
                 let path = paths::absolute(entry.target.value(), &self.data_dir);
                 let sink = self.events.clone();
-                std::thread::spawn(move || {
+                spawn_bg("raptim-reveal-file", move || {
                     if let Err(error) = platform::reveal_file(&path) {
                         sink.send(AppEvent::Native(NativeSignal::StatusMessage(error), 0));
                     }
@@ -5282,7 +4801,7 @@ impl CpuiApp {
                 let target = paths::resolve_for_shell(&entry.target, &self.data_dir);
                 let name = entry.name.clone();
                 let sink = self.events.clone();
-                std::thread::spawn(move || {
+                spawn_bg("raptim-desktop-shortcut", move || {
                     let msg = match platform::desktop_shortcut(&name, &target) {
                         Ok(_path) => {
                             i18n::t("已创建桌面快捷方式", "Desktop shortcut created").into()
@@ -5299,7 +4818,7 @@ impl CpuiApp {
                 let target = entry.target.clone();
                 let base = self.data_dir.clone();
                 let sink = self.events.clone();
-                std::thread::spawn(move || {
+                spawn_bg("raptim-refresh-icon", move || {
                     let new_icon = platform::icon_for(&target, &base);
                     sink.send(AppEvent::RefreshIconReady {
                         epoch,
@@ -5309,9 +4828,6 @@ impl CpuiApp {
                         new_icon,
                     });
                 });
-            }
-            7 => {
-                self.dialog_in(DialogKind::RelocateTarget, self.collection, app);
             }
             _ => {}
         }
@@ -5402,44 +4918,6 @@ impl CpuiApp {
         }
     }
 
-    fn finish_inline(&mut self, app: &AppControl<'_>) {
-        let kind = self.main_view.inline_kind;
-        if kind == 0 {
-            return;
-        }
-        let id = self.main_view.inline_id;
-        let name = self.main_view.inline_text.clone();
-        let result = match kind {
-            1 => self
-                .collections
-                .iter()
-                .find(|c| c.id == id)
-                .cloned()
-                .ok_or_else(|| {
-                    Error::Invalid(i18n::t("分类已不存在", "Category no longer exists").into())
-                })
-                .and_then(|c| self.store.save_collection(Some(id), c.parent_id, &name)),
-            3 => self.store.save_collection(None, None, &name),
-            _ => self.store.save_collection(None, Some(id), &name),
-        };
-        match result {
-            Ok(created) => {
-                if kind == 3 {
-                    self.group = created;
-                    self.collection = created;
-                }
-                if kind == 4 {
-                    self.group = id;
-                    self.collection = created;
-                }
-                self.main_view.inline_kind = 0;
-                self.main_view.inline_error.clear();
-                self.report_refresh(app);
-            }
-            Err(e) => self.main_view.inline_error = e.to_string(),
-        }
-    }
-
     fn step_group(&mut self, step: i32, app: &AppControl<'_>) {
         let groups: Vec<i64> = self
             .collections
@@ -5485,129 +4963,27 @@ impl CpuiApp {
     }
 
     // -------------------------------------------------------------------------
-    // Dialogs, file import queue, and linked-folder syncing
+    // File import queue and linked-folder syncing
     // -------------------------------------------------------------------------
 
-    pub fn dialog_in(&mut self, kind: DialogKind, destination: i64, app: &mut AppControl<'_>) {
-        if self.file_dialog_open() || !self.allowed(ShowSource::Settings, app) {
-            return;
-        }
-        if kind == DialogKind::AddFiles && self.settings.is_linked_category(destination) {
+    pub(crate) fn pick_and_add_files(&mut self, destination: i64) {
+        if self.settings.is_linked_category(destination) {
             self.status(i18n::t(
                 "关联文件夹分类为只读镜像，请直接将文件放入对应文件夹",
                 "Linked folder category is a read-only mirror; place files directly in the folder",
             ));
             return;
         }
-        if kind == DialogKind::RestoreBackup {
-            self.restore_generation = self.restore_generation.wrapping_add(1);
-            self.pending_import = None;
-            self.settings_state.restore_confirm = false;
-        }
-        self.file_dialog_kind = Some(kind);
-        self.user_summon_edge(app);
-        self.apply_main_topmost(self.wants_topmost(), app);
-        self.dialog_collection = destination;
-        let sink = self.events.clone();
-        std::thread::spawn(move || {
-            struct PanicReset(Option<EventSink>);
-            impl Drop for PanicReset {
-                fn drop(&mut self) {
-                    if let Some(sink) = self.0.take() {
-                        sink.send(AppEvent::Callback(Box::new(|app| {
-                            app.file_dialog_kind = None;
-                            app.focus_hide.reset();
-                            app.edge_since = Instant::now();
-                            app.defer_control(|app, ctrl| {
-                                app.restore_topmost_after_dialog(ctrl);
-                                app.evaluate(ctrl);
-                                app.schedule_interaction(ctrl);
-                                app.sync_poll_timer(ctrl);
-                            });
-                        })));
-                    }
-                }
-            }
-            let mut guard = PanicReset(Some(sink.clone()));
-            if kind == DialogKind::AddFiles {
-                let files = platform::pick_files();
-                guard.0 = None;
-                sink.send(AppEvent::FilesPicked(files));
+        self.run_file_dialog(platform::pick_files, move |app, paths| {
+            if paths.is_empty() {
                 return;
             }
-            let path = match kind {
-                DialogKind::EditorTarget | DialogKind::RelocateTarget => platform::pick_file(None),
-                DialogKind::ProtectedApp => {
-                    platform::pick_file(Some((i18n::t("程序", "Programs"), &["exe"])))
+            app.defer_control(move |app, ctrl| {
+                if let Err(e) = app.queue_files(paths, destination, ctrl) {
+                    app.status(e);
                 }
-                DialogKind::BackupDatabase => platform::save_file(
-                    Some((i18n::t("Raptim 备份", "Raptim backup"), &["db"])),
-                    "raptim-backup.db",
-                ),
-                DialogKind::EditorWorkingDir | DialogKind::LinkFolder => platform::pick_folder(),
-                DialogKind::RestoreBackup => platform::pick_file(Some((
-                    i18n::t("Raptim 备份", "Raptim backup"),
-                    &["db", "json"],
-                ))),
-                DialogKind::EditorIcon | DialogKind::EditorPeIcon => platform::pick_file(None),
-                DialogKind::AddFiles => unreachable!(),
-            };
-            let value = path
-                .map(|p| p.to_string_lossy().to_string())
-                .unwrap_or_default();
-            guard.0 = None;
-            sink.send(AppEvent::FileSelected { kind, value });
+            });
         });
-    }
-
-    fn handle_file_selected(
-        &mut self,
-        kind: DialogKind,
-        value: String,
-        app: &AppControl<'_>,
-    ) -> Result<()> {
-        if value.is_empty() {
-            return Ok(());
-        }
-        let path = PathBuf::from(&value);
-        match kind {
-            DialogKind::BackupDatabase => {
-                let database = self.data_dir.join("raptim.db");
-                let sink = self.events.clone();
-                std::thread::spawn(move || {
-                    let result = platform::dialogs::write_backup_atomic(&path, &database)
-                        .map_err(|error| error.to_string());
-                    sink.send(AppEvent::BackupFinished(result));
-                });
-            }
-            DialogKind::RestoreBackup => {
-                let generation = self.restore_generation;
-                let base = self.data_dir.clone();
-                let sink = self.events.clone();
-                self.settings_state.status = i18n::t("正在校验备份…", "Checking backup…").into();
-                std::thread::spawn(move || {
-                    let result = PreparedRestore::open(&path, &base)
-                        .map(Box::new)
-                        .map_err(|e| e.to_string());
-                    sink.send(AppEvent::RestorePrepared { generation, result });
-                });
-            }
-            DialogKind::LinkFolder => {
-                let cat_id = self.dialog_collection;
-                match self.store.set_linked_folder(cat_id, Some(value), false) {
-                    Ok(mut settings) => {
-                        paths::resolve_protected_apps(&mut settings, &self.data_dir);
-                        self.settings = settings;
-                        self.report_refresh(app);
-                        self.clear_linked_sync_throttle(cat_id);
-                        self.sync_linked_category(cat_id, true);
-                    }
-                    Err(e) => self.status(e),
-                }
-            }
-            _ => {}
-        }
-        Ok(())
     }
 
     fn queue_files(
@@ -5645,10 +5021,12 @@ impl CpuiApp {
         self.status(i18n::t("正在读取文件…", "Reading files…"));
         let paths = std::mem::take(&mut self.pending_files);
         let sink = self.events.clone();
-        std::thread::spawn(move || {
+        if !spawn_bg("raptim-import-files", move || {
             let result = importing::file_entries(paths).map_err(|e| e.to_string());
             sink.send(AppEvent::FilesReady(result));
-        });
+        }) {
+            self.importing = false;
+        }
     }
 
     pub(crate) fn clear_linked_sync_throttle(&mut self, cat_id: i64) {
@@ -5665,7 +5043,6 @@ impl CpuiApp {
 
     fn handle_linked_folder_action(&mut self, cat_id: i64, action: i32, app: &mut AppControl<'_>) {
         match action {
-            0 => self.dialog_in(DialogKind::LinkFolder, cat_id, app),
             1 => self.sync_linked_category(cat_id, true),
             2 => {
                 let Some(raw) = self.settings.linked_folder(cat_id) else {
@@ -5673,7 +5050,7 @@ impl CpuiApp {
                 };
                 let abs = paths::absolute(raw, &self.data_dir);
                 let sink = self.events.clone();
-                std::thread::spawn(move || {
+                spawn_bg("raptim-open-linked", move || {
                     if let Err(e) = platform::launch(&Target::Folder {
                         path: abs.to_string_lossy().into_owned(),
                     }) {
@@ -5736,7 +5113,7 @@ impl CpuiApp {
         let abs_dir = paths::absolute(&raw_path, &self.data_dir);
         let relative_base = self.settings.relative_paths.then(|| self.data_dir.clone());
         let sink = self.events.clone();
-        std::thread::spawn(move || {
+        if !spawn_bg("raptim-linked-sync", move || {
             let result =
                 importing::scan_linked_folder(&abs_dir, collection_id, relative_base.as_deref())
                     .map_err(|e| e.to_string());
@@ -5748,7 +5125,9 @@ impl CpuiApp {
                 manual,
                 result,
             });
-        });
+        }) {
+            self.linked_sync_inflight.remove(&collection_id);
+        }
     }
 
     fn sync_visible_linked_categories(&mut self, manual: bool) {
@@ -5799,7 +5178,7 @@ impl CpuiApp {
         }
         let relative_base = self.settings.relative_paths.then(|| self.data_dir.clone());
         let sink = self.events.clone();
-        std::thread::spawn(move || {
+        if !spawn_bg("raptim-linked-sync-all", move || {
             for (generation, collection_id, raw_path, abs_dir) in jobs {
                 let result = importing::scan_linked_folder(
                     &abs_dir,
@@ -5816,7 +5195,9 @@ impl CpuiApp {
                     result,
                 });
             }
-        });
+        }) {
+            self.linked_sync_inflight.clear();
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -6109,7 +5490,7 @@ mod tests {
         // File-dialog open variant shows Settings unfocused instead of stealing focus.
         let (mut app_fd, waker_fd, _) = headless_with_waker();
         app_fd.main_opened = true;
-        app_fd.file_dialog_kind = Some(DialogKind::BackupDatabase);
+        app_fd.file_dialog_active = true;
         app_fd.defer_control(|this, ctrl| this.request_open_settings_window(ctrl));
         let _ = cpui::doctest::update_with(&[WINDOW_MAIN], &[], &waker_fd, |ctrl| {
             app_fd.on_update(ctrl);

@@ -744,13 +744,15 @@ pub fn start_update_check(app: &mut CpuiApp) {
     let generation = app.settings_state.update_check_generation;
     app.settings_state.checking_update = true;
     app.settings_state.status.clear();
-    let sink = app.events.clone();
-    std::thread::spawn(move || {
-        let status = platform::check_github_release(env!("CARGO_PKG_VERSION"));
-        sink.send(AppEvent::Callback(Box::new(move |app| {
+    if !app.spawn_callback(
+        "raptim-check-update",
+        || platform::check_github_release(env!("CARGO_PKG_VERSION")),
+        move |app, status| {
             finish_update_check(app, generation, status);
-        })));
-    });
+        },
+    ) {
+        app.settings_state.checking_update = false;
+    }
 }
 
 pub fn finish_update_check(app: &mut CpuiApp, generation: u64, status: UpdateStatus) {
@@ -846,7 +848,7 @@ pub fn start_in_place_update(app: &mut CpuiApp) {
     app.settings_state.update_install = UpdateInstallPhase::DownloadingChecksums;
 
     let sink = app.events.clone();
-    std::thread::spawn(move || {
+    if !crate::state::spawn_bg("raptim-stage-update", move || {
         let sink_progress = sink.clone();
         let result = platform::stage_in_place_update(
             &info,
@@ -878,7 +880,10 @@ pub fn start_in_place_update(app: &mut CpuiApp) {
         sink.send(AppEvent::Callback(Box::new(move |app| {
             finish_update_staging(app, generation, result);
         })));
-    });
+    }) {
+        app.settings_state.update_cancel = None;
+        app.settings_state.update_install = UpdateInstallPhase::Idle;
+    }
 }
 
 fn finish_update_staging(
@@ -916,10 +921,10 @@ fn finish_update_staging(
             app.settings_state.update_install = UpdateInstallPhase::BackingUp;
             app.settings_state.update_cancel = None;
             let data_dir = app.data_dir.clone();
-            let sink = app.events.clone();
-            std::thread::spawn(move || {
-                let backup = platform::write_pre_update_backup(&data_dir);
-                sink.send(AppEvent::Callback(Box::new(move |app| {
+            app.spawn_callback(
+                "raptim-pre-update-backup",
+                move || (staged, platform::write_pre_update_backup(&data_dir)),
+                move |app, (staged, backup)| {
                     if generation != app.settings_state.update_install_generation {
                         staged.cleanup();
                         return;
@@ -943,8 +948,8 @@ fn finish_update_staging(
                             );
                         }
                     }
-                })));
-            });
+                },
+            );
         }
         Err(UpdateError::Cancelled) => {
             app.settings_state.update_cancel = None;
@@ -974,15 +979,15 @@ pub fn cancel_in_place_update(app: &mut CpuiApp) {
 }
 
 pub fn open_external_url(app: &CpuiApp, url: String) {
-    let sink = app.events.clone();
-    std::thread::spawn(move || {
-        if let Err(e) = platform::launch(&Target::Url { url }) {
-            let message = e.message();
-            sink.send(AppEvent::Callback(Box::new(move |app| {
-                app.settings_state.status = message;
-            })));
-        }
-    });
+    app.spawn_callback(
+        "raptim-open-url",
+        move || platform::launch(&Target::Url { url }),
+        |app, res| {
+            if let Err(e) = res {
+                app.settings_state.status = e.message();
+            }
+        },
+    );
 }
 
 pub fn open_backup_dialog(app: &mut CpuiApp) {
@@ -995,11 +1000,13 @@ pub fn open_backup_dialog(app: &mut CpuiApp) {
                 return;
             };
             app.settings_state.status = i18n::t("正在备份…", "Backing up…").into();
-            let sink = app.events.clone();
-            std::thread::spawn(move || {
-                let result = platform::dialogs::write_backup_atomic(&path, &database)
-                    .map_err(|e| e.to_string());
-                sink.send(AppEvent::Callback(Box::new(move |app| match result {
+            app.spawn_callback(
+                "raptim-backup-db",
+                move || {
+                    platform::dialogs::write_backup_atomic(&path, &database)
+                        .map_err(|e| e.to_string())
+                },
+                |app, result| match result {
                     Ok(()) => {
                         app.settings_state.status = i18n::t("已备份", "Backup saved").into();
                         app.settings_state.mark_saved();
@@ -1007,8 +1014,8 @@ pub fn open_backup_dialog(app: &mut CpuiApp) {
                     Err(error) => {
                         app.settings_state.status = error;
                     }
-                })));
-            });
+                },
+            );
         },
     );
 }
@@ -1047,7 +1054,7 @@ pub fn open_restore_dialog(app: &mut CpuiApp) {
             }
             app.settings_state.status = i18n::t("正在校验备份…", "Checking backup…").into();
             let sink = app.events.clone();
-            std::thread::spawn(move || {
+            crate::state::spawn_bg("raptim-prepare-restore", move || {
                 let result = storage::PreparedRestore::open(&path, &base)
                     .map(Box::new)
                     .map_err(|e| e.to_string());

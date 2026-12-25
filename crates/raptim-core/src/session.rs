@@ -251,19 +251,6 @@ impl DragState {
     }
 }
 
-#[derive(Default)]
-pub struct ProtectionResume(pub Option<WindowState>);
-impl ProtectionResume {
-    pub fn enter(&mut self, visible: bool, edge_hide: bool, pinned: bool, state: &WindowState) {
-        self.0 = (visible && edge_hide && !pinned && state.edge.is_some()).then(|| state.clone());
-    }
-    pub fn cancel(&mut self) {
-        self.0 = None;
-    }
-    pub fn take(&mut self, edge_hide: bool, pinned: bool) -> Option<WindowState> {
-        self.0.take().filter(|_| edge_hide && !pinned)
-    }
-}
 impl WindowState {
     pub fn valid_geometry(&self) -> bool {
         self.width.is_finite()
@@ -318,7 +305,6 @@ impl From<i32> for SearchScope {
 #[derive(Default)]
 pub struct Browsing {
     pub collapsed: HashSet<i64>,
-    pub views: HashMap<i64, (f32, i32)>,
     pub group_categories: HashMap<i64, i64>,
     pub selected: HashSet<i64>,
     pub anchor: Option<i64>,
@@ -385,42 +371,7 @@ mod tests {
         assert_eq!(browsing.ordered_selection(&[5], 1..=5), [5, 2, 4]);
     }
     #[test]
-    fn protection_resume_requires_visible_unpinned_docked_window_and_is_consumed() {
-        let state = WindowState {
-            width: 440.,
-            height: 640.,
-            edge: Some(0),
-            ..Default::default()
-        };
-        let mut resume = ProtectionResume::default();
-        for (visible, enabled, pinned) in [
-            (false, true, false),
-            (true, false, false),
-            (true, true, true),
-        ] {
-            resume.enter(visible, enabled, pinned, &state);
-            assert!(resume.take(true, false).is_none());
-        }
-        resume.enter(
-            true,
-            true,
-            false,
-            &WindowState {
-                edge: None,
-                ..state.clone()
-            },
-        );
-        assert!(resume.take(true, false).is_none());
-        resume.enter(true, true, false, &state);
-        assert_eq!(resume.take(true, false), Some(state.clone()));
-        assert!(resume.take(true, false).is_none());
-        resume.enter(true, true, false, &state);
-        resume.cancel();
-        assert!(resume.take(true, false).is_none());
-        resume.enter(true, true, false, &state);
-        assert!(resume.take(false, false).is_none());
-        resume.enter(true, true, false, &state);
-        assert!(resume.take(true, true).is_none());
+    fn window_state_defaults_missing_fields() {
         let old: WindowState = serde_json::from_str(r#"{"width":440,"height":640}"#).unwrap();
         assert!(!old.always_on_top);
         assert!(old.collapsed.is_empty());

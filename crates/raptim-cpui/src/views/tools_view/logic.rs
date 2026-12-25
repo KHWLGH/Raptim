@@ -123,14 +123,16 @@ pub fn start_discover_scan(app: &mut CpuiApp) {
 
     let generation = app.tools_state.discover_generation;
     let sink = app.events.clone();
-    std::thread::spawn(move || {
+    if !crate::state::spawn_bg("raptim-discover-apps", move || {
         let apps = platform::discover_installed_entries();
         sink.send(AppEvent::DiscoveredAppsReady {
             generation,
             collection_id: target,
             apps,
         });
-    });
+    }) {
+        app.tools_state.discover_loading = false;
+    }
 }
 
 /// Imports all checked discovered apps into the resolved target category and kicks off
@@ -273,7 +275,7 @@ pub fn begin_external_import_pick(app: &mut CpuiApp, source_id: &str) {
             let sink = app.events.clone();
             let source_id = source_id_owned.clone();
             let generation = app.tools_state.import_generation;
-            std::thread::spawn(move || {
+            if !crate::state::spawn_bg("raptim-parse-import", move || {
                 let result =
                     data_import::parse_import_file(&source_id, &path).map_err(|e| e.to_string());
                 sink.send(AppEvent::ImportParsed {
@@ -282,7 +284,9 @@ pub fn begin_external_import_pick(app: &mut CpuiApp, source_id: &str) {
                     path,
                     result,
                 });
-            });
+            }) {
+                app.tools_state.import_busy_source = None;
+            }
         },
     );
 }
@@ -307,7 +311,7 @@ pub fn begin_external_import_apply(
         .count();
     let warnings = data.warnings.len();
     let sink = app.events.clone();
-    std::thread::spawn(move || {
+    if !crate::state::spawn_bg("raptim-apply-import", move || {
         let result = data_import::apply_import_in_database(
             &db_path,
             &data,
@@ -329,7 +333,10 @@ pub fn begin_external_import_apply(
             epoch,
             result,
         });
-    });
+    }) {
+        app.import_apply_inflight = false;
+        app.tools_state.import_busy_source = None;
+    }
 }
 
 pub fn apply_external_import_completion(app: &mut CpuiApp, payload: ImportApplyPayload) -> String {
@@ -576,49 +583,52 @@ pub fn start_broken_check(app: &mut CpuiApp) {
         .map(|e| (e.id, e.name.clone(), e.target.clone()))
         .collect();
     let data_dir = app.data_dir.clone();
-    let sink = app.events.clone();
+    if !app.spawn_callback(
+        "raptim-broken-scan",
+        move || {
+            let needs_apps = entries
+                .iter()
+                .any(|(_, _, target)| matches!(target, Target::App { .. }));
+            let installed: HashSet<String> = if needs_apps {
+                platform::installed_apps()
+                    .into_iter()
+                    .map(|(aumid, _)| aumid.to_lowercase())
+                    .collect()
+            } else {
+                HashSet::new()
+            };
+            let path_env = std::env::var_os("PATH");
+            let pathext_env = std::env::var_os("PATHEXT");
 
-    std::thread::spawn(move || {
-        let needs_apps = entries
-            .iter()
-            .any(|(_, _, target)| matches!(target, Target::App { .. }));
-        let installed: HashSet<String> = if needs_apps {
-            platform::installed_apps()
-                .into_iter()
-                .map(|(aumid, _)| aumid.to_lowercase())
-                .collect()
-        } else {
-            HashSet::new()
-        };
-        let path_env = std::env::var_os("PATH");
-        let pathext_env = std::env::var_os("PATHEXT");
-
-        let mut found = Vec::new();
-        for (id, name, target) in entries {
-            if let Some(reason) = classify_broken_target(
-                &target,
-                &data_dir,
-                &installed,
-                path_env.as_deref(),
-                pathext_env.as_deref(),
-            ) {
-                found.push(BrokenItem {
-                    id,
-                    name,
-                    target: target.value().to_string(),
-                    reason: reason.label().to_string(),
-                    relocatable: target.relocatable(),
-                });
+            let mut found = Vec::new();
+            for (id, name, target) in entries {
+                if let Some(reason) = classify_broken_target(
+                    &target,
+                    &data_dir,
+                    &installed,
+                    path_env.as_deref(),
+                    pathext_env.as_deref(),
+                ) {
+                    found.push(BrokenItem {
+                        id,
+                        name,
+                        target: target.value().to_string(),
+                        reason: reason.label().to_string(),
+                        relocatable: target.relocatable(),
+                    });
+                }
             }
-        }
-
-        sink.send(AppEvent::Callback(Box::new(move |app| {
+            found
+        },
+        move |app, found| {
             if app.tools_state.broken_open && app.tools_state.broken_generation == generation {
                 app.tools_state.broken_items = found;
                 app.tools_state.broken_loading = false;
             }
-        })));
-    });
+        },
+    ) {
+        app.tools_state.broken_loading = false;
+    }
 }
 
 /// Opens a native file or folder picker to relocate a broken item, keeping `arguments`,
