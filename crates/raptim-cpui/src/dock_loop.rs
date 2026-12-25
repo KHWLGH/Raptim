@@ -17,7 +17,9 @@ use raptim_core::{
     menus::{self, MenuContext, MenuDestination, MenuEntry, MenuNode, Region},
     model::{Collection, Entry, Error, Result, Settings, Target, step_ui_scale_percent},
     paths,
-    platform::{self, HookConfig, NativeSignal, NativeWindow, drop_target::DropEvent},
+    platform::{
+        self, MouseHookConfig, NativeSignal, NativeWindow, SummonTrigger, drop_target::DropEvent,
+    },
     policy::{AutoHideGuard, Protection, ShowSource, decide},
     session::{self, DragState, MainWindowPhase, SearchScope, WindowState},
     storage::{PreparedRestore, Store},
@@ -83,6 +85,19 @@ pub(crate) fn should_defer_post_hide_cleanup(native_visible: bool) -> bool {
     native_visible
 }
 
+fn trigger_for_source(source: ShowSource) -> Option<SummonTrigger> {
+    match source {
+        ShowSource::Hotkey => Some(SummonTrigger::Hotkey),
+        ShowSource::MiddleClick => Some(SummonTrigger::MiddleClick),
+        ShowSource::DesktopDoubleClick => Some(SummonTrigger::DesktopDoubleClick),
+        ShowSource::TaskbarDoubleClick => Some(SummonTrigger::TaskbarDoubleClick),
+        ShowSource::EdgeHover => Some(SummonTrigger::EdgeHover),
+        ShowSource::Tray => Some(SummonTrigger::Tray),
+        ShowSource::SecondaryInstance => Some(SummonTrigger::SecondaryInstance),
+        _ => None,
+    }
+}
+
 pub(crate) fn should_reposition_on_summon(
     source: ShowSource,
     summon_pos: u8,
@@ -90,7 +105,7 @@ pub(crate) fn should_reposition_on_summon(
     dragging: bool,
     sizing: bool,
 ) -> bool {
-    matches!(source, ShowSource::Hotkey | ShowSource::MiddleClick)
+    trigger_for_source(source).is_some_and(SummonTrigger::applies_summon_position)
         && summon_pos != Settings::SUMMON_POSITION_REMEMBER
         && !auxiliary_open
         && !dragging
@@ -128,7 +143,8 @@ pub(crate) fn can_toggle_summon_off(
         && !modal_open
         && !tools_open
         && inline_kind == 0
-        && (!search_open || source == ShowSource::Hotkey)
+        && (!search_open
+            || trigger_for_source(source).is_some_and(SummonTrigger::dismisses_search_on_toggle))
         && !batch_mode
         && !more_open
 }
@@ -314,12 +330,7 @@ impl CpuiApp {
                 &self.settings.hotkey,
             )?;
             let mut mouse_hook = platform::MouseHook::new(Arc::clone(&notify));
-            mouse_hook.configure(HookConfig {
-                enabled: self.settings.middle_click_summon && self.policy.hotkey_enabled(),
-                long_press: self.settings.middle_click_long_press,
-                desktop_taskbar_only: self.settings.middle_click_scope
-                    == Settings::MIDDLE_CLICK_SCOPE_DESKTOP_TASKBAR,
-            });
+            mouse_hook.configure(self.mouse_hook_config(self.policy.hotkey_enabled()));
             if let Some(instance) = &mut self._instance {
                 instance.listen(Arc::clone(&notify));
             }
@@ -727,18 +738,8 @@ impl CpuiApp {
                     }
                 }
                 match signal {
-                    NativeSignal::HotkeyPressed => {
-                        if (self.settings_hwnd_initialized
-                            && shell::is_recording_alt_held(self.settings_hwnd(app)))
-                            || (self.editor_hwnd_initialized
-                                && shell::is_recording_alt_held(self.editor_hwnd(app)))
-                        {
-                            return;
-                        }
-                        self.toggle_summon_visibility(ShowSource::Hotkey, app)
-                    }
-                    NativeSignal::MiddleClickSummon => {
-                        self.toggle_summon_visibility(ShowSource::MiddleClick, app)
+                    NativeSignal::Summon(trigger) => {
+                        self.handle_summon(trigger, app);
                     }
                     NativeSignal::StatusMessage(text) => self.status(text),
                     NativeSignal::TrayShow => self.show_main(ShowSource::Tray, app),
@@ -1067,6 +1068,7 @@ impl CpuiApp {
                                 .policy
                                 .allows(ShowSource::Restore, self.policy.ticket())
                         {
+                            self.summon_return_anchor = None;
                             self.restore_dock_collapsed(Some(anchor), false, app);
                         }
                         if self.settings.recent_items && self.icon_index.contains_key(&id) {
@@ -1156,6 +1158,9 @@ impl CpuiApp {
                     .get(&id)
                     .copied()
                     .unwrap_or(id);
+                if !self.main_view.batch_mode {
+                    self.browsing.clear_selection();
+                }
                 self.rebuild_navigation();
                 self.update_visible_icons(app);
                 self.sync_visible_linked_categories(false);
@@ -1165,6 +1170,9 @@ impl CpuiApp {
                 self.browsing
                     .group_categories
                     .insert(self.group, self.collection);
+                if !self.main_view.batch_mode {
+                    self.browsing.clear_selection();
+                }
                 self.rebuild_navigation();
                 self.update_visible_icons(app);
                 self.sync_visible_linked_categories(false);
@@ -1180,6 +1188,9 @@ impl CpuiApp {
                 if self.main_view.search_open {
                     self.dismiss_search_state(app);
                 } else {
+                    if !self.main_view.batch_mode {
+                        self.browsing.clear_selection();
+                    }
                     self.main_view.search_open = true;
                     self.main_view.search_from_typing = false;
                     self.main_view.focus_search_next = true;
@@ -2406,6 +2417,7 @@ impl CpuiApp {
             self.sync_dock_overhang_force(true, app);
             shell::decorate(hwnd);
         }
+        self.summon_return_anchor = None;
         self.edge_since = now;
         self.save_window(true, app);
     }
@@ -2467,7 +2479,7 @@ impl CpuiApp {
                 threshold_px,
                 saved_anchor,
             } => {
-                if !platform::any_mouse_button_down() {
+                if !platform::mouse_down() {
                     let moved = platform::take_drag_moved(hwnd);
                     platform::cancel_launcher_drag(hwnd);
                     self.drag = DragState::Idle;
@@ -2493,7 +2505,7 @@ impl CpuiApp {
                 return;
             }
             DragState::Active { .. } => {
-                if !platform::any_mouse_button_down() {
+                if !platform::mouse_down() {
                     let _ = platform::take_drag_moved(hwnd);
                     platform::cancel_launcher_drag(hwnd);
                     self.drag = DragState::Idle;
@@ -2947,6 +2959,33 @@ impl CpuiApp {
         self.evaluate(app);
     }
 
+    fn mouse_hook_config(&self, allowed: bool) -> MouseHookConfig {
+        MouseHookConfig {
+            middle_click: self.settings.middle_click_summon && allowed,
+            middle_long_press: self.settings.middle_click_long_press,
+            middle_desktop_taskbar_only: self.settings.middle_click_scope
+                == Settings::MIDDLE_CLICK_SCOPE_DESKTOP_TASKBAR,
+            double_click_desktop: self.settings.double_click_desktop_summon && allowed,
+            double_click_taskbar: self.settings.double_click_taskbar_summon && allowed,
+        }
+    }
+
+    pub fn handle_summon(&mut self, trigger: SummonTrigger, app: &mut AppControl<'_>) {
+        if trigger == SummonTrigger::Hotkey
+            && ((self.settings_hwnd_initialized
+                && shell::is_recording_alt_held(self.settings_hwnd(app)))
+                || (self.editor_hwnd_initialized
+                    && shell::is_recording_alt_held(self.editor_hwnd(app))))
+        {
+            return;
+        }
+        if trigger.is_toggleable() {
+            self.toggle_summon_visibility(trigger.show_source(), app);
+        } else {
+            self.show_main(trigger.show_source(), app);
+        }
+    }
+
     pub fn sync_summon_inputs(&mut self) {
         let recording = self.settings_state.recording_hotkey
             || self.settings_state.recording_pin_shortcut
@@ -2958,13 +2997,9 @@ impl CpuiApp {
             );
         }
         let hook_allowed = self.policy.hotkey_enabled() && !recording;
+        let hook_config = self.mouse_hook_config(hook_allowed);
         if let Some(mouse_hook) = &mut self.mouse_hook {
-            mouse_hook.configure(HookConfig {
-                enabled: self.settings.middle_click_summon && hook_allowed,
-                long_press: self.settings.middle_click_long_press,
-                desktop_taskbar_only: self.settings.middle_click_scope
-                    == Settings::MIDDLE_CLICK_SCOPE_DESKTOP_TASKBAR,
-            });
+            mouse_hook.configure(hook_config);
         }
     }
 
@@ -3086,40 +3121,65 @@ impl CpuiApp {
         }
     }
 
-    pub fn hide_all(&mut self, app: &mut AppControl<'_>) {
-        if can_return_to_dock_on_hide(
-            self.settings.keep_dock_on_summon,
-            self.settings.effective_edge_hide(),
-            self.main_view.pinned,
-            self.position_restored,
-            self.policy.protection() == Protection::Normal,
-            self.settings_state.open || self.editor_state.open,
-        ) {
-            let anchor = self.phase.dock_anchor().cloned().or_else(|| {
-                self.saved_window
-                    .edge
-                    .and_then(Edge::from_id)
-                    .and_then(|edge| self.anchor_from_saved(edge))
-            });
-            if let Some(anchor) = anchor {
-                self.restore_dock_collapsed(Some(anchor), false, app);
-                self.save_window(true, app);
-                self.schedule_interaction(app);
-                return;
-            }
+    pub fn hide_for_focus_release(&mut self, app: &mut AppControl<'_>) {
+        if self.settings.effective_edge_hide() && !self.main_view.pinned {
+            self.restore_dock_after_launch = self
+                .phase
+                .dock_anchor()
+                .cloned()
+                .or_else(|| self.summon_return_anchor.clone());
+        } else {
+            self.restore_dock_after_launch = None;
         }
         self.save_window(true, app);
         self.phase.hide_to_tray();
-        if self.settings.keep_dock_on_summon
-            && self.settings.effective_edge_hide()
-            && let Some(edge) = self.saved_window.edge.and_then(Edge::from_id)
+        self.edge_motion = None;
+        self.edge_progress = 0.0;
+        self.dock_had_focus = false;
+        self.dismiss_search_state(app);
+        self.hide_windows(app);
+    }
+
+    pub fn hide_all(&mut self, app: &mut AppControl<'_>) {
+        self.dismiss_search_state(app);
+        self.clear_grid_focus();
+        self.settings_state.recording_hotkey = false;
+        self.settings_state.recording_pin_shortcut = false;
+        self.editor_state.recording_keystroke = false;
+        self.sync_summon_inputs();
+        self.main_view.more_open = false;
+
+        if let Some(anchor) = self.summon_return_anchor.clone()
+            && can_return_to_dock_on_hide(
+                self.settings.keep_dock_on_summon,
+                self.settings.effective_edge_hide(),
+                self.main_view.pinned,
+                self.position_restored,
+                true,
+                self.settings_state.open || self.editor_state.open,
+            )
+            && self.allowed(ShowSource::Restore, app)
         {
+            self.summon_return_anchor = None;
+            self.restore_dock_collapsed(Some(anchor), false, app);
+            self.save_window(true, app);
+            self.schedule_interaction(app);
+            return;
+        }
+
+        self.save_window(true, app);
+        let keep_edge = self
+            .summon_return_anchor
+            .as_ref()
+            .filter(|_| self.settings.keep_dock_on_summon && self.settings.effective_edge_hide())
+            .map(|a| a.edge);
+        self.phase.hide_to_tray();
+        if let Some(edge) = keep_edge {
             self.phase = MainWindowPhase::hidden(Some(edge));
         }
         self.edge_motion = None;
         self.edge_progress = 0.0;
         self.dock_had_focus = false;
-        self.dismiss_search_state(app);
         self.hide_windows(app);
     }
 
@@ -3427,6 +3487,7 @@ impl CpuiApp {
             ));
         }
         self.restore_dock_after_launch = None;
+        self.summon_return_anchor = None;
         self.edge_motion = None;
         self.edge_progress = 0.0;
         self.edge_hold.clear();
@@ -3549,6 +3610,23 @@ impl CpuiApp {
             self.drag.is_engaged(),
             platform::is_sizing(hwnd),
         );
+        let preserved_anchor = if reposition
+            && self.settings.keep_dock_on_summon
+            && self.settings.effective_edge_hide()
+        {
+            self.phase
+                .dock_anchor()
+                .cloned()
+                .or_else(|| self.summon_return_anchor.clone())
+                .or_else(|| {
+                    self.saved_window
+                        .edge
+                        .and_then(Edge::from_id)
+                        .and_then(|edge| self.anchor_from_saved(edge))
+                })
+        } else {
+            None
+        };
         let at_cursor = summon_pos == Settings::SUMMON_POSITION_AT_CURSOR;
         let mut positioned = false;
         if reposition && platform::native_ready(hwnd) {
@@ -3559,6 +3637,7 @@ impl CpuiApp {
                 self.position_restored = true;
                 self.phase.float_window();
             }
+            self.summon_return_anchor = preserved_anchor.clone();
         }
         if !already_visible
             && !reposition
@@ -3582,6 +3661,7 @@ impl CpuiApp {
             self.main_effective_scale = eff_scale;
             self.main_target_zoom = (eff_scale / anchor.os_scale.max(0.5)).clamp(0.5, 3.0);
             self.phase.dock_at(anchor, false, false);
+            self.summon_return_anchor = None;
             self.edge_progress = 0.0;
             self.edge_motion = None;
             self.sync_dock_overhang_force(true, app);
@@ -3604,6 +3684,7 @@ impl CpuiApp {
             shell::finish_edge_motion(hwnd);
             self.position_main_for_summon(at_cursor, app);
             self.phase.float_window();
+            self.summon_return_anchor = preserved_anchor;
         }
         shell::launcher_window(hwnd);
 
@@ -3743,24 +3824,24 @@ impl CpuiApp {
             let Some((actual, work)) = self.main_geometry(app) else {
                 return;
             };
-            if self.settings.keep_dock_on_summon
+            if let Some(return_anchor) = self.summon_return_anchor.as_ref()
+                && self.settings.keep_dock_on_summon
                 && self.settings.effective_edge_hide()
-                && let Some(saved_edge) = self.saved_window.edge.and_then(Edge::from_id)
             {
-                // Temporary floating position after hotkey summon: retain original dock spot.
+                // Temporary floating position after summon: retain original dock anchor.
                 (
                     Rect {
-                        x: self.saved_window.x,
-                        y: self.saved_window.y,
+                        x: return_anchor.visible.x,
+                        y: return_anchor.visible.y,
                         ..actual
                     },
                     work,
-                    if self.saved_window.monitor.is_empty() {
+                    if return_anchor.monitor.is_empty() {
                         platform::monitor_name(actual)
                     } else {
-                        self.saved_window.monitor.clone()
+                        return_anchor.monitor.clone()
                     },
-                    Some(saved_edge as u8),
+                    Some(return_anchor.edge as u8),
                 )
             } else {
                 (actual, work, platform::monitor_name(actual), None)
@@ -3883,6 +3964,9 @@ impl CpuiApp {
         }
         let keep_dock_active =
             self.settings.keep_dock_on_summon && self.settings.effective_edge_hide();
+        if !keep_dock_active {
+            self.summon_return_anchor = None;
+        }
         if (self.settings.effective_summon_position() != previous.effective_summon_position()
             || (previous.keep_dock_on_summon && !self.settings.keep_dock_on_summon))
             && !keep_dock_active
@@ -3994,15 +4078,7 @@ impl CpuiApp {
         let release_focus = matches!(target, Target::Keystroke { .. })
             || matches!(target, Target::SystemAction { action } if action.needs_hide_before_run());
         if release_focus {
-            if self.phase.dock_anchor().is_some()
-                && self.settings.effective_edge_hide()
-                && !self.main_view.pinned
-            {
-                self.restore_dock_after_launch = self.phase.dock_anchor().cloned();
-            } else {
-                self.restore_dock_after_launch = None;
-            }
-            self.hide_all(app);
+            self.hide_for_focus_release(app);
         } else if self.settings.hide_after_launch && !self.auto_hide_guard(app).blocks_launch_hide()
         {
             self.hide_after_launch_action(app);
@@ -5400,6 +5476,9 @@ impl CpuiApp {
         };
         self.collection = category;
         self.browsing.group_categories.insert(self.group, category);
+        if !self.main_view.batch_mode {
+            self.browsing.clear_selection();
+        }
         self.rebuild_navigation();
         self.update_visible_icons(app);
         self.sync_visible_linked_categories(false);
@@ -6160,7 +6239,12 @@ mod tests {
 
     #[test]
     fn should_reposition_on_summon_matches_v022_contract() {
-        for source in [ShowSource::Hotkey, ShowSource::MiddleClick] {
+        for source in [
+            ShowSource::Hotkey,
+            ShowSource::MiddleClick,
+            ShowSource::DesktopDoubleClick,
+            ShowSource::TaskbarDoubleClick,
+        ] {
             assert!(!should_reposition_on_summon(
                 source,
                 Settings::SUMMON_POSITION_REMEMBER,
@@ -6415,5 +6499,120 @@ mod tests {
     fn post_hide_cleanup_defers_only_while_native_window_is_visible() {
         assert!(should_defer_post_hide_cleanup(true));
         assert!(!should_defer_post_hide_cleanup(false));
+    }
+
+    #[test]
+    fn hide_all_clears_search_and_respects_policy_gate_with_summon_return_anchor() {
+        let (mut app, waker, _) = headless_with_waker();
+        let rect = Rect {
+            x: 0,
+            y: 0,
+            width: 400,
+            height: 540,
+        };
+        let work = Rect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1040,
+        };
+        let anchor = DockAnchor::new(Edge::Left, rect, work, 1.0, "DISPLAY1".into());
+        app.settings.keep_dock_on_summon = true;
+        app.settings.edge_hide = true;
+        app.position_restored = true;
+        app.summon_return_anchor = Some(anchor.clone());
+        app.main_view.search_open = true;
+        app.main_view.search_query = "note".into();
+        app.main_view.selected_id = 7;
+        app.main_view.keyboard_focus = true;
+        app.phase.float_window();
+
+        // While protection blocks ShowSource::Restore, hide_all must NOT call restore_dock_collapsed.
+        app.policy
+            .update(Protection::Fullscreen, Instant::now(), false);
+        let _ = cpui::doctest::update_with(&[WINDOW_MAIN], &[], &waker, |ctrl| {
+            app.hide_all(ctrl);
+        });
+        assert!(!app.main_view.search_open);
+        assert_eq!(app.main_view.selected_id, 0);
+        assert!(!app.main_view.keyboard_focus);
+        assert_eq!(app.phase.persisted_edge(), Some(Edge::Left));
+        assert!(matches!(app.phase, MainWindowPhase::Hidden { .. }));
+    }
+
+    #[test]
+    fn hide_for_focus_release_hides_window_and_preserves_return_anchor() {
+        let (mut app, waker, _) = headless_with_waker();
+        let rect = Rect {
+            x: 0,
+            y: 0,
+            width: 400,
+            height: 540,
+        };
+        let work = Rect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1040,
+        };
+        let anchor = DockAnchor::new(Edge::Right, rect, work, 1.0, "DISPLAY1".into());
+        app.settings.keep_dock_on_summon = true;
+        app.settings.edge_hide = true;
+        app.position_restored = true;
+        app.summon_return_anchor = Some(anchor.clone());
+        app.main_view.search_open = true;
+        app.phase.float_window();
+
+        let _ = cpui::doctest::update_with(&[WINDOW_MAIN], &[], &waker, |ctrl| {
+            app.hide_for_focus_release(ctrl);
+        });
+        assert!(matches!(app.phase, MainWindowPhase::Hidden { .. }));
+        assert_eq!(app.restore_dock_after_launch, Some(anchor));
+        assert!(!app.main_view.search_open);
+    }
+
+    #[test]
+    fn manual_undock_clears_summon_return_anchor() {
+        let (mut app, waker, _) = headless_with_waker();
+        let rect = Rect {
+            x: 500,
+            y: 250,
+            width: 400,
+            height: 540,
+        };
+        let work = Rect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1040,
+        };
+        let anchor = DockAnchor::new(
+            Edge::TopRight,
+            Rect {
+                x: 1520,
+                y: 0,
+                width: 400,
+                height: 540,
+            },
+            work,
+            1.0,
+            "DISPLAY1".into(),
+        );
+        app.settings.keep_dock_on_summon = true;
+        app.settings.edge_hide = true;
+        app.position_restored = true;
+        app.summon_return_anchor = Some(anchor);
+        app.phase.float_window();
+
+        let _ = cpui::doctest::update_with(&[WINDOW_MAIN], &[], &waker, |ctrl| {
+            app.finish_launcher_drag_release(
+                0,
+                Some((rect, work)),
+                (700, 300),
+                Instant::now(),
+                ctrl,
+            );
+        });
+        assert_eq!(app.summon_return_anchor, None);
     }
 }

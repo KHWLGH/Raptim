@@ -1615,6 +1615,47 @@ impl Store {
     pub fn drop_clashes(&self, id: i64, category: i64, copy: bool) -> Result<bool> {
         Ok(self.conn.query_row("SELECT EXISTS(SELECT 1 FROM entries source JOIN entries dest ON dest.collection_id=?2 AND dest.dup_key=source.dup_key WHERE source.id=?1 AND (?3 OR source.collection_id<>?2))", params![id,category,copy], |row| row.get(0))?)
     }
+    /// Returns `true` if moving/copying `ids` into `category` would clash with an existing
+    /// item in `category` or duplicate another item within the same incoming batch.
+    pub fn batch_drop_clashes(&self, ids: &[i64], category: i64, copy: bool) -> Result<bool> {
+        if ids.is_empty() {
+            return Ok(false);
+        }
+        let mut incoming = Vec::with_capacity(ids.len());
+        let mut stmt = self
+            .conn
+            .prepare("SELECT collection_id, dup_key FROM entries WHERE id=?1")?;
+        for &id in ids {
+            if let Some((col_id, dup_key)) = stmt
+                .query_row([id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+                .optional()?
+            {
+                if !copy && col_id == category {
+                    continue;
+                }
+                incoming.push(dup_key);
+            }
+        }
+        drop(stmt);
+        if incoming.is_empty() {
+            return Ok(false);
+        }
+        let mut dest_keys: HashSet<String> = HashSet::new();
+        let mut dstmt = self
+            .conn
+            .prepare("SELECT dup_key FROM entries WHERE collection_id=?1")?;
+        let rows = dstmt.query_map([category], |r| r.get::<_, String>(0))?;
+        for row in rows {
+            dest_keys.insert(row?);
+        }
+        drop(dstmt);
+        for key in incoming {
+            if !dest_keys.insert(key) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
     pub fn remove_with_undo(&mut self, ids: &[i64]) -> Result<()> {
         if ids.is_empty() {
             return Err(Error::Invalid(
@@ -2082,6 +2123,10 @@ impl Store {
         }
         drop(insert);
         let mut normalized_settings = data.settings.clone();
+        let imported_ids: HashSet<i64> = data.collections.iter().map(|c| c.id).collect();
+        normalized_settings
+            .collection_views
+            .retain(|id, _| imported_ids.contains(id));
         normalized_settings.edge_hide = normalized_settings.effective_edge_hide();
         normalized_settings.legacy_corner_enabled = false;
         tx.execute(
@@ -2337,6 +2382,7 @@ impl Store {
         tx.execute("DELETE FROM collections WHERE id=?1", [id])?;
         removed_ids.push(id);
         Self::prune_linked_folders_in(&tx, &removed_ids)?;
+        Self::prune_collection_views_in(&tx, &removed_ids)?;
         normalize_categories(&tx)?;
         tx.commit()?;
         Ok(())
@@ -4417,5 +4463,135 @@ mod tests {
 
         store.delete_collection_with_contents(cat).unwrap();
         assert!(store.settings().unwrap().collection_views.is_empty());
+    }
+
+    #[test]
+    fn migrate_delete_prunes_collection_views_and_prevents_id_reuse_inheritance() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("raptim.db");
+        let mut store = Store::open(&path).unwrap();
+        let dest = store.save_collection(None, Some(1), "Dest").unwrap();
+        let doomed = store.save_collection(None, Some(1), "Doomed").unwrap();
+        let mut settings = store.settings().unwrap();
+        let mut view = settings.view_for(doomed);
+        view.list_view = true;
+        settings.set_view_for(doomed, view);
+        store.save_settings(&settings).unwrap();
+        assert!(
+            store
+                .settings()
+                .unwrap()
+                .collection_views
+                .contains_key(&doomed)
+        );
+
+        store.migrate_delete(doomed, dest).unwrap();
+        assert!(
+            !store
+                .settings()
+                .unwrap()
+                .collection_views
+                .contains_key(&doomed),
+            "migrate_delete must prune view overrides for deleted categories"
+        );
+
+        let recreated = store.save_collection(None, Some(1), "Recreated").unwrap();
+        assert_eq!(recreated, doomed, "SQLite reuses the freed category ID");
+        assert!(
+            !store.settings().unwrap().view_for(recreated).list_view,
+            "new category reusing a deleted ID must not inherit the old view override"
+        );
+    }
+
+    #[test]
+    fn migrate_delete_group_prunes_dropped_empty_default_category_view() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("raptim.db");
+        let mut store = Store::open(&path).unwrap();
+        let g2 = store.save_collection(None, None, "Group 2").unwrap();
+        let empty_default = store
+            .collections()
+            .unwrap()
+            .into_iter()
+            .find(|c| c.parent_id == Some(g2))
+            .expect("creating a group auto-creates its default category")
+            .id;
+        let mut settings = store.settings().unwrap();
+        let mut view = settings.view_for(empty_default);
+        view.list_view = true;
+        view.compact_list = true;
+        settings.set_view_for(empty_default, view);
+        let mut gview = settings.view_for(g2);
+        gview.tile_view = true;
+        settings.set_view_for(g2, gview);
+        store.save_settings(&settings).unwrap();
+
+        store.migrate_delete(g2, 1).unwrap();
+        let after = store.settings().unwrap();
+        assert!(!after.collection_views.contains_key(&g2));
+        assert!(!after.collection_views.contains_key(&empty_default));
+    }
+
+    #[test]
+    fn replace_library_prunes_dangling_collection_views() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("raptim.db");
+        let mut store = Store::open(&path).unwrap();
+        let mut export = store.export().unwrap();
+        export.settings.collection_views.insert(
+            1,
+            CollectionView {
+                tile_view: Some(true),
+                ..CollectionView::default()
+            },
+        );
+        export.settings.collection_views.insert(
+            7777,
+            CollectionView {
+                list_view: Some(true),
+                ..CollectionView::default()
+            },
+        );
+        store.restore(&export).unwrap();
+        let restored = store.settings().unwrap();
+        assert!(restored.collection_views.contains_key(&1));
+        assert!(!restored.collection_views.contains_key(&7777));
+    }
+
+    #[test]
+    fn batch_drop_clashes_detects_dest_and_intra_batch_duplicates() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("raptim.db");
+        let mut store = Store::open(&path).unwrap();
+        let src_a = store.save_collection(None, Some(1), "SrcA").unwrap();
+        let src_b = store.save_collection(None, Some(1), "SrcB").unwrap();
+        let dest = store.save_collection(None, Some(1), "Dest").unwrap();
+        let clean = store.save_collection(None, Some(1), "Clean").unwrap();
+        let mut save = |cat: i64, name: &str, url: &str| {
+            store
+                .save_entry(&Entry {
+                    id: 0,
+                    collection_id: cat,
+                    name: name.into(),
+                    aliases: String::new(),
+                    notes: String::new(),
+                    target: Target::Url { url: url.into() },
+                    position: 0,
+                    icon: vec![],
+                })
+                .unwrap()
+        };
+        let a1 = save(src_a, "A1", "https://example.com/1");
+        let a2 = save(src_a, "A2", "https://example.com/2");
+        let b2 = save(src_b, "B2", "https://example.com/2");
+        let _d2 = save(dest, "D2", "https://example.com/2");
+
+        // Second item in batch clashes with existing item in `dest`.
+        assert!(store.batch_drop_clashes(&[a1, a2], dest, false).unwrap());
+        // Clean target accepts [a1, a2].
+        assert!(!store.batch_drop_clashes(&[a1, a2], clean, false).unwrap());
+        // Two items from different categories sharing a dup_key clash with each other.
+        assert!(store.batch_drop_clashes(&[a2, b2], clean, false).unwrap());
+        assert!(!store.batch_drop_clashes(&[], dest, false).unwrap());
     }
 }

@@ -225,6 +225,7 @@ impl CpuiApp {
             resize_grace_until: None,
             dock_overhang: None,
             restore_dock_after_launch: None,
+            summon_return_anchor: None,
             collapsed_far: false,
             dock_had_focus: false,
             edge_progress: 0.0,

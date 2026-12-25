@@ -28,7 +28,10 @@ pub(super) enum EscapeAction {
 
 /// Evaluates layered Escape priority over pure view state (excluding tools overlay which is
 /// handled separately so `tools_view` can clean up its own buffers first).
-pub(super) fn resolve_escape_layer(state: &MainViewState) -> EscapeAction {
+pub(super) fn resolve_escape_layer(
+    state: &MainViewState,
+    has_browsing_selection: bool,
+) -> EscapeAction {
     if state.drag.active.is_some() || state.drag.candidate.is_some() {
         EscapeAction::CancelledDrag
     } else if state.confirm_link.is_some()
@@ -48,7 +51,7 @@ pub(super) fn resolve_escape_layer(state: &MainViewState) -> EscapeAction {
         EscapeAction::ClosedSearch
     } else if state.batch_mode {
         EscapeAction::ExitedBatchMode
-    } else if state.selected_id != 0 {
+    } else if state.selected_id != 0 || has_browsing_selection {
         EscapeAction::ClearedSelection
     } else {
         EscapeAction::DelegateCollapseOrHide
@@ -463,7 +466,7 @@ pub(super) fn handle_keyboard(app: &mut CpuiApp, ui: &mut Ui<'_>, composing_bloc
             open_inline_rename(app, col_id);
             return;
         }
-        if app.main_view.selected_id != 0 {
+        if app.main_view.selected_id != 0 && app.browsing.selected.is_empty() {
             let id = app.main_view.selected_id;
             if !is_entry_linked(app, id) {
                 emit(app, UiCommand::OpenEditor(id));
@@ -472,8 +475,15 @@ pub(super) fn handle_keyboard(app: &mut CpuiApp, ui: &mut Ui<'_>, composing_bloc
         }
     }
 
-    // 9. Enter / Shift+Enter / Alt+Enter / Delete on focused item
-    if !non_grid && app.main_view.selected_id != 0 {
+    // 9. Enter / Shift+Enter / Alt+Enter / Delete on focused item (or non-batch marquee selection)
+    if !non_grid && !app.browsing.selected.is_empty() {
+        if ui.key_pressed(Key::Delete) && !ui.input().command && !any_alt && !ui.input().shift {
+            app.main_view.batch_popover_open = false;
+            app.main_view.batch_error.clear();
+            app.main_view.batch_confirm = true;
+            return;
+        }
+    } else if !non_grid && app.main_view.selected_id != 0 {
         let id = app.main_view.selected_id;
         let alt_enter = shortcuts.iter().any(|s| {
             s.key == KeyCode::Named(Key::Enter) && s.mods.alt && !s.mods.ctrl && !s.mods.shift
@@ -550,7 +560,7 @@ pub(super) fn handle_keyboard(app: &mut CpuiApp, ui: &mut Ui<'_>, composing_bloc
 
 fn handle_escape(app: &mut CpuiApp, ui: &mut Ui<'_>) {
     let _ = ui.take_key(Key::Escape);
-    match resolve_escape_layer(&app.main_view) {
+    match resolve_escape_layer(&app.main_view, !app.browsing.selected.is_empty()) {
         EscapeAction::CancelledDrag => {
             app.main_view.drag.cancel();
         }
@@ -590,6 +600,7 @@ fn handle_escape(app: &mut CpuiApp, ui: &mut Ui<'_>) {
             app.main_view.selected_id = 0;
             app.main_view.keyboard_focus = false;
             app.main_view.nav_focus = None;
+            app.browsing.clear_selection();
         }
         EscapeAction::DelegateCollapseOrHide => {
             emit(app, UiCommand::CollapseOrHideOnEscape);

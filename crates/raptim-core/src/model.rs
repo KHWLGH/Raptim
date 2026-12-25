@@ -1184,6 +1184,12 @@ pub struct Settings {
     pub middle_click_summon: bool,
     pub middle_click_long_press: bool,
     pub middle_click_scope: u8,
+    /// Double-click blank desktop area to summon/hide.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub double_click_desktop_summon: bool,
+    /// Double-click blank taskbar area to summon/hide.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub double_click_taskbar_summon: bool,
     pub autostart: bool,
     pub theme_mode: u8,
     pub language: u8,
@@ -1336,6 +1342,8 @@ impl Default for Settings {
             middle_click_summon: false,
             middle_click_long_press: true,
             middle_click_scope: Self::MIDDLE_CLICK_SCOPE_GLOBAL,
+            double_click_desktop_summon: false,
+            double_click_taskbar_summon: false,
             autostart: false,
             theme_mode: 0,
             language: 0,
@@ -1558,6 +1566,30 @@ mod tests {
         assert!(encoded.contains("\"keep_dock_on_summon\":true"));
         let decoded: Settings = serde_json::from_str(&encoded).unwrap();
         assert!(decoded.keep_dock_on_summon);
+    }
+
+    #[test]
+    fn double_click_summon_defaults_false_skips_default_serialization_and_round_trips() {
+        let defaults = Settings::default();
+        assert!(!defaults.double_click_desktop_summon);
+        assert!(!defaults.double_click_taskbar_summon);
+        let json = serde_json::to_value(&defaults).unwrap();
+        assert!(json.get("double_click_desktop_summon").is_none());
+        assert!(json.get("double_click_taskbar_summon").is_none());
+
+        let enabled = Settings {
+            double_click_desktop_summon: true,
+            double_click_taskbar_summon: true,
+            ..Settings::default()
+        };
+        let encoded = serde_json::to_string(&enabled).unwrap();
+        let decoded: Settings = serde_json::from_str(&encoded).unwrap();
+        assert!(decoded.double_click_desktop_summon);
+        assert!(decoded.double_click_taskbar_summon);
+
+        let legacy: Settings = serde_json::from_str(r#"{"icon_size":1}"#).unwrap();
+        assert!(!legacy.double_click_desktop_summon);
+        assert!(!legacy.double_click_taskbar_summon);
     }
     #[test]
     fn ui_scale_steps_cleanly_in_five_percent_increments() {

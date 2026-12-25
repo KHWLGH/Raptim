@@ -141,7 +141,7 @@ impl Drop for Pidl {
 /// Strongly-typed native background notifications, replacing magic integer codes `1..=21`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NativeSignal {
-    HotkeyPressed,
+    Summon(crate::summon::SummonTrigger),
     StatusMessage(String),
     TrayShow,
     TraySettings,
@@ -154,19 +154,17 @@ pub enum NativeSignal {
     TrayToggleProtectionBypass,
     DisplayChanged,
     SystemThemeChanged,
-    MiddleClickSummon,
     SessionEnding,
 }
 impl NativeSignal {
     pub fn requires_ticket(&self) -> bool {
         matches!(
             self,
-            Self::HotkeyPressed
+            Self::Summon(_)
                 | Self::TrayShow
                 | Self::TraySettings
                 | Self::TrayRestorePosition
                 | Self::SecondaryInstanceSummon
-                | Self::MiddleClickSummon
         )
     }
 }
@@ -1421,7 +1419,7 @@ unsafe extern "system" fn frame_proc(
                         return LRESULT(0);
                     }
                 }
-                WM_LBUTTONUP | WM_MBUTTONUP | WM_CANCELMODE => {
+                WM_LBUTTONUP | WM_CANCELMODE => {
                     if !GetPropW(hwnd, w!("Raptim.Drag")).is_invalid() {
                         clear_launcher_drag(hwnd);
                         let _ = ReleaseCapture();
@@ -2519,6 +2517,7 @@ mod updater;
 #[path = "web_icon.rs"]
 mod web_icon;
 
+pub use crate::summon::{MouseHookConfig, SummonTrigger};
 pub use autostart::{autostart_mismatch, set_autostart};
 pub use dialogs::{
     error_message_box, pick_file, pick_file_with_filters, pick_files, pick_folder, save_file,
@@ -2528,7 +2527,7 @@ pub use discovery::{
 };
 pub use frame_clock::FrameClock;
 pub use hotkey_worker::Hotkey;
-pub use mouse_hook::{HookConfig, MouseHook};
+pub use mouse_hook::MouseHook;
 pub use protection::{ForegroundWatch, ProtectionCache, collect_signals, protection};
 pub use release_check::{ReleaseInfo, UpdateStatus, check_github_release, validate_download_url};
 pub use shell_actions::{

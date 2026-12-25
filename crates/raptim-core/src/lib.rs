@@ -17,6 +17,7 @@ pub mod policy;
 pub mod search;
 pub mod session;
 pub mod storage;
+pub mod summon;
 pub(crate) mod url_norm;
 pub mod windowing;
 pub mod zip_read;

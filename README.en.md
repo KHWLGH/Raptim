@@ -58,7 +58,7 @@ Built natively with **Rust**, vendored **CPUI 0.4.0** (CPU software renderer), a
     <td width="50%" valign="top">
       <strong>🗂️ Groups, Linked Folders &amp; Flexible Views</strong><br />
       <sub><code>GRID · LIST · LINKED FOLDER</code></sub><br /><br />
-      Organize items in groups and categories with drag-and-drop reordering, cross-group moves, and read-only folder-linked subcategories (event-driven sync loading subfolders and files). Choose three grid sizes (with optional hidden icon labels), multi-column tile cards, standard/compact list, or collapsible waterfall view.
+      Organize items in groups and categories with drag-and-drop reordering, cross-group moves, and read-only folder-linked subcategories. Remembers independent views per collection (three grid sizes, tile cards, standard/compact list, or collapsible waterfall) with marquee multi-selection and atomic batch dragging.
     </td>
     <td width="50%" valign="top">
       <strong>🔍 Instant Search &amp; Full Keyboard Flow</strong><br />
@@ -75,7 +75,7 @@ Built natively with **Rust**, vendored **CPUI 0.4.0** (CPU software renderer), a
     <td width="50%" valign="top">
       <strong>📌 Edge Auto-Hide &amp; Flexible Summon</strong><br />
       <sub><code>EDGE DOCK · HOTKEY</code></sub><br /><br />
-      Drag the launcher to the left, right or top edge, or any corner of the work area. Move away to let it slide out of view and hover at its dock to reveal it (or turn hover reveal off for manual-only summoning). You can also use the global hotkey (<code>Ctrl+Alt+Space</code> by default), middle-click, or tray.
+      Drag the launcher to the left, right or top edge, or any corner of the work area, with optional **Keep docked edge/corner position** on summon. Summon via global hotkey (<code>Ctrl+Alt+Space</code> by default), middle-click, double-clicking blank desktop/taskbar space, edge hover, or tray.
     </td>
   </tr>
   <tr>

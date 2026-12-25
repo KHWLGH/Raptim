@@ -1,5 +1,9 @@
-//! Dedicated low-level mouse hook thread for middle-click summon detection.
+//! Dedicated low-level mouse hook thread for middle-click and passive shell double-click summon detection.
 use super::*;
+use crate::summon::{
+    DoubleClickMachine, DoubleClickMetrics, DoubleClickZone, MouseHookConfig, SummonTrigger,
+    is_desktop_blank_control, is_taskbar_blank_control,
+};
 use std::sync::OnceLock;
 use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
 
@@ -20,16 +24,24 @@ pub const LONG_PRESS_THRESHOLD_MS: u32 = 240;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TargetKind {
     OwnWindow,
-    DesktopOrTaskbar,
+    Desktop,
+    Taskbar,
     OtherApp,
     ElevatedApp,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct HookConfig {
-    pub enabled: bool,
-    pub long_press: bool,
-    pub desktop_taskbar_only: bool,
+impl TargetKind {
+    pub const fn is_desktop_or_taskbar(self) -> bool {
+        matches!(self, Self::Desktop | Self::Taskbar)
+    }
+
+    pub const fn double_click_zone(self) -> Option<DoubleClickZone> {
+        match self {
+            Self::Desktop => Some(DoubleClickZone::Desktop),
+            Self::Taskbar => Some(DoubleClickZone::Taskbar),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,21 +139,21 @@ impl MiddleClickMachine {
         x: i32,
         y: i32,
         time_ms: u32,
-        config: HookConfig,
+        config: MouseHookConfig,
         target: TargetKind,
         modifiers_down: bool,
     ) -> HookDecision {
-        if !config.enabled || modifiers_down {
+        if !config.middle_click || modifiers_down {
             self.state = GestureState::Idle;
             return HookDecision::pass();
         }
-        if config.desktop_taskbar_only
-            && !matches!(target, TargetKind::OwnWindow | TargetKind::DesktopOrTaskbar)
+        if config.middle_desktop_taskbar_only
+            && !(target == TargetKind::OwnWindow || target.is_desktop_or_taskbar())
         {
             self.state = GestureState::Idle;
             return HookDecision::pass();
         }
-        if config.long_press {
+        if config.middle_long_press {
             if target == TargetKind::ElevatedApp {
                 self.state = GestureState::Idle;
                 return HookDecision::pass();
@@ -152,7 +164,7 @@ impl MiddleClickMachine {
             return HookDecision::swallow(SideEffect::ArmTimer(epoch));
         }
 
-        let swallow_pair = matches!(target, TargetKind::OwnWindow | TargetKind::DesktopOrTaskbar);
+        let swallow_pair = target == TargetKind::OwnWindow || target.is_desktop_or_taskbar();
         self.state = GestureState::ClickTracking {
             x,
             y,
@@ -273,22 +285,31 @@ impl MiddleClickMachine {
     }
 }
 
+type BlankHitTestItem = (POINT, DoubleClickZone);
+type BlankHitTestSender = mpsc::SyncSender<BlankHitTestItem>;
+
 struct HookThreadState {
     machine: MiddleClickMachine,
-    config: HookConfig,
+    dblclick: DoubleClickMachine,
+    config: MouseHookConfig,
     thread_id: u32,
+    hittest_tx: Option<BlankHitTestSender>,
 }
 
 thread_local! {
     static HOOK_STATE: RefCell<HookThreadState> = const {
         RefCell::new(HookThreadState {
             machine: MiddleClickMachine::new(),
-            config: HookConfig {
-                enabled: false,
-                long_press: true,
-                desktop_taskbar_only: false,
+            dblclick: DoubleClickMachine::new(),
+            config: MouseHookConfig {
+                middle_click: false,
+                middle_long_press: true,
+                middle_desktop_taskbar_only: false,
+                double_click_desktop: false,
+                double_click_taskbar: false,
             },
             thread_id: 0,
+            hittest_tx: None,
         })
     };
 }
@@ -358,17 +379,22 @@ pub(super) fn is_target_elevated_for_uipi(pid: u32) -> bool {
     }
 }
 
-fn is_desktop_or_taskbar_class(
+fn classify_shell_class(
     hwnd_class: &str,
     root_class: &str,
     root_has_shelldll: bool,
-) -> bool {
-    matches!(
-        root_class,
-        "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "Progman"
-    ) || (root_class == "WorkerW"
-        && (root_has_shelldll
-            || matches!(hwnd_class, "SysListView32" | "SHELLDLL_DefView" | "WorkerW")))
+) -> Option<DoubleClickZone> {
+    if matches!(root_class, "Shell_TrayWnd" | "Shell_SecondaryTrayWnd") {
+        Some(DoubleClickZone::Taskbar)
+    } else if root_class == "Progman"
+        || (root_class == "WorkerW"
+            && (root_has_shelldll
+                || matches!(hwnd_class, "SysListView32" | "SHELLDLL_DefView" | "WorkerW")))
+    {
+        Some(DoubleClickZone::Desktop)
+    } else {
+        None
+    }
 }
 
 unsafe fn window_class_name(hwnd: HWND) -> String {
@@ -406,8 +432,11 @@ unsafe fn classify_target_at(pt: POINT) -> TargetKind {
     let root_has_shelldll = root_class == "WorkerW"
         && unsafe { FindWindowExW(Some(root), None, w!("SHELLDLL_DefView"), None) }
             .is_ok_and(|h| !h.0.is_null());
-    if is_desktop_or_taskbar_class(&hwnd_class, &root_class, root_has_shelldll) {
-        return TargetKind::DesktopOrTaskbar;
+    if let Some(zone) = classify_shell_class(&hwnd_class, &root_class, root_has_shelldll) {
+        return match zone {
+            DoubleClickZone::Desktop => TargetKind::Desktop,
+            DoubleClickZone::Taskbar => TargetKind::Taskbar,
+        };
     }
 
     if pid != 0 && is_target_elevated_for_uipi(pid) {
@@ -473,6 +502,52 @@ fn send_middle_button(down: bool, up: bool) {
     }
 }
 
+fn system_double_click_metrics() -> DoubleClickMetrics {
+    unsafe {
+        let interval = GetDoubleClickTime().clamp(100, 1500);
+        let dx = (GetSystemMetrics(SM_CXDOUBLECLK) / 2).max(4);
+        let dy = (GetSystemMetrics(SM_CYDOUBLECLK) / 2).max(4);
+        DoubleClickMetrics {
+            max_interval_ms: interval,
+            max_dx: dx,
+            max_dy: dy,
+        }
+    }
+}
+
+struct ComApartmentGuard(bool);
+
+impl Drop for ComApartmentGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe {
+                CoUninitialize();
+            }
+        }
+    }
+}
+
+fn is_blank_shell_point(automation: &IUIAutomation, pt: POINT, zone: DoubleClickZone) -> bool {
+    let Ok(elem) = (unsafe { automation.ElementFromPoint(pt) }) else {
+        return false;
+    };
+    let Ok(control_type) = (unsafe { elem.CurrentControlType() }) else {
+        return false;
+    };
+    let class_name = unsafe { elem.CurrentClassName() }
+        .map(|s| s.to_string())
+        .unwrap_or_default();
+    match zone {
+        DoubleClickZone::Desktop => is_desktop_blank_control(control_type.0, &class_name),
+        DoubleClickZone::Taskbar => {
+            let automation_id = unsafe { elem.CurrentAutomationId() }
+                .map(|s| s.to_string())
+                .unwrap_or_default();
+            is_taskbar_blank_control(control_type.0, &class_name, &automation_id)
+        }
+    }
+}
+
 unsafe extern "system" fn mouse_hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 && lparam.0 != 0 {
         let info = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
@@ -485,44 +560,115 @@ unsafe extern "system" fn mouse_hook_proc(code: i32, wparam: WPARAM, lparam: LPA
             return unsafe { CallNextHookEx(None, code, wparam, lparam) };
         }
 
-        let target = if msg == WM_MBUTTONDOWN {
+        let need_target = msg == WM_MBUTTONDOWN
+            || ((msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP)
+                && HOOK_STATE.with(|cell| cell.borrow().config.double_click_enabled()));
+        let target = if need_target {
             Some(unsafe { classify_target_at(info.pt) })
         } else {
             None
         };
 
-        let (decision, tid) = HOOK_STATE.with(|cell| {
+        let (decision, tid, dbl_hit) = HOOK_STATE.with(|cell| {
             let mut state = cell.borrow_mut();
             let tid = state.thread_id;
             let config = state.config;
+            let mut dbl_hit: Option<(POINT, DoubleClickZone, BlankHitTestSender)> = None;
             let decision = match msg {
                 WM_MBUTTONDOWN => {
-                    let modifiers = unsafe { any_modifier_down() };
-                    let target = target.unwrap_or(TargetKind::OtherApp);
-                    state
-                        .machine
-                        .on_down(info.pt.x, info.pt.y, info.time, config, target, modifiers)
+                    state.dblclick.on_cancel();
+                    if config.middle_click {
+                        let modifiers = unsafe { any_modifier_down() };
+                        let target = target.unwrap_or(TargetKind::OtherApp);
+                        state
+                            .machine
+                            .on_down(info.pt.x, info.pt.y, info.time, config, target, modifiers)
+                    } else {
+                        HookDecision::pass()
+                    }
                 }
                 WM_MOUSEMOVE => {
-                    if state.machine.is_tracking_move() {
+                    if config.double_click_enabled() && state.dblclick.is_tracking_move() {
+                        state
+                            .dblclick
+                            .on_move(info.pt.x, info.pt.y, system_double_click_metrics());
+                    }
+                    if config.middle_click && state.machine.is_tracking_move() {
                         state.machine.on_move(info.pt.x, info.pt.y)
                     } else {
                         HookDecision::pass()
                     }
                 }
-                WM_MOUSEWHEEL | WM_MOUSEHWHEEL | WM_LBUTTONDOWN | WM_RBUTTONDOWN => {
-                    state.machine.on_cancel()
+                WM_MOUSEWHEEL | WM_MOUSEHWHEEL | WM_RBUTTONDOWN => {
+                    state.dblclick.on_cancel();
+                    if config.middle_click {
+                        state.machine.on_cancel()
+                    } else {
+                        HookDecision::pass()
+                    }
+                }
+                WM_LBUTTONDOWN => {
+                    if config.double_click_enabled() {
+                        let zone = target
+                            .and_then(TargetKind::double_click_zone)
+                            .filter(|&z| config.zone_enabled(z));
+                        let modifiers = unsafe { any_modifier_down() };
+                        state.dblclick.on_left_down(
+                            info.pt.x,
+                            info.pt.y,
+                            info.time,
+                            zone,
+                            modifiers,
+                            system_double_click_metrics(),
+                        );
+                    }
+                    if config.middle_click {
+                        state.machine.on_cancel()
+                    } else {
+                        HookDecision::pass()
+                    }
+                }
+                WM_LBUTTONUP => {
+                    if config.double_click_enabled() {
+                        let zone = target
+                            .and_then(TargetKind::double_click_zone)
+                            .filter(|&z| config.zone_enabled(z));
+                        let modifiers = unsafe { any_modifier_down() };
+                        if let Some(hit_zone) = state.dblclick.on_left_up(
+                            info.pt.x,
+                            info.pt.y,
+                            info.time,
+                            zone,
+                            modifiers,
+                            system_double_click_metrics(),
+                        ) && config.zone_enabled(hit_zone)
+                            && let Some(tx) = state.hittest_tx.as_ref()
+                        {
+                            dbl_hit = Some((info.pt, hit_zone, tx.clone()));
+                        }
+                    }
+                    HookDecision::pass()
                 }
                 WM_MBUTTONUP => {
-                    let modifiers = unsafe { any_modifier_down() };
-                    state
-                        .machine
-                        .on_up(info.pt.x, info.pt.y, info.time, modifiers)
+                    if config.middle_click {
+                        let modifiers = unsafe { any_modifier_down() };
+                        state
+                            .machine
+                            .on_up(info.pt.x, info.pt.y, info.time, modifiers)
+                    } else {
+                        HookDecision::pass()
+                    }
                 }
                 _ => HookDecision::pass(),
             };
-            (decision, tid)
+            (decision, tid, dbl_hit)
         });
+
+        // Non-blocking offload to the dedicated UIA blank hit-test worker thread so Explorer
+        // stalls can never trigger `LowLevelHooksTimeout` unhooking.
+        if let Some((pt, zone, tx)) = dbl_hit {
+            let _ = tx.try_send((pt, zone));
+        }
 
         if tid != 0 {
             unsafe {
@@ -571,14 +717,15 @@ unsafe fn kill_active_timer(active: &mut Option<(usize, u64)>) {
 }
 
 struct HookRequest {
-    config: HookConfig,
+    config: MouseHookConfig,
+    hittest_tx: Option<mpsc::SyncSender<(POINT, DoubleClickZone)>>,
     reply: Option<mpsc::SyncSender<Result<(), String>>>,
 }
 
 fn should_send_hook_config(
-    applied: Option<HookConfig>,
-    attempted: Option<HookConfig>,
-    next: HookConfig,
+    applied: Option<MouseHookConfig>,
+    attempted: Option<MouseHookConfig>,
+    next: MouseHookConfig,
     force: bool,
 ) -> bool {
     if force {
@@ -587,35 +734,118 @@ fn should_send_hook_config(
     applied != Some(next) && attempted != Some(next)
 }
 
+struct BlankHitTestWorker {
+    sender: Option<mpsc::SyncSender<(POINT, DoubleClickZone)>>,
+    join: Option<thread::JoinHandle<()>>,
+}
+
+impl Drop for BlankHitTestWorker {
+    fn drop(&mut self) {
+        self.sender.take();
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
+    }
+}
+
 struct MouseHookWorker {
     thread_id: u32,
     join: Option<thread::JoinHandle<()>>,
     sender: mpsc::Sender<HookRequest>,
 }
 
-/// Manages a lazily-created `WH_MOUSE_LL` worker thread for middle-click summoning.
+/// Manages a lazily-created `WH_MOUSE_LL` worker thread for middle-click and shell double-click
+/// summoning, plus a separate lazily-created UIA blank-area hit-test worker thread.
 pub struct MouseHook {
     notify: Notify,
     worker: Option<MouseHookWorker>,
-    applied: Option<HookConfig>,
-    attempted: Option<HookConfig>,
+    hittest: Option<BlankHitTestWorker>,
+    applied: Option<MouseHookConfig>,
+    attempted: Option<MouseHookConfig>,
     installed: Arc<std::sync::atomic::AtomicBool>,
+    desktop_enabled: Arc<std::sync::atomic::AtomicBool>,
+    taskbar_enabled: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl MouseHook {
     pub fn new(notify: Notify) -> Self {
-        let initial = HookConfig {
-            enabled: false,
-            long_press: true,
-            desktop_taskbar_only: false,
-        };
+        let initial = MouseHookConfig::default();
         Self {
             notify,
             worker: None,
+            hittest: None,
             applied: Some(initial),
             attempted: None,
             installed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            desktop_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            taskbar_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
+    }
+
+    fn ensure_hittest_worker(&mut self) -> Option<mpsc::SyncSender<(POINT, DoubleClickZone)>> {
+        if let Some(ref worker) = self.hittest {
+            return worker.sender.clone();
+        }
+        let (tx, rx) = mpsc::sync_channel::<(POINT, DoubleClickZone)>(4);
+        let notify = Arc::clone(&self.notify);
+        let installed = Arc::clone(&self.installed);
+        let desktop_on = Arc::clone(&self.desktop_enabled);
+        let taskbar_on = Arc::clone(&self.taskbar_enabled);
+        let join = thread::Builder::new()
+            .name("edge-blank-hittest".into())
+            .stack_size(256 * 1024)
+            .spawn(move || {
+                let com_ok = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok() };
+                let _com = ComApartmentGuard(com_ok);
+                let mut automation: Option<IUIAutomation> = None;
+                while let Ok((pt, zone)) = rx.recv() {
+                    if !installed.load(Ordering::Acquire) {
+                        continue;
+                    }
+                    let zone_on = match zone {
+                        DoubleClickZone::Desktop => desktop_on.load(Ordering::Acquire),
+                        DoubleClickZone::Taskbar => taskbar_on.load(Ordering::Acquire),
+                    };
+                    if !zone_on {
+                        continue;
+                    }
+                    let current_zone = unsafe { classify_target_at(pt) }.double_click_zone();
+                    if current_zone != Some(zone) {
+                        continue;
+                    }
+                    if automation.is_none() {
+                        automation = unsafe {
+                            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()
+                        };
+                    }
+                    let Some(uia) = automation.as_ref() else {
+                        continue;
+                    };
+                    if is_blank_shell_point(uia, pt, zone)
+                        && installed.load(Ordering::Acquire)
+                        && match zone {
+                            DoubleClickZone::Desktop => desktop_on.load(Ordering::Acquire),
+                            DoubleClickZone::Taskbar => taskbar_on.load(Ordering::Acquire),
+                        }
+                    {
+                        notify(NativeSignal::Summon(zone.trigger()));
+                    }
+                }
+            })
+            .ok()?;
+        let clone = tx.clone();
+        self.hittest = Some(BlankHitTestWorker {
+            sender: Some(tx),
+            join: Some(join),
+        });
+        Some(clone)
+    }
+
+    fn sync_zone_flags(&self, config: MouseHookConfig) {
+        self.desktop_enabled
+            .store(config.double_click_desktop, Ordering::Release);
+        self.taskbar_enabled
+            .store(config.double_click_taskbar, Ordering::Release);
     }
 
     fn spawn_worker(&mut self) -> bool {
@@ -646,8 +876,10 @@ impl MouseHook {
                                     let mut state = cell.borrow_mut();
                                     state.config = config;
                                     state.machine.reset();
+                                    state.dblclick.reset();
+                                    state.hittest_tx = request.hittest_tx;
                                 });
-                                let result = if config.enabled {
+                                let result = if config.any_enabled() {
                                     if hook.is_none() {
                                         match SetWindowsHookExW(
                                             WH_MOUSE_LL,
@@ -718,7 +950,9 @@ impl MouseHook {
                                 });
                                 match decision.effect {
                                     SideEffect::TriggerSummon if hook.is_some() => {
-                                        worker_notify(NativeSignal::MiddleClickSummon);
+                                        worker_notify(NativeSignal::Summon(
+                                            SummonTrigger::MiddleClick,
+                                        ));
                                     }
                                     SideEffect::ReplayDownOnly(epoch) => {
                                         replay_down(epoch);
@@ -729,7 +963,7 @@ impl MouseHook {
                         }
                         MOUSE_HOOK_TRIGGER => {
                             if hook.is_some() {
-                                worker_notify(NativeSignal::MiddleClickSummon);
+                                worker_notify(NativeSignal::Summon(SummonTrigger::MiddleClick));
                             }
                         }
                         MOUSE_HOOK_REPLAY_CLICK => {
@@ -749,6 +983,8 @@ impl MouseHook {
                 HOOK_STATE.with(|cell| {
                     let mut state = cell.borrow_mut();
                     state.machine.reset();
+                    state.dblclick.reset();
+                    state.hittest_tx = None;
                     state.thread_id = 0;
                 });
             })
@@ -769,9 +1005,10 @@ impl MouseHook {
 
     /// Synchronously applies `next` on the hook worker, returning an error if `SetWindowsHookExW`
     /// fails. Never poisons the cache on failure so explicit retries always run.
-    pub fn configure_checked(&mut self, next: HookConfig) -> Result<(), String> {
+    pub fn configure_checked(&mut self, next: MouseHookConfig) -> Result<(), String> {
         self.attempted = None;
-        if self.worker.is_none() && !next.enabled {
+        self.sync_zone_flags(next);
+        if self.worker.is_none() && !next.any_enabled() {
             self.applied = Some(next);
             return Ok(());
         }
@@ -782,6 +1019,11 @@ impl MouseHook {
             )
             .into());
         }
+        let hittest_tx = if next.double_click_enabled() {
+            self.ensure_hittest_worker()
+        } else {
+            None
+        };
         let Some(worker) = &self.worker else {
             return Err(crate::i18n::t(
                 "鼠标呼出监听线程未就绪",
@@ -794,6 +1036,7 @@ impl MouseHook {
             .sender
             .send(HookRequest {
                 config: next,
+                hittest_tx,
                 reply: Some(reply),
             })
             .map_err(|e| e.to_string())?;
@@ -804,7 +1047,7 @@ impl MouseHook {
         match rx.recv_timeout(std::time::Duration::from_secs(2)) {
             Ok(Ok(())) => {
                 self.applied = Some(next);
-                self.attempted = if next.enabled { Some(next) } else { None };
+                self.attempted = if next.any_enabled() { Some(next) } else { None };
                 Ok(())
             }
             Ok(Err(msg)) => {
@@ -823,14 +1066,15 @@ impl MouseHook {
     /// Background sync used by startup and protection transitions. Suppresses duplicate retries
     /// while a failure holds, but clears suppression when disabled so leaving Strict protection
     /// retries cleanly.
-    pub fn configure(&mut self, next: HookConfig) {
+    pub fn configure(&mut self, next: MouseHookConfig) {
+        self.sync_zone_flags(next);
         let effective_applied = self
             .applied
-            .filter(|cfg| !cfg.enabled || self.installed.load(Ordering::Acquire));
+            .filter(|cfg| !cfg.any_enabled() || self.installed.load(Ordering::Acquire));
         if !should_send_hook_config(effective_applied, self.attempted, next, false) {
             return;
         }
-        if self.worker.is_none() && !next.enabled {
+        if self.worker.is_none() && !next.any_enabled() {
             self.applied = Some(next);
             self.attempted = None;
             return;
@@ -839,11 +1083,17 @@ impl MouseHook {
             self.attempted = Some(next);
             return;
         }
+        let hittest_tx = if next.double_click_enabled() {
+            self.ensure_hittest_worker()
+        } else {
+            None
+        };
         if let Some(worker) = &self.worker
             && worker
                 .sender
                 .send(HookRequest {
                     config: next,
+                    hittest_tx,
                     reply: None,
                 })
                 .is_ok()
@@ -852,7 +1102,7 @@ impl MouseHook {
                 let _ =
                     PostThreadMessageW(worker.thread_id, MOUSE_HOOK_CONTROL, WPARAM(0), LPARAM(0));
             }
-            if !next.enabled {
+            if !next.any_enabled() {
                 self.applied = Some(next);
                 self.attempted = None;
             } else {
@@ -863,10 +1113,12 @@ impl MouseHook {
     }
 
     pub fn set_enabled(&mut self, enabled: bool, long_press: bool, desktop_taskbar_only: bool) {
-        self.configure(HookConfig {
-            enabled,
-            long_press,
-            desktop_taskbar_only,
+        self.configure(MouseHookConfig {
+            middle_click: enabled,
+            middle_long_press: long_press,
+            middle_desktop_taskbar_only: desktop_taskbar_only,
+            double_click_desktop: false,
+            double_click_taskbar: false,
         });
     }
 }
@@ -881,6 +1133,7 @@ impl Drop for MouseHook {
                 let _ = join.join();
             }
         }
+        self.hittest.take();
     }
 }
 
@@ -888,20 +1141,26 @@ impl Drop for MouseHook {
 mod tests {
     use super::*;
 
-    const LONG_GLOBAL: HookConfig = HookConfig {
-        enabled: true,
-        long_press: true,
-        desktop_taskbar_only: false,
+    const LONG_GLOBAL: MouseHookConfig = MouseHookConfig {
+        middle_click: true,
+        middle_long_press: true,
+        middle_desktop_taskbar_only: false,
+        double_click_desktop: false,
+        double_click_taskbar: false,
     };
-    const CLICK_GLOBAL: HookConfig = HookConfig {
-        enabled: true,
-        long_press: false,
-        desktop_taskbar_only: false,
+    const CLICK_GLOBAL: MouseHookConfig = MouseHookConfig {
+        middle_click: true,
+        middle_long_press: false,
+        middle_desktop_taskbar_only: false,
+        double_click_desktop: false,
+        double_click_taskbar: false,
     };
-    const LONG_SHELL: HookConfig = HookConfig {
-        enabled: true,
-        long_press: true,
-        desktop_taskbar_only: true,
+    const LONG_SHELL: MouseHookConfig = MouseHookConfig {
+        middle_click: true,
+        middle_long_press: true,
+        middle_desktop_taskbar_only: true,
+        double_click_desktop: false,
+        double_click_taskbar: false,
     };
 
     #[test]
@@ -1008,15 +1267,13 @@ mod tests {
             HookDecision::pass()
         );
         assert!(
-            m.on_down(
-                10,
-                20,
-                3000,
-                LONG_SHELL,
-                TargetKind::DesktopOrTaskbar,
-                false
-            )
-            .swallow
+            m.on_down(10, 20, 3000, LONG_SHELL, TargetKind::Desktop, false)
+                .swallow
+        );
+        m.reset();
+        assert!(
+            m.on_down(10, 20, 3500, LONG_SHELL, TargetKind::Taskbar, false)
+                .swallow
         );
         m.reset();
         assert!(
@@ -1103,37 +1360,34 @@ mod tests {
 
     #[test]
     fn desktop_and_taskbar_class_detection_matches_shell_windows() {
-        assert!(is_desktop_or_taskbar_class(
-            "MSTaskSwWClass",
-            "Shell_TrayWnd",
-            false
-        ));
-        assert!(is_desktop_or_taskbar_class(
-            "Shell_SecondaryTrayWnd",
-            "Shell_SecondaryTrayWnd",
-            false
-        ));
-        assert!(is_desktop_or_taskbar_class(
-            "SysListView32",
-            "Progman",
-            false
-        ));
-        assert!(is_desktop_or_taskbar_class(
-            "SysListView32",
-            "WorkerW",
-            true
-        ));
-        assert!(is_desktop_or_taskbar_class("WorkerW", "WorkerW", false));
-        assert!(!is_desktop_or_taskbar_class(
-            "Chrome_WidgetWin_1",
-            "Chrome_WidgetWin_1",
-            false
-        ));
-        assert!(!is_desktop_or_taskbar_class(
-            "Chrome_RenderWidgetHostHWND",
-            "WorkerW",
-            false
-        ));
+        assert_eq!(
+            classify_shell_class("MSTaskSwWClass", "Shell_TrayWnd", false),
+            Some(DoubleClickZone::Taskbar)
+        );
+        assert_eq!(
+            classify_shell_class("Shell_SecondaryTrayWnd", "Shell_SecondaryTrayWnd", false),
+            Some(DoubleClickZone::Taskbar)
+        );
+        assert_eq!(
+            classify_shell_class("SysListView32", "Progman", false),
+            Some(DoubleClickZone::Desktop)
+        );
+        assert_eq!(
+            classify_shell_class("SysListView32", "WorkerW", true),
+            Some(DoubleClickZone::Desktop)
+        );
+        assert_eq!(
+            classify_shell_class("WorkerW", "WorkerW", false),
+            Some(DoubleClickZone::Desktop)
+        );
+        assert_eq!(
+            classify_shell_class("Chrome_WidgetWin_1", "Chrome_WidgetWin_1", false),
+            None
+        );
+        assert_eq!(
+            classify_shell_class("Chrome_RenderWidgetHostHWND", "WorkerW", false),
+            None
+        );
     }
 
     #[test]

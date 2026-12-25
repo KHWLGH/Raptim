@@ -129,6 +129,8 @@ pub enum ShowSource {
     NativeMenu,
     EdgeHover,
     MiddleClick,
+    DesktopDoubleClick,
+    TaskbarDoubleClick,
 }
 
 pub struct DisplayPolicy {
@@ -298,6 +300,8 @@ mod tests {
         assert!(policy.allows(ShowSource::EdgeHover, policy.ticket()));
         assert!(policy.allows(ShowSource::MiddleClick, policy.ticket()));
         assert_eq!(ShowSource::MiddleClick as u8, 9);
+        assert_eq!(ShowSource::DesktopDoubleClick as u8, 10);
+        assert_eq!(ShowSource::TaskbarDoubleClick as u8, 11);
 
         signals.notification = Notification::PresentationMode;
         assert_eq!(decide(signals), Protection::Fullscreen);

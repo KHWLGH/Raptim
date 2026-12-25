@@ -28,7 +28,7 @@ pub(super) const MAX_VIEWPORT_ICONS: usize = 224;
 pub(super) const HEADER_HEIGHT_PX: i32 = 30;
 const AUTO_SCROLL_ZONE_DIP: f32 = 30.0;
 const AUTO_SCROLL_STEP_DIP: f32 = 10.0;
-const GRID_COL_GAP: f32 = 8.0;
+const GRID_COL_GAP: f32 = 6.0;
 const TILE_COL_GAP: f32 = 6.0;
 const TILE_MIN_CARD_W: f32 = 136.0;
 const TILE_ROW_H: i32 = 48;
@@ -511,7 +511,10 @@ pub(super) fn render_entry_area(
 
     // Outer shell gutter holding the inset rounded Fluent workspace card (or flush seamless
     // surface when `hide_workspace_frame` is enabled)
-    let (((scroll_resp, empty_clicked_add, empty_clicked_scan, empty_linked_act), area_resp), _) =
+    let (
+        ((scroll_resp, empty_clicked_add, empty_clicked_scan, empty_linked_act, sticky_bottom), area_resp),
+        _,
+    ) =
         ui.column()
             .fill()
             .pl(if !hide_frame && waterfall { 6 } else { 0 })
@@ -538,6 +541,8 @@ pub(super) fn render_entry_area(
 
             // Empty single-category prompt (standard mode or 1-category waterfall)
             if grid_ids.is_empty() && !show_headers {
+                app.main_view.marquee_clip_rect = cpui::Rect::default();
+                app.main_view.grid_scroll_id = None;
                 app.main_view.pending_grid_scroll = None;
                 app.main_view.last_grid_scroll_offset = 0.0;
                 let target_cat = app.collection;
@@ -655,7 +660,7 @@ pub(super) fn render_entry_area(
                 {
                     pending_add_in_cat = Some(target_cat);
                 }
-                return (empty_resp, empty_add, empty_scan, empty_linked);
+                return (empty_resp, empty_add, empty_scan, empty_linked, 0.0f32);
             }
 
             // Virtualized scrollable content
@@ -906,10 +911,8 @@ pub(super) fn render_entry_area(
                                     let item_h = row_h
                                         - if list_view && compact_list {
                                             2.0
-                                        } else if tile_view {
-                                            6.0
                                         } else {
-                                            8.0
+                                            6.0
                                         };
 
                                     for col in 0..row.item_count {
@@ -1037,9 +1040,6 @@ pub(super) fn render_entry_area(
                                             ui.local_mut(item_rect_key, cpui::Rect::default, |r| {
                                                 *r = resp.rect()
                                             });
-                                            app.main_view
-                                                .middle_drag_item_rects
-                                                .push(resp.rect());
                                             app.main_view
                                                 .marquee_item_rects
                                                 .push((entry.id, resp.rect()));
@@ -1170,6 +1170,9 @@ pub(super) fn render_entry_area(
                                         ui.local_mut(tail_key, cpui::Rect::default, |r| {
                                             *r = tail_resp.rect();
                                         });
+                                        app.main_view
+                                            .marquee_blank_ids_cur
+                                            .push(tail_resp.id());
                                         if tail_resp.secondary_clicked() && !batch_mode {
                                             pending_menu = Some((4, row.category_id));
                                         }
@@ -1186,6 +1189,7 @@ pub(super) fn render_entry_area(
                                 ui.local_mut(row_rect_key, cpui::Rect::default, |r| {
                                     *r = row_resp.rect();
                                 });
+                                app.main_view.marquee_blank_ids_cur.push(row_resp.id());
                             },
                         );
                     }
@@ -1195,6 +1199,7 @@ pub(super) fn render_entry_area(
                     }
                 });
 
+            let mut sticky_bottom = 0.0f32;
             // Sticky waterfall header pinned smoothly at the top of the viewport while scrolled inside a section
             if show_headers && scroll_offset > 1.0 {
                 let dragging_entry = match &app.main_view.drag.active {
@@ -1215,6 +1220,7 @@ pub(super) fn render_entry_area(
                     let y1 = sec.y_end as f32;
                     if y0 < scroll_offset && y1 > scroll_offset {
                         let sticky_top = (y1 - HEADER_HEIGHT_PX as f32 - scroll_offset).min(0.0);
+                        sticky_bottom = (sticky_top + HEADER_HEIGHT_PX as f32).max(0.0);
                         let (cat_linked, cat_linked_path) = linked_by_cat
                             .get(&sec.category_id)
                             .cloned()
@@ -1348,16 +1354,26 @@ pub(super) fn render_entry_area(
                 });
             }
 
-            (scroll_resp, empty_add, empty_scan, empty_linked)
+            (scroll_resp, empty_add, empty_scan, empty_linked, sticky_bottom)
                     })
             });
 
     app.main_view.grid_area_rect = area_resp.rect();
+    app.main_view.marquee_blank_ids_cur.push(area_resp.id());
     // Workspace blank left-drag is reserved for marquee selection; window can still be moved
-    // by left-dragging title bar / nav rails blank space or middle-dragging anywhere non-item.
+    // by left-dragging title bar / nav rails blank space.
 
     // Update scroll metrics & apply pending programmatic scroll requests
     if let Some(metrics) = ui.scroll_metrics(&scroll_resp) {
+        let mut clip = scroll_resp.rect();
+        if metrics.max_offset() > 0.5 {
+            clip.w = (clip.w - 14.0).max(0.0);
+        }
+        let sticky_inset = sticky_bottom.min(clip.h);
+        clip.y += sticky_inset;
+        clip.h = (clip.h - sticky_inset).max(0.0);
+        app.main_view.marquee_clip_rect = clip;
+        app.main_view.grid_scroll_id = Some(scroll_resp.id());
         if let Some(target_scroll) = app.main_view.pending_grid_scroll.take() {
             let clamped = target_scroll.clamp(0.0, metrics.max_offset());
             ui.set_scroll_offset(&scroll_resp, clamped);
@@ -1432,6 +1448,8 @@ pub(super) fn render_entry_area(
             }
         }
     } else {
+        app.main_view.marquee_clip_rect = scroll_resp.rect();
+        app.main_view.grid_scroll_id = Some(scroll_resp.id());
         app.main_view.last_grid_viewport_h = area_resp.rect().h.max(360.0);
         if let Some(target_scroll) = app.main_view.pending_grid_scroll.take() {
             ui.set_scroll_offset(&scroll_resp, target_scroll);

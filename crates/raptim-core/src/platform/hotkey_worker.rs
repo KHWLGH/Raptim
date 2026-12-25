@@ -102,7 +102,7 @@ impl Hotkey {
                             .as_ref()
                             .is_some_and(|(id, _)| *id as usize == message.wParam.0)
                     {
-                        worker_notify(NativeSignal::HotkeyPressed);
+                        worker_notify(NativeSignal::Summon(crate::summon::SummonTrigger::Hotkey));
                     }
                 }
                 if let Some((id, _)) = registered {

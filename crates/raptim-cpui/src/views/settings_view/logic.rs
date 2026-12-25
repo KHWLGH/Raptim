@@ -9,7 +9,7 @@ use raptim_core::{
     diagnostics, hotkey, i18n,
     model::{Settings, Target},
     paths,
-    platform::{self, HookConfig, UpdateError, UpdateStage, UpdateStatus},
+    platform::{self, MouseHookConfig, UpdateError, UpdateStage, UpdateStatus},
     policy::{Protection, ShowSource},
     storage,
 };
@@ -374,6 +374,15 @@ pub fn sync_tray_tooltip(app: &CpuiApp) {
         format!("Raptim · {}", app.settings.hotkey)
     } else if app.settings.middle_click_summon {
         format!("Raptim · {}", i18n::t("鼠标中键", "Middle-click"))
+    } else if app.settings.double_click_desktop_summon && app.settings.double_click_taskbar_summon {
+        format!(
+            "Raptim · {}",
+            i18n::t("双击桌面/任务栏", "Double-click shell")
+        )
+    } else if app.settings.double_click_desktop_summon {
+        format!("Raptim · {}", i18n::t("双击桌面", "Double-click desktop"))
+    } else if app.settings.double_click_taskbar_summon {
+        format!("Raptim · {}", i18n::t("双击任务栏", "Double-click taskbar"))
     } else {
         "Raptim".to_string()
     };
@@ -391,12 +400,15 @@ pub fn refresh_error_log_flag(app: &mut CpuiApp) {
     app.settings_state.has_error_log = diagnostics::error_log_path().is_some_and(|p| p.exists());
 }
 
-fn hook_config_for(app: &CpuiApp, settings: &Settings) -> HookConfig {
-    HookConfig {
-        enabled: settings.middle_click_summon && app.policy.hotkey_enabled(),
-        long_press: settings.middle_click_long_press,
-        desktop_taskbar_only: settings.middle_click_scope
+fn hook_config_for(app: &CpuiApp, settings: &Settings) -> MouseHookConfig {
+    let allowed = app.policy.hotkey_enabled();
+    MouseHookConfig {
+        middle_click: settings.middle_click_summon && allowed,
+        middle_long_press: settings.middle_click_long_press,
+        middle_desktop_taskbar_only: settings.middle_click_scope
             == Settings::MIDDLE_CLICK_SCOPE_DESKTOP_TASKBAR,
+        double_click_desktop: settings.double_click_desktop_summon && allowed,
+        double_click_taskbar: settings.double_click_taskbar_summon && allowed,
     }
 }
 
@@ -444,7 +456,9 @@ pub fn commit_settings(
     let hotkey_changed = should_reconfigure_hotkey(force_hotkey_retry, &draft, &app.settings);
     let hook_changed = draft.middle_click_summon != app.settings.middle_click_summon
         || draft.middle_click_long_press != app.settings.middle_click_long_press
-        || draft.middle_click_scope != app.settings.middle_click_scope;
+        || draft.middle_click_scope != app.settings.middle_click_scope
+        || draft.double_click_desktop_summon != app.settings.double_click_desktop_summon
+        || draft.double_click_taskbar_summon != app.settings.double_click_taskbar_summon;
 
     if draft == app.settings && !hotkey_changed && !hook_changed {
         app.settings_state.status.clear();

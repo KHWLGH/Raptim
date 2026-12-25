@@ -25,7 +25,7 @@ use raptim_core::{
     i18n,
     model::{Error, Settings},
     paths,
-    platform::{self, HookConfig, ProtectionCache},
+    platform::{self, MouseHookConfig, ProtectionCache},
     policy::{DisplayPolicy, decide},
     session::{Browsing, DragState, MainWindowPhase},
     storage::Store,
@@ -322,11 +322,13 @@ fn run_at_with_launch(
         .map_err(Error::Invalid)?;
 
         let mut mouse_hook = platform::MouseHook::new(Arc::clone(&notify));
-        mouse_hook.configure(HookConfig {
-            enabled: settings.middle_click_summon && policy.hotkey_enabled(),
-            long_press: settings.middle_click_long_press,
-            desktop_taskbar_only: settings.middle_click_scope
+        mouse_hook.configure(MouseHookConfig {
+            middle_click: settings.middle_click_summon && policy.hotkey_enabled(),
+            middle_long_press: settings.middle_click_long_press,
+            middle_desktop_taskbar_only: settings.middle_click_scope
                 == Settings::MIDDLE_CLICK_SCOPE_DESKTOP_TASKBAR,
+            double_click_desktop: settings.double_click_desktop_summon && policy.hotkey_enabled(),
+            double_click_taskbar: settings.double_click_taskbar_summon && policy.hotkey_enabled(),
         });
 
         instance.listen(Arc::clone(&notify));
@@ -435,6 +437,7 @@ fn run_at_with_launch(
         resize_grace_until: None,
         dock_overhang: None,
         restore_dock_after_launch: None,
+        summon_return_anchor: None,
         collapsed_far: false,
         dock_had_focus: false,
         edge_progress: 0.0,

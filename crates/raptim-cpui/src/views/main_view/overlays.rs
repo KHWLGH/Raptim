@@ -403,7 +403,6 @@ pub(super) fn render_search_overlay(
                                 if selected {
                                     selected_row_resp = Some(resp);
                                 }
-                                app.main_view.middle_drag_item_rects.push(resp.rect());
                                 attach_entry_tooltip(app, ui, &resp, &entry);
                                 if resp.hovered() {
                                     ui.set_cursor(CursorIcon::Pointer);
@@ -1077,7 +1076,7 @@ pub(super) fn execute_batch_move_or_copy(app: &mut CpuiApp) {
 }
 
 pub(super) fn execute_batch_delete(app: &mut CpuiApp) {
-    if !app.main_view.batch_mode || app.browsing.selected.is_empty() {
+    if app.browsing.selected.is_empty() {
         return;
     }
     if app.editor_state.open || app.importing || app.file_dialog_open() {

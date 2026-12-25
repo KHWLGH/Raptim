@@ -490,6 +490,7 @@ pub struct CpuiApp {
     pub resize_grace_until: Option<Instant>,
     pub dock_overhang: Option<(Edge, i32)>,
     pub restore_dock_after_launch: Option<DockAnchor>,
+    pub summon_return_anchor: Option<DockAnchor>,
     pub collapsed_far: bool,
     pub dock_had_focus: bool,
     pub edge_progress: f32,
