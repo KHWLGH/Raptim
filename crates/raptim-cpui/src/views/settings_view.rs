@@ -17,8 +17,8 @@ pub(crate) use logic::{open_backup_dialog, open_restore_dialog};
 use raptim_core::{
     diagnostics, hotkey, i18n,
     model::{
-        DEFAULT_UI_SCALE_PERCENT, Settings, UI_SCALE_UI_MAX_PERCENT, UI_SCALE_UI_MIN_PERCENT,
-        step_ui_scale_percent,
+        DEFAULT_UI_SCALE_PERCENT, LayoutMode, Settings, UI_SCALE_UI_MAX_PERCENT,
+        UI_SCALE_UI_MIN_PERCENT, step_ui_scale_percent,
     },
     paths, platform,
 };
@@ -1265,13 +1265,7 @@ fn render_general_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalett
         );
 
         // Global default view mode (used by collections without an independent override)
-        let mut default_mode: u8 = if app.settings.list_view {
-            if app.settings.compact_list { 3 } else { 2 }
-        } else if app.settings.tile_view {
-            1
-        } else {
-            0
-        };
+        let mut default_mode = app.settings.default_layout_mode();
         setting_row_210(
             ui,
             palette,
@@ -1284,40 +1278,21 @@ fn render_general_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalett
                     .w_fill()
                     .aria_label(i18n::t("默认视图模式", "Default view mode"))
                     .children(|g| {
-                        g.item(0u8, i18n::t("图标", "Grid"));
-                        g.item(1u8, i18n::t("平铺", "Tile"));
-                        g.item(2u8, i18n::t("列表", "List"));
-                        g.item(3u8, i18n::t("紧凑", "Slim"));
+                        g.item(LayoutMode::IconGrid, i18n::t("图标", "Grid"));
+                        g.item(LayoutMode::Tile, i18n::t("平铺", "Tile"));
+                        g.item(LayoutMode::RegularList, i18n::t("列表", "List"));
+                        g.item(LayoutMode::CompactList, i18n::t("紧凑", "Slim"));
                     })
                 {
                     let mut draft = app.settings.clone();
-                    match default_mode {
-                        1 => {
-                            draft.list_view = false;
-                            draft.tile_view = true;
-                        }
-                        2 => {
-                            draft.list_view = true;
-                            draft.compact_list = false;
-                            draft.tile_view = false;
-                        }
-                        3 => {
-                            draft.list_view = true;
-                            draft.compact_list = true;
-                            draft.tile_view = false;
-                        }
-                        _ => {
-                            draft.list_view = false;
-                            draft.tile_view = false;
-                        }
-                    }
+                    draft.set_default_layout_mode(default_mode);
                     commit(app, draft, SettingErrorTarget::Status, false);
                 }
             },
         );
 
         // Global default icon size (shown when default view is icon grid)
-        if default_mode == 0 {
+        if default_mode == LayoutMode::IconGrid {
             let mut default_icon_size = app.settings.icon_size.min(2);
             setting_row_210(
                 ui,

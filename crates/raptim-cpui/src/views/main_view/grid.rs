@@ -10,14 +10,15 @@ use super::{
     preview_entry_drop, selectable_ids_for_view,
 };
 use crate::icons::fallback_icon;
-use crate::state::{CpuiApp, UiCommand};
+use crate::state::{CpuiApp, EntryAction, LinkedFolderOp, UiCommand, ViewChange};
 use crate::theme::FluentPalette;
 use crate::ui_helpers::transparent;
 use cpui::{Align, Color, CursorIcon, FontWeight, IconName, Scrollbar, Sizing, Ui};
 use raptim_core::{
     i18n,
     icons::{IconKey, target_physical_edge},
-    model::{Entry, Target},
+    menus::MenuKind,
+    model::{Entry, LayoutMode, Target},
     paths, platform,
     session::{GridLayout, nav_collection_drop_mode},
 };
@@ -332,9 +333,13 @@ pub(super) fn render_entry_area(
     let grid_edge = target_physical_edge(icon_logical, scale);
     let search_edge = target_physical_edge(24, scale);
     let view = app.effective_view();
-    let list_view = view.list_view;
-    let compact_list = view.compact_list;
-    let tile_view = !list_view && view.tile_view;
+    let layout_mode = view.layout_mode();
+    let list_view = matches!(
+        layout_mode,
+        LayoutMode::RegularList | LayoutMode::CompactList
+    );
+    let compact_list = layout_mode == LayoutMode::CompactList;
+    let tile_view = layout_mode == LayoutMode::Tile;
     let show_icon_labels = view.show_icon_labels;
     let waterfall = app.settings.hide_category_rail;
     let hide_frame = app.settings.hide_workspace_frame;
@@ -349,8 +354,9 @@ pub(super) fn render_entry_area(
     }
     app.main_view.last_grid_scope = Some(grid_scope);
     let batch_mode = app.main_view.batch_mode;
-    let interacting =
-        app.main_view.modal_open() || app.main_view.inline_kind != 0 || app.tools_state.any_open();
+    let interacting = app.main_view.modal_open()
+        || app.main_view.inline_edit.is_some()
+        || app.tools_state.any_open();
     let sortable = !app.main_view.busy && !batch_mode && !interacting;
 
     // Build sections & ordered flat `grid_ids` matching `GridLayout`
@@ -488,7 +494,7 @@ pub(super) fn render_entry_area(
     let mut pending_toggle_fold: Option<i64> = None;
     let mut pending_batch_toggle_cat: Option<i64> = None;
     let mut pending_add_in_cat: Option<i64> = None;
-    let mut pending_menu: Option<(i32, i64)> = None;
+    let mut pending_menu: Option<(MenuKind, i64)> = None;
     let mut pending_drag_press: Option<(DragPayload, cpui::Rect)> = None;
     let mut pending_entry_click: Option<(i64, bool, bool, bool)> = None; // (id, double, ctrl, shift)
     let mut pending_middle_reveal: Option<i64> = None;
@@ -537,7 +543,7 @@ pub(super) fn render_entry_area(
                     .children_with_response(|ui| {
             let mut empty_add = false;
             let mut empty_scan = false;
-            let mut empty_linked: Option<i32> = None;
+            let mut empty_linked: Option<LinkedFolderOp> = None;
 
             // Empty single-category prompt (standard mode or 1-category waterfall)
             if grid_ids.is_empty() && !show_headers {
@@ -581,7 +587,7 @@ pub(super) fn render_entry_area(
                                     .small()
                                     .clicked()
                                 {
-                                    empty_linked = Some(1);
+                                    empty_linked = Some(LinkedFolderOp::Sync);
                                 }
                                 if ui
                                     .button(i18n::t("打开文件夹", "Open Folder"))
@@ -589,7 +595,7 @@ pub(super) fn render_entry_area(
                                     .small()
                                     .clicked()
                                 {
-                                    empty_linked = Some(2);
+                                    empty_linked = Some(LinkedFolderOp::OpenInExplorer);
                                 }
                             });
                         } else {
@@ -650,7 +656,7 @@ pub(super) fn render_entry_area(
                     }
                 }
                 if empty_resp.secondary_clicked() && !batch_mode {
-                    pending_menu = Some((4, target_cat));
+                    pending_menu = Some((MenuKind::Blank, target_cat));
                 }
                 if empty_resp.double_clicked()
                     && app.settings.double_click_add
@@ -853,7 +859,7 @@ pub(super) fn render_entry_area(
                                     });
                                 ui.local_mut(rect_key, cpui::Rect::default, |r| *r = resp.rect());
                                 if resp.secondary_clicked() && !batch_mode {
-                                    pending_menu = Some((4, row.category_id));
+                                    pending_menu = Some((MenuKind::Blank, row.category_id));
                                 }
                                 if resp.double_clicked()
                                     && app.settings.double_click_add
@@ -1106,12 +1112,12 @@ pub(super) fn render_entry_area(
                                                 pending_middle_reveal = Some(entry.id);
                                             }
 
-                                            // Right-click native Fluent item menu (kind = 1)
+                                            // Right-click native Fluent item menu
                                             if resp.secondary_clicked() && !batch_mode {
                                                 app.main_view.selected_id = entry.id;
                                                 app.main_view.keyboard_focus = true;
                                                 app.main_view.nav_focus = None;
-                                                pending_menu = Some((1, entry.id));
+                                                pending_menu = Some((MenuKind::Entry, entry.id));
                                             }
                                         });
                                     }
@@ -1174,7 +1180,7 @@ pub(super) fn render_entry_area(
                                             .marquee_blank_ids_cur
                                             .push(tail_resp.id());
                                         if tail_resp.secondary_clicked() && !batch_mode {
-                                            pending_menu = Some((4, row.category_id));
+                                            pending_menu = Some((MenuKind::Blank, row.category_id));
                                         }
                                         if tail_resp.double_clicked()
                                             && app.settings.double_click_add
@@ -1472,14 +1478,14 @@ pub(super) fn render_entry_area(
             app.main_view.grid_pinch_accum = 0.0;
             let next = step_icon_size(view.icon_size, zoom_in);
             if next != view.icon_size {
-                emit(app, UiCommand::SetViewMode(i32::from(next)));
+                emit(app, UiCommand::ViewChange(ViewChange::IconSize(next)));
             }
         }
     }
 
     // Blank area right-click / double-click / external drop fallback
     if area_resp.secondary_clicked() && pending_menu.is_none() && !batch_mode {
-        pending_menu = Some((4, tail_cat_id));
+        pending_menu = Some((MenuKind::Blank, tail_cat_id));
     }
     if area_resp.double_clicked()
         && pending_add_in_cat.is_none()
@@ -1522,12 +1528,12 @@ pub(super) fn render_entry_area(
     if empty_clicked_scan {
         emit(app, UiCommand::OpenDiscover);
     }
-    if let Some(act) = empty_linked_act {
+    if let Some(op) = empty_linked_act {
         emit(
             app,
-            UiCommand::LinkedFolderAction {
+            UiCommand::LinkedFolder {
                 category_id: app.collection,
-                action: act,
+                op,
             },
         );
     }
@@ -1572,9 +1578,9 @@ pub(super) fn render_entry_area(
             app.update_visible_icons(ctrl);
             if should_sync_linked {
                 app.handle_ui_command(
-                    UiCommand::LinkedFolderAction {
+                    UiCommand::LinkedFolder {
                         category_id: cat_id,
-                        action: 1,
+                        op: LinkedFolderOp::Sync,
                     },
                     ctrl,
                 );
@@ -1600,7 +1606,13 @@ pub(super) fn render_entry_area(
         handle_entry_pointer_click(app, ui, id, is_double, ctrl, shift);
     }
     if let Some(id) = pending_middle_reveal {
-        emit(app, UiCommand::ItemAction { id, action: 0 });
+        emit(
+            app,
+            UiCommand::EntryAction {
+                id,
+                action: EntryAction::RevealInExplorer,
+            },
+        );
     }
     if let Some((kind, id)) = pending_menu {
         open_context_menu(app, kind, id);
@@ -2039,7 +2051,7 @@ struct WaterfallHeaderActions<'a> {
     on_fold: &'a mut Option<i64>,
     on_batch_toggle: &'a mut Option<i64>,
     on_add: &'a mut Option<i64>,
-    on_menu: &'a mut Option<(i32, i64)>,
+    on_menu: &'a mut Option<(MenuKind, i64)>,
     on_drag_press: &'a mut Option<(DragPayload, cpui::Rect)>,
     on_ext_hit: &'a mut Option<i64>,
     on_drag_hit: &'a mut bool,
@@ -2327,6 +2339,6 @@ fn render_waterfall_header_bar(
 
     if secondary_clicked && !props.batch_mode {
         app.main_view.nav_focus = Some(NavFocus::WaterfallHeader(props.category_id));
-        *actions.on_menu = Some((3, props.category_id));
+        *actions.on_menu = Some((MenuKind::Category, props.category_id));
     }
 }

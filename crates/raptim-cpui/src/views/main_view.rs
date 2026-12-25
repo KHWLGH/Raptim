@@ -46,6 +46,22 @@ pub(super) type IconBandSig = (
     usize,
 );
 
+/// Active inline collection name prompt mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InlineEdit {
+    RenameCollection(i64),
+    NewGroup,
+    NewCategory { group_id: i64 },
+}
+
+/// Operation mode for the batch destination picker modal.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BatchAction {
+    #[default]
+    Move,
+    Copy,
+}
+
 /// Which navigation control most recently received focus (for `F2` rename and `Delete`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum NavFocus {
@@ -312,8 +328,7 @@ pub struct MainViewState {
     pub(crate) edge_progress: f32,
     pub(crate) edge_strip_dip: f32,
     pub(crate) edge_moving: bool,
-    pub inline_kind: i32,
-    pub inline_id: i64,
+    pub inline_edit: Option<InlineEdit>,
     pub inline_text: String,
     pub(crate) inline_error: String,
     pub(crate) confirm_delete: Option<(i64, String)>,
@@ -363,7 +378,7 @@ pub struct MainViewState {
     pub(super) confirm_link: Option<ConfirmLinkModal>,
     pub(super) batch_popover_open: bool,
     pub(super) batch_target_open: bool,
-    pub(super) batch_action: i32,
+    pub(super) batch_action: BatchAction,
     pub(super) batch_destination: i64,
     pub(super) batch_expanded: HashSet<i64>,
     pub(super) batch_tree_cursor: usize,
@@ -414,7 +429,7 @@ impl MainViewState {
 
     /// Returns `true` when any MainWindow modal or inline name prompt blocks background input.
     pub(super) fn blocks_background(&self) -> bool {
-        self.modal_open() || self.inline_kind != 0
+        self.modal_open() || self.inline_edit.is_some()
     }
 
     /// Clears all transient modals, batch state, inline name prompt, drag state, and focus
@@ -425,15 +440,14 @@ impl MainViewState {
         self.relocate_notice = None;
         self.delete_collection = None;
         self.confirm_link = None;
-        self.inline_kind = 0;
-        self.inline_id = 0;
+        self.inline_edit = None;
         self.inline_text.clear();
         self.inline_error.clear();
         self.focus_inline_next = false;
         self.batch_mode = false;
         self.batch_popover_open = false;
         self.batch_target_open = false;
-        self.batch_action = 0;
+        self.batch_action = BatchAction::Move;
         self.batch_destination = 0;
         self.batch_expanded.clear();
         self.batch_tree_cursor = 0;
@@ -469,7 +483,7 @@ impl MainViewState {
     #[inline(never)]
     pub fn open_preview_batch_target(
         &mut self,
-        action: i32,
+        action: BatchAction,
         expanded: HashSet<i64>,
         destination: i64,
         cursor: usize,
@@ -1127,7 +1141,7 @@ fn tick_drag_before_render(app: &mut CpuiApp, ui: &mut Ui<'_>, now: Instant) {
         || app.main_view.modal_open()
         || app.main_view.search_open
         || app.main_view.batch_mode
-        || app.main_view.inline_kind != 0
+        || app.main_view.inline_edit.is_some()
         || app.tools_state.any_open();
 
     let (dropped, repaint_after) = app
@@ -1480,14 +1494,13 @@ pub(super) fn selectable_ids_for_view(app: &CpuiApp) -> Vec<i64> {
 pub(super) fn open_inline_new(app: &mut CpuiApp, is_group: bool, parent_id: i64) {
     app.main_view.inline_error.clear();
     app.main_view.inline_text.clear();
-    app.main_view.inline_kind = if is_group { 3 } else { 4 };
-    app.main_view.inline_id = if is_group {
-        0
-    } else if parent_id != 0 {
-        parent_id
+    app.main_view.inline_edit = Some(if is_group {
+        InlineEdit::NewGroup
     } else {
-        app.group
-    };
+        InlineEdit::NewCategory {
+            group_id: if parent_id != 0 { parent_id } else { app.group },
+        }
+    });
     app.main_view.focus_inline_next = true;
 }
 
@@ -1497,22 +1510,19 @@ pub(super) fn open_inline_rename(app: &mut CpuiApp, id: i64) {
         return;
     };
     app.main_view.inline_error.clear();
-    app.main_view.inline_kind = 1;
-    app.main_view.inline_id = id;
+    app.main_view.inline_edit = Some(InlineEdit::RenameCollection(id));
     app.main_view.inline_text = col.name;
     app.main_view.focus_inline_next = true;
 }
 
 /// Commits the inline new/rename group or subcategory modal directly against `app.store`.
 pub(super) fn commit_inline_name(app: &mut CpuiApp) {
-    let kind = app.main_view.inline_kind;
-    if kind == 0 {
+    let Some(edit) = app.main_view.inline_edit else {
         return;
-    }
-    let id = app.main_view.inline_id;
+    };
     let name = app.main_view.inline_text.clone();
-    let result = match kind {
-        1 => app
+    let result = match edit {
+        InlineEdit::RenameCollection(id) => app
             .collections
             .iter()
             .find(|c| c.id == id)
@@ -1521,21 +1531,27 @@ pub(super) fn commit_inline_name(app: &mut CpuiApp) {
                 Error::Invalid(i18n::t("分类已不存在", "Category no longer exists").into())
             })
             .and_then(|c| app.store.save_collection(Some(id), c.parent_id, &name)),
-        3 => app.store.save_collection(None, None, &name),
-        _ => app.store.save_collection(None, Some(id), &name),
+        InlineEdit::NewGroup => app.store.save_collection(None, None, &name),
+        InlineEdit::NewCategory { group_id } => {
+            app.store.save_collection(None, Some(group_id), &name)
+        }
     };
     match result {
         Ok(created) => {
-            if kind == 3 {
-                app.group = created;
-                app.collection = created;
-                app.main_view.scroll_group_to_end_next = true;
-            } else if kind == 4 {
-                app.group = id;
-                app.collection = created;
-                app.main_view.scroll_active_category_into_view = true;
+            match edit {
+                InlineEdit::NewGroup => {
+                    app.group = created;
+                    app.collection = created;
+                    app.main_view.scroll_group_to_end_next = true;
+                }
+                InlineEdit::NewCategory { group_id } => {
+                    app.group = group_id;
+                    app.collection = created;
+                    app.main_view.scroll_active_category_into_view = true;
+                }
+                InlineEdit::RenameCollection(_) => {}
             }
-            app.main_view.inline_kind = 0;
+            app.main_view.inline_edit = None;
             app.main_view.inline_error.clear();
             app.main_view.inline_text.clear();
             app.defer_control(|app, ctrl| {
@@ -2450,7 +2466,7 @@ mod tests {
             input::EscapeAction::ClosedSearch
         );
 
-        s.inline_kind = 1;
+        s.inline_edit = Some(InlineEdit::RenameCollection(1));
         assert_eq!(
             input::resolve_escape_layer(&s, false),
             input::EscapeAction::CancelledInlineName
@@ -3487,8 +3503,7 @@ mod tests {
                 path: r"C:\Docs".into(),
                 existing_count: 2,
             }),
-            inline_kind: 1,
-            inline_id: 5,
+            inline_edit: Some(InlineEdit::RenameCollection(5)),
             inline_text: "Renamed".into(),
             inline_error: "dup".into(),
             batch_mode: true,
@@ -3520,7 +3535,7 @@ mod tests {
         assert!(!state.batch_target_open);
         assert!(!state.batch_confirm);
         assert!(state.batch_error.is_empty());
-        assert_eq!(state.inline_kind, 0);
+        assert!(state.inline_edit.is_none());
         assert!(state.inline_text.is_empty());
         assert!(state.nav_focus.is_none());
         assert!(!state.non_grid_focused);

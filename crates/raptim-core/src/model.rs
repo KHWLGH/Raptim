@@ -1162,6 +1162,16 @@ pub struct CollectionView {
     pub tile_view: Option<bool>,
 }
 
+/// Mutually exclusive workspace card layout modes resolved from `Settings` / `CollectionView`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LayoutMode {
+    #[default]
+    IconGrid,
+    Tile,
+    RegularList,
+    CompactList,
+}
+
 /// Resolved view parameters for one collection (global defaults + its override).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EffectiveView {
@@ -1170,6 +1180,54 @@ pub struct EffectiveView {
     pub list_view: bool,
     pub compact_list: bool,
     pub tile_view: bool,
+}
+
+impl EffectiveView {
+    #[inline]
+    pub const fn layout_mode(self) -> LayoutMode {
+        if self.list_view {
+            if self.compact_list {
+                LayoutMode::CompactList
+            } else {
+                LayoutMode::RegularList
+            }
+        } else if self.tile_view {
+            LayoutMode::Tile
+        } else {
+            LayoutMode::IconGrid
+        }
+    }
+
+    #[inline]
+    pub fn set_layout_mode(&mut self, mode: LayoutMode) {
+        match mode {
+            LayoutMode::IconGrid => {
+                self.list_view = false;
+                self.tile_view = false;
+            }
+            LayoutMode::Tile => {
+                self.list_view = false;
+                self.tile_view = true;
+            }
+            LayoutMode::RegularList => {
+                self.list_view = true;
+                self.compact_list = false;
+                self.tile_view = false;
+            }
+            LayoutMode::CompactList => {
+                self.list_view = true;
+                self.compact_list = true;
+                self.tile_view = false;
+            }
+        }
+    }
+
+    #[inline]
+    pub fn set_icon_grid_size(&mut self, icon_size: u8) {
+        self.icon_size = icon_size.min(2);
+        self.list_view = false;
+        self.tile_view = false;
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -1281,6 +1339,43 @@ impl Settings {
 
     pub fn is_linked_category(&self, collection_id: i64) -> bool {
         self.linked_folder(collection_id).is_some()
+    }
+
+    pub const fn default_layout_mode(&self) -> LayoutMode {
+        if self.list_view {
+            if self.compact_list {
+                LayoutMode::CompactList
+            } else {
+                LayoutMode::RegularList
+            }
+        } else if self.tile_view {
+            LayoutMode::Tile
+        } else {
+            LayoutMode::IconGrid
+        }
+    }
+
+    pub fn set_default_layout_mode(&mut self, mode: LayoutMode) {
+        match mode {
+            LayoutMode::IconGrid => {
+                self.list_view = false;
+                self.tile_view = false;
+            }
+            LayoutMode::Tile => {
+                self.list_view = false;
+                self.tile_view = true;
+            }
+            LayoutMode::RegularList => {
+                self.list_view = true;
+                self.compact_list = false;
+                self.tile_view = false;
+            }
+            LayoutMode::CompactList => {
+                self.list_view = true;
+                self.compact_list = true;
+                self.tile_view = false;
+            }
+        }
     }
 
     /// Returns the effective view for a group or category, inheriting global defaults for unset fields.
@@ -2127,5 +2222,30 @@ mod tests {
         assert!(legacy.collection_views.is_empty());
         assert!(legacy.view_for(9).list_view);
         assert_eq!(legacy.view_for(9).icon_size, 2);
+    }
+
+    #[test]
+    fn layout_mode_roundtrips_without_overlapping_flags() {
+        let mut settings = Settings::default();
+        assert_eq!(settings.default_layout_mode(), LayoutMode::IconGrid);
+
+        for mode in [
+            LayoutMode::Tile,
+            LayoutMode::RegularList,
+            LayoutMode::CompactList,
+            LayoutMode::IconGrid,
+        ] {
+            settings.set_default_layout_mode(mode);
+            assert_eq!(settings.default_layout_mode(), mode);
+            assert_eq!(settings.view_for(1).layout_mode(), mode);
+            assert!(!(settings.list_view && settings.tile_view));
+        }
+
+        let mut view = settings.view_for(1);
+        view.set_layout_mode(LayoutMode::Tile);
+        assert_eq!(view.layout_mode(), LayoutMode::Tile);
+        view.set_icon_grid_size(2);
+        assert_eq!(view.layout_mode(), LayoutMode::IconGrid);
+        assert_eq!(view.icon_size, 2);
     }
 }

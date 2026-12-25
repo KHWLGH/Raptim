@@ -3,8 +3,8 @@
 
 use crate::shell::{self, WINDOW_MAIN, window_editor, window_settings};
 use crate::state::{
-    AppEvent, CpuiApp, EDITOR_MIN_LOGICAL, EventSink, MAIN_DEFAULT_LOGICAL, MAIN_MIN_LOGICAL,
-    SETTINGS_MIN_LOGICAL, UiCommand, spawn_bg,
+    AppEvent, CpuiApp, EDITOR_MIN_LOGICAL, EntryAction, EventSink, LinkedFolderOp,
+    MAIN_DEFAULT_LOGICAL, MAIN_MIN_LOGICAL, SETTINGS_MIN_LOGICAL, UiCommand, ViewChange, spawn_bg,
 };
 use cpui::AppControl;
 use raptim_core::{
@@ -125,7 +125,7 @@ pub(crate) fn can_toggle_summon_off(
     file_dialog_open: bool,
     modal_open: bool,
     tools_open: bool,
-    inline_kind: i32,
+    inline_editing: bool,
     search_open: bool,
     batch_mode: bool,
     more_open: bool,
@@ -141,7 +141,7 @@ pub(crate) fn can_toggle_summon_off(
         && !file_dialog_open
         && !modal_open
         && !tools_open
-        && inline_kind == 0
+        && !inline_editing
         && (!search_open
             || trigger_for_source(source).is_some_and(SummonTrigger::dismisses_search_on_toggle))
         && !batch_mode
@@ -1197,8 +1197,8 @@ impl CpuiApp {
             UiCommand::StepUiScale(delta) => {
                 self.step_ui_scale(delta, app);
             }
-            UiCommand::SetViewMode(mode) => {
-                self.apply_view_mode(mode, app);
+            UiCommand::ViewChange(change) => {
+                self.apply_view_change(change, app);
             }
             UiCommand::OpenDiscover => {
                 let requested = if self.tools_state.discover_collection != 0 {
@@ -1320,20 +1320,23 @@ impl CpuiApp {
             UiCommand::StepCategory(step) => {
                 self.step_category(step, app);
             }
-            UiCommand::ItemAction { id, action } => {
-                self.handle_item_action(id, action, app);
+            UiCommand::EntryAction { id, action } => {
+                self.handle_entry_action(id, action, app);
             }
-            UiCommand::CollectionAction { id, action, target } => {
-                self.handle_collection_action(id, action, target, app);
-            }
-            UiCommand::LinkedFolderAction {
+            UiCommand::MoveCategoryToGroup {
                 category_id,
-                action,
+                group_id,
             } => {
-                self.handle_linked_folder_action(category_id, action, app);
+                self.move_category_to_group(category_id, group_id, app);
+            }
+            UiCommand::ReorderCollection { id, direction } => {
+                self.reorder_collection_step(id, direction, app);
+            }
+            UiCommand::LinkedFolder { category_id, op } => {
+                self.handle_linked_folder_op(category_id, op, app);
             }
             UiCommand::CancelInlineName => {
-                self.main_view.inline_kind = 0;
+                self.main_view.inline_edit = None;
                 self.main_view.inline_error.clear();
             }
             UiCommand::CollapseOrHideOnEscape => {
@@ -1349,8 +1352,8 @@ impl CpuiApp {
                     self.main_view.confirm_action = None;
                 } else if self.main_view.relocate_notice.is_some() {
                     self.main_view.relocate_notice = None;
-                } else if self.main_view.inline_kind != 0 {
-                    self.main_view.inline_kind = 0;
+                } else if self.main_view.inline_edit.is_some() {
+                    self.main_view.inline_edit = None;
                     self.main_view.inline_error.clear();
                 } else if self.main_view.search_open {
                     self.dismiss_search_state(app);
@@ -1423,7 +1426,7 @@ impl CpuiApp {
         AutoHideGuard {
             editor: self.is_editor_visible(app) || self.editor_open_pending,
             settings: self.is_settings_visible(app) || self.settings_open_pending,
-            name: self.main_view.inline_kind != 0,
+            name: self.main_view.inline_edit.is_some(),
             file_dialog: self.file_dialog_open(),
             pinned: self.main_view.pinned,
             modal: self.main_view.modal_open() || self.tools_state.any_open(),
@@ -3609,7 +3612,7 @@ impl CpuiApp {
             self.file_dialog_open(),
             self.main_view.modal_open(),
             self.tools_state.any_open(),
-            self.main_view.inline_kind,
+            self.main_view.inline_edit.is_some(),
             self.main_view.search_open,
             self.main_view.batch_mode,
             self.main_view.more_open,
@@ -4716,47 +4719,40 @@ impl CpuiApp {
     // Native Fluent context menu integration & routing
     // -------------------------------------------------------------------------
 
-    fn apply_view_mode(&mut self, mode: i32, app: &AppControl<'_>) {
-        if matches!(mode, 6 | 7) && self.settings.hide_category_rail {
-            let categories: Vec<i64> = self
-                .collections
-                .iter()
-                .filter(|c| c.parent_id == Some(self.group))
-                .map(|c| c.id)
-                .collect();
-            for id in categories {
-                if mode == 6 {
-                    self.browsing.collapsed.remove(&id);
-                } else {
-                    self.browsing.collapsed.insert(id);
+    fn apply_view_change(&mut self, change: ViewChange, app: &AppControl<'_>) {
+        if let ViewChange::SetWaterfallFoldAll { collapsed } = change {
+            if self.settings.hide_category_rail {
+                let categories: Vec<i64> = self
+                    .collections
+                    .iter()
+                    .filter(|c| c.parent_id == Some(self.group))
+                    .map(|c| c.id)
+                    .collect();
+                for id in categories {
+                    if collapsed {
+                        self.browsing.collapsed.insert(id);
+                    } else {
+                        self.browsing.collapsed.remove(&id);
+                    }
                 }
+                self.update_visible_icons(app);
             }
-            self.update_visible_icons(app);
             return;
         }
         let mut settings = self.settings.clone();
-        let target = self.active_view_collection();
-        let mut view = settings.view_for(target);
-        match mode {
-            3 | 4 => {
-                view.list_view = true;
-                view.compact_list = mode == 4;
-                view.tile_view = false;
+        if change == ViewChange::ToggleWaterfall {
+            settings.hide_category_rail = !settings.hide_category_rail;
+        } else {
+            let target = self.active_view_collection();
+            let mut view = settings.view_for(target);
+            match change {
+                ViewChange::IconSize(size) => view.set_icon_grid_size(size),
+                ViewChange::Layout(mode) => view.set_layout_mode(mode),
+                ViewChange::ToggleIconLabels => view.show_icon_labels = !view.show_icon_labels,
+                ViewChange::ToggleWaterfall | ViewChange::SetWaterfallFoldAll { .. } => {
+                    unreachable!()
+                }
             }
-            0..=2 => {
-                view.icon_size = mode as u8;
-                view.list_view = false;
-                view.tile_view = false;
-            }
-            5 => settings.hide_category_rail = !settings.hide_category_rail,
-            8 => view.show_icon_labels = !view.show_icon_labels,
-            9 => {
-                view.list_view = false;
-                view.tile_view = true;
-            }
-            _ => return,
-        }
-        if matches!(mode, 0..=4 | 8 | 9) {
             settings.set_view_for(target, view);
         }
         match self.store.save_settings(&settings) {
@@ -4768,12 +4764,12 @@ impl CpuiApp {
         }
     }
 
-    fn handle_item_action(&mut self, id: i64, action: i32, app: &mut AppControl<'_>) {
+    fn handle_entry_action(&mut self, id: i64, action: EntryAction, app: &mut AppControl<'_>) {
         let Some(entry) = self.entries.iter().find(|e| e.id == id).cloned() else {
             return;
         };
         match action {
-            0 => {
+            EntryAction::RevealInExplorer => {
                 let path = paths::absolute(entry.target.value(), &self.data_dir);
                 let sink = self.events.clone();
                 spawn_bg("raptim-reveal-file", move || {
@@ -4782,22 +4778,22 @@ impl CpuiApp {
                     }
                 });
             }
-            1 => {
+            EntryAction::CopyTarget => {
                 if let Err(error) = platform::set_clipboard_text(entry.target.value()) {
                     self.status(error);
                 } else {
                     self.status(i18n::t("已复制", "Copied"));
                 }
             }
-            3 => self.launch_entry(id, true, true, app),
-            4 => {
+            EntryAction::RunAsAdmin => self.launch_entry(id, true, true, app),
+            EntryAction::ShellContextMenu => {
                 let path = paths::absolute(entry.target.value(), &self.data_dir);
                 let hwnd = self.main_hwnd(app);
                 if let Err(error) = shell::shell_context_menu(hwnd, &path) {
                     self.status(error);
                 }
             }
-            5 => {
+            EntryAction::CreateDesktopShortcut => {
                 let target = paths::resolve_for_shell(&entry.target, &self.data_dir);
                 let name = entry.name.clone();
                 let sink = self.events.clone();
@@ -4811,7 +4807,7 @@ impl CpuiApp {
                     sink.send(AppEvent::Native(NativeSignal::StatusMessage(msg), 0));
                 });
             }
-            6 => {
+            EntryAction::RefreshIcon => {
                 let epoch = self.data_epoch;
                 let key = entry.target.duplicate_key();
                 let old_rev = self.icon_revs.get(&id).copied().unwrap_or(0);
@@ -4829,92 +4825,59 @@ impl CpuiApp {
                     });
                 });
             }
-            _ => {}
         }
     }
 
-    fn handle_collection_action(
+    fn move_category_to_group(
         &mut self,
-        id: i64,
-        action: i32,
-        target: i64,
+        category_id: i64,
+        group_id: i64,
         app: &mut AppControl<'_>,
     ) {
         if !self.allowed(ShowSource::Editor, app) {
             return;
         }
-        let source = self.collections.iter().find(|c| c.id == id).cloned();
-        self.main_view.inline_error.clear();
-        match action {
-            0 | 1 => {
-                self.main_view.inline_kind = if action == 0 { 3 } else { 4 };
-                self.main_view.inline_id = source
-                    .as_ref()
-                    .map_or(self.group, |c| c.parent_id.unwrap_or(c.id));
-                self.main_view.inline_text.clear();
+        if let Some(c) = self
+            .collections
+            .iter()
+            .find(|c| c.id == category_id && c.parent_id.is_some())
+            .cloned()
+        {
+            if let Err(e) = self
+                .store
+                .save_collection(Some(c.id), Some(group_id), &c.name)
+            {
+                self.status(e);
             }
-            2 => {
-                if let Some(c) = source {
-                    self.main_view.inline_kind = 1;
-                    self.main_view.inline_id = id;
-                    self.main_view.inline_text = c.name;
-                }
+            self.report_refresh(app);
+        }
+    }
+
+    fn reorder_collection_step(&mut self, id: i64, direction: i32, app: &mut AppControl<'_>) {
+        if !self.allowed(ShowSource::Editor, app) {
+            return;
+        }
+        let Some(c) = self.collections.iter().find(|c| c.id == id).cloned() else {
+            return;
+        };
+        let siblings: Vec<i64> = self
+            .collections
+            .iter()
+            .filter(|d| d.parent_id == c.parent_id)
+            .map(|d| d.id)
+            .collect();
+        if let Some(i) = siblings.iter().position(|d| *d == c.id) {
+            let result = if direction < 0 && i > 0 {
+                self.store.reorder_collection(c.id, siblings[i - 1])
+            } else if direction > 0 && i + 1 < siblings.len() {
+                self.store.reorder_collection(siblings[i + 1], c.id)
+            } else {
+                Ok(())
+            };
+            if let Err(e) = result {
+                self.status(e);
             }
-            3 => {
-                if let Some(c) = source {
-                    let empty = !self.entries.iter().any(|e| e.collection_id == c.id)
-                        && !self.collections.iter().any(|d| d.parent_id == Some(c.id));
-                    if empty {
-                        if let Err(e) = self.store.delete_collection(c.id) {
-                            self.status(e);
-                        } else {
-                            self.report_refresh(app);
-                        }
-                    } else {
-                        self.status(i18n::t(
-                            "该分组/分类下仍有内容，请先移出项目",
-                            "Collection is not empty; move items out first",
-                        ));
-                    }
-                }
-            }
-            4 => {
-                if let Some(c) = source
-                    && c.parent_id.is_some()
-                {
-                    if let Err(e) = self
-                        .store
-                        .save_collection(Some(c.id), Some(target), &c.name)
-                    {
-                        self.status(e);
-                    }
-                    self.report_refresh(app);
-                }
-            }
-            5 => {
-                if let Some(c) = source {
-                    let siblings: Vec<i64> = self
-                        .collections
-                        .iter()
-                        .filter(|d| d.parent_id == c.parent_id)
-                        .map(|d| d.id)
-                        .collect();
-                    if let Some(i) = siblings.iter().position(|d| *d == c.id) {
-                        let result = if target < 0 && i > 0 {
-                            self.store.reorder_collection(c.id, siblings[i - 1])
-                        } else if target > 0 && i + 1 < siblings.len() {
-                            self.store.reorder_collection(siblings[i + 1], c.id)
-                        } else {
-                            Ok(())
-                        };
-                        if let Err(e) = result {
-                            self.status(e);
-                        }
-                        self.report_refresh(app);
-                    }
-                }
-            }
-            _ => {}
+            self.report_refresh(app);
         }
     }
 
@@ -5041,10 +5004,15 @@ impl CpuiApp {
         generation
     }
 
-    fn handle_linked_folder_action(&mut self, cat_id: i64, action: i32, app: &mut AppControl<'_>) {
-        match action {
-            1 => self.sync_linked_category(cat_id, true),
-            2 => {
+    fn handle_linked_folder_op(
+        &mut self,
+        cat_id: i64,
+        op: LinkedFolderOp,
+        app: &mut AppControl<'_>,
+    ) {
+        match op {
+            LinkedFolderOp::Sync => self.sync_linked_category(cat_id, true),
+            LinkedFolderOp::OpenInExplorer => {
                 let Some(raw) = self.settings.linked_folder(cat_id) else {
                     return;
                 };
@@ -5061,7 +5029,7 @@ impl CpuiApp {
                     }
                 });
             }
-            3 => {
+            LinkedFolderOp::Unlink => {
                 if !self.settings.is_linked_category(cat_id) {
                     return;
                 }
@@ -5081,7 +5049,6 @@ impl CpuiApp {
                     Err(e) => self.status(e),
                 }
             }
-            _ => {}
         }
     }
 
@@ -5797,7 +5764,7 @@ mod tests {
             false,
             false,
             false,
-            0,
+            false,
             false,
             false,
             false
@@ -5815,7 +5782,7 @@ mod tests {
             false,
             false,
             false,
-            0,
+            false,
             true,
             false,
             false
@@ -5833,7 +5800,7 @@ mod tests {
             false,
             false,
             false,
-            0,
+            false,
             true,
             false,
             false
@@ -5851,7 +5818,7 @@ mod tests {
             false,
             false,
             false,
-            0,
+            false,
             false,
             true,
             false
@@ -5869,7 +5836,7 @@ mod tests {
             false,
             false,
             false,
-            0,
+            false,
             false,
             false,
             true

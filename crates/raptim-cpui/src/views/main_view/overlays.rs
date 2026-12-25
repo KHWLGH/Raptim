@@ -3,13 +3,13 @@
 //! 4.2s Status toast, floating drag preview, and external OLE drop feedback.
 
 use super::{
-    DestinationNode, DragPayload, begin_relocate_dialog,
+    BatchAction, DestinationNode, DragPayload, InlineEdit, begin_relocate_dialog,
     chrome::{apply_linked_folder_binding, open_context_menu},
     close_search_and_restore, commit_inline_name, emit, exit_batch_mode,
     grid::{attach_entry_tooltip, handle_entry_pointer_click, render_entry_icon},
     remove_entries_with_undo, selectable_ids_for_view,
 };
-use crate::state::{CpuiApp, UiCommand};
+use crate::state::{CpuiApp, EntryAction, UiCommand};
 use crate::theme::FluentPalette;
 use crate::ui_helpers::{self, transparent};
 use cpui::{
@@ -18,6 +18,7 @@ use cpui::{
 use raptim_core::{
     i18n,
     icons::target_physical_edge,
+    menus::MenuKind,
     model::{Error, Target},
     paths,
     policy::Protection,
@@ -493,11 +494,17 @@ pub(super) fn render_search_overlay(
         handle_entry_pointer_click(app, ui, id, is_double, ctrl, shift);
     }
     if let Some(id) = pending_middle {
-        emit(app, UiCommand::ItemAction { id, action: 0 });
+        emit(
+            app,
+            UiCommand::EntryAction {
+                id,
+                action: EntryAction::RevealInExplorer,
+            },
+        );
     }
     if let Some(id) = pending_menu {
         app.main_view.selected_id = id;
-        open_context_menu(app, 1, id);
+        open_context_menu(app, MenuKind::Entry, id);
     }
 }
 
@@ -855,10 +862,10 @@ pub(super) fn render_batch_bar(
         app.browsing.toggle_visible(&selectable);
     }
     if open_move {
-        open_batch_target_modal(app, 0);
+        open_batch_target_modal(app, BatchAction::Move);
     }
     if open_copy {
-        open_batch_target_modal(app, 1);
+        open_batch_target_modal(app, BatchAction::Copy);
     }
     if open_delete {
         app.main_view.batch_popover_open = false;
@@ -1005,7 +1012,7 @@ fn render_batch_selection_popover(
     }
 }
 
-pub(super) fn open_batch_target_modal(app: &mut CpuiApp, action: i32) {
+pub(super) fn open_batch_target_modal(app: &mut CpuiApp, action: BatchAction) {
     if app.browsing.selected.is_empty() || !app.main_view.batch_mode {
         return;
     }
@@ -1052,7 +1059,7 @@ pub(super) fn execute_batch_move_or_copy(app: &mut CpuiApp) {
         .into();
         return;
     }
-    let copy = app.main_view.batch_action == 1;
+    let copy = app.main_view.batch_action == BatchAction::Copy;
     match app.store.batch_entries(&ids, Some(dest), copy) {
         Ok(()) => {
             let processed = ids.len();
@@ -1122,8 +1129,8 @@ pub(super) fn render_modals(
     composing_blocked: bool,
     progress: f32,
 ) {
-    if app.main_view.inline_kind != 0 {
-        render_inline_name_modal(app, ui, palette, composing_blocked, progress);
+    if let Some(edit) = app.main_view.inline_edit {
+        render_inline_name_modal(app, ui, palette, edit, composing_blocked, progress);
     }
     if app.main_view.batch_target_open {
         render_batch_target_modal(app, ui, palette, progress);
@@ -1153,13 +1160,14 @@ fn render_inline_name_modal(
     app: &mut CpuiApp,
     ui: &mut Ui<'_>,
     palette: &FluentPalette,
+    edit: InlineEdit,
     composing_blocked: bool,
     progress: f32,
 ) {
-    let title = match app.main_view.inline_kind {
-        1 => i18n::t("修改名称", "Rename"),
-        3 => i18n::t("新建分组", "New Group"),
-        _ => i18n::t("新建子分类", "New Category"),
+    let title = match edit {
+        InlineEdit::RenameCollection(_) => i18n::t("修改名称", "Rename"),
+        InlineEdit::NewGroup => i18n::t("新建分组", "New Group"),
+        InlineEdit::NewCategory { .. } => i18n::t("新建子分类", "New Category"),
     };
     let mut commit = false;
     let mut cancel = false;
@@ -1233,7 +1241,7 @@ fn render_batch_target_modal(
 ) {
     let nodes = build_destination_nodes(app);
     let (_, hidden, _) = batch_selection_summary(app);
-    let is_copy = app.main_view.batch_action == 1;
+    let is_copy = app.main_view.batch_action == BatchAction::Copy;
     let title = if is_copy {
         i18n::t("复制到", "Copy to")
     } else {
@@ -1988,7 +1996,7 @@ pub(super) fn render_undo_toast(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fl
     let count = app.main_view.undo_toast.count;
     let visible = count > 0
         && !app.main_view.modal_open()
-        && app.main_view.inline_kind == 0
+        && app.main_view.inline_edit.is_none()
         && !app.tools_state.discover_open
         && !app.tools_state.conversion_open
         && !app.tools_state.import_open;

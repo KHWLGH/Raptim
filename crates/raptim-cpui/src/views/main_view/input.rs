@@ -45,7 +45,7 @@ pub(super) fn resolve_escape_layer(
         EscapeAction::ClosedModal
     } else if state.batch_popover_open {
         EscapeAction::ClosedBatchPopover
-    } else if state.inline_kind != 0 {
+    } else if state.inline_edit.is_some() {
         EscapeAction::CancelledInlineName
     } else if state.search_open {
         EscapeAction::ClosedSearch
@@ -276,7 +276,7 @@ pub(super) fn handle_keyboard(app: &mut CpuiApp, ui: &mut Ui<'_>, composing_bloc
         && app.settings.type_to_search
         && !app.tools_state.any_open()
         && !app.main_view.modal_open()
-        && app.main_view.inline_kind == 0
+        && app.main_view.inline_edit.is_none()
         && !app.main_view.search_open
         && !app.main_view.batch_mode
         && !app.main_view.more_open
@@ -311,7 +311,7 @@ pub(super) fn handle_keyboard(app: &mut CpuiApp, ui: &mut Ui<'_>, composing_bloc
     }
 
     // 3. Inline name prompt blocks background shortcuts (Enter is handled by the TextInput itself)
-    if app.main_view.inline_kind != 0 {
+    if app.main_view.inline_edit.is_some() {
         return;
     }
 

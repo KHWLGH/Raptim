@@ -15,7 +15,7 @@ use raptim_core::{
     icons::IconKey,
     importing::{ExternalDrop, ScannedFolder},
     launch::Failure,
-    model::{Collection, EffectiveView, Entry, Settings},
+    model::{Collection, EffectiveView, Entry, LayoutMode, Settings},
     platform::{self, DiscoveredApp, NativeSignal, ProtectionCache},
     policy::{DisplayPolicy, ShowSource},
     search::SearchIndex,
@@ -52,6 +52,32 @@ pub(crate) fn spawn_bg(name: &str, f: impl FnOnce() + Send + 'static) -> bool {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ViewChange {
+    IconSize(u8),
+    Layout(LayoutMode),
+    ToggleIconLabels,
+    ToggleWaterfall,
+    SetWaterfallFoldAll { collapsed: bool },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EntryAction {
+    RevealInExplorer,
+    CopyTarget,
+    RunAsAdmin,
+    ShellContextMenu,
+    CreateDesktopShortcut,
+    RefreshIcon,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LinkedFolderOp {
+    Sync,
+    OpenInExplorer,
+    Unlink,
+}
+
 /// Typed commands emitted by views during `App::ui` and executed in `App::update` with full
 /// `&mut AppControl<'_>` access (safe for window visibility changes and modal Win32 menus).
 #[derive(Clone)]
@@ -74,7 +100,7 @@ pub(crate) enum UiCommand {
     OpenSettings(Option<i32>),
     CloseSettings,
     StepUiScale(i32),
-    SetViewMode(i32),
+    ViewChange(ViewChange),
     OpenDiscover,
     OpenBroken,
     OpenConversion(bool),
@@ -98,18 +124,21 @@ pub(crate) enum UiCommand {
     OpenDataDir,
     StepGroup(i32),
     StepCategory(i32),
-    ItemAction {
+    EntryAction {
         id: i64,
-        action: i32,
+        action: EntryAction,
     },
-    CollectionAction {
-        id: i64,
-        action: i32,
-        target: i64,
-    },
-    LinkedFolderAction {
+    MoveCategoryToGroup {
         category_id: i64,
-        action: i32,
+        group_id: i64,
+    },
+    ReorderCollection {
+        id: i64,
+        direction: i32,
+    },
+    LinkedFolder {
+        category_id: i64,
+        op: LinkedFolderOp,
     },
     CancelInlineName,
     CollapseOrHideOnEscape,
@@ -676,16 +705,14 @@ impl CpuiApp {
 
     pub fn grid_icon_logical_px(&self) -> u32 {
         let view = self.effective_view();
-        if view.list_view {
-            if view.compact_list { 18 } else { 24 }
-        } else if view.tile_view {
-            24
-        } else {
-            match view.icon_size {
+        match view.layout_mode() {
+            LayoutMode::CompactList => 18,
+            LayoutMode::RegularList | LayoutMode::Tile => 24,
+            LayoutMode::IconGrid => match view.icon_size {
                 0 => 26,
                 1 => 34,
                 _ => 44,
-            }
+            },
         }
     }
 }

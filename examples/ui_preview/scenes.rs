@@ -8,7 +8,12 @@ use raptim::{
         cpui::Bitmap,
         offscreen,
         state::CpuiApp,
-        views::{editor_view, main_view, settings_view, tools_view::BrokenItem},
+        views::{
+            editor_view,
+            main_view::{self, BatchAction, InlineEdit},
+            settings_view,
+            tools_view::BrokenItem,
+        },
     },
     session::SearchScope,
 };
@@ -812,8 +817,12 @@ fn build_main_app(
                 for g in data.groups.iter().take(2) {
                     expanded.insert(i64::from(g.id));
                 }
-                app.main_view
-                    .open_preview_batch_target(0, expanded, active_category, 1);
+                app.main_view.open_preview_batch_target(
+                    BatchAction::Move,
+                    expanded,
+                    active_category,
+                    1,
+                );
             }
         }
         "main-discover" => {
@@ -894,8 +903,7 @@ fn build_main_app(
         }
         "main-rename" => {
             push_preview_entries(&mut app, &data.grid_items, active_category, 0);
-            app.main_view.inline_kind = 1;
-            app.main_view.inline_id = active_category;
+            app.main_view.inline_edit = Some(InlineEdit::RenameCollection(active_category));
             app.main_view.inline_text = data
                 .categories
                 .first()

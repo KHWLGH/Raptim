@@ -8,13 +8,13 @@ use super::{
     selectable_ids_for_view,
 };
 use crate::shell;
-use crate::state::{CpuiApp, UiCommand};
+use crate::state::{CpuiApp, EntryAction, LinkedFolderOp, UiCommand, ViewChange};
 use crate::theme::FluentPalette;
 use crate::ui_helpers::{self, transparent};
 use cpui::{CursorIcon, FontWeight, IconName, Scrollbar, Sizing, Ui};
 use raptim_core::{
-    diagnostics, i18n,
-    menus::{self, MenuContext, MenuDestination, MenuEntry, MenuNode, Region},
+    i18n,
+    menus::{self, MenuCommand, MenuContext, MenuDestination, MenuEntry, MenuKind, MenuNode},
     paths, platform,
     policy::ShowSource,
     session::{SearchScope, nav_collection_drop_mode},
@@ -202,7 +202,7 @@ pub(super) fn render_titlebar(
                 && !app.main_view.more_open
                 && !app.main_view.modal_open()
                 && !app.tools_state.any_open()
-                && app.main_view.inline_kind == 0
+                && app.main_view.inline_edit.is_none()
                 && !ui.input().preedit.is_empty())
             .then(|| ui.input().preedit.clone());
             if let Some((bar_w, left_drag, _)) = wide_layout {
@@ -548,7 +548,7 @@ pub(super) fn render_titlebar(
     }
     if open_more_clicked {
         ui.clear_focus();
-        open_context_menu(app, 0, 0);
+        open_context_menu(app, MenuKind::More, 0);
     }
     if close_window_clicked {
         ui.clear_focus();
@@ -765,8 +765,9 @@ pub(super) fn render_group_tabs(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fl
         .map(|c| (c.id, c.name.clone()))
         .collect();
 
-    let interacting =
-        app.main_view.modal_open() || app.main_view.inline_kind != 0 || app.tools_state.any_open();
+    let interacting = app.main_view.modal_open()
+        || app.main_view.inline_edit.is_some()
+        || app.tools_state.any_open();
     let dragging_active = app.main_view.drag.active.is_some();
     let pointer = ui.pointer();
     let now = Instant::now();
@@ -1248,7 +1249,7 @@ pub(super) fn render_group_tabs(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fl
         emit(app, UiCommand::SelectGroup(id));
     }
     if let Some(id) = pending_menu {
-        open_context_menu(app, 2, id);
+        open_context_menu(app, MenuKind::Group, id);
     }
 
     // Hover-to-switch group timer
@@ -1287,8 +1288,9 @@ pub(super) fn render_category_rail(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: 
         })
         .collect();
 
-    let interacting =
-        app.main_view.modal_open() || app.main_view.inline_kind != 0 || app.tools_state.any_open();
+    let interacting = app.main_view.modal_open()
+        || app.main_view.inline_edit.is_some()
+        || app.tools_state.any_open();
     let dragging_active = app.main_view.drag.active.is_some();
     let pointer = ui.pointer();
     let now = Instant::now();
@@ -1820,7 +1822,7 @@ pub(super) fn render_category_rail(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: 
         emit(app, UiCommand::SelectCategory(id));
     }
     if let Some(id) = pending_menu {
-        open_context_menu(app, 3, id);
+        open_context_menu(app, MenuKind::Category, id);
     }
 
     // Hover-to-switch category timer
@@ -1902,7 +1904,7 @@ fn update_spring_load(
 // Full M3 Native Fluent Context Menu Integration (via `app.defer_control`)
 // -----------------------------------------------------------------------------
 
-fn build_menu_context(app: &CpuiApp, kind: i32, id: i64) -> MenuContext {
+fn build_menu_context(app: &CpuiApp, kind: MenuKind, id: i64) -> MenuContext {
     let selected = app
         .icon_index
         .get(&id)
@@ -1912,17 +1914,19 @@ fn build_menu_context(app: &CpuiApp, kind: i32, id: i64) -> MenuContext {
         .iter()
         .filter_map(|c| Some((c, c.parent_id?)))
         .map(|(c, parent)| MenuDestination {
-            id: c.id as i32,
+            id: c.id,
             name: c.name.clone(),
-            parent: parent as i32,
+            parent,
             holds_entry: selected.is_some_and(|entry| entry.collection_id == c.id),
             linked: app.settings.is_linked_category(c.id),
         })
         .collect();
     let linked_target = match kind {
-        1 => selected.is_some_and(|e| app.settings.is_linked_category(e.collection_id)),
-        3 => app.settings.is_linked_category(id),
-        4 => {
+        MenuKind::Entry => {
+            selected.is_some_and(|e| app.settings.is_linked_category(e.collection_id))
+        }
+        MenuKind::Category => app.settings.is_linked_category(id),
+        MenuKind::Blank => {
             let target_cat = if id > 0 {
                 app.category_for(id)
             } else {
@@ -1930,10 +1934,10 @@ fn build_menu_context(app: &CpuiApp, kind: i32, id: i64) -> MenuContext {
             };
             app.settings.is_linked_category(target_cat)
         }
-        _ => false,
+        MenuKind::More | MenuKind::Group => false,
     };
     let (target, can_move_up, can_move_down) = match kind {
-        1 => match selected {
+        MenuKind::Entry => match selected {
             Some(entry) => {
                 let ids: Vec<i64> = app
                     .entries
@@ -1952,7 +1956,7 @@ fn build_menu_context(app: &CpuiApp, kind: i32, id: i64) -> MenuContext {
             }
             None => (None, false, false),
         },
-        2 | 3 => match app.collections.iter().find(|c| c.id == id) {
+        MenuKind::Group | MenuKind::Category => match app.collections.iter().find(|c| c.id == id) {
             Some(col) => {
                 let ids: Vec<i64> = app
                     .collections
@@ -1965,17 +1969,15 @@ fn build_menu_context(app: &CpuiApp, kind: i32, id: i64) -> MenuContext {
             }
             None => (None, false, false),
         },
-        _ => (None, false, false),
+        MenuKind::More | MenuKind::Blank => (None, false, false),
     };
     let view = app.effective_view();
     MenuContext {
         target,
-        list_view: view.list_view,
-        compact_list: view.compact_list,
-        tile_view: view.tile_view,
+        layout: view.layout_mode(),
         show_icon_labels: view.show_icon_labels,
         hide_category_rail: app.settings.hide_category_rail,
-        icon_size: i32::from(view.icon_size),
+        icon_size: view.icon_size,
         batch_blocked: app.editor_state.open || app.importing || app.file_dialog_open(),
         can_move_up,
         can_move_down,
@@ -1985,7 +1987,7 @@ fn build_menu_context(app: &CpuiApp, kind: i32, id: i64) -> MenuContext {
             .iter()
             .filter(|c| c.parent_id.is_none())
             .map(|c| MenuNode {
-                id: c.id as i32,
+                id: c.id,
                 name: c.name.clone(),
             })
             .collect(),
@@ -1993,11 +1995,10 @@ fn build_menu_context(app: &CpuiApp, kind: i32, id: i64) -> MenuContext {
     }
 }
 
-/// Opens the native Win32 Fluent popup menu (`kind`: 0=More, 1=Item, 2=Group, 3=Category, 4=Blank)
-/// via `app.defer_control` with complete M3 command parity (delete-collection migration dialog,
-/// relocate file picker, link-folder confirmation, waterfall-targeted add/discover, batch mode).
-pub(super) fn open_context_menu(app: &mut CpuiApp, kind: i32, id: i64) {
-    if kind == 1 && app.main_view.batch_mode {
+/// Opens the native Win32 Fluent popup menu via `app.defer_control` and dispatches the selected
+/// strongly typed [`MenuCommand`].
+pub(super) fn open_context_menu(app: &mut CpuiApp, kind: MenuKind, id: i64) {
+    if kind == MenuKind::Entry && app.main_view.batch_mode {
         return;
     }
     app.defer_control(move |app, ctrl| {
@@ -2009,8 +2010,8 @@ pub(super) fn open_context_menu(app: &mut CpuiApp, kind: i32, id: i64) {
             return;
         }
         let ctx = build_menu_context(app, kind, id);
-        let items = menus::tree(kind, &ctx);
-        if items.is_empty() {
+        let menu = menus::build(kind, &ctx);
+        if menu.is_empty() {
             return;
         }
         let entry_name = app
@@ -2022,225 +2023,258 @@ pub(super) fn open_context_menu(app: &mut CpuiApp, kind: i32, id: i64) {
 
         app.main_view.more_open = true;
         let selected =
-            shell::show_fluent_menu(hwnd, &items, app.main_effective_scale, app.is_dark());
+            shell::show_fluent_menu(hwnd, &menu.items, app.main_effective_scale, app.is_dark());
         app.main_view.more_open = false;
-        let Some(command) = selected else {
+        let Some(cmd) = selected.and_then(|raw| menu.resolve(raw)) else {
             return;
         };
 
-        // Blank space context menu (kind = 4) targeting a specific category in waterfall mode
-        if kind == 4 {
-            let target_cat = if id > 0 { id } else { app.collection };
-            match command {
-                53 => {
-                    app.handle_ui_command(
-                        UiCommand::LinkedFolderAction {
-                            category_id: target_cat,
-                            action: 1,
-                        },
-                        ctrl,
-                    );
-                    return;
-                }
-                54 => {
-                    app.handle_ui_command(
-                        UiCommand::LinkedFolderAction {
-                            category_id: target_cat,
-                            action: 2,
-                        },
-                        ctrl,
-                    );
-                    return;
-                }
-                40 if id > 0 && app.settings.hide_category_rail => {
+        let blank_target_cat = if kind == MenuKind::Blank && id > 0 {
+            app.category_for(id)
+        } else {
+            app.collection
+        };
+
+        match cmd {
+            MenuCommand::AddItem => {
+                if kind == MenuKind::Blank && id > 0 && app.settings.hide_category_rail {
                     let prev = app.collection;
-                    app.collection = app.category_for(id);
+                    app.collection = blank_target_cat;
                     app.open_editor(0, ctrl);
                     app.collection = prev;
-                    return;
+                } else {
+                    app.open_editor(0, ctrl);
                 }
-                41 if id > 0 && app.settings.hide_category_rail => {
-                    app.pick_and_add_files(target_cat);
-                    return;
-                }
-                47 if id > 0 && app.settings.hide_category_rail => {
-                    let col_id = app.category_for(id);
+            }
+            MenuCommand::AddFiles => {
+                app.pick_and_add_files(blank_target_cat);
+            }
+            MenuCommand::ScanInstalledApps => {
+                if kind == MenuKind::Blank && id > 0 && app.settings.hide_category_rail {
                     crate::views::tools_view::close_all_and_cleanup(app);
-                    app.tools_state.discover_collection = col_id;
+                    app.tools_state.discover_collection = blank_target_cat;
                     crate::views::tools_view::start_discover_scan(app);
-                    return;
-                }
-                _ => {}
-            }
-        }
-
-        match menus::region(kind, command) {
-            Some(Region::Manage) => match command {
-                30 => {
-                    if app.main_view.batch_mode {
-                        exit_batch_mode(app);
-                    } else {
-                        try_enter_batch_mode(app);
-                    }
-                }
-                40 => app.open_editor(0, ctrl),
-                41 => app.pick_and_add_files(app.collection),
-                42..=45 => app.handle_ui_command(UiCommand::SetViewMode(command as i32 - 42), ctrl),
-                46 => app.handle_ui_command(UiCommand::SortCurrentScope, ctrl),
-                47 => app.handle_ui_command(UiCommand::OpenDiscover, ctrl),
-                48 => app.handle_ui_command(UiCommand::SetViewMode(4), ctrl),
-                49 => app.handle_ui_command(UiCommand::SetViewMode(5), ctrl),
-                50 => open_inline_new(app, false, app.group),
-                51 | 52 => {
-                    app.handle_ui_command(UiCommand::SetViewMode(command as i32 - 45), ctrl);
-                    app.save_window(true, ctrl);
-                }
-                55 => app.handle_ui_command(UiCommand::SetViewMode(8), ctrl),
-                56 => app.handle_ui_command(UiCommand::SetViewMode(9), ctrl),
-                _ => {}
-            },
-            Some(Region::App) => match command {
-                1 => {
-                    app.open_settings(Some(3), ctrl);
-                    crate::views::settings_view::open_backup_dialog(app);
-                }
-                2 => {
-                    app.open_settings(Some(3), ctrl);
-                    crate::views::settings_view::open_restore_dialog(app);
-                }
-                3 => app.handle_ui_command(UiCommand::OpenBroken, ctrl),
-                4 => app.handle_ui_command(UiCommand::OpenDataDir, ctrl),
-                5 => app.restore_main_position(ctrl),
-                6 | 7 => app.handle_ui_command(UiCommand::OpenConversion(command == 6), ctrl),
-                8 => app.open_settings(None, ctrl),
-                9 => app.request_quit(ctrl),
-                10 => app.handle_ui_command(UiCommand::OpenImport, ctrl),
-                _ => {}
-            },
-            Some(Region::Item) => {
-                let target_dest = |base: u32| {
-                    ctx.destinations
-                        .get((command - base) as usize)
-                        .map(|d| i64::from(d.id))
-                };
-                match command {
-                    1 => app.launch_entry(id, false, false, ctrl),
-                    2 => app.handle_ui_command(UiCommand::ItemAction { id, action: 0 }, ctrl),
-                    3 => app.handle_ui_command(UiCommand::ItemAction { id, action: 1 }, ctrl),
-                    4 => app.open_editor(id, ctrl),
-                    11 => begin_relocate_dialog(app, id),
-                    12..=15 => app.handle_ui_command(
-                        UiCommand::ItemAction {
-                            id,
-                            action: command as i32 - 9,
-                        },
-                        ctrl,
-                    ),
-                    6 | 7 => convert_single_entry_path(app, id, command == 6, ctrl),
-                    8 | 9 => app.handle_ui_command(
-                        UiCommand::MoveEntry {
-                            id,
-                            direction: if command == 8 { -1 } else { 1 },
-                        },
-                        ctrl,
-                    ),
-                    10 => {
-                        app.main_view.confirm_delete = Some((id, entry_name));
-                    }
-                    _ if command >= menus::COPY_BASE => {
-                        if let Some(dest) = target_dest(menus::COPY_BASE) {
-                            app.handle_ui_command(
-                                UiCommand::CopyEntryTo {
-                                    id,
-                                    destination: dest,
-                                },
-                                ctrl,
-                            );
-                        }
-                    }
-                    _ if command >= menus::MOVE_BASE => {
-                        if let Some(dest) = target_dest(menus::MOVE_BASE) {
-                            app.handle_ui_command(
-                                UiCommand::MoveEntryTo {
-                                    id,
-                                    destination: dest,
-                                },
-                                ctrl,
-                            );
-                        }
-                    }
-                    _ => {}
+                } else {
+                    app.handle_ui_command(UiCommand::OpenDiscover, ctrl);
                 }
             }
-            Some(Region::Collection) => match command {
-                1 => {
-                    if kind == 2 {
-                        open_inline_new(app, true, 0);
-                    } else {
-                        let group_id = app
-                            .collections
-                            .iter()
-                            .find(|c| c.id == id)
-                            .and_then(|c| c.parent_id)
-                            .unwrap_or(app.group);
-                        open_inline_new(app, false, group_id);
-                    }
+            MenuCommand::ToggleBatchMode => {
+                if app.main_view.batch_mode {
+                    exit_batch_mode(app);
+                } else {
+                    try_enter_batch_mode(app);
                 }
-                2 => open_inline_new(app, false, id),
-                3 => open_inline_rename(app, id),
-                4 | 5 => app.handle_ui_command(
-                    UiCommand::CollectionAction {
+            }
+            MenuCommand::SortByName => {
+                app.handle_ui_command(UiCommand::SortCurrentScope, ctrl);
+            }
+            MenuCommand::SetIconSize(size) => {
+                app.handle_ui_command(UiCommand::ViewChange(ViewChange::IconSize(size)), ctrl);
+            }
+            MenuCommand::ToggleIconLabels => {
+                app.handle_ui_command(UiCommand::ViewChange(ViewChange::ToggleIconLabels), ctrl);
+            }
+            MenuCommand::SetLayout(mode) => {
+                app.handle_ui_command(UiCommand::ViewChange(ViewChange::Layout(mode)), ctrl);
+            }
+            MenuCommand::ToggleWaterfall => {
+                app.handle_ui_command(UiCommand::ViewChange(ViewChange::ToggleWaterfall), ctrl);
+            }
+            MenuCommand::SetWaterfallFoldAll { collapsed } => {
+                app.handle_ui_command(
+                    UiCommand::ViewChange(ViewChange::SetWaterfallFoldAll { collapsed }),
+                    ctrl,
+                );
+                app.save_window(true, ctrl);
+            }
+            MenuCommand::BackupDatabase => {
+                app.open_settings(Some(3), ctrl);
+                crate::views::settings_view::open_backup_dialog(app);
+            }
+            MenuCommand::RestoreBackup => {
+                app.open_settings(Some(3), ctrl);
+                crate::views::settings_view::open_restore_dialog(app);
+            }
+            MenuCommand::ImportData => {
+                app.handle_ui_command(UiCommand::OpenImport, ctrl);
+            }
+            MenuCommand::CheckBrokenItems => {
+                app.handle_ui_command(UiCommand::OpenBroken, ctrl);
+            }
+            MenuCommand::ConvertPaths { relative } => {
+                app.handle_ui_command(UiCommand::OpenConversion(relative), ctrl);
+            }
+            MenuCommand::OpenDataFolder => {
+                app.handle_ui_command(UiCommand::OpenDataDir, ctrl);
+            }
+            MenuCommand::RestoreWindowPosition => {
+                app.restore_main_position(ctrl);
+            }
+            MenuCommand::OpenSettings => {
+                app.open_settings(None, ctrl);
+            }
+            MenuCommand::Quit => {
+                app.request_quit(ctrl);
+            }
+            MenuCommand::OpenEntry => {
+                app.launch_entry(id, false, false, ctrl);
+            }
+            MenuCommand::RunEntryAsAdmin => {
+                app.handle_ui_command(
+                    UiCommand::EntryAction {
                         id,
-                        action: 5,
-                        target: if command == 4 { -1 } else { 1 },
+                        action: EntryAction::RunAsAdmin,
                     },
                     ctrl,
-                ),
-                6 => open_delete_collection_modal(app, id),
-                7 => begin_link_folder_pick(app, id),
-                8 => app.handle_ui_command(
-                    UiCommand::LinkedFolderAction {
+                );
+            }
+            MenuCommand::OpenEntryLocation => {
+                app.handle_ui_command(
+                    UiCommand::EntryAction {
+                        id,
+                        action: EntryAction::RevealInExplorer,
+                    },
+                    ctrl,
+                );
+            }
+            MenuCommand::CopyEntryTarget => {
+                app.handle_ui_command(
+                    UiCommand::EntryAction {
+                        id,
+                        action: EntryAction::CopyTarget,
+                    },
+                    ctrl,
+                );
+            }
+            MenuCommand::EditEntry => {
+                app.open_editor(id, ctrl);
+            }
+            MenuCommand::MoveEntryTo(destination) => {
+                app.handle_ui_command(UiCommand::MoveEntryTo { id, destination }, ctrl);
+            }
+            MenuCommand::CopyEntryTo(destination) => {
+                app.handle_ui_command(UiCommand::CopyEntryTo { id, destination }, ctrl);
+            }
+            MenuCommand::ReorderEntry(direction) => {
+                app.handle_ui_command(UiCommand::MoveEntry { id, direction }, ctrl);
+            }
+            MenuCommand::NativeContextMenu => {
+                app.handle_ui_command(
+                    UiCommand::EntryAction {
+                        id,
+                        action: EntryAction::ShellContextMenu,
+                    },
+                    ctrl,
+                );
+            }
+            MenuCommand::RelocateEntry => {
+                begin_relocate_dialog(app, id);
+            }
+            MenuCommand::CreateDesktopShortcut => {
+                app.handle_ui_command(
+                    UiCommand::EntryAction {
+                        id,
+                        action: EntryAction::CreateDesktopShortcut,
+                    },
+                    ctrl,
+                );
+            }
+            MenuCommand::RefreshEntryIcon => {
+                app.handle_ui_command(
+                    UiCommand::EntryAction {
+                        id,
+                        action: EntryAction::RefreshIcon,
+                    },
+                    ctrl,
+                );
+            }
+            MenuCommand::ConvertEntryPath { relative } => {
+                convert_single_entry_path(app, id, relative, ctrl);
+            }
+            MenuCommand::DeleteEntry => {
+                app.main_view.confirm_delete = Some((id, entry_name));
+            }
+            MenuCommand::NewGroup => {
+                open_inline_new(app, true, 0);
+            }
+            MenuCommand::NewSiblingCategory => {
+                let group_id = if kind == MenuKind::Category {
+                    app.collections
+                        .iter()
+                        .find(|c| c.id == id)
+                        .and_then(|c| c.parent_id)
+                        .unwrap_or(app.group)
+                } else {
+                    app.group
+                };
+                open_inline_new(app, false, group_id);
+            }
+            MenuCommand::NewChildCategory => {
+                open_inline_new(app, false, id);
+            }
+            MenuCommand::RenameCollection => {
+                open_inline_rename(app, id);
+            }
+            MenuCommand::ReorderCollection(direction) => {
+                app.handle_ui_command(UiCommand::ReorderCollection { id, direction }, ctrl);
+            }
+            MenuCommand::MoveCategoryToGroup(group_id) => {
+                app.handle_ui_command(
+                    UiCommand::MoveCategoryToGroup {
                         category_id: id,
-                        action: 1,
+                        group_id,
                     },
                     ctrl,
-                ),
-                9 => app.handle_ui_command(
-                    UiCommand::LinkedFolderAction {
-                        category_id: id,
-                        action: 2,
+                );
+            }
+            MenuCommand::DeleteCollection => {
+                open_delete_collection_modal(app, id);
+            }
+            MenuCommand::LinkFolder => {
+                begin_link_folder_pick(app, id);
+            }
+            MenuCommand::RefreshLinkedFolder => {
+                let category_id = if kind == MenuKind::Blank {
+                    blank_target_cat
+                } else {
+                    id
+                };
+                app.handle_ui_command(
+                    UiCommand::LinkedFolder {
+                        category_id,
+                        op: LinkedFolderOp::Sync,
                     },
                     ctrl,
-                ),
-                10 => {
-                    if app.editor_state.open {
-                        app.status(i18n::t("请先完成项目编辑", "Finish editing the item first"));
-                    } else {
-                        app.main_view.discard_undo_banner(&app.store);
-                        app.handle_ui_command(
-                            UiCommand::LinkedFolderAction {
-                                category_id: id,
-                                action: 3,
-                            },
-                            ctrl,
-                        );
-                    }
+                );
+            }
+            MenuCommand::OpenLinkedFolder => {
+                let category_id = if kind == MenuKind::Blank {
+                    blank_target_cat
+                } else {
+                    id
+                };
+                app.handle_ui_command(
+                    UiCommand::LinkedFolder {
+                        category_id,
+                        op: LinkedFolderOp::OpenInExplorer,
+                    },
+                    ctrl,
+                );
+            }
+            MenuCommand::UnlinkFolder => {
+                if app.editor_state.open {
+                    app.status(i18n::t("请先完成项目编辑", "Finish editing the item first"));
+                } else {
+                    app.main_view.discard_undo_banner(&app.store);
+                    app.handle_ui_command(
+                        UiCommand::LinkedFolder {
+                            category_id: id,
+                            op: LinkedFolderOp::Unlink,
+                        },
+                        ctrl,
+                    );
                 }
-                n if n >= menus::MOVE_BASE => {
-                    if let Some(group) = ctx.groups.get((n - menus::MOVE_BASE) as usize) {
-                        app.handle_ui_command(
-                            UiCommand::CollectionAction {
-                                id,
-                                action: 4,
-                                target: i64::from(group.id),
-                            },
-                            ctrl,
-                        );
-                    }
-                }
-                _ => {}
-            },
-            None => diagnostics::error("menu-unrouted", &format!("kind {kind} command {command}")),
+            }
         }
     });
 }
@@ -2337,9 +2371,9 @@ pub(super) fn apply_linked_folder_binding(
                 app.report_refresh(ctrl);
                 app.clear_linked_sync_throttle(category_id);
                 app.handle_ui_command(
-                    UiCommand::LinkedFolderAction {
+                    UiCommand::LinkedFolder {
                         category_id,
-                        action: 1,
+                        op: LinkedFolderOp::Sync,
                     },
                     ctrl,
                 );
