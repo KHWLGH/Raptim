@@ -5,6 +5,8 @@ pub mod icons;
 pub mod offscreen;
 pub(crate) mod shell;
 pub mod state;
+#[cfg(test)]
+pub(crate) mod test_harness;
 pub(crate) mod theme;
 pub(crate) mod ui_helpers;
 pub mod views;

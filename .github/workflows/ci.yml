@@ -1,0 +1,145 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify-msvc:
+    name: Verify (MSVC Release)
+    runs-on: windows-2025
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust (stable MSVC)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: msvc-release
+
+      - name: Run headless verification gate (release)
+        shell: powershell
+        run: powershell -NoProfile -File scripts/verify.ps1 -Release
+
+      - name: Smoke-check release executable
+        shell: powershell
+        run: |
+          $outFile = Join-Path $env:RUNNER_TEMP 'self-check.txt'
+          $proc = Start-Process -FilePath '.\target\release\raptim.exe' -ArgumentList '--self-check' -NoNewWindow -Wait -PassThru -RedirectStandardOutput $outFile
+          if ($proc.ExitCode -ne 0) {
+            throw "raptim.exe --self-check failed (exit $($proc.ExitCode))"
+          }
+          $line = (Get-Content -LiteralPath $outFile -Raw).Trim()
+          Write-Host $line
+          if ($line -notmatch '^raptim \d+\.\d+\.\d+$') {
+            throw "Unexpected --self-check output: $line"
+          }
+
+      - name: Smoke-check headless ui_preview rendering
+        shell: powershell
+        run: |
+          $previewDir = Join-Path $env:RUNNER_TEMP 'ci-preview'
+          cargo run --release --locked --example ui_preview -- `
+            --scenes main-grid,editor-program,settings-general `
+            --theme both `
+            --lang en `
+            --no-gallery `
+            --out-dir $previewDir
+          if ($LASTEXITCODE -ne 0) {
+            throw "ui_preview smoke check failed (exit $LASTEXITCODE)"
+          }
+          foreach ($theme in 'light', 'dark') {
+            foreach ($scene in 'main-grid', 'editor-program', 'settings-general') {
+              $png = Join-Path $previewDir "$theme\$scene.png"
+              if (-not (Test-Path -LiteralPath $png) -or (Get-Item -LiteralPath $png).Length -le 256) {
+                throw "Missing or empty preview PNG: $png"
+              }
+            }
+          }
+
+  verify-gnu:
+    name: Verify (GNU / MinGW)
+    runs-on: windows-2025
+    env:
+      ZIG: zig-disabled-for-mingw-ld
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust (stable GNU)
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable-x86_64-pc-windows-gnu
+          components: rustfmt, clippy
+
+      - name: Configure clean MinGW PATH
+        shell: powershell
+        run: |
+          $candidates = @('C:\mingw64\bin', 'C:\msys64\mingw64\bin')
+          $mingw = $candidates | Where-Object {
+            (Test-Path (Join-Path $_ 'gcc.exe')) -and (Test-Path (Join-Path $_ 'windres.exe'))
+          } | Select-Object -First 1
+          if (-not $mingw) {
+            throw 'MinGW toolchain with gcc.exe and windres.exe not found on runner'
+          }
+          Add-Content -Path $env:GITHUB_PATH -Value $mingw -Encoding ascii
+          $env:PATH = "$mingw;$env:PATH"
+          Write-Host ("gcc:     " + (Get-Command gcc).Source)
+          Write-Host ("windres: " + (Get-Command windres).Source)
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: gnu-mingw
+
+      - name: Run headless verification gate (debug tests + release build)
+        shell: powershell
+        run: powershell -NoProfile -File scripts/verify.ps1
+
+      - name: Smoke-check release executable
+        shell: powershell
+        run: |
+          $outFile = Join-Path $env:RUNNER_TEMP 'self-check.txt'
+          $proc = Start-Process -FilePath '.\target\release\raptim.exe' -ArgumentList '--self-check' -NoNewWindow -Wait -PassThru -RedirectStandardOutput $outFile
+          if ($proc.ExitCode -ne 0) {
+            throw "raptim.exe --self-check failed (exit $($proc.ExitCode))"
+          }
+          $line = (Get-Content -LiteralPath $outFile -Raw).Trim()
+          Write-Host $line
+          if ($line -notmatch '^raptim \d+\.\d+\.\d+$') {
+            throw "Unexpected --self-check output: $line"
+          }
+
+  msrv:
+    name: MSRV Check (1.92)
+    runs-on: windows-2025
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust (MSRV 1.92.0)
+        uses: dtolnay/rust-toolchain@1.92.0
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: msrv-1.92
+
+      - name: Check workspace with MSRV 1.92.0
+        shell: powershell
+        run: cargo check --workspace --all-targets --locked

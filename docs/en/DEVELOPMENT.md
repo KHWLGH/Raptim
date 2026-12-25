@@ -87,6 +87,16 @@ The gate prints Cargo output as it arrives and stops at the first failure, keepi
 3. `cargo test --workspace --all-targets --locked`
 4. `cargo build --release --locked` (prints `raptim.exe` size and timestamp)
 
+### GitHub Actions CI
+
+[.github/workflows/ci.yml](../../.github/workflows/ci.yml) runs three parallel Windows x64 jobs on `windows-2025` (triggered on `push`/`pull_request` to `main` and `workflow_dispatch`), reusing `scripts/verify.ps1`:
+
+- **`verify-msvc`**: stable MSVC runs `scripts/verify.ps1 -Release`, `raptim.exe --self-check`, and a headless `ui_preview` smoke render into `$env:RUNNER_TEMP\ci-preview` (keeping Cargo caches lean).
+- **`verify-gnu`**: `stable-x86_64-pc-windows-gnu` with runner-preinstalled MinGW (`gcc` / `windres`) runs `scripts/verify.ps1` and `raptim.exe --self-check` (stripping Strawberry Perl from `PATH` and ensuring `zig` is absent so GNU `ld.exe` links `windres` COFF `.o`).
+- **`msrv`**: pins Rust `1.92.0` and runs `cargo check --workspace --all-targets --locked`.
+
+> CI intentionally avoids byte-exact PNG diffing to prevent false positives from Windows Server vs. desktop font rasterization differences.
+
 ### Isolated Clean Build
 
 Run from the repository root. `-TargetDir` selects the Cargo build directory. `-OutDir` selects the preview output directory. Use separate outputs so one language does not overwrite the other.
@@ -197,7 +207,7 @@ cargo run --release --locked --example ui_preview -- --help
 
 ## Testing & Regression Boundaries
 
-Automated tests focus on **core pure logic and data invariants**, avoiding fragile UI pixel, coordinate, or static copy snapshots:
+Automated tests focus on **core pure logic and data invariants**, avoiding fragile UI pixel, coordinate, or static copy snapshots. Large test modules in `raptim-core` and `raptim-cpui` live in sibling `tests.rs` / `cache_tests.rs` / `scheduling_tests.rs` files, and `raptim-cpui` shares a test-only unified headless harness (`crates/raptim-cpui/src/test_harness.rs`) combining `cpui::Offscreen`, AccessKit semantic queries/actions, layout invariants, and `on_update` multi-window closed-loop pumping:
 
 - **Covered by automated unit tests**:
   - `model` / `paths` / `storage`: target validation, URL completion & unsafe-char rejection, UI scale preset stepping & `ui_scale_percent` validation, relative/absolute path roundtrips, unified `dup_key` checking, opening legacy duplicate DBs safely, authoritative `linked_folders` preservation & promotion pruning, `FolderSyncReport::updated` metadata sync, online SQLite backups over 32 MiB, transactional restore, legacy JSON compatibility (including `hot_corner_enabled` folding), and settings validation.

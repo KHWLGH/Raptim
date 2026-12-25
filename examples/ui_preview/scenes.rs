@@ -1266,9 +1266,9 @@ mod tests {
     }
 
     #[test]
-    fn real_views_render_all_showcase_scenes_without_panic() {
+    fn real_views_render_all_scenes_without_panic() {
         let data = crate::demo::demo_data(false);
-        for spec in SCENES.iter().filter(|s| s.in_showcase) {
+        for spec in SCENES {
             let raw = render_scene(spec, &data, false, 1.0, false)
                 .unwrap_or_else(|e| panic!("failed to render {}: {e}", spec.id));
             assert_eq!(raw.width(), spec.width as u32);

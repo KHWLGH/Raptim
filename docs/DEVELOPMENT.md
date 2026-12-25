@@ -87,6 +87,16 @@ powershell -File scripts/verify.ps1 -Prune
 3. `cargo test --workspace --all-targets --locked`
 4. `cargo build --release --locked`（完成后打印 `raptim.exe` 大小与构建时间）
 
+### GitHub Actions CI
+
+仓库在 [.github/workflows/ci.yml](../.github/workflows/ci.yml) 提供面向 Windows x64 的持续集成工作流（在 `windows-2025` runner 上复用 `scripts/verify.ps1`，触发于 `main` 分支 `push` / `pull_request` 及手动 `workflow_dispatch`）：
+
+- **`verify-msvc`**：stable MSVC 工具链运行 `scripts/verify.ps1 -Release`、`raptim.exe --self-check` 与离屏 `ui_preview` 冒烟渲染（输出至 `$env:RUNNER_TEMP\ci-preview`，不污染 Cargo 缓存）。
+- **`verify-gnu`**：`stable-x86_64-pc-windows-gnu` 配合 runner 预装 MinGW (`gcc` / `windres`) 运行 `scripts/verify.ps1` 与 `raptim.exe --self-check`（清理 Strawberry Perl 路径并避免误用 `zig rc` 生成 `.res`）。
+- **`msrv`**：使用 `Cargo.toml` 声明的 Rust `1.92.0` 执行 `cargo check --workspace --all-targets --locked`。
+
+> CI 不做逐字节 PNG 截图比对，避免 Windows Server 与桌面端字体微差引入假阳性噪音。
+
 ### 独立目录冷构建
 
 在仓库根目录执行。`-TargetDir` 指定 Cargo 构建目录，`-OutDir` 指定预览输出目录。两种语言分开生成，避免相互覆盖。
@@ -201,7 +211,7 @@ cargo run --release --locked --example ui_preview -- --help
 
 ## 测试与回归边界
 
-当前自动化测试聚焦于**核心纯逻辑与关键数据不变量**，不在 CI/常规提交中维护脆弱的界面坐标、像素色值或静态文案断言：
+当前自动化测试聚焦于**核心纯逻辑与关键数据不变量**，不在 CI/常规提交中维护脆弱的界面坐标、像素色值或静态文案断言；`raptim-core`、`raptim-cpui` 的大型测试模块已外置为同级 `tests.rs` / `cache_tests.rs` / `scheduling_tests.rs` 文件，`raptim-cpui` 通过仅测试期编译的统一无头 harness（`crates/raptim-cpui/src/test_harness.rs`，支持 `cpui::Offscreen`、AccessKit 语义查询/动作、布局几何不变量校验以及 `on_update` 跨窗口闭环驱动）复用测试脚手架：
 
 - **自动化单元测试覆盖范围**：
   - `model` / `paths` / `storage`：目标校验、网址补全与非法字符拦截、界面缩放档位步进与 `ui_scale_percent` 校验、相对路径往返、`dup_key` 统一查重、已含撞车库兼容打开、权威 `linked_folders` 过滤与升格分组清理、`FolderSyncReport::updated` 元数据同步、超过 32 MiB 的 SQLite 在线备份、事务恢复与旧 JSON 兼容（含 `hot_corner_enabled` 折叠）及设置校验。
