@@ -59,7 +59,7 @@ jobs:
             --theme both `
             --lang en `
             --no-gallery `
-            --out-dir $previewDir
+            --out $previewDir
           if ($LASTEXITCODE -ne 0) {
             throw "ui_preview smoke check failed (exit $LASTEXITCODE)"
           }
