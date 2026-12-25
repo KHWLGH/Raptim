@@ -20,7 +20,7 @@ jobs:
     runs-on: windows-2025
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Setup Rust (stable MSVC)
         uses: dtolnay/rust-toolchain@stable
@@ -79,7 +79,7 @@ jobs:
       ZIG: zig-disabled-for-mingw-ld
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Setup Rust (stable GNU)
         uses: dtolnay/rust-toolchain@master
@@ -130,7 +130,7 @@ jobs:
     runs-on: windows-2025
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Setup Rust (MSRV 1.92.0)
         uses: dtolnay/rust-toolchain@1.92.0

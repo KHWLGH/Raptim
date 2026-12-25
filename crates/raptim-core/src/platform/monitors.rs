@@ -93,7 +93,7 @@ pub fn window_active(window: NativeWindow) -> bool {
 pub fn os_scale_factor(window: NativeWindow) -> Option<f32> {
     let hwnd = hwnd_from_native(window)?;
     let dpi = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd) };
-    (dpi > 0).then(|| dpi as f32 / 96.0)
+    (dpi > 0).then_some(dpi as f32 / 96.0)
 }
 
 /// Computes the physical screen position that centers a child of `child_size` on `parent`'s
@@ -130,7 +130,7 @@ pub fn monitor_work_and_scale_at(
         let mut dpi_y = 0u32;
         let scale = (GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y).is_ok()
             && dpi_x > 0)
-            .then(|| dpi_x as f32 / 96.0);
+            .then_some(dpi_x as f32 / 96.0);
         let r = info.rcWork;
         Some((
             crate::windowing::Rect {
