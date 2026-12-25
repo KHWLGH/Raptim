@@ -63,6 +63,22 @@ pub fn linked_sync_matches(
     current_epoch == reply_epoch && active_gen == Some(reply_gen)
 }
 
+pub(crate) fn can_return_to_dock_on_hide(
+    keep_dock_on_summon: bool,
+    edge_hide: bool,
+    pinned: bool,
+    position_restored: bool,
+    protection_normal: bool,
+    auxiliary_open: bool,
+) -> bool {
+    keep_dock_on_summon
+        && edge_hide
+        && !pinned
+        && position_restored
+        && protection_normal
+        && !auxiliary_open
+}
+
 pub(crate) fn should_defer_post_hide_cleanup(native_visible: bool) -> bool {
     native_visible
 }
@@ -177,6 +193,35 @@ fn flush_icon_batch(
         sink.send(AppEvent::BatchIconsReady { epoch, icons });
     }
     true
+}
+
+/// Cycles through subcategories of `group_id` only, wrapping inside that group and
+/// never switching the active top-level group. Returns `None` when the group has
+/// fewer than two subcategories.
+fn step_category_in_group(
+    collections: &[Collection],
+    group_id: i64,
+    current_category: i64,
+    step: i32,
+) -> Option<i64> {
+    let ids: Vec<i64> = collections
+        .iter()
+        .filter(|c| c.parent_id == Some(group_id))
+        .map(|c| c.id)
+        .collect();
+    if ids.len() <= 1 {
+        return None;
+    }
+    let current = ids
+        .iter()
+        .position(|&id| id == current_category)
+        .unwrap_or(0);
+    let next = if step >= 0 {
+        (current + 1) % ids.len()
+    } else {
+        (current + ids.len() - 1) % ids.len()
+    };
+    Some(ids[next])
 }
 
 /// Resolves the best writable target category for importing discovered software,
@@ -1161,6 +1206,19 @@ impl CpuiApp {
             }
             UiCommand::StartTitleDrag => {
                 self.begin_title_drag(app);
+            }
+            UiCommand::StartBlankDrag => {
+                let hwnd = self.main_hwnd(app);
+                if hwnd != 0 && !self.drag.is_engaged() {
+                    let cursor = platform::cursor();
+                    let inside_client =
+                        platform::geometry(hwnd).is_some_and(|(r, _)| docking::contains(r, cursor));
+                    if inside_client
+                        && !platform::cursor_on_resize_border(hwnd, cursor, self.main_resize_mask())
+                    {
+                        self.begin_title_drag(app);
+                    }
+                }
             }
             UiCommand::RequestHideMain => {
                 self.hide_all(app);
@@ -2409,7 +2467,7 @@ impl CpuiApp {
                 threshold_px,
                 saved_anchor,
             } => {
-                if !platform::mouse_down() {
+                if !platform::any_mouse_button_down() {
                     let moved = platform::take_drag_moved(hwnd);
                     platform::cancel_launcher_drag(hwnd);
                     self.drag = DragState::Idle;
@@ -2435,7 +2493,7 @@ impl CpuiApp {
                 return;
             }
             DragState::Active { .. } => {
-                if !platform::mouse_down() {
+                if !platform::any_mouse_button_down() {
                     let _ = platform::take_drag_moved(hwnd);
                     platform::cancel_launcher_drag(hwnd);
                     self.drag = DragState::Idle;
@@ -3029,8 +3087,35 @@ impl CpuiApp {
     }
 
     pub fn hide_all(&mut self, app: &mut AppControl<'_>) {
+        if can_return_to_dock_on_hide(
+            self.settings.keep_dock_on_summon,
+            self.settings.effective_edge_hide(),
+            self.main_view.pinned,
+            self.position_restored,
+            self.policy.protection() == Protection::Normal,
+            self.settings_state.open || self.editor_state.open,
+        ) {
+            let anchor = self.phase.dock_anchor().cloned().or_else(|| {
+                self.saved_window
+                    .edge
+                    .and_then(Edge::from_id)
+                    .and_then(|edge| self.anchor_from_saved(edge))
+            });
+            if let Some(anchor) = anchor {
+                self.restore_dock_collapsed(Some(anchor), false, app);
+                self.save_window(true, app);
+                self.schedule_interaction(app);
+                return;
+            }
+        }
         self.save_window(true, app);
         self.phase.hide_to_tray();
+        if self.settings.keep_dock_on_summon
+            && self.settings.effective_edge_hide()
+            && let Some(edge) = self.saved_window.edge.and_then(Edge::from_id)
+        {
+            self.phase = MainWindowPhase::hidden(Some(edge));
+        }
         self.edge_motion = None;
         self.edge_progress = 0.0;
         self.dock_had_focus = false;
@@ -3386,6 +3471,10 @@ impl CpuiApp {
         self.apply_main_topmost(self.wants_topmost(), app);
         self.schedule_interaction(app);
         self.save_window(true, app);
+        if self.saved_window.edge.is_some() {
+            self.saved_window.edge = None;
+            let _ = self.store.save_window_state(&self.saved_window);
+        }
         shell::request_redraw_hwnd(hwnd);
     }
 
@@ -3476,7 +3565,11 @@ impl CpuiApp {
             && self.position_restored
             && self.settings.effective_edge_hide()
             && self.phase.dock_anchor().is_none()
-            && let Some(edge) = self.phase.persisted_edge()
+            && let Some(edge) = self.phase.persisted_edge().or_else(|| {
+                (self.settings.keep_dock_on_summon && self.settings.effective_edge_hide())
+                    .then(|| self.saved_window.edge.and_then(Edge::from_id))
+                    .flatten()
+            })
             && let Some(anchor) = self.anchor_from_saved(edge)
         {
             shell::launcher_window(hwnd);
@@ -3650,7 +3743,28 @@ impl CpuiApp {
             let Some((actual, work)) = self.main_geometry(app) else {
                 return;
             };
-            (actual, work, platform::monitor_name(actual), None)
+            if self.settings.keep_dock_on_summon
+                && self.settings.effective_edge_hide()
+                && let Some(saved_edge) = self.saved_window.edge.and_then(Edge::from_id)
+            {
+                // Temporary floating position after hotkey summon: retain original dock spot.
+                (
+                    Rect {
+                        x: self.saved_window.x,
+                        y: self.saved_window.y,
+                        ..actual
+                    },
+                    work,
+                    if self.saved_window.monitor.is_empty() {
+                        platform::monitor_name(actual)
+                    } else {
+                        self.saved_window.monitor.clone()
+                    },
+                    Some(saved_edge as u8),
+                )
+            } else {
+                (actual, work, platform::monitor_name(actual), None)
+            }
         };
         if work.width < 160 || work.height < 160 || rect.width < 100 || rect.height < 100 {
             return;
@@ -3767,7 +3881,11 @@ impl CpuiApp {
             }
             self.edge_since = Instant::now();
         }
-        if self.settings.effective_summon_position() != previous.effective_summon_position()
+        let keep_dock_active =
+            self.settings.keep_dock_on_summon && self.settings.effective_edge_hide();
+        if (self.settings.effective_summon_position() != previous.effective_summon_position()
+            || (previous.keep_dock_on_summon && !self.settings.keep_dock_on_summon))
+            && !keep_dock_active
             && self.settings.effective_summon_position() != Settings::SUMMON_POSITION_REMEMBER
             && (self.phase.dock_anchor().is_some()
                 || self.phase.persisted_edge().is_some()
@@ -4798,14 +4916,15 @@ impl CpuiApp {
             },
             _ => (None, false, false),
         };
+        let view = self.effective_view();
         MenuContext {
             target,
-            list_view: self.settings.list_view,
-            compact_list: self.settings.compact_list,
-            tile_view: self.settings.tile_view,
-            show_icon_labels: self.settings.show_icon_labels,
+            list_view: view.list_view,
+            compact_list: view.compact_list,
+            tile_view: view.tile_view,
+            show_icon_labels: view.show_icon_labels,
             hide_category_rail: self.settings.hide_category_rail,
-            icon_size: i32::from(self.settings.icon_size),
+            icon_size: i32::from(view.icon_size),
             batch_blocked: self.editor_state.open || self.importing || self.file_dialog_open(),
             can_move_up,
             can_move_down,
@@ -5002,24 +5121,29 @@ impl CpuiApp {
             return;
         }
         let mut settings = self.settings.clone();
+        let target = self.active_view_collection();
+        let mut view = settings.view_for(target);
         match mode {
             3 | 4 => {
-                settings.list_view = true;
-                settings.compact_list = mode == 4;
-                settings.tile_view = false;
+                view.list_view = true;
+                view.compact_list = mode == 4;
+                view.tile_view = false;
             }
             0..=2 => {
-                settings.icon_size = mode as u8;
-                settings.list_view = false;
-                settings.tile_view = false;
+                view.icon_size = mode as u8;
+                view.list_view = false;
+                view.tile_view = false;
             }
             5 => settings.hide_category_rail = !settings.hide_category_rail,
-            8 => settings.show_icon_labels = !settings.show_icon_labels,
+            8 => view.show_icon_labels = !view.show_icon_labels,
             9 => {
-                settings.list_view = false;
-                settings.tile_view = true;
+                view.list_view = false;
+                view.tile_view = true;
             }
             _ => return,
+        }
+        if matches!(mode, 0..=4 | 8 | 9) {
+            settings.set_view_for(target, view);
         }
         match self.store.save_settings(&settings) {
             Ok(()) => {
@@ -5269,32 +5393,13 @@ impl CpuiApp {
     }
 
     fn step_category(&mut self, step: i32, app: &AppControl<'_>) {
-        let mut ordered = Vec::new();
-        for group in self.collections.iter().filter(|c| c.parent_id.is_none()) {
-            for cat in self
-                .collections
-                .iter()
-                .filter(|c| c.parent_id == Some(group.id))
-            {
-                ordered.push((group.id, cat.id));
-            }
-        }
-        if ordered.len() <= 1 {
+        let Some(category) =
+            step_category_in_group(&self.collections, self.group, self.collection, step)
+        else {
             return;
-        }
-        let current = ordered
-            .iter()
-            .position(|&(g, c)| g == self.group && c == self.collection)
-            .unwrap_or(0);
-        let next = if step >= 0 {
-            (current + 1) % ordered.len()
-        } else {
-            (current + ordered.len() - 1) % ordered.len()
         };
-        let (group, category) = ordered[next];
-        self.group = group;
         self.collection = category;
-        self.browsing.group_categories.insert(group, category);
+        self.browsing.group_categories.insert(self.group, category);
         self.rebuild_navigation();
         self.update_visible_icons(app);
         self.sync_visible_linked_categories(false);
@@ -5744,6 +5849,73 @@ mod tests {
     }
 
     #[test]
+    fn step_category_in_group_wraps_without_crossing_groups() {
+        let cols = vec![
+            Collection {
+                id: 1,
+                parent_id: None,
+                name: "G1".into(),
+                position: 0,
+            },
+            Collection {
+                id: 11,
+                parent_id: Some(1),
+                name: "A".into(),
+                position: 0,
+            },
+            Collection {
+                id: 12,
+                parent_id: Some(1),
+                name: "B".into(),
+                position: 1,
+            },
+            Collection {
+                id: 2,
+                parent_id: None,
+                name: "G2".into(),
+                position: 1,
+            },
+            Collection {
+                id: 21,
+                parent_id: Some(2),
+                name: "C".into(),
+                position: 0,
+            },
+            Collection {
+                id: 22,
+                parent_id: Some(2),
+                name: "D".into(),
+                position: 1,
+            },
+            Collection {
+                id: 3,
+                parent_id: None,
+                name: "G3".into(),
+                position: 2,
+            },
+            Collection {
+                id: 31,
+                parent_id: Some(3),
+                name: "Only".into(),
+                position: 0,
+            },
+        ];
+
+        // Forward wraps inside group 1 and never lands on group 2's categories.
+        assert_eq!(step_category_in_group(&cols, 1, 11, 1), Some(12));
+        assert_eq!(step_category_in_group(&cols, 1, 12, 1), Some(11));
+        // Backward wraps inside group 1 only.
+        assert_eq!(step_category_in_group(&cols, 1, 11, -1), Some(12));
+        assert_eq!(step_category_in_group(&cols, 1, 12, -1), Some(11));
+
+        // A single-subcategory group never steps out to another group.
+        assert_eq!(step_category_in_group(&cols, 3, 31, 1), None);
+        assert_eq!(step_category_in_group(&cols, 3, 31, -1), None);
+        // Group with no subcategories is a no-op.
+        assert_eq!(step_category_in_group(&cols, 999, 0, 1), None);
+    }
+
+    #[test]
     fn resolve_discover_target_category_skips_linked_folders_and_groups() {
         use raptim_core::model::LinkedFolder;
 
@@ -6075,6 +6247,73 @@ mod tests {
             assert_eq!(app.phase.persisted_edge(), None);
             assert_eq!(app.saved_window.edge, None);
             assert_eq!(app.main_view.dock_edge, None);
+        }
+    }
+
+    #[test]
+    fn reconcile_settings_keeps_corner_dock_when_keep_dock_on_summon_enabled() {
+        for next_pos in [
+            Settings::SUMMON_POSITION_CURSOR_SCREEN,
+            Settings::SUMMON_POSITION_AT_CURSOR,
+        ] {
+            let (mut app, waker, _) = headless_with_waker();
+            let rect = Rect {
+                x: 0,
+                y: 0,
+                width: 400,
+                height: 540,
+            };
+            let work = Rect {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1040,
+            };
+            let anchor = DockAnchor::new(Edge::TopLeft, rect, work, 1.0, "DISPLAY1".into());
+            app.saved_window.edge = Some(Edge::TopLeft as u8);
+            app.saved_window.x = anchor.visible.x;
+            app.saved_window.y = anchor.visible.y;
+            app.saved_window.width = anchor.visible.width as f32;
+            app.saved_window.height = anchor.visible.height as f32;
+            app.saved_window.monitor = "DISPLAY1".into();
+            app.phase.dock_at(anchor.clone(), true, false);
+            app.main_view.dock_edge = Some(Edge::TopLeft);
+            app.settings.keep_dock_on_summon = true;
+            app.settings.edge_hide = true;
+            app.settings.summon_position = Some(Settings::SUMMON_POSITION_REMEMBER);
+
+            let previous = app.settings.clone();
+            app.settings.summon_position = Some(next_pos);
+            let _ = cpui::doctest::update_with(&[WINDOW_MAIN], &[], &waker, |ctrl| {
+                app.reconcile_settings(&previous, ctrl);
+            });
+
+            assert_eq!(app.phase.dock_anchor(), Some(&anchor));
+            assert_eq!(app.saved_window.edge, Some(Edge::TopLeft as u8));
+            assert_eq!(app.main_view.dock_edge, Some(Edge::TopLeft));
+
+            // Disabling keep_dock_on_summon while summon position is non-remember detaches cleanly.
+            let previous = app.settings.clone();
+            app.settings.keep_dock_on_summon = false;
+            let _ = cpui::doctest::update_with(&[WINDOW_MAIN], &[], &waker, |ctrl| {
+                app.reconcile_settings(&previous, ctrl);
+            });
+            assert_eq!(app.saved_window.edge, None);
+        }
+    }
+
+    #[test]
+    fn can_return_to_dock_on_hide_respects_all_guards() {
+        assert!(can_return_to_dock_on_hide(
+            true, true, false, true, true, false
+        ));
+        for flag_off in 0..6 {
+            let mut args = [true, true, false, true, true, false];
+            args[flag_off] = !args[flag_off];
+            assert!(
+                !can_return_to_dock_on_hide(args[0], args[1], args[2], args[3], args[4], args[5]),
+                "guard index {flag_off} must block return-to-dock"
+            );
         }
     }
 

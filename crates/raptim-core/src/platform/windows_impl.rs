@@ -1421,7 +1421,7 @@ unsafe extern "system" fn frame_proc(
                         return LRESULT(0);
                     }
                 }
-                WM_LBUTTONUP | WM_CANCELMODE => {
+                WM_LBUTTONUP | WM_MBUTTONUP | WM_CANCELMODE => {
                     if !GetPropW(hwnd, w!("Raptim.Drag")).is_invalid() {
                         clear_launcher_drag(hwnd);
                         let _ = ReleaseCapture();

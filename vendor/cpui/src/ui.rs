@@ -684,6 +684,13 @@ impl<'a> Ui<'a> {
         self.ctx.input.pointer
     }
 
+    /// Returns the topmost interactive widget at `(x, y)` in window logical coordinates from
+    /// the last completed layout, after applying press-through decorations. Mirrors the widget
+    /// that would receive a primary-button press at that point.
+    pub fn topmost_widget_at(&self, x: f32, y: f32) -> Option<crate::Id> {
+        self.ctx.pointer_hit((x, y)).0
+    }
+
     /// Starts or stops timing frames, keeping the last 120 of them for
     /// [`frame_times`](Self::frame_times) and [`frame_trace`](Self::frame_trace). Off by default;
     /// turning it off forgets the frames kept. The clock is read only while frames are timed, so

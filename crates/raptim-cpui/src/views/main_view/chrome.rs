@@ -779,6 +779,7 @@ pub(super) fn render_group_tabs(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fl
     let mut hovered_spring_group: Option<i64> = None;
 
     ui.column().w_fill().children(|ui| {
+        let mut group_strip_bg_id: Option<cpui::Id> = None;
         let ((scroll_resp, slim_interacted), bar_resp) = ui
             .row()
             .w_fill()
@@ -1097,6 +1098,7 @@ pub(super) fn render_group_tabs(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fl
                                         });
                                     });
                                 let sr = strip_resp.rect();
+                                group_strip_bg_id = Some(strip_resp.id());
                                 if sr.w > 0.0 && sr.h > 0.0 {
                                     app.main_view.group_strip_rect = sr;
                                 }
@@ -1151,6 +1153,12 @@ pub(super) fn render_group_tabs(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fl
             });
 
         app.main_view.group_bar_rect = bar_resp.rect();
+        app.main_view
+            .blank_drag_zones_cur
+            .extend([bar_resp.id(), scroll_resp.id()]);
+        if let Some(id) = group_strip_bg_id {
+            app.main_view.blank_drag_zones_cur.push(id);
+        }
 
         if app.group != app.main_view.last_active_group {
             if app.main_view.last_active_group != 0 {
@@ -1301,6 +1309,7 @@ pub(super) fn render_category_rail(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: 
         app.main_view.cat_slider_snap = true;
     }
 
+    let mut cat_list_bg_id: Option<cpui::Id> = None;
     let ((scroll_resp, slim_interacted), rail_resp) = ui
         .column()
         .w(76)
@@ -1676,6 +1685,7 @@ pub(super) fn render_category_rail(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: 
                                         });
                                     });
                                 let lr = list_resp.rect();
+                                cat_list_bg_id = Some(list_resp.id());
                                 if lr.w > 0.0 && lr.h > 0.0 {
                                     app.main_view.cat_list_rect = lr;
                                 }
@@ -1726,6 +1736,12 @@ pub(super) fn render_category_rail(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: 
         });
 
     app.main_view.cat_rail_rect = rail_resp.rect();
+    app.main_view
+        .blank_drag_zones_cur
+        .extend([rail_resp.id(), scroll_resp.id()]);
+    if let Some(id) = cat_list_bg_id {
+        app.main_view.blank_drag_zones_cur.push(id);
+    }
 
     if app.collection != app.main_view.last_active_category {
         if app.main_view.last_active_category != 0 {
@@ -1951,14 +1967,15 @@ fn build_menu_context(app: &CpuiApp, kind: i32, id: i64) -> MenuContext {
         },
         _ => (None, false, false),
     };
+    let view = app.effective_view();
     MenuContext {
         target,
-        list_view: app.settings.list_view,
-        compact_list: app.settings.compact_list,
-        tile_view: app.settings.tile_view,
-        show_icon_labels: app.settings.show_icon_labels,
+        list_view: view.list_view,
+        compact_list: view.compact_list,
+        tile_view: view.tile_view,
+        show_icon_labels: view.show_icon_labels,
         hide_category_rail: app.settings.hide_category_rail,
-        icon_size: i32::from(app.settings.icon_size),
+        icon_size: i32::from(view.icon_size),
         batch_blocked: app.editor_state.open || app.importing || app.file_dialog_open(),
         can_move_up,
         can_move_down,
