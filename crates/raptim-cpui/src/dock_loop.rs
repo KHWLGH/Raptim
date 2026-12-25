@@ -1050,8 +1050,12 @@ impl CpuiApp {
                             self.show_main_after_allowed(ShowSource::Restore, false, app);
                         }
                         self.status(failure.message.clone());
-                        self.main_view.relocate_notice =
-                            Some((failure.entry, failure.message, failure.relocatable));
+                        self.main_view.modal =
+                            Some(crate::views::main_view::MainModal::RelocateEntry {
+                                id: failure.entry,
+                                message: failure.message,
+                                relocatable: failure.relocatable,
+                            });
                     }
                 }
             }
@@ -1114,9 +1118,7 @@ impl CpuiApp {
                     .get(&id)
                     .copied()
                     .unwrap_or(id);
-                if !self.main_view.batch_mode {
-                    self.browsing.clear_selection();
-                }
+                self.clear_non_batch_selection();
                 self.rebuild_navigation();
                 self.update_visible_icons(app);
                 self.sync_visible_linked_categories(false);
@@ -1126,9 +1128,7 @@ impl CpuiApp {
                 self.browsing
                     .group_categories
                     .insert(self.group, self.collection);
-                if !self.main_view.batch_mode {
-                    self.browsing.clear_selection();
-                }
+                self.clear_non_batch_selection();
                 self.rebuild_navigation();
                 self.update_visible_icons(app);
                 self.sync_visible_linked_categories(false);
@@ -1262,12 +1262,9 @@ impl CpuiApp {
                 app.focus_window(WINDOW_MAIN);
             }
             UiCommand::ConfirmDestructiveAction => {
-                if let Some((id, _)) = self.main_view.confirm_action.take() {
+                if let Some(id) = self.main_view.take_confirmed_action() {
                     self.launch_entry(id, false, true, app);
                 }
-            }
-            UiCommand::CancelDestructiveAction => {
-                self.main_view.confirm_action = None;
             }
             UiCommand::MoveEntry { id, direction } => {
                 if let Err(e) = self.store.move_entry(id, direction) {
@@ -1346,12 +1343,8 @@ impl CpuiApp {
                     {
                         crate::views::tools_view::close_all_and_cleanup(self);
                     }
-                } else if self.main_view.confirm_delete.is_some() {
-                    self.main_view.confirm_delete = None;
-                } else if self.main_view.confirm_action.is_some() {
-                    self.main_view.confirm_action = None;
-                } else if self.main_view.relocate_notice.is_some() {
-                    self.main_view.relocate_notice = None;
+                } else if self.main_view.modal_open() {
+                    self.main_view.dismiss_modal();
                 } else if self.main_view.inline_edit.is_some() {
                     self.main_view.inline_edit = None;
                     self.main_view.inline_error.clear();
@@ -2949,10 +2942,8 @@ impl CpuiApp {
     }
 
     pub fn clear_grid_focus(&mut self) {
-        self.main_view.keyboard_focus = false;
-        if !self.main_view.search_open {
-            self.main_view.selected_id = 0;
-        }
+        self.main_view.clear_grid_focus();
+        self.clear_non_batch_selection();
     }
 
     pub fn hide_for_focus_release(&mut self, app: &mut AppControl<'_>) {
@@ -3873,8 +3864,10 @@ impl CpuiApp {
             && let Target::SystemAction { action } = entry.target
             && action.is_destructive()
         {
-            self.main_view.confirm_action =
-                Some((id, format!("{} · {}", entry.name, action.label())));
+            self.main_view.modal = Some(crate::views::main_view::MainModal::ConfirmSystemAction {
+                id,
+                label: format!("{} · {}", entry.name, action.label()),
+            });
             return;
         }
         let mut target = paths::resolve_for_shell(&entry.target, &self.data_dir);
@@ -4917,9 +4910,7 @@ impl CpuiApp {
         };
         self.collection = category;
         self.browsing.group_categories.insert(self.group, category);
-        if !self.main_view.batch_mode {
-            self.browsing.clear_selection();
-        }
+        self.clear_non_batch_selection();
         self.rebuild_navigation();
         self.update_visible_icons(app);
         self.sync_visible_linked_categories(false);

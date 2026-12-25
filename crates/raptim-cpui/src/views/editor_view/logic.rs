@@ -3,6 +3,7 @@
 
 use super::EditorState;
 use crate::theme::FluentPalette;
+use crate::ui_helpers::{CategoryTreeNode, build_writable_category_tree};
 use cpui::{Bitmap, Color, IconName, Key, KeyCode, Shortcut};
 use raptim_core::{
     hotkey::{self, KeystrokeInput},
@@ -20,23 +21,6 @@ use std::{
 pub(super) struct PeIconItem {
     pub index: i32,
     pub bitmap: Bitmap,
-}
-
-/// Flattened row of the expandable Group -> Category tree selector.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct CategoryTreeNode {
-    pub id: i64,
-    pub parent_id: Option<i64>,
-    pub name: String,
-    pub expanded: bool,
-}
-
-/// Keyboard navigation outcome inside the expandable Category Tree modal.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum TreeKeyStep {
-    Cursor(usize),
-    ToggleGroup(i64),
-    ActivateLeaf(i64),
 }
 
 /// All 8 target kinds in canonical `Target::kind_index()` order (`0..=7`).
@@ -457,76 +441,9 @@ pub(super) fn build_category_tree_nodes(
     settings: &Settings,
     expanded: &HashSet<i64>,
 ) -> Vec<CategoryTreeNode> {
-    let mut nodes = Vec::new();
-    for group in collections.iter().filter(|c| c.parent_id.is_none()) {
-        let children: Vec<_> = collections
-            .iter()
-            .filter(|c| c.parent_id == Some(group.id) && !settings.is_linked_category(c.id))
-            .collect();
-        if children.is_empty() {
-            continue;
-        }
-        let is_expanded = expanded.contains(&group.id);
-        nodes.push(CategoryTreeNode {
-            id: group.id,
-            parent_id: None,
-            name: group.name.clone(),
-            expanded: is_expanded,
-        });
-        if is_expanded {
-            for child in children {
-                nodes.push(CategoryTreeNode {
-                    id: child.id,
-                    parent_id: Some(group.id),
-                    name: child.name.clone(),
-                    expanded: false,
-                });
-            }
-        }
-    }
-    nodes
-}
-
-/// Handles keyboard stepping in the category tree (`-1` Up, `1` Down, `2` Right, `-2` Left,
-/// `0` Enter).
-pub(super) fn step_category_tree(
-    nodes: &[CategoryTreeNode],
-    cursor: usize,
-    direction: i32,
-) -> Option<TreeKeyStep> {
-    if nodes.is_empty() {
-        return None;
-    }
-    let idx = cursor.min(nodes.len() - 1);
-    let node = &nodes[idx];
-    let last = nodes.len() - 1;
-    match direction {
-        -1 => Some(TreeKeyStep::Cursor(idx.saturating_sub(1))),
-        1 => Some(TreeKeyStep::Cursor((idx + 1).min(last))),
-        2 if node.parent_id.is_none() => {
-            if node.expanded {
-                (idx + 1 < nodes.len()).then_some(TreeKeyStep::Cursor(idx + 1))
-            } else {
-                Some(TreeKeyStep::ToggleGroup(node.id))
-            }
-        }
-        -2 if node.parent_id.is_some() => {
-            let parent = node.parent_id?;
-            nodes
-                .iter()
-                .position(|n| n.id == parent)
-                .map(TreeKeyStep::Cursor)
-        }
-        -2 if node.expanded => Some(TreeKeyStep::ToggleGroup(node.id)),
-        0 => {
-            if node.parent_id.is_none() {
-                Some(TreeKeyStep::ToggleGroup(node.id))
-            } else {
-                Some(TreeKeyStep::ActivateLeaf(node.id))
-            }
-        }
-        _ => None,
-    }
+    build_writable_category_tree(collections, expanded, &mut |cat_id| {
+        settings.is_linked_category(cat_id)
+    })
 }
 
 /// Auto-detects target kind when the user picks a file/folder through Browse.

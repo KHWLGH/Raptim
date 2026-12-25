@@ -157,114 +157,25 @@ fn render_category_tree_modal(
         if modal_header(ui, palette, i18n::t("选择所属分类", "Choose category")) {
             close = true;
         }
-        ui.column()
-            .fill()
-            .bg(palette.navigation)
-            .border(palette.hairline, palette.subtle_stroke)
-            .rounded(palette.radius_md)
-            .p(4)
-            .overflow_hidden()
-            .children(|ui| {
-                if nodes.is_empty() {
-                    ui.column().fill().center().p(16).children(|ui| {
-                        ui.text(i18n::t(
-                            "所有子分类均已关联文件夹（只读），请先新建普通子分类",
-                            "All subcategories are linked folders (read-only); create a regular category first",
-                        ))
-                        .text_size(12)
-                        .text_color(palette.muted);
-                    });
-                } else {
-                    ui.scroll()
-                        .fill()
-                        .gap(2)
-                        .scrollbar_gutter()
-                        .children(|ui| {
-                            for (idx, node) in nodes.iter().enumerate() {
-                                let is_group = node.parent_id.is_none();
-                                let is_selected = !is_group && node.id == current_id;
-                                let is_cursor = idx == cursor;
-                                let row_bg = if is_selected {
-                                    palette.selection
-                                } else if is_cursor {
-                                    palette.hover
-                                } else {
-                                    transparent()
-                                };
-                                let border_color = if is_cursor {
-                                    palette.accent
-                                } else {
-                                    transparent()
-                                };
-                                let (_, resp) = ui.key(("cat-node", node.id), |ui| {
-                                    ui.row()
-                                        .w_fill()
-                                        .h(30)
-                                        .pl(if is_group { 8 } else { 26 })
-                                        .pr(8)
-                                        .gap(6)
-                                        .items_center()
-                                        .bg(row_bg)
-                                        .border(palette.hairline, border_color)
-                                        .rounded(palette.radius_sm)
-                                        .hover(|s| {
-                                            if is_selected {
-                                                s
-                                            } else {
-                                                s.bg(palette.hover)
-                                            }
-                                        })
-                                        .children_with_response(|ui| {
-                                            if is_group {
-                                                ui.icon(if node.expanded {
-                                                    IconName::ChevronDown
-                                                } else {
-                                                    IconName::ChevronRight
-                                                })
-                                                .size(13)
-                                                .text_color(palette.muted);
-                                                ui.icon(IconName::Folder)
-                                                    .size(14)
-                                                    .text_color(palette.muted);
-                                                ui.text(&node.name)
-                                                    .font_semibold()
-                                                    .text_size(12)
-                                                    .text_color(palette.foreground)
-                                                    .w_fill()
-                                                    .truncate();
-                                            } else {
-                                                ui.text(&node.name)
-                                                    .text_size(12)
-                                                    .text_color(if is_selected {
-                                                        palette.accent
-                                                    } else {
-                                                        palette.foreground
-                                                    })
-                                                    .w_fill()
-                                                    .truncate();
-                                                if is_selected {
-                                                    ui.icon(IconName::Check)
-                                                        .size(14)
-                                                        .text_color(palette.accent);
-                                                }
-                                            }
-                                        })
-                                });
-                                if resp.hovered() {
-                                    ui.set_cursor(CursorIcon::Pointer);
-                                }
-                                if resp.clicked() {
-                                    next_cursor = Some(idx);
-                                    if is_group {
-                                        toggle_group = Some(node.id);
-                                    } else {
-                                        pick_leaf = Some(node.id);
-                                    }
-                                }
-                            }
-                        });
-                }
-            });
+        if let Some((idx, node_id, is_group)) = ui_helpers::render_category_tree_list(
+            ui,
+            palette,
+            &nodes,
+            current_id,
+            cursor,
+            true,
+            i18n::t(
+                "所有子分类均已关联文件夹（只读），请先新建普通子分类",
+                "All subcategories are linked folders (read-only); create a regular category first",
+            ),
+        ) {
+            next_cursor = Some(idx);
+            if is_group {
+                toggle_group = Some(node_id);
+            } else {
+                pick_leaf = Some(node_id);
+            }
+        }
         ui.row()
             .w_fill()
             .gap(8)

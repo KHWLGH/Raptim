@@ -9,17 +9,16 @@ mod modals;
 
 use crate::state::CpuiApp;
 use crate::theme::FluentPalette;
-use crate::ui_helpers;
+use crate::ui_helpers::{self, TreeKeyStep, step_category_tree};
 use cpui::{Bitmap, CursorIcon, IconName, Key, KeyCode, Scrollbar, Ui};
 use logic::{
-    KeystrokeCapture, PeIconItem, TreeKeyStep, build_category_tree_nodes,
-    build_entry_draft_unchecked, builtin_system_action_hint, capture_keystroke,
-    detect_target_kind_for_path, first_regular_category, icon_reset_button_label,
-    is_default_system_action_name, is_editor_dirty, is_supported_drop_icon_file,
-    is_valid_editable_category, keystroke_tokens, keystroke_value, kind_accent_color,
-    kind_fallback_icon, kind_options, maybe_auto_switch_url, prepare_entry_for_save,
-    resolve_icon_initial_dir, resolve_target_pe_path, should_extract_local_icon,
-    should_fetch_url_favicon, show_mode_options, step_category_tree, system_icon_dll,
+    KeystrokeCapture, PeIconItem, build_category_tree_nodes, build_entry_draft_unchecked,
+    builtin_system_action_hint, capture_keystroke, detect_target_kind_for_path,
+    first_regular_category, icon_reset_button_label, is_default_system_action_name,
+    is_editor_dirty, is_supported_drop_icon_file, is_valid_editable_category, keystroke_tokens,
+    keystroke_value, kind_accent_color, kind_fallback_icon, kind_options, maybe_auto_switch_url,
+    prepare_entry_for_save, resolve_icon_initial_dir, resolve_target_pe_path,
+    should_extract_local_icon, should_fetch_url_favicon, show_mode_options, system_icon_dll,
 };
 use raptim_core::{
     hotkey::{self, KeystrokeInput},
@@ -1749,7 +1748,7 @@ fn step_category_modal_key(app: &mut CpuiApp, direction: i32) {
         return;
     };
     match step {
-        TreeKeyStep::Cursor(next) => app.editor_state.collection_cursor = next,
+        TreeKeyStep::Cursor { index, .. } => app.editor_state.collection_cursor = index,
         TreeKeyStep::ToggleGroup(group_id) => toggle_category_group(app, group_id),
         TreeKeyStep::ActivateLeaf(cat_id) => select_category(app, cat_id),
     }
@@ -2860,7 +2859,11 @@ mod tests {
         // Down moves to leaf, Enter selects leaf, Left jumps back to parent group
         assert_eq!(
             step_category_tree(&nodes, 0, 1),
-            Some(TreeKeyStep::Cursor(1))
+            Some(TreeKeyStep::Cursor {
+                index: 1,
+                id: 2,
+                is_leaf: true
+            })
         );
         assert_eq!(
             step_category_tree(&nodes, 1, 0),
@@ -2868,7 +2871,11 @@ mod tests {
         );
         assert_eq!(
             step_category_tree(&nodes, 1, -2),
-            Some(TreeKeyStep::Cursor(0))
+            Some(TreeKeyStep::Cursor {
+                index: 0,
+                id: 1,
+                is_leaf: false
+            })
         );
         assert_eq!(
             step_category_tree(&nodes, 0, -2),

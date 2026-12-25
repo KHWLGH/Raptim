@@ -2,11 +2,12 @@
 //! for MainWindow.
 
 use super::{
-    DestinationNode, MainViewState, NavFocus, close_search_and_restore, emit, enter_batch_mode,
-    exit_batch_mode, open_inline_rename, open_search_with_text, remove_entries_with_undo,
-    selectable_ids_for_view,
+    MainModal, MainModalKind, MainViewState, NavFocus, close_search_and_restore, emit,
+    enter_batch_mode, exit_batch_mode, open_inline_rename, open_search_with_text,
+    remove_entries_with_undo, selectable_ids_for_view,
 };
 use crate::state::{CpuiApp, UiCommand};
+use crate::ui_helpers::{TreeKeyStep, step_category_tree};
 use cpui::{Key, KeyCode, Shortcut, Ui};
 use raptim_core::{
     hotkey, i18n, platform,
@@ -34,14 +35,7 @@ pub(super) fn resolve_escape_layer(
 ) -> EscapeAction {
     if state.drag.active.is_some() || state.drag.candidate.is_some() {
         EscapeAction::CancelledDrag
-    } else if state.confirm_link.is_some()
-        || state.confirm_action.is_some()
-        || state.relocate_notice.is_some()
-        || state.delete_collection.is_some()
-        || state.confirm_delete.is_some()
-        || state.batch_target_open
-        || state.batch_confirm
-    {
+    } else if state.modal_open() {
         EscapeAction::ClosedModal
     } else if state.batch_popover_open {
         EscapeAction::ClosedBatchPopover
@@ -177,86 +171,19 @@ pub(super) fn step_icon_size(current: u8, zoom_in: bool) -> u8 {
     }
 }
 
-/// Keyboard step action for the batch destination group/category tree.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum TreeKeyStep {
-    Cursor {
-        next: usize,
-        row_id: i64,
-        leaf: bool,
-    },
-    ToggleGroup(i64),
-    ActivateLeaf(i64),
-}
-
-pub(super) fn step_destination_tree(
-    nodes: &[DestinationNode],
-    cursor: usize,
-    direction: i32,
-) -> Option<TreeKeyStep> {
-    if nodes.is_empty() {
-        return None;
-    }
-    let index = cursor.min(nodes.len() - 1);
-    let node = &nodes[index];
-    let last = nodes.len() - 1;
-    match direction {
-        -1 | 1 => {
-            let next = if direction > 0 {
-                (index + 1).min(last)
-            } else {
-                index.saturating_sub(1)
-            };
-            let target = &nodes[next];
-            Some(TreeKeyStep::Cursor {
-                next,
-                row_id: target.id,
-                leaf: target.parent != 0,
-            })
-        }
-        2 if node.parent == 0 => {
-            if node.expanded {
-                step_destination_tree(nodes, index, 1)
-            } else {
-                Some(TreeKeyStep::ToggleGroup(node.id))
-            }
-        }
-        -2 if node.parent != 0 => nodes
-            .iter()
-            .position(|n| n.id == node.parent)
-            .map(|parent| TreeKeyStep::Cursor {
-                next: parent,
-                row_id: node.parent,
-                leaf: false,
-            }),
-        -2 if node.expanded => Some(TreeKeyStep::ToggleGroup(node.id)),
-        0 if node.parent == 0 => Some(TreeKeyStep::ToggleGroup(node.id)),
-        0 => Some(TreeKeyStep::ActivateLeaf(node.id)),
-        _ => None,
-    }
-}
-
 /// Snapshot of modal/tools visibility captured before rendering so post-render default-Enter
 /// and Escape handlers only confirm modals that were already open at the start of the frame.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct PostRenderKeyContext {
     pub tools_open: bool,
-    pub batch_target_open: bool,
-    pub confirm_delete: bool,
-    pub confirm_action: bool,
-    pub batch_confirm: bool,
-    pub delete_collection: bool,
+    pub modal: Option<MainModalKind>,
 }
 
 impl PostRenderKeyContext {
     pub(super) fn capture(app: &CpuiApp) -> Self {
         Self {
             tools_open: app.tools_state.any_open(),
-            batch_target_open: app.main_view.batch_target_open,
-            confirm_delete: app.main_view.confirm_delete.is_some(),
-            confirm_action: app.main_view.confirm_action.is_some(),
-            batch_confirm: app.main_view.batch_confirm,
-            delete_collection: app.main_view.delete_collection.is_some(),
+            modal: app.main_view.modal_kind(),
         }
     }
 }
@@ -479,8 +406,9 @@ pub(super) fn handle_keyboard(app: &mut CpuiApp, ui: &mut Ui<'_>, composing_bloc
     if !non_grid && !app.browsing.selected.is_empty() {
         if ui.key_pressed(Key::Delete) && !ui.input().command && !any_alt && !ui.input().shift {
             app.main_view.batch_popover_open = false;
-            app.main_view.batch_error.clear();
-            app.main_view.batch_confirm = true;
+            app.main_view.modal = Some(MainModal::BatchDeleteConfirm {
+                error: String::new(),
+            });
             return;
         }
     } else if !non_grid && app.main_view.selected_id != 0 {
@@ -529,7 +457,10 @@ pub(super) fn handle_keyboard(app: &mut CpuiApp, ui: &mut Ui<'_>, composing_bloc
             if !is_entry_linked(app, id)
                 && let Some(entry) = app.entries.iter().find(|e| e.id == id)
             {
-                app.main_view.confirm_delete = Some((id, entry.name.clone()));
+                app.main_view.modal = Some(MainModal::DeleteEntry {
+                    id,
+                    name: entry.name.clone(),
+                });
             }
             return;
         }
@@ -565,23 +496,7 @@ fn handle_escape(app: &mut CpuiApp, ui: &mut Ui<'_>) {
             app.main_view.drag.cancel();
         }
         EscapeAction::ClosedModal => {
-            if app.main_view.confirm_link.is_some() {
-                app.main_view.confirm_link = None;
-            } else if app.main_view.confirm_action.is_some() {
-                app.main_view.confirm_action = None;
-            } else if app.main_view.relocate_notice.is_some() {
-                app.main_view.relocate_notice = None;
-            } else if app.main_view.delete_collection.is_some() {
-                app.main_view.delete_collection = None;
-            } else if app.main_view.confirm_delete.is_some() {
-                app.main_view.confirm_delete = None;
-            } else if app.main_view.batch_target_open {
-                app.main_view.batch_target_open = false;
-                app.main_view.batch_error.clear();
-            } else if app.main_view.batch_confirm {
-                app.main_view.batch_confirm = false;
-                app.main_view.batch_error.clear();
-            }
+            app.main_view.dismiss_modal();
         }
         EscapeAction::ClosedBatchPopover => {
             app.main_view.batch_popover_open = false;
@@ -597,9 +512,7 @@ fn handle_escape(app: &mut CpuiApp, ui: &mut Ui<'_>) {
             exit_batch_mode(app);
         }
         EscapeAction::ClearedSelection => {
-            app.main_view.selected_id = 0;
-            app.main_view.keyboard_focus = false;
-            app.main_view.nav_focus = None;
+            app.main_view.clear_single_focus();
             app.browsing.clear_selection();
         }
         EscapeAction::DelegateCollapseOrHide => {
@@ -609,44 +522,57 @@ fn handle_escape(app: &mut CpuiApp, ui: &mut Ui<'_>) {
 }
 
 fn handle_modal_pre_render_keys(app: &mut CpuiApp, ui: &mut Ui<'_>) {
-    if app.main_view.batch_target_open {
-        let nodes = super::overlays::build_destination_nodes(app);
-        let dir = if ui.key_pressed(Key::Down) {
-            let _ = ui.take_key(Key::Down);
-            Some(1)
-        } else if ui.key_pressed(Key::Up) {
-            let _ = ui.take_key(Key::Up);
-            Some(-1)
-        } else if ui.key_pressed(Key::Right) {
-            let _ = ui.take_key(Key::Right);
-            Some(2)
-        } else if ui.key_pressed(Key::Left) {
-            let _ = ui.take_key(Key::Left);
-            Some(-2)
-        } else {
-            None
-        };
-        if let Some(d) = dir
-            && let Some(step) = step_destination_tree(&nodes, app.main_view.batch_tree_cursor, d)
-        {
-            match step {
-                TreeKeyStep::Cursor { next, row_id, leaf } => {
-                    app.main_view.batch_tree_cursor = next;
-                    if leaf {
-                        app.main_view.batch_destination = row_id;
-                        app.main_view.batch_error.clear();
-                    }
-                }
-                TreeKeyStep::ToggleGroup(gid) => {
-                    if !app.main_view.batch_expanded.remove(&gid) {
-                        app.main_view.batch_expanded.insert(gid);
-                    }
-                }
-                TreeKeyStep::ActivateLeaf(cid) => {
-                    app.main_view.batch_destination = cid;
-                    super::overlays::execute_batch_move_or_copy(app);
+    if app.main_view.modal_kind() != Some(MainModalKind::BatchTarget) {
+        return;
+    }
+    let dir = if ui.key_pressed(Key::Down) {
+        let _ = ui.take_key(Key::Down);
+        Some(1)
+    } else if ui.key_pressed(Key::Up) {
+        let _ = ui.take_key(Key::Up);
+        Some(-1)
+    } else if ui.key_pressed(Key::Right) {
+        let _ = ui.take_key(Key::Right);
+        Some(2)
+    } else if ui.key_pressed(Key::Left) {
+        let _ = ui.take_key(Key::Left);
+        Some(-2)
+    } else {
+        None
+    };
+    let Some(d) = dir else {
+        return;
+    };
+    let nodes = super::overlays::build_destination_nodes(app);
+    let cursor = match &app.main_view.modal {
+        Some(MainModal::BatchTarget(m)) => m.cursor,
+        _ => return,
+    };
+    let Some(step) = step_category_tree(&nodes, cursor, d) else {
+        return;
+    };
+    match step {
+        TreeKeyStep::Cursor { index, id, is_leaf } => {
+            if let Some(MainModal::BatchTarget(m)) = &mut app.main_view.modal {
+                m.cursor = index;
+                if is_leaf {
+                    m.destination = id;
+                    m.error.clear();
                 }
             }
+        }
+        TreeKeyStep::ToggleGroup(gid) => {
+            if let Some(MainModal::BatchTarget(m)) = &mut app.main_view.modal
+                && !m.expanded.remove(&gid)
+            {
+                m.expanded.insert(gid);
+            }
+        }
+        TreeKeyStep::ActivateLeaf(cid) => {
+            if let Some(MainModal::BatchTarget(m)) = &mut app.main_view.modal {
+                m.destination = cid;
+            }
+            super::overlays::execute_batch_move_or_copy(app);
         }
     }
 }
@@ -680,66 +606,77 @@ pub(super) fn handle_post_render_keys(
         return;
     }
 
-    if before.batch_target_open && app.main_view.batch_target_open {
-        let activate = if ui.key_pressed(Key::Enter) {
-            let _ = ui.take_key(Key::Enter);
-            true
-        } else if ui.key_pressed(Key::Space) {
-            let _ = ui.take_key(Key::Space);
-            true
-        } else {
-            false
-        };
-        if activate {
-            let nodes = super::overlays::build_destination_nodes(app);
-            if let Some(step) = step_destination_tree(&nodes, app.main_view.batch_tree_cursor, 0) {
-                match step {
-                    TreeKeyStep::ToggleGroup(gid) => {
-                        if !app.main_view.batch_expanded.remove(&gid) {
-                            app.main_view.batch_expanded.insert(gid);
+    let Some(kind) = before
+        .modal
+        .filter(|&k| app.main_view.modal_kind() == Some(k))
+    else {
+        return;
+    };
+    match kind {
+        MainModalKind::BatchTarget => {
+            let activate = if ui.key_pressed(Key::Enter) {
+                let _ = ui.take_key(Key::Enter);
+                true
+            } else if ui.key_pressed(Key::Space) {
+                let _ = ui.take_key(Key::Space);
+                true
+            } else {
+                false
+            };
+            if activate {
+                let nodes = super::overlays::build_destination_nodes(app);
+                let cursor = match &app.main_view.modal {
+                    Some(MainModal::BatchTarget(m)) => m.cursor,
+                    _ => return,
+                };
+                if let Some(step) = step_category_tree(&nodes, cursor, 0) {
+                    match step {
+                        TreeKeyStep::ToggleGroup(gid) => {
+                            if let Some(MainModal::BatchTarget(m)) = &mut app.main_view.modal
+                                && !m.expanded.remove(&gid)
+                            {
+                                m.expanded.insert(gid);
+                            }
                         }
+                        TreeKeyStep::ActivateLeaf(cid) => {
+                            if let Some(MainModal::BatchTarget(m)) = &mut app.main_view.modal {
+                                m.destination = cid;
+                            }
+                            super::overlays::execute_batch_move_or_copy(app);
+                        }
+                        TreeKeyStep::Cursor { .. } => {}
                     }
-                    TreeKeyStep::ActivateLeaf(cid) => {
-                        app.main_view.batch_destination = cid;
-                        super::overlays::execute_batch_move_or_copy(app);
-                    }
-                    TreeKeyStep::Cursor { .. } => {}
                 }
             }
         }
-        return;
-    }
-
-    if before.confirm_delete
-        && let Some((id, _)) = app.main_view.confirm_delete.clone()
-    {
-        if ui.key_pressed(Key::Enter) {
-            let _ = ui.take_key(Key::Enter);
-            app.main_view.confirm_delete = None;
-            remove_entries_with_undo(app, &[id]);
+        MainModalKind::DeleteEntry => {
+            if ui.key_pressed(Key::Enter)
+                && let Some(MainModal::DeleteEntry { id, .. }) = app.main_view.modal
+            {
+                let _ = ui.take_key(Key::Enter);
+                app.main_view.dismiss_modal();
+                remove_entries_with_undo(app, &[id]);
+            }
         }
-        return;
-    }
-
-    if before.confirm_action && app.main_view.confirm_action.is_some() && ui.key_pressed(Key::Enter)
-    {
-        let _ = ui.take_key(Key::Enter);
-        emit(app, UiCommand::ConfirmDestructiveAction);
-        return;
-    }
-
-    if before.batch_confirm && app.main_view.batch_confirm && ui.key_pressed(Key::Enter) {
-        let _ = ui.take_key(Key::Enter);
-        super::overlays::execute_batch_delete(app);
-        return;
-    }
-
-    if before.delete_collection
-        && app.main_view.delete_collection.is_some()
-        && ui.key_pressed(Key::Enter)
-    {
-        let _ = ui.take_key(Key::Enter);
-        super::overlays::commit_delete_collection(app);
+        MainModalKind::ConfirmSystemAction => {
+            if ui.key_pressed(Key::Enter) {
+                let _ = ui.take_key(Key::Enter);
+                emit(app, UiCommand::ConfirmDestructiveAction);
+            }
+        }
+        MainModalKind::BatchDeleteConfirm => {
+            if ui.key_pressed(Key::Enter) {
+                let _ = ui.take_key(Key::Enter);
+                super::overlays::execute_batch_delete(app);
+            }
+        }
+        MainModalKind::DeleteCollection => {
+            if ui.key_pressed(Key::Enter) {
+                let _ = ui.take_key(Key::Enter);
+                super::overlays::commit_delete_collection(app);
+            }
+        }
+        MainModalKind::ConfirmLinkFolder | MainModalKind::RelocateEntry => {}
     }
 }
 

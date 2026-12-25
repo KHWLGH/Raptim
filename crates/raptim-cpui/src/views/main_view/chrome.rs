@@ -2,10 +2,10 @@
 //! and full M3 native Fluent context-menu routing.
 
 use super::{
-    ConfirmLinkModal, DragPayload, DropAction, NavFocus, begin_relocate_dialog,
-    close_search_and_restore, emit, exit_batch_mode, input::try_enter_batch_mode,
-    open_delete_collection_modal, open_inline_new, open_inline_rename, preview_entry_drop,
-    selectable_ids_for_view,
+    ConfirmLinkModal, DragPayload, DropAction, MainModal, MainModalKind, NavFocus,
+    begin_relocate_dialog, close_search_and_restore, emit, exit_batch_mode,
+    input::try_enter_batch_mode, open_delete_collection_modal, open_inline_new, open_inline_rename,
+    preview_entry_drop, selectable_ids_for_view,
 };
 use crate::shell;
 use crate::state::{CpuiApp, EntryAction, LinkedFolderOp, UiCommand, ViewChange};
@@ -76,13 +76,14 @@ fn render_active_search_controls(
     clear_or_close_search: &mut bool,
 ) {
     let placeholder = i18n::t("搜索项目", "Search items");
+    let search_disabled = app.main_view.modal_kind() == Some(MainModalKind::BatchDeleteConfirm);
     let input_resp = ui
         .text_input(&mut app.main_view.search_query)
         .icon(IconName::Search)
         .placeholder(placeholder)
         .autofocus()
         .w_fill()
-        .disabled(app.main_view.batch_confirm)
+        .disabled(search_disabled)
         .aria_label(i18n::t("搜索已收录项目", "Search saved items"))
         .response();
 
@@ -2192,7 +2193,10 @@ pub(super) fn open_context_menu(app: &mut CpuiApp, kind: MenuKind, id: i64) {
                 convert_single_entry_path(app, id, relative, ctrl);
             }
             MenuCommand::DeleteEntry => {
-                app.main_view.confirm_delete = Some((id, entry_name));
+                app.main_view.modal = Some(MainModal::DeleteEntry {
+                    id,
+                    name: entry_name,
+                });
             }
             MenuCommand::NewGroup => {
                 open_inline_new(app, true, 0);
@@ -2335,12 +2339,12 @@ fn begin_link_folder_pick(app: &mut CpuiApp, category_id: i64) {
                 .find(|c| c.id == category_id)
                 .map(|c| c.name.clone())
                 .unwrap_or_default();
-            app.main_view.confirm_link = Some(ConfirmLinkModal {
+            app.main_view.modal = Some(MainModal::ConfirmLinkFolder(ConfirmLinkModal {
                 category_id,
                 category_name,
                 path: stored,
                 existing_count,
-            });
+            }));
         } else {
             apply_linked_folder_binding(app, category_id, stored, true);
         }

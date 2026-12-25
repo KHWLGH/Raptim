@@ -106,7 +106,6 @@ pub(crate) enum UiCommand {
     OpenConversion(bool),
     OpenImport,
     ConfirmDestructiveAction,
-    CancelDestructiveAction,
     MoveEntry {
         id: i64,
         direction: i32,
@@ -558,6 +557,14 @@ impl CpuiApp {
 
     pub fn is_data_import_busy(&self) -> bool {
         self.tools_state.import_busy_source.is_some() || self.import_apply_inflight
+    }
+
+    /// Clears transient non-batch marquee/`Ctrl` multi-selection while leaving explicit
+    /// `batch_mode` selections untouched.
+    pub(crate) fn clear_non_batch_selection(&mut self) {
+        if !self.main_view.batch_mode {
+            self.browsing.clear_selection();
+        }
     }
 
     pub fn bump_data_epoch(&mut self) {

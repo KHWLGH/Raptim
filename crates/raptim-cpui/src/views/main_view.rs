@@ -250,7 +250,7 @@ impl InternalDragState {
 
 /// Modal state for deleting a group or subcategory (migrate target picker + discard option).
 #[derive(Clone, Debug)]
-pub(super) struct DeleteCollectionModal {
+pub(crate) struct DeleteCollectionModal {
     pub id: i64,
     pub name: String,
     pub is_group: bool,
@@ -263,21 +263,71 @@ pub(super) struct DeleteCollectionModal {
 
 /// Confirmation modal when linking a non-empty subcategory to a local folder.
 #[derive(Clone, Debug)]
-pub(super) struct ConfirmLinkModal {
+pub(crate) struct ConfirmLinkModal {
     pub category_id: i64,
     pub category_name: String,
     pub path: String,
     pub existing_count: usize,
 }
 
-/// Flattened row in the expandable Group -> Category destination picker for batch Move/Copy.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct DestinationNode {
-    pub id: i64,
-    /// `0` for top-level group header; parent group ID for selectable categories.
-    pub parent: i64,
-    pub name: String,
-    pub expanded: bool,
+/// Expandable destination tree modal state for batch Move / Copy.
+#[derive(Clone, Debug)]
+pub(crate) struct BatchTargetModal {
+    pub action: BatchAction,
+    pub destination: i64,
+    pub expanded: HashSet<i64>,
+    pub cursor: usize,
+    pub error: String,
+}
+
+/// Discriminant tag for [`MainModal`] used to snapshot pre-render modal state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MainModalKind {
+    DeleteEntry,
+    ConfirmSystemAction,
+    RelocateEntry,
+    DeleteCollection,
+    ConfirmLinkFolder,
+    BatchTarget,
+    BatchDeleteConfirm,
+}
+
+/// Single mutually exclusive active modal dialog on MainWindow.
+#[derive(Clone, Debug)]
+pub(crate) enum MainModal {
+    DeleteEntry {
+        id: i64,
+        name: String,
+    },
+    ConfirmSystemAction {
+        id: i64,
+        label: String,
+    },
+    RelocateEntry {
+        id: i64,
+        message: String,
+        relocatable: bool,
+    },
+    DeleteCollection(DeleteCollectionModal),
+    ConfirmLinkFolder(ConfirmLinkModal),
+    BatchTarget(BatchTargetModal),
+    BatchDeleteConfirm {
+        error: String,
+    },
+}
+
+impl MainModal {
+    pub(crate) const fn kind(&self) -> MainModalKind {
+        match self {
+            Self::DeleteEntry { .. } => MainModalKind::DeleteEntry,
+            Self::ConfirmSystemAction { .. } => MainModalKind::ConfirmSystemAction,
+            Self::RelocateEntry { .. } => MainModalKind::RelocateEntry,
+            Self::DeleteCollection(_) => MainModalKind::DeleteCollection,
+            Self::ConfirmLinkFolder(_) => MainModalKind::ConfirmLinkFolder,
+            Self::BatchTarget(_) => MainModalKind::BatchTarget,
+            Self::BatchDeleteConfirm { .. } => MainModalKind::BatchDeleteConfirm,
+        }
+    }
 }
 
 /// Auto-dismiss timer for the 4.2s status toast (auto-pauses on hover).
@@ -331,9 +381,7 @@ pub struct MainViewState {
     pub inline_edit: Option<InlineEdit>,
     pub inline_text: String,
     pub(crate) inline_error: String,
-    pub(crate) confirm_delete: Option<(i64, String)>,
-    pub(crate) confirm_action: Option<(i64, String)>,
-    pub(crate) relocate_notice: Option<(i64, String, bool)>,
+    pub(crate) modal: Option<MainModal>,
     pub(crate) titlebar_pressed: bool,
 
     // --- M3 internal UI/interaction state (all Default) ---
@@ -374,16 +422,7 @@ pub struct MainViewState {
     pub(super) reveal_selected_search: bool,
     pub(super) last_icon_band_sig: IconBandSig,
     pub(super) drag: InternalDragState,
-    pub(super) delete_collection: Option<DeleteCollectionModal>,
-    pub(super) confirm_link: Option<ConfirmLinkModal>,
     pub(super) batch_popover_open: bool,
-    pub(super) batch_target_open: bool,
-    pub(super) batch_action: BatchAction,
-    pub(super) batch_destination: i64,
-    pub(super) batch_expanded: HashSet<i64>,
-    pub(super) batch_tree_cursor: usize,
-    pub(super) batch_confirm: bool,
-    pub(super) batch_error: String,
     pub(super) status_toast: ToastTimerState,
     pub(super) undo_toast: UndoToastState,
     pub(super) group_bar_rect: Rect,
@@ -418,13 +457,53 @@ pub struct MainViewState {
 
 impl MainViewState {
     pub fn modal_open(&self) -> bool {
-        self.confirm_delete.is_some()
-            || self.confirm_action.is_some()
-            || self.relocate_notice.is_some()
-            || self.delete_collection.is_some()
-            || self.confirm_link.is_some()
-            || self.batch_target_open
-            || self.batch_confirm
+        self.modal.is_some()
+    }
+
+    pub(crate) fn modal_kind(&self) -> Option<MainModalKind> {
+        self.modal.as_ref().map(MainModal::kind)
+    }
+
+    pub(crate) fn dismiss_modal(&mut self) {
+        self.modal = None;
+    }
+
+    pub(crate) fn clear_batch_modals(&mut self) {
+        if matches!(
+            self.modal,
+            Some(MainModal::BatchTarget(_) | MainModal::BatchDeleteConfirm { .. })
+        ) {
+            self.modal = None;
+        }
+    }
+
+    pub(crate) fn take_confirmed_action(&mut self) -> Option<i64> {
+        if let Some(MainModal::ConfirmSystemAction { id, .. }) = self.modal {
+            self.modal = None;
+            Some(id)
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn clear_relocate_modal(&mut self) {
+        if matches!(self.modal, Some(MainModal::RelocateEntry { .. })) {
+            self.modal = None;
+        }
+    }
+
+    pub(crate) fn clear_single_focus(&mut self) {
+        self.selected_id = 0;
+        self.keyboard_focus = false;
+        self.nav_focus = None;
+    }
+
+    pub(crate) fn clear_grid_focus(&mut self) {
+        self.keyboard_focus = false;
+        self.nav_focus = None;
+        if !self.search_open {
+            self.selected_id = 0;
+        }
     }
 
     /// Returns `true` when any MainWindow modal or inline name prompt blocks background input.
@@ -435,29 +514,16 @@ impl MainViewState {
     /// Clears all transient modals, batch state, inline name prompt, drag state, and focus
     /// bookmarks when replacing database contents via backup restore.
     pub(crate) fn reset_transient_state_on_restore(&mut self) {
-        self.confirm_delete = None;
-        self.confirm_action = None;
-        self.relocate_notice = None;
-        self.delete_collection = None;
-        self.confirm_link = None;
+        self.modal = None;
         self.inline_edit = None;
         self.inline_text.clear();
         self.inline_error.clear();
         self.focus_inline_next = false;
         self.batch_mode = false;
         self.batch_popover_open = false;
-        self.batch_target_open = false;
-        self.batch_action = BatchAction::Move;
-        self.batch_destination = 0;
-        self.batch_expanded.clear();
-        self.batch_tree_cursor = 0;
-        self.batch_confirm = false;
-        self.batch_error.clear();
         self.drop_hover = false;
         self.external_category = 0;
-        self.selected_id = 0;
-        self.keyboard_focus = false;
-        self.nav_focus = None;
+        self.clear_single_focus();
         self.non_grid_focused = false;
         self.clear_focus_next = false;
         self.hover_switch_target = None;
@@ -490,12 +556,13 @@ impl MainViewState {
     ) {
         self.batch_mode = true;
         self.batch_popover_open = false;
-        self.batch_action = action;
-        self.batch_expanded = expanded;
-        self.batch_destination = destination;
-        self.batch_tree_cursor = cursor;
-        self.batch_error.clear();
-        self.batch_target_open = true;
+        self.modal = Some(MainModal::BatchTarget(BatchTargetModal {
+            action,
+            destination,
+            expanded,
+            cursor,
+            error: String::new(),
+        }));
     }
 
     /// Configures the delete/migrate collection modal for headless offscreen previews.
@@ -507,7 +574,7 @@ impl MainViewState {
         is_group: bool,
         destinations: Vec<(i64, String)>,
     ) {
-        self.delete_collection = Some(DeleteCollectionModal {
+        self.modal = Some(MainModal::DeleteCollection(DeleteCollectionModal {
             id,
             name,
             is_group,
@@ -516,7 +583,7 @@ impl MainViewState {
             selected_dest: 0,
             discard: false,
             error: String::new(),
-        });
+        }));
     }
 
     pub(super) fn discard_undo_banner(&mut self, store: &Store) {
@@ -1587,7 +1654,7 @@ pub(super) fn open_delete_collection_modal(app: &mut CpuiApp, id: i64) {
         })
         .map(|d| (d.id, app.collection_name(d.id).to_string()))
         .collect();
-    app.main_view.delete_collection = Some(DeleteCollectionModal {
+    app.main_view.modal = Some(MainModal::DeleteCollection(DeleteCollectionModal {
         id: col.id,
         name: col.name,
         is_group,
@@ -1596,7 +1663,7 @@ pub(super) fn open_delete_collection_modal(app: &mut CpuiApp, id: i64) {
         selected_dest: 0,
         discard: false,
         error: String::new(),
-    });
+    }));
 }
 
 /// Opens the in-window search overlay seeded with `initial` text (used by `type_to_search`).
@@ -1604,9 +1671,7 @@ pub(super) fn open_search_with_text(app: &mut CpuiApp, initial: String) {
     if !app.main_view.search_open {
         app.main_view.search_saved_selection = app.main_view.selected_id;
     }
-    if !app.main_view.batch_mode {
-        app.browsing.clear_selection();
-    }
+    app.clear_non_batch_selection();
     app.main_view.nav_focus = None;
     app.main_view.non_grid_focused = false;
     app.main_view.search_open = true;
@@ -1642,18 +1707,14 @@ pub(super) fn enter_batch_mode(app: &mut CpuiApp) {
     app.main_view.drag.cancel();
     app.main_view.batch_mode = true;
     app.main_view.batch_popover_open = false;
-    app.main_view.batch_target_open = false;
-    app.main_view.batch_confirm = false;
-    app.main_view.batch_error.clear();
+    app.main_view.clear_batch_modals();
 }
 
 /// Exits batch multi-select mode and clears all batch modal/selection state.
 pub(super) fn exit_batch_mode(app: &mut CpuiApp) {
     app.main_view.batch_mode = false;
     app.main_view.batch_popover_open = false;
-    app.main_view.batch_target_open = false;
-    app.main_view.batch_confirm = false;
-    app.main_view.batch_error.clear();
+    app.main_view.clear_batch_modals();
     app.browsing.clear_selection();
 }
 
@@ -1714,7 +1775,7 @@ pub(super) fn begin_relocate_dialog(app: &mut CpuiApp, id: i64) {
         return;
     }
     let Some(entry) = app.entries.iter().find(|e| e.id == id).cloned() else {
-        app.main_view.relocate_notice = None;
+        app.main_view.clear_relocate_modal();
         return;
     };
     let is_folder = matches!(entry.target, Target::Folder { .. });
@@ -1739,7 +1800,7 @@ pub(super) fn begin_relocate_dialog(app: &mut CpuiApp, id: i64) {
                 return;
             }
             let Some(original) = app.entries.iter().find(|e| e.id == id).cloned() else {
-                app.main_view.relocate_notice = None;
+                app.main_view.clear_relocate_modal();
                 return;
             };
             let raw = path.to_string_lossy().into_owned();
@@ -1750,7 +1811,7 @@ pub(super) fn begin_relocate_dialog(app: &mut CpuiApp, id: i64) {
                 app.store.relocate_entry_checked(&updated, &original)
             }) {
                 Ok(()) => {
-                    app.main_view.relocate_notice = None;
+                    app.main_view.clear_relocate_modal();
                     app.tools_state.broken_items.retain(|item| item.id != id);
                     app.status(i18n::t("已更新目标路径", "Target path updated"));
                     let target_for_icon = updated.target.clone();
@@ -2478,7 +2539,10 @@ mod tests {
             input::EscapeAction::ClosedBatchPopover
         );
 
-        s.confirm_delete = Some((7, "Item".into()));
+        s.modal = Some(MainModal::DeleteEntry {
+            id: 7,
+            name: "Item".into(),
+        });
         assert!(s.modal_open());
         assert_eq!(
             input::resolve_escape_layer(&s, false),
@@ -2502,36 +2566,74 @@ mod tests {
         let mut s = MainViewState::default();
         assert!(!s.modal_open());
 
-        s.delete_collection = Some(DeleteCollectionModal {
-            id: 1,
-            name: "G".into(),
-            is_group: true,
-            has_content: false,
-            destinations: vec![],
-            selected_dest: 0,
-            discard: false,
-            error: String::new(),
-        });
-        assert!(s.modal_open());
-        s.delete_collection = None;
-
-        s.confirm_link = Some(ConfirmLinkModal {
-            category_id: 2,
-            category_name: "Cat".into(),
-            path: "C:\\Tools".into(),
-            existing_count: 3,
-        });
-        assert!(s.modal_open());
-        s.confirm_link = None;
-
-        s.batch_target_open = true;
-        assert!(s.modal_open());
-        s.batch_target_open = false;
-
-        s.batch_confirm = true;
-        assert!(s.modal_open());
-        s.batch_confirm = false;
-        assert!(!s.modal_open());
+        for (modal, expected_kind) in [
+            (
+                MainModal::DeleteEntry {
+                    id: 1,
+                    name: "Item".into(),
+                },
+                MainModalKind::DeleteEntry,
+            ),
+            (
+                MainModal::ConfirmSystemAction {
+                    id: 2,
+                    label: "Shutdown".into(),
+                },
+                MainModalKind::ConfirmSystemAction,
+            ),
+            (
+                MainModal::RelocateEntry {
+                    id: 3,
+                    message: "Missing".into(),
+                    relocatable: true,
+                },
+                MainModalKind::RelocateEntry,
+            ),
+            (
+                MainModal::DeleteCollection(DeleteCollectionModal {
+                    id: 1,
+                    name: "G".into(),
+                    is_group: true,
+                    has_content: false,
+                    destinations: vec![],
+                    selected_dest: 0,
+                    discard: false,
+                    error: String::new(),
+                }),
+                MainModalKind::DeleteCollection,
+            ),
+            (
+                MainModal::ConfirmLinkFolder(ConfirmLinkModal {
+                    category_id: 2,
+                    category_name: "Cat".into(),
+                    path: "C:\\Tools".into(),
+                    existing_count: 3,
+                }),
+                MainModalKind::ConfirmLinkFolder,
+            ),
+            (
+                MainModal::BatchTarget(BatchTargetModal {
+                    action: BatchAction::Move,
+                    destination: 0,
+                    expanded: HashSet::new(),
+                    cursor: 0,
+                    error: String::new(),
+                }),
+                MainModalKind::BatchTarget,
+            ),
+            (
+                MainModal::BatchDeleteConfirm {
+                    error: String::new(),
+                },
+                MainModalKind::BatchDeleteConfirm,
+            ),
+        ] {
+            s.modal = Some(modal);
+            assert!(s.modal_open());
+            assert_eq!(s.modal_kind(), Some(expected_kind));
+            s.dismiss_modal();
+            assert!(!s.modal_open());
+        }
     }
 
     #[test]
@@ -2971,52 +3073,54 @@ mod tests {
             },
         ];
         let expanded = HashSet::from([1i64]);
-        let nodes = overlays::build_destination_nodes_from(&collections, &expanded, |id| {
-            id == 11 || id == 21
-        });
+        let nodes =
+            crate::ui_helpers::build_writable_category_tree(&collections, &expanded, &mut |id| {
+                id == 11 || id == 21
+            });
         // Group 2 has only linked categories so it must be omitted; category 11 must be omitted.
         assert_eq!(nodes.len(), 2);
         assert_eq!(nodes[0].id, 1);
-        assert_eq!(nodes[0].parent, 0);
+        assert_eq!(nodes[0].parent_id, None);
         assert_eq!(nodes[1].id, 12);
-        assert_eq!(nodes[1].parent, 1);
+        assert_eq!(nodes[1].parent_id, Some(1));
 
         // Keyboard navigation: Down (+1) moves from group 1 (idx 0) to category 12 (idx 1).
         assert_eq!(
-            input::step_destination_tree(&nodes, 0, 1),
-            Some(input::TreeKeyStep::Cursor {
-                next: 1,
-                row_id: 12,
-                leaf: true,
+            crate::ui_helpers::step_category_tree(&nodes, 0, 1),
+            Some(crate::ui_helpers::TreeKeyStep::Cursor {
+                index: 1,
+                id: 12,
+                is_leaf: true,
             })
         );
         // Left (-2) from child jumps back to parent group header.
         assert_eq!(
-            input::step_destination_tree(&nodes, 1, -2),
-            Some(input::TreeKeyStep::Cursor {
-                next: 0,
-                row_id: 1,
-                leaf: false,
+            crate::ui_helpers::step_category_tree(&nodes, 1, -2),
+            Some(crate::ui_helpers::TreeKeyStep::Cursor {
+                index: 0,
+                id: 1,
+                is_leaf: false,
             })
         );
         // Left (-2) on expanded group collapses it.
         assert_eq!(
-            input::step_destination_tree(&nodes, 0, -2),
-            Some(input::TreeKeyStep::ToggleGroup(1))
+            crate::ui_helpers::step_category_tree(&nodes, 0, -2),
+            Some(crate::ui_helpers::TreeKeyStep::ToggleGroup(1))
         );
         // Enter (0) on leaf activates leaf destination.
         assert_eq!(
-            input::step_destination_tree(&nodes, 1, 0),
-            Some(input::TreeKeyStep::ActivateLeaf(12))
+            crate::ui_helpers::step_category_tree(&nodes, 1, 0),
+            Some(crate::ui_helpers::TreeKeyStep::ActivateLeaf(12))
         );
         // Right (+2) on collapsed group expands it.
-        let collapsed_nodes =
-            overlays::build_destination_nodes_from(&collections, &HashSet::new(), |id| {
-                id == 11 || id == 21
-            });
+        let collapsed_nodes = crate::ui_helpers::build_writable_category_tree(
+            &collections,
+            &HashSet::new(),
+            &mut |id| id == 11 || id == 21,
+        );
         assert_eq!(
-            input::step_destination_tree(&collapsed_nodes, 0, 2),
-            Some(input::TreeKeyStep::ToggleGroup(1))
+            crate::ui_helpers::step_category_tree(&collapsed_nodes, 0, 2),
+            Some(crate::ui_helpers::TreeKeyStep::ToggleGroup(1))
         );
     }
 
@@ -3431,10 +3535,13 @@ mod tests {
         let mut renderer = Offscreen::new(560.0, 420.0, 1.0).unwrap();
         let mut ctx = Context::new(light);
 
-        // Open confirm_delete, Tab to the first modal button (Cancel), and press Enter.
+        // Open DeleteEntry modal, Tab to the first modal button (Cancel), and press Enter.
         // Background controls are disabled so Tab lands directly on Cancel, and Enter must
         // cancel cleanly instead of deleting the entry.
-        app.main_view.confirm_delete = Some((id, "KeepMe".into()));
+        app.main_view.modal = Some(MainModal::DeleteEntry {
+            id,
+            name: "KeepMe".into(),
+        });
         let mut harness = MainHarness(app);
         ctx.frame(&mut renderer, &mut harness);
 
@@ -3444,7 +3551,7 @@ mod tests {
         ctx.input.keys.push(Key::Enter);
         ctx.frame(&mut renderer, &mut harness);
 
-        assert!(harness.0.main_view.confirm_delete.is_none());
+        assert!(!harness.0.main_view.modal_open());
         assert_eq!(
             harness.0.main_view.undo_toast.count, 0,
             "Tabbing to Cancel + Enter must NOT delete the item"
@@ -3455,7 +3562,10 @@ mod tests {
         // select dropdown, open it with Space, press Escape -> dropdown closes while modal stays
         // open; press Escape again -> modal closes.
         open_delete_collection_modal(&mut harness.0, cat_id);
-        assert!(harness.0.main_view.delete_collection.is_some());
+        assert_eq!(
+            harness.0.main_view.modal_kind(),
+            Some(MainModalKind::DeleteCollection)
+        );
         ctx.frame(&mut renderer, &mut harness);
 
         // First Tab stop in delete_collection modal is the migration target `ui.select`.
@@ -3467,8 +3577,9 @@ mod tests {
         // First Escape closes only the `ui.select` dropdown.
         ctx.input.keys.push(Key::Escape);
         ctx.frame(&mut renderer, &mut harness);
-        assert!(
-            harness.0.main_view.delete_collection.is_some(),
+        assert_eq!(
+            harness.0.main_view.modal_kind(),
+            Some(MainModalKind::DeleteCollection),
             "Escape with open Select dropdown must not close Delete Collection modal"
         );
 
@@ -3476,7 +3587,7 @@ mod tests {
         ctx.input.keys.push(Key::Escape);
         ctx.frame(&mut renderer, &mut harness);
         assert!(
-            harness.0.main_view.delete_collection.is_none(),
+            !harness.0.main_view.modal_open(),
             "Second Escape after dropdown closes should dismiss Delete Collection modal"
         );
     }
@@ -3484,10 +3595,7 @@ mod tests {
     #[test]
     fn reset_transient_state_on_restore_clears_all_modals_and_external_drop_resets() {
         let mut state = MainViewState {
-            confirm_delete: Some((1, "A".into())),
-            confirm_action: Some((2, "Shutdown".into())),
-            relocate_notice: Some((3, "Missing".into(), true)),
-            delete_collection: Some(DeleteCollectionModal {
+            modal: Some(MainModal::DeleteCollection(DeleteCollectionModal {
                 id: 4,
                 name: "Work".into(),
                 is_group: false,
@@ -3496,21 +3604,12 @@ mod tests {
                 selected_dest: 0,
                 discard: false,
                 error: "err".into(),
-            }),
-            confirm_link: Some(ConfirmLinkModal {
-                category_id: 5,
-                category_name: "Docs".into(),
-                path: r"C:\Docs".into(),
-                existing_count: 2,
-            }),
+            })),
             inline_edit: Some(InlineEdit::RenameCollection(5)),
             inline_text: "Renamed".into(),
             inline_error: "dup".into(),
             batch_mode: true,
             batch_popover_open: true,
-            batch_target_open: true,
-            batch_confirm: true,
-            batch_error: "clash".into(),
             nav_focus: Some(NavFocus::Category(5)),
             non_grid_focused: true,
             external_category: 5,
@@ -3528,13 +3627,8 @@ mod tests {
 
         assert!(!state.modal_open());
         assert!(!state.blocks_background());
-        assert!(state.delete_collection.is_none());
-        assert!(state.confirm_link.is_none());
         assert!(!state.batch_mode);
         assert!(!state.batch_popover_open);
-        assert!(!state.batch_target_open);
-        assert!(!state.batch_confirm);
-        assert!(state.batch_error.is_empty());
         assert!(state.inline_edit.is_none());
         assert!(state.inline_text.is_empty());
         assert!(state.nav_focus.is_none());

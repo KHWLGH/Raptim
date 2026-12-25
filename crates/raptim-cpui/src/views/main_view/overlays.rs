@@ -3,7 +3,8 @@
 //! 4.2s Status toast, floating drag preview, and external OLE drop feedback.
 
 use super::{
-    BatchAction, DestinationNode, DragPayload, InlineEdit, begin_relocate_dialog,
+    BatchAction, BatchTargetModal, ConfirmLinkModal, DeleteCollectionModal, DragPayload,
+    InlineEdit, MainModal, begin_relocate_dialog,
     chrome::{apply_linked_folder_binding, open_context_menu},
     close_search_and_restore, commit_inline_name, emit, exit_batch_mode,
     grid::{attach_entry_tooltip, handle_entry_pointer_click, render_entry_icon},
@@ -11,7 +12,9 @@ use super::{
 };
 use crate::state::{CpuiApp, EntryAction, UiCommand};
 use crate::theme::FluentPalette;
-use crate::ui_helpers::{self, transparent};
+use crate::ui_helpers::{
+    self, CategoryTreeNode, build_writable_category_tree, render_category_tree_list, transparent,
+};
 use cpui::{
     Align, CursorIcon, FontWeight, IconName, Key, Place, Rect, Scrollbar, Side, Sizing, Ui,
 };
@@ -32,45 +35,15 @@ pub(super) const STATUS_DURATION: Duration = Duration::from_millis(4200);
 
 /// Builds the flat expandable Group -> Category tree for batch Move/Copy, skipping read-only
 /// linked folder categories and groups with no writable categories.
-pub(super) fn build_destination_nodes(app: &CpuiApp) -> Vec<DestinationNode> {
-    build_destination_nodes_from(&app.collections, &app.main_view.batch_expanded, |cat_id| {
+pub(super) fn build_destination_nodes(app: &CpuiApp) -> Vec<CategoryTreeNode> {
+    let empty = std::collections::HashSet::new();
+    let expanded = match &app.main_view.modal {
+        Some(MainModal::BatchTarget(m)) => &m.expanded,
+        _ => &empty,
+    };
+    build_writable_category_tree(&app.collections, expanded, &mut |cat_id| {
         app.settings.is_linked_category(cat_id)
     })
-}
-
-pub(super) fn build_destination_nodes_from(
-    collections: &[raptim_core::model::Collection],
-    expanded: &std::collections::HashSet<i64>,
-    is_linked: impl Fn(i64) -> bool,
-) -> Vec<DestinationNode> {
-    let mut nodes = Vec::new();
-    for group in collections.iter().filter(|c| c.parent_id.is_none()) {
-        let children: Vec<_> = collections
-            .iter()
-            .filter(|c| c.parent_id == Some(group.id) && !is_linked(c.id))
-            .collect();
-        if children.is_empty() {
-            continue;
-        }
-        let is_expanded = expanded.contains(&group.id);
-        nodes.push(DestinationNode {
-            id: group.id,
-            parent: 0,
-            name: group.name.clone(),
-            expanded: is_expanded,
-        });
-        if is_expanded {
-            for c in children {
-                nodes.push(DestinationNode {
-                    id: c.id,
-                    parent: group.id,
-                    name: c.name.clone(),
-                    expanded: false,
-                });
-            }
-        }
-    }
-    nodes
 }
 
 /// Computes `(total_selected, hidden_outside_current_view, all_visible_selected)`.
@@ -869,8 +842,9 @@ pub(super) fn render_batch_bar(
     }
     if open_delete {
         app.main_view.batch_popover_open = false;
-        app.main_view.batch_error.clear();
-        app.main_view.batch_confirm = true;
+        app.main_view.modal = Some(MainModal::BatchDeleteConfirm {
+            error: String::new(),
+        });
     }
     if close_batch {
         exit_batch_mode(app);
@@ -1017,30 +991,48 @@ pub(super) fn open_batch_target_modal(app: &mut CpuiApp, action: BatchAction) {
         return;
     }
     app.main_view.batch_popover_open = false;
-    app.main_view.batch_expanded.clear();
-    app.main_view.batch_expanded.insert(app.group);
-    app.main_view.batch_action = action;
-    app.main_view.batch_destination = 0;
-    app.main_view.batch_error.clear();
-    let nodes = build_destination_nodes(app);
-    app.main_view.batch_tree_cursor = nodes.iter().position(|n| n.id == app.group).unwrap_or(0);
-    app.main_view.batch_target_open = true;
+    let expanded = std::collections::HashSet::from([app.group]);
+    let nodes = build_writable_category_tree(&app.collections, &expanded, &mut |cat_id| {
+        app.settings.is_linked_category(cat_id)
+    });
+    let cursor = nodes.iter().position(|n| n.id == app.group).unwrap_or(0);
+    app.main_view.modal = Some(MainModal::BatchTarget(BatchTargetModal {
+        action,
+        destination: 0,
+        expanded,
+        cursor,
+        error: String::new(),
+    }));
+}
+
+fn set_active_batch_error(app: &mut CpuiApp, msg: String) {
+    match &mut app.main_view.modal {
+        Some(MainModal::BatchTarget(m)) => m.error = msg,
+        Some(MainModal::BatchDeleteConfirm { error }) => *error = msg,
+        _ => {}
+    }
 }
 
 pub(super) fn execute_batch_move_or_copy(app: &mut CpuiApp) {
     if !app.main_view.batch_mode || app.browsing.selected.is_empty() {
         return;
     }
-    let dest = app.main_view.batch_destination;
+    let (dest, copy) = match &app.main_view.modal {
+        Some(MainModal::BatchTarget(m)) => (m.destination, m.action == BatchAction::Copy),
+        _ => return,
+    };
     if dest == 0 {
         return;
     }
     if app.editor_state.open || app.importing || app.file_dialog_open() {
-        app.main_view.batch_error = i18n::t(
-            "请先完成编辑或收录",
-            "Finish editing or importing items first",
-        )
-        .into();
+        set_active_batch_error(
+            app,
+            i18n::t(
+                "请先完成编辑或收录",
+                "Finish editing or importing items first",
+            )
+            .into(),
+        );
         return;
     }
     let visible = if app.main_view.search_open {
@@ -1052,20 +1044,21 @@ pub(super) fn execute_batch_move_or_copy(app: &mut CpuiApp) {
         .browsing
         .ordered_selection(&visible, app.entries.iter().map(|e| e.id));
     if ids.len() != app.browsing.selected.len() {
-        app.main_view.batch_error = i18n::t(
-            "项目已变化，请重新选择",
-            "Items changed; please select again",
-        )
-        .into();
+        set_active_batch_error(
+            app,
+            i18n::t(
+                "项目已变化，请重新选择",
+                "Items changed; please select again",
+            )
+            .into(),
+        );
         return;
     }
-    let copy = app.main_view.batch_action == BatchAction::Copy;
     match app.store.batch_entries(&ids, Some(dest), copy) {
         Ok(()) => {
             let processed = ids.len();
             app.browsing.clear_selection();
-            app.main_view.batch_target_open = false;
-            app.main_view.batch_error.clear();
+            app.main_view.clear_batch_modals();
             app.defer_control(move |app, ctrl| {
                 app.report_refresh(ctrl);
                 app.status(if i18n::is_en() {
@@ -1077,7 +1070,7 @@ pub(super) fn execute_batch_move_or_copy(app: &mut CpuiApp) {
         }
         Err(e) => {
             // Atomic batch cancel: keep selection intact and show clash error inline!
-            app.main_view.batch_error = e.to_string();
+            set_active_batch_error(app, e.to_string());
         }
     }
 }
@@ -1087,11 +1080,14 @@ pub(super) fn execute_batch_delete(app: &mut CpuiApp) {
         return;
     }
     if app.editor_state.open || app.importing || app.file_dialog_open() {
-        app.main_view.batch_error = i18n::t(
-            "请先完成编辑或收录",
-            "Finish editing or importing items first",
-        )
-        .into();
+        set_active_batch_error(
+            app,
+            i18n::t(
+                "请先完成编辑或收录",
+                "Finish editing or importing items first",
+            )
+            .into(),
+        );
         return;
     }
     let visible = if app.main_view.search_open {
@@ -1103,17 +1099,19 @@ pub(super) fn execute_batch_delete(app: &mut CpuiApp) {
         .browsing
         .ordered_selection(&visible, app.entries.iter().map(|e| e.id));
     if ids.len() != app.browsing.selected.len() {
-        app.main_view.batch_error = i18n::t(
-            "项目已变化，请重新选择",
-            "Items changed; please select again",
-        )
-        .into();
+        set_active_batch_error(
+            app,
+            i18n::t(
+                "项目已变化，请重新选择",
+                "Items changed; please select again",
+            )
+            .into(),
+        );
         return;
     }
     if remove_entries_with_undo(app, &ids) {
         app.browsing.clear_selection();
-        app.main_view.batch_confirm = false;
-        app.main_view.batch_error.clear();
+        app.main_view.clear_batch_modals();
     }
 }
 
@@ -1131,27 +1129,37 @@ pub(super) fn render_modals(
 ) {
     if let Some(edit) = app.main_view.inline_edit {
         render_inline_name_modal(app, ui, palette, edit, composing_blocked, progress);
+        return;
     }
-    if app.main_view.batch_target_open {
-        render_batch_target_modal(app, ui, palette, progress);
-    }
-    if app.main_view.batch_confirm {
-        render_batch_confirm_modal(app, ui, palette, progress);
-    }
-    if app.main_view.delete_collection.is_some() {
-        render_delete_collection_modal(app, ui, palette, progress);
-    }
-    if app.main_view.confirm_delete.is_some() {
-        render_delete_item_modal(app, ui, palette, progress);
-    }
-    if app.main_view.confirm_action.is_some() {
-        render_confirm_action_modal(app, ui, palette, progress);
-    }
-    if app.main_view.confirm_link.is_some() {
-        render_confirm_link_modal(app, ui, palette, progress);
-    }
-    if app.main_view.relocate_notice.is_some() {
-        render_relocate_modal(app, ui, palette, progress);
+    let Some(modal) = app.main_view.modal.clone() else {
+        return;
+    };
+    match modal {
+        MainModal::BatchTarget(state) => {
+            render_batch_target_modal(app, ui, palette, state, progress);
+        }
+        MainModal::BatchDeleteConfirm { error } => {
+            render_batch_confirm_modal(app, ui, palette, &error, progress);
+        }
+        MainModal::DeleteCollection(state) => {
+            render_delete_collection_modal(app, ui, palette, state, progress);
+        }
+        MainModal::DeleteEntry { id, name } => {
+            render_delete_item_modal(app, ui, palette, id, &name, progress);
+        }
+        MainModal::ConfirmSystemAction { label, .. } => {
+            render_confirm_action_modal(app, ui, palette, &label, progress);
+        }
+        MainModal::ConfirmLinkFolder(state) => {
+            render_confirm_link_modal(app, ui, palette, state, progress);
+        }
+        MainModal::RelocateEntry {
+            id,
+            message,
+            relocatable,
+        } => {
+            render_relocate_modal(app, ui, palette, id, &message, relocatable, progress);
+        }
     }
 }
 
@@ -1237,26 +1245,28 @@ fn render_batch_target_modal(
     app: &mut CpuiApp,
     ui: &mut Ui<'_>,
     palette: &FluentPalette,
+    state: BatchTargetModal,
     progress: f32,
 ) {
-    let nodes = build_destination_nodes(app);
+    let nodes = build_writable_category_tree(&app.collections, &state.expanded, &mut |cat_id| {
+        app.settings.is_linked_category(cat_id)
+    });
     let (_, hidden, _) = batch_selection_summary(app);
-    let is_copy = app.main_view.batch_action == BatchAction::Copy;
+    let is_copy = state.action == BatchAction::Copy;
     let title = if is_copy {
         i18n::t("复制到", "Copy to")
     } else {
         i18n::t("移动到", "Move to")
     };
-    let target_name = if app.main_view.batch_destination != 0 {
-        app.collection_name(app.main_view.batch_destination)
-            .to_string()
+    let target_name = if state.destination != 0 {
+        app.collection_name(state.destination).to_string()
     } else {
         i18n::t("请选择目标分类", "Select a destination category").to_string()
     };
 
     let mut close_modal = false;
     let mut execute = false;
-    let mut clicked_node: Option<(i64, i64, usize)> = None;
+    let mut clicked_node: Option<(usize, i64, bool)> = None;
 
     let (pad_l, pad_r, pad_t, pad_b) =
         super::dock_insets(app.main_view.dock_edge, app.main_view.dock_overhang_dip);
@@ -1295,109 +1305,36 @@ fn render_batch_target_modal(
                         ui.text(&warn).text_size(12).text_color(palette.danger);
                     }
 
-                    // Expandable Group -> Category tree
-                    ui.scroll()
-                        .w_fill()
-                        .h(Sizing::FILL)
-                        .p(4)
-                        .gap(2)
-                        .bg(palette.navigation)
-                        .border(palette.hairline, palette.subtle_stroke)
-                        .rounded(palette.radius_md)
-                        .children(|ui| {
-                            if nodes.is_empty() {
-                                ui.column().fill().center().p(12).children(|ui| {
-                                    ui.text(i18n::t(
-                                        "没有可用的非只读目标分类",
-                                        "No writable destination categories available",
-                                    ))
-                                    .text_size(12)
-                                    .text_color(palette.muted);
-                                });
-                            }
-                            for (index, node) in nodes.iter().enumerate() {
-                                let is_group = node.parent == 0;
-                                let selected =
-                                    !is_group && app.main_view.batch_destination == node.id;
-                                let cursor = index == app.main_view.batch_tree_cursor;
-                                ui.key(("bt", node.id), |ui| {
-                                    let (_, resp) = ui
-                                        .row()
-                                        .w_fill()
-                                        .h(28)
-                                        .pl(if is_group { 6 } else { 22 })
-                                        .pr(8)
-                                        .gap(6)
-                                        .items_center()
-                                        .rounded(palette.radius_sm)
-                                        .bg(if selected {
-                                            palette.selection
-                                        } else {
-                                            transparent()
-                                        })
-                                        .border(if cursor { 1.0 } else { 0.0 }, palette.stroke)
-                                        .hover(|s| if selected { s } else { s.bg(palette.hover) })
-                                        .children_with_response(|ui| {
-                                            ui.icon(if is_group {
-                                                if node.expanded {
-                                                    IconName::ChevronDown
-                                                } else {
-                                                    IconName::ChevronRight
-                                                }
-                                            } else {
-                                                IconName::Folder
-                                            })
-                                            .size(13)
-                                            .text_color(if selected {
-                                                palette.accent
-                                            } else {
-                                                palette.foreground
-                                            });
-                                            ui.text(&node.name)
-                                                .text_size(13)
-                                                .font_weight(if selected || is_group {
-                                                    FontWeight::SEMIBOLD
-                                                } else {
-                                                    FontWeight::NORMAL
-                                                })
-                                                .text_color(if selected {
-                                                    palette.accent
-                                                } else {
-                                                    palette.foreground
-                                                })
-                                                .truncate();
-                                        });
-                                    if resp.hovered() {
-                                        ui.set_cursor(CursorIcon::Pointer);
-                                    }
-                                    if resp.clicked() {
-                                        clicked_node = Some((node.id, node.parent, index));
-                                    }
-                                });
-                            }
-                        });
+                    clicked_node = render_category_tree_list(
+                        ui,
+                        palette,
+                        &nodes,
+                        state.destination,
+                        state.cursor,
+                        false,
+                        i18n::t(
+                            "没有可用的非只读目标分类",
+                            "No writable destination categories available",
+                        ),
+                    );
 
                     // Destination readout box
-                    ui.row()
-                        .w_fill()
-                        .px(10)
-                        .py(6)
-                        .bg(palette.navigation)
-                        .border(palette.hairline, palette.subtle_stroke)
-                        .rounded(palette.radius_sm)
-                        .children(|ui| {
-                            ui.text(&target_name)
-                                .text_size(12)
-                                .text_color(if app.main_view.batch_destination != 0 {
-                                    palette.foreground
-                                } else {
-                                    palette.muted
-                                })
-                                .truncate();
-                        });
+                    ui_helpers::callout_box(
+                        ui,
+                        palette,
+                        &target_name,
+                        12.0,
+                        false,
+                        if state.destination != 0 {
+                            palette.foreground
+                        } else {
+                            palette.muted
+                        },
+                        true,
+                    );
 
-                    if !app.main_view.batch_error.is_empty() {
-                        ui.text(&app.main_view.batch_error)
+                    if !state.error.is_empty() {
+                        ui.text(&state.error)
                             .text_size(12)
                             .text_color(palette.danger);
                     }
@@ -1419,7 +1356,7 @@ fn render_batch_target_modal(
                             })
                             .primary()
                             .small()
-                            .disabled(app.main_view.batch_destination == 0)
+                            .disabled(state.destination == 0)
                             .clicked()
                         {
                             execute = true;
@@ -1428,20 +1365,21 @@ fn render_batch_target_modal(
                 });
         });
 
-    if let Some((id, parent, index)) = clicked_node {
-        app.main_view.batch_tree_cursor = index;
-        if parent == 0 {
-            if !app.main_view.batch_expanded.remove(&id) {
-                app.main_view.batch_expanded.insert(id);
+    if let Some((index, id, is_group)) = clicked_node
+        && let Some(MainModal::BatchTarget(m)) = &mut app.main_view.modal
+    {
+        m.cursor = index;
+        if is_group {
+            if !m.expanded.remove(&id) {
+                m.expanded.insert(id);
             }
         } else {
-            app.main_view.batch_destination = id;
-            app.main_view.batch_error.clear();
+            m.destination = id;
+            m.error.clear();
         }
     }
     if close_modal {
-        app.main_view.batch_target_open = false;
-        app.main_view.batch_error.clear();
+        app.main_view.dismiss_modal();
     } else if execute {
         execute_batch_move_or_copy(app);
     }
@@ -1452,6 +1390,7 @@ fn render_batch_confirm_modal(
     app: &mut CpuiApp,
     ui: &mut Ui<'_>,
     palette: &FluentPalette,
+    error: &str,
     progress: f32,
 ) {
     let (count, hidden, _) = batch_selection_summary(app);
@@ -1491,8 +1430,8 @@ fn render_batch_confirm_modal(
             };
             ui_helpers::text_styled(ui, &warn, 12.0, false, palette.danger);
         }
-        if !app.main_view.batch_error.is_empty() {
-            ui_helpers::text_styled(ui, &app.main_view.batch_error, 12.0, false, palette.danger);
+        if !error.is_empty() {
+            ui_helpers::text_styled(ui, error, 12.0, false, palette.danger);
         }
 
         let (c, ok) = ui_helpers::confirm_footer(
@@ -1508,8 +1447,7 @@ fn render_batch_confirm_modal(
     });
 
     if cancel {
-        app.main_view.batch_confirm = false;
-        app.main_view.batch_error.clear();
+        app.main_view.dismiss_modal();
     } else if confirm {
         execute_batch_delete(app);
     }
@@ -1520,11 +1458,9 @@ fn render_delete_collection_modal(
     app: &mut CpuiApp,
     ui: &mut Ui<'_>,
     palette: &FluentPalette,
+    mut modal: DeleteCollectionModal,
     progress: f32,
 ) {
-    let Some(mut modal) = app.main_view.delete_collection.clone() else {
-        return;
-    };
     let group_count = app
         .collections
         .iter()
@@ -1547,20 +1483,15 @@ fn render_delete_collection_modal(
             .font_semibold()
             .text_color(palette.foreground);
 
-        ui.row()
-            .w_fill()
-            .px(10)
-            .py(6)
-            .bg(palette.navigation)
-            .border(palette.hairline, palette.subtle_stroke)
-            .rounded(palette.radius_sm)
-            .children(|ui| {
-                ui.text(&modal.name)
-                    .text_size(13)
-                    .font_semibold()
-                    .text_color(palette.foreground)
-                    .truncate();
-            });
+        ui_helpers::callout_box(
+            ui,
+            palette,
+            &modal.name,
+            13.0,
+            true,
+            palette.foreground,
+            true,
+        );
 
         if blocked_last_group {
             ui.text(i18n::t(
@@ -1656,17 +1587,17 @@ fn render_delete_collection_modal(
         });
     });
 
-    app.main_view.delete_collection = Some(modal);
+    app.main_view.modal = Some(MainModal::DeleteCollection(modal));
 
     if cancel {
-        app.main_view.delete_collection = None;
+        app.main_view.dismiss_modal();
     } else if confirm {
         commit_delete_collection(app);
     }
 }
 
 pub(super) fn commit_delete_collection(app: &mut CpuiApp) {
-    let Some(modal) = app.main_view.delete_collection.clone() else {
+    let Some(MainModal::DeleteCollection(modal)) = app.main_view.modal.clone() else {
         return;
     };
     let group_count = app
@@ -1675,7 +1606,7 @@ pub(super) fn commit_delete_collection(app: &mut CpuiApp) {
         .filter(|c| c.parent_id.is_none())
         .count();
     if modal.is_group && group_count <= 1 {
-        if let Some(m) = app.main_view.delete_collection.as_mut() {
+        if let Some(MainModal::DeleteCollection(m)) = &mut app.main_view.modal {
             m.error = i18n::t("至少保留一个分组", "Keep at least one group").into();
         }
         return;
@@ -1700,7 +1631,7 @@ pub(super) fn commit_delete_collection(app: &mut CpuiApp) {
     };
     match result {
         Ok(()) => {
-            app.main_view.delete_collection = None;
+            app.main_view.dismiss_modal();
             app.main_view.discard_undo_banner(&app.store);
             if let Ok(mut settings) = app.store.settings() {
                 paths::resolve_protected_apps(&mut settings, &app.data_dir);
@@ -1711,7 +1642,7 @@ pub(super) fn commit_delete_collection(app: &mut CpuiApp) {
             });
         }
         Err(e) => {
-            if let Some(m) = app.main_view.delete_collection.as_mut() {
+            if let Some(MainModal::DeleteCollection(m)) = &mut app.main_view.modal {
                 m.error = e.to_string();
             }
         }
@@ -1723,11 +1654,10 @@ fn render_delete_item_modal(
     app: &mut CpuiApp,
     ui: &mut Ui<'_>,
     palette: &FluentPalette,
+    id: i64,
+    name: &str,
     progress: f32,
 ) {
-    let Some((id, name)) = app.main_view.confirm_delete.clone() else {
-        return;
-    };
     let mut cancel = false;
     let mut confirm = false;
 
@@ -1739,7 +1669,7 @@ fn render_delete_item_modal(
             true,
             palette.foreground,
         );
-        ui_helpers::callout_box(ui, palette, &name, 13.0, true, palette.foreground, true);
+        ui_helpers::callout_box(ui, palette, name, 13.0, true, palette.foreground, true);
         ui_helpers::text_styled(
             ui,
             i18n::t(
@@ -1763,9 +1693,9 @@ fn render_delete_item_modal(
     });
 
     if cancel {
-        app.main_view.confirm_delete = None;
+        app.main_view.dismiss_modal();
     } else if confirm {
-        app.main_view.confirm_delete = None;
+        app.main_view.dismiss_modal();
         remove_entries_with_undo(app, &[id]);
     }
 }
@@ -1775,11 +1705,9 @@ fn render_confirm_action_modal(
     app: &mut CpuiApp,
     ui: &mut Ui<'_>,
     palette: &FluentPalette,
+    label: &str,
     progress: f32,
 ) {
-    let Some((_, label)) = app.main_view.confirm_action.clone() else {
-        return;
-    };
     let mut cancel = false;
     let mut confirm = false;
 
@@ -1791,7 +1719,7 @@ fn render_confirm_action_modal(
             true,
             palette.foreground,
         );
-        ui_helpers::callout_box(ui, palette, &label, 13.0, true, palette.danger, true);
+        ui_helpers::callout_box(ui, palette, label, 13.0, true, palette.danger, true);
         ui_helpers::text_styled(
             ui,
             i18n::t(
@@ -1815,8 +1743,7 @@ fn render_confirm_action_modal(
     });
 
     if cancel {
-        app.main_view.confirm_action = None;
-        emit(app, UiCommand::CancelDestructiveAction);
+        app.main_view.dismiss_modal();
     } else if confirm {
         emit(app, UiCommand::ConfirmDestructiveAction);
     }
@@ -1827,11 +1754,9 @@ fn render_confirm_link_modal(
     app: &mut CpuiApp,
     ui: &mut Ui<'_>,
     palette: &FluentPalette,
+    modal: ConfirmLinkModal,
     progress: f32,
 ) {
-    let Some(modal) = app.main_view.confirm_link.clone() else {
-        return;
-    };
     let heading = if i18n::is_en() {
         format!("Link \"{}\" to folder?", modal.category_name)
     } else {
@@ -1876,23 +1801,24 @@ fn render_confirm_link_modal(
     });
 
     if cancel {
-        app.main_view.confirm_link = None;
+        app.main_view.dismiss_modal();
     } else if confirm {
-        app.main_view.confirm_link = None;
+        app.main_view.dismiss_modal();
         apply_linked_folder_binding(app, modal.category_id, modal.path, true);
     }
 }
 
 #[inline(never)]
+#[allow(clippy::too_many_arguments)]
 fn render_relocate_modal(
     app: &mut CpuiApp,
     ui: &mut Ui<'_>,
     palette: &FluentPalette,
+    entry_id: i64,
+    message: &str,
+    relocatable: bool,
     progress: f32,
 ) {
-    let Some((entry_id, message, relocatable)) = app.main_view.relocate_notice.clone() else {
-        return;
-    };
     let (entry_name, entry_target, linked) = app
         .entries
         .iter()
@@ -1942,7 +1868,7 @@ fn render_relocate_modal(
                         .line_clamp(3);
                 });
         }
-        ui.text(&message).text_size(12).text_color(palette.danger);
+        ui.text(message).text_size(12).text_color(palette.danger);
 
         ui.row().w_fill().justify_end().gap(8).children(|ui| {
             if ui
@@ -1978,9 +1904,9 @@ fn render_relocate_modal(
     });
 
     if cancel {
-        app.main_view.relocate_notice = None;
+        app.main_view.dismiss_modal();
     } else if edit {
-        app.main_view.relocate_notice = None;
+        app.main_view.dismiss_modal();
         emit(app, UiCommand::OpenEditor(entry_id));
     } else if choose {
         begin_relocate_dialog(app, entry_id);

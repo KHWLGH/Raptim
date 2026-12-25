@@ -5,8 +5,9 @@
 //! generic CPUI builder chains across hundreds of call sites and keeps `.text` compact.
 
 use crate::theme::FluentPalette;
-use cpui::{Color, CursorIcon, IconName, Key, Place, Rect, Response, Sizing, Ui};
-use raptim_core::i18n;
+use cpui::{Color, CursorIcon, FontWeight, IconName, Key, Place, Rect, Response, Sizing, Ui};
+use raptim_core::{i18n, model::Collection};
+use std::collections::HashSet;
 
 /// Fully transparent color helper shared across views.
 #[inline]
@@ -541,6 +542,252 @@ pub fn confirm_footer(
         });
     });
     (cancel, confirm)
+}
+
+/// Flattened row in an expandable Group -> Category tree picker (skipping read-only linked
+/// categories and groups that have no writable subcategories).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CategoryTreeNode {
+    pub id: i64,
+    /// `None` for a top-level group header; `Some(group_id)` for a selectable subcategory leaf.
+    pub parent_id: Option<i64>,
+    pub name: String,
+    pub expanded: bool,
+}
+
+/// Keyboard navigation outcome inside an expandable Group -> Category tree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TreeKeyStep {
+    Cursor {
+        index: usize,
+        id: i64,
+        is_leaf: bool,
+    },
+    ToggleGroup(i64),
+    ActivateLeaf(i64),
+}
+
+/// Builds a flat expandable Group -> Category tree excluding subcategories rejected by `is_linked`
+/// and groups that have no remaining writable subcategories.
+#[inline(never)]
+pub fn build_writable_category_tree(
+    collections: &[Collection],
+    expanded: &HashSet<i64>,
+    is_linked: &mut dyn FnMut(i64) -> bool,
+) -> Vec<CategoryTreeNode> {
+    let mut nodes = Vec::new();
+    for group in collections.iter().filter(|c| c.parent_id.is_none()) {
+        let children: Vec<_> = collections
+            .iter()
+            .filter(|c| c.parent_id == Some(group.id) && !is_linked(c.id))
+            .collect();
+        if children.is_empty() {
+            continue;
+        }
+        let is_expanded = expanded.contains(&group.id);
+        nodes.push(CategoryTreeNode {
+            id: group.id,
+            parent_id: None,
+            name: group.name.clone(),
+            expanded: is_expanded,
+        });
+        if is_expanded {
+            for child in children {
+                nodes.push(CategoryTreeNode {
+                    id: child.id,
+                    parent_id: Some(group.id),
+                    name: child.name.clone(),
+                    expanded: false,
+                });
+            }
+        }
+    }
+    nodes
+}
+
+/// Steps keyboard focus in an expandable Group -> Category tree (`-1` Up, `1` Down, `2` Right,
+/// `-2` Left, `0` Enter/Space).
+pub fn step_category_tree(
+    nodes: &[CategoryTreeNode],
+    cursor: usize,
+    direction: i32,
+) -> Option<TreeKeyStep> {
+    if nodes.is_empty() {
+        return None;
+    }
+    let idx = cursor.min(nodes.len() - 1);
+    let node = &nodes[idx];
+    let last = nodes.len() - 1;
+    match direction {
+        -1 | 1 => {
+            let next = if direction > 0 {
+                (idx + 1).min(last)
+            } else {
+                idx.saturating_sub(1)
+            };
+            let target = &nodes[next];
+            Some(TreeKeyStep::Cursor {
+                index: next,
+                id: target.id,
+                is_leaf: target.parent_id.is_some(),
+            })
+        }
+        2 if node.parent_id.is_none() => {
+            if node.expanded {
+                (idx + 1 < nodes.len()).then(|| {
+                    let target = &nodes[idx + 1];
+                    TreeKeyStep::Cursor {
+                        index: idx + 1,
+                        id: target.id,
+                        is_leaf: target.parent_id.is_some(),
+                    }
+                })
+            } else {
+                Some(TreeKeyStep::ToggleGroup(node.id))
+            }
+        }
+        -2 if node.parent_id.is_some() => {
+            let parent = node.parent_id?;
+            nodes
+                .iter()
+                .position(|n| n.id == parent)
+                .map(|parent_idx| TreeKeyStep::Cursor {
+                    index: parent_idx,
+                    id: parent,
+                    is_leaf: false,
+                })
+        }
+        -2 if node.expanded => Some(TreeKeyStep::ToggleGroup(node.id)),
+        0 => {
+            if node.parent_id.is_none() {
+                Some(TreeKeyStep::ToggleGroup(node.id))
+            } else {
+                Some(TreeKeyStep::ActivateLeaf(node.id))
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Renders a scrollable expandable Group -> Category tree list shared by MainWindow batch Move/Copy
+/// and EditorWindow category selection, returning `Some((clicked_index, node_id, is_group))`.
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+pub fn render_category_tree_list(
+    ui: &mut Ui<'_>,
+    palette: &FluentPalette,
+    nodes: &[CategoryTreeNode],
+    selected_leaf: i64,
+    cursor: usize,
+    show_check: bool,
+    empty_text: &str,
+) -> Option<(usize, i64, bool)> {
+    let mut clicked = None;
+    ui.column()
+        .w_fill()
+        .h(Sizing::FILL)
+        .bg(palette.navigation)
+        .border(palette.hairline, palette.subtle_stroke)
+        .rounded(palette.radius_md)
+        .p(4)
+        .overflow_hidden()
+        .children(|ui| {
+            if nodes.is_empty() {
+                ui.column().fill().center().p(12).children(|ui| {
+                    ui.text(empty_text).text_size(12).text_color(palette.muted);
+                });
+            } else {
+                ui.scroll().fill().gap(2).scrollbar_gutter().children(|ui| {
+                    for (idx, node) in nodes.iter().enumerate() {
+                        let is_group = node.parent_id.is_none();
+                        let is_selected =
+                            !is_group && selected_leaf != 0 && node.id == selected_leaf;
+                        let is_cursor = idx == cursor;
+                        let row_bg = if is_selected {
+                            palette.selection
+                        } else if is_cursor {
+                            palette.hover
+                        } else {
+                            transparent()
+                        };
+                        let border_color = if is_cursor {
+                            palette.accent
+                        } else {
+                            transparent()
+                        };
+                        let (_, resp) = ui.key(("cat-tree", node.id), |ui| {
+                            ui.row()
+                                .w_fill()
+                                .h(28)
+                                .pl(if is_group { 8 } else { 24 })
+                                .pr(8)
+                                .gap(6)
+                                .items_center()
+                                .bg(row_bg)
+                                .border(palette.hairline, border_color)
+                                .rounded(palette.radius_sm)
+                                .hover(|s| if is_selected { s } else { s.bg(palette.hover) })
+                                .children_with_response(|ui| {
+                                    if is_group {
+                                        ui.icon(if node.expanded {
+                                            IconName::ChevronDown
+                                        } else {
+                                            IconName::ChevronRight
+                                        })
+                                        .size(13)
+                                        .text_color(palette.muted);
+                                        ui.icon(IconName::Folder)
+                                            .size(13)
+                                            .text_color(palette.muted);
+                                        ui.text(&node.name)
+                                            .font_semibold()
+                                            .text_size(12.5)
+                                            .text_color(palette.foreground)
+                                            .w_fill()
+                                            .truncate();
+                                    } else {
+                                        if !show_check {
+                                            ui.icon(IconName::Folder).size(13).text_color(
+                                                if is_selected {
+                                                    palette.accent
+                                                } else {
+                                                    palette.foreground
+                                                },
+                                            );
+                                        }
+                                        ui.text(&node.name)
+                                            .text_size(12.5)
+                                            .font_weight(if is_selected {
+                                                FontWeight::SEMIBOLD
+                                            } else {
+                                                FontWeight::NORMAL
+                                            })
+                                            .text_color(if is_selected {
+                                                palette.accent
+                                            } else {
+                                                palette.foreground
+                                            })
+                                            .w_fill()
+                                            .truncate();
+                                        if show_check && is_selected {
+                                            ui.icon(IconName::Check)
+                                                .size(14)
+                                                .text_color(palette.accent);
+                                        }
+                                    }
+                                })
+                        });
+                        if resp.hovered() {
+                            ui.set_cursor(CursorIcon::Pointer);
+                        }
+                        if resp.clicked() {
+                            clicked = Some((idx, node.id, is_group));
+                        }
+                    }
+                });
+            }
+        });
+    clicked
 }
 
 #[cfg(test)]
