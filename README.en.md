@@ -70,12 +70,12 @@ Built natively with **Rust**, vendored **CPUI 0.4.0** (CPU software renderer), a
     <td width="50%" valign="top">
       <strong>📥 Easy Import &amp; Batch Maintenance</strong><br />
       <sub><code>DRAG-DROP · BATCH</code></sub><br /><br />
-      Drop files and URLs, scan installed apps, or import groups and entries from external launchers (**Rolan 1.x** / **Maye / Maye Lite**). Ctrl-click or Shift-click to select across categories, review hidden selections and undo removals within 8 seconds. Audit broken targets, relocate items and convert paths in bulk.
+      Drop files and URLs, scan installed apps, or import groups and entries from external launchers (<strong>Rolan 1.x</strong> / <strong>Maye / Maye Lite</strong>). Ctrl-click or Shift-click to select across categories, review hidden selections and undo removals within 8 seconds. Audit broken targets, relocate items and convert paths in bulk.
     </td>
     <td width="50%" valign="top">
       <strong>📌 Edge Auto-Hide &amp; Flexible Summon</strong><br />
       <sub><code>EDGE DOCK · HOTKEY</code></sub><br /><br />
-      Drag the launcher to the left, right or top edge, or any corner of the work area, with optional **Keep docked edge/corner position** on summon. Summon via global hotkey (<code>Ctrl+Alt+Space</code> by default), middle-click, double-clicking blank desktop/taskbar space, edge hover, or tray.
+      Drag the launcher to the left, right or top edge, or any corner of the work area, with optional <strong>Keep docked edge/corner position</strong> on summon. Summon via global hotkey (<code>Ctrl+Alt+Space</code> by default), middle-click, double-clicking blank desktop/taskbar space, edge hover, or tray.
     </td>
   </tr>
   <tr>
@@ -173,7 +173,7 @@ Built natively with **Rust**, vendored **CPUI 0.4.0** (CPU software renderer), a
     </td>
     <td width="50%" align="center">
       <strong>Settings · Summon &amp; Edge Auto-Hide</strong><br />
-      <sub>Global hotkey, middle-click gestures, summon position, and edge/corner docking</sub><br /><br />
+      <sub>Global hotkey, middle-click &amp; desktop/taskbar double-click, summon position, and edge/corner docking</sub><br /><br />
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/previews/en/dark/settings-summon.png" />
         <source media="(prefers-color-scheme: light)" srcset="docs/previews/en/light/settings-summon.png" />
@@ -297,7 +297,7 @@ flowchart LR
 
 | Layer | Choice | Rationale |
 | --- | --- | --- |
-| Language & workspace | Rust 1.92+ (Edition 2024) multi-crate workspace | Split into thin root `raptim`, zero-UI `raptim-core`, compile-time vector icons `raptim-icons-vec`, and `raptim-cpui` frontend; release builds use `opt-level = "z"`, `lto = true`, and `strip = true` for a 4.95 MiB single `.exe`. |
+| Language & workspace | Rust 1.92+ (Edition 2024) multi-crate workspace | Split into thin root `raptim`, zero-UI `raptim-core`, compile-time vector icons `raptim-icons-vec`, and `raptim-cpui` frontend; release builds use `opt-level = "z"`, `lto = true`, and `strip = true` for a 4.98 MiB single `.exe`. |
 | UI & renderer | Vendored CPUI 0.4.0 & `cpui-render 0.4.0` (`Apache-2.0`, CPU software renderer, `winit` 0.30, `softbuffer`, `AccessKit`, custom Fluent theme) | Pure-Rust immediate-mode CPU rendering with zero WebView/Electron overhead and no resident GPU VRAM/shader cache; `vendor/cpui` and `vendor/cpui-render` carry Windows integration patches, zero-scan font loading, idle DIB release, and `&mut dyn` de-monomorphization. |
 | Icons & imaging | Windows native WIC + pure-Rust resampler + `raptim-icons-vec` | Decodes PNG/JPEG/ICO and encodes 128 px PNGs via Windows WIC without the `image` crate; all 42 Lucide `SystemAction` SVGs compile down to static vector paths (~22.1 KiB `.rodata`, zero `resvg`). |
 | Local storage | `rusqlite` (embedded SQLite, WAL mode) | Single-file database holds all configuration, collections, and icons without external services; `.cargo/config.toml` trims unused FTS/RTree/JSON1 SQLite modules to keep binary size down. |
@@ -310,7 +310,7 @@ For module layout, threading model, and Win32/DWM boundaries, see [Architecture]
 
 ### Download Pre-built Binary
 
-Download `Raptim-0.3.6-windows-x64.zip` and `SHA256SUMS.txt` from the same [GitHub release](https://github.com/KHWLGH/Raptim/releases). Run `Get-FileHash .\Raptim-0.3.6-windows-x64.zip -Algorithm SHA256` in the download folder. Compare the hash with the entry for that filename, ignoring case. If they match, extract the ZIP and run `raptim.exe`. By default, Raptim stores its data in `raptim.db` next to the executable. Starting with 0.3.5, future releases can update in-place directly from **Settings → Data & About** (manual download remains available).
+Download `Raptim-0.3.7-windows-x64.zip` and `SHA256SUMS.txt` from the same [GitHub release](https://github.com/KHWLGH/Raptim/releases). Run `Get-FileHash .\Raptim-0.3.7-windows-x64.zip -Algorithm SHA256` in the download folder. Compare the hash with the entry for that filename, ignoring case. If they match, extract the ZIP and run `raptim.exe`. By default, Raptim stores its data in `raptim.db` next to the executable. Starting with 0.3.5, future releases can update in-place directly from **Settings → Data & About** (manual download remains available).
 
 Before upgrading from 0.1.6, back up your database and exit Raptim before replacing `raptim.exe`. Older builds do not recognize the new item types and settings fields. Use the pre-upgrade backup to roll back.
 
@@ -346,7 +346,7 @@ The compiled executable is placed at `target/release/raptim.exe`. Supported laun
 | [Architecture](docs/en/ARCHITECTURE.md) | Module layout, threading & events, SQLite schema, `dup_key` deduplication, policy state machine, and Win32/DWM boundaries |
 | [Development & Build](docs/en/DEVELOPMENT.md) | Environment setup, Cargo/SQLite build config, headless verification gate, preview generator, tests, and changelog workflow |
 | [Performance & Boundaries](docs/en/PERFORMANCE.md) | Storage and startup benchmarks, icon cache budget, edge frame-write findings, and rejected optimizations |
-| [Changelog](CHANGELOG.md) | Release index (`zh-CN` & `en-US`; latest [0.3.6](changelog/0.3.6/en-US.md)) |
+| [Changelog](CHANGELOG.md) | Release index (`zh-CN` & `en-US`; latest [0.3.7](changelog/0.3.7/en-US.md)) |
 | [License (Apache-2.0)](LICENSE) · [Third-Party Notices](THIRD_PARTY_NOTICES.md) | Full Apache License 2.0 text, direct dependency license review, and asset attribution |
 
 <details>

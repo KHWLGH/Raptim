@@ -382,8 +382,8 @@ pub const SCENES: &[SceneSpec] = &[
         group_en: "Settings",
         title: "设置 · 呼出与窗口",
         title_en: "Settings · Summon & Window",
-        description: "一页集中配置全局热键、鼠标中键呼出、呼出位置、贴边收纳与窗口置顶/失焦行为。",
-        description_en: "Configure global hotkey, middle-click summon, summon position, edge docking, and window behavior in one view.",
+        description: "一页集中配置全局热键、鼠标中键/双击桌面与任务栏呼出、呼出位置、贴边收纳与窗口置顶/失焦行为。",
+        description_en: "Configure global hotkey, middle-click and desktop/taskbar double-click summon, summon position, edge docking, and window behavior.",
         in_showcase: true,
         width: 472.0,
         height: 492.0,
@@ -394,8 +394,8 @@ pub const SCENES: &[SceneSpec] = &[
         group_en: "Settings",
         title: "设置 · 贴边收纳展开态",
         title_en: "Settings · Edge Auto-Hide",
-        description: "展示贴边收纳开启后的露边宽度、呼出/收起延迟与窗口设置。",
-        description_en: "Configure edge strip width, reveal/collapse delays, and window behavior with auto-hide enabled.",
+        description: "展示贴边收纳开启后的保持贴边位置、露边宽度与呼出/收起延迟滑块。",
+        description_en: "Configure keep-docked-position, edge strip width, and reveal/collapse delay sliders with auto-hide enabled.",
         in_showcase: false,
         width: 472.0,
         height: 536.0,
@@ -1124,7 +1124,7 @@ fn build_settings_app(
         }
         "settings-edge" => {
             app.settings_state.page = 1;
-            app.settings.hotkey_enabled = false;
+            app.settings.hotkey_enabled = true;
             app.settings.edge_hide = true;
             app.settings.edge_strip_visible = true;
             app.settings.edge_strip_width_px = 3;
@@ -1188,13 +1188,19 @@ pub fn render_scene(
         )
     } else if scene.id.starts_with("settings-") {
         let app = build_settings_app(scene.id, data, dark, en)?;
-        offscreen::render_app_rgb(
+        let scroll_y = if scene.id == "settings-edge" {
+            296.0
+        } else {
+            0.0
+        };
+        offscreen::render_app_rgb_scrolled(
             app,
             scene.width,
             scene.height,
             scale,
             dark,
             en,
+            scroll_y,
             settings_view::render,
         )
     } else {

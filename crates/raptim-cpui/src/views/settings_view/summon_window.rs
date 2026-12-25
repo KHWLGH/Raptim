@@ -436,8 +436,8 @@ pub(super) fn render_summon_window_tab(
                     palette,
                     i18n::t("悬停边缘呼出", "Hover to reveal"),
                     Some(i18n::t(
-                        "关闭后仅通过热键、中键或托盘主动呼出",
-                        "When off, summon manually via hotkey, middle-click, or tray",
+                        "关闭后仅通过热键、鼠标或托盘主动呼出",
+                        "When off, summon manually via hotkey, mouse, or tray",
                     )),
                     hover_reveal,
                     true,

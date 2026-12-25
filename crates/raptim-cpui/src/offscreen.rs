@@ -120,11 +120,34 @@ pub fn render_app_rgb(
     en: bool,
     draw: impl FnMut(&mut CpuiApp, &mut Ui<'_>) + 'static,
 ) -> Result<(u32, u32, Vec<u8>), cpui::Error> {
+    render_app_rgb_scrolled(app, width, height, scale, dark, en, 0.0, draw)
+}
+
+/// Renders a real headless [`CpuiApp`] view offscreen, optionally scrolling vertically by
+/// `scroll_y` logical pixels before settling, and returns `(width_px, height_px, rgb8)`.
+#[allow(clippy::too_many_arguments)]
+pub fn render_app_rgb_scrolled(
+    app: CpuiApp,
+    width: f32,
+    height: f32,
+    scale: f32,
+    dark: bool,
+    en: bool,
+    scroll_y: f32,
+    draw: impl FnMut(&mut CpuiApp, &mut Ui<'_>) + 'static,
+) -> Result<(u32, u32, Vec<u8>), cpui::Error> {
     let fonts = theme::font_set(en);
     let mut target = Offscreen::with_fonts(width, height, scale, &fonts)?;
     let mut ctx = context(dark, en);
     let mut preview = PreviewApp { app, draw };
     ctx.frame(&mut target, &mut preview);
+    if scroll_y != 0.0 {
+        ctx.input.pointer = Some((width * 0.5, height * 0.5));
+        ctx.input.scroll = scroll_y;
+        ctx.frame(&mut target, &mut preview);
+        ctx.input.pointer = None;
+        ctx.input.scroll = 0.0;
+    }
     target.invalidate();
     ctx.frame(&mut target, &mut preview);
     let snap = target.snapshot();

@@ -102,7 +102,7 @@ powershell -File scripts/verify.ps1 -Prune
 在仓库根目录执行。`-TargetDir` 指定 Cargo 构建目录，`-OutDir` 指定预览输出目录。两种语言分开生成，避免相互覆盖。
 
 ```powershell
-$build = 'target/verify-0.3.6'
+$build = 'target/verify-0.3.7'
 if (Test-Path -LiteralPath $build) { throw '请选择尚不存在的构建目录' }
 powershell -NoProfile -File scripts/verify.ps1 -Release -TargetDir $build
 if ($LASTEXITCODE) { throw 'Release 验证失败' }
@@ -115,6 +115,8 @@ foreach ($lang in 'zh', 'en') {
 1. 对照 `docs/previews/` 和 `docs/previews/en/` 检查截图。每种语言生成 32 个场景的浅色、深色图和两张总览，共 66 张；仓库只收录 README 引用的子集（共 52 张）。检查文档链接、版本号和 `git diff --check`。
 2. 在构建目录之外的 `target/dist/<version>/` 准备发布包。Windows x64 ZIP 根目录只放本次生成的 `$build/release/raptim.exe`、`LICENSE` 和 `THIRD_PARTY_NOTICES.md`。源码 ZIP 使用 `Raptim-<version>/` 前缀，包含本次构建对应的源码、资源、`Cargo.lock`、`.cargo/config.toml` 和双语文档。排除构建目录、运行数据和日志。
 3. 重新打开两份 ZIP，比对文件清单和各项内容，尤其是程序哈希。将两份 ZIP 的 SHA-256 写入 `SHA256SUMS.txt` 并复核。确认发布包和需保留的程序已放在 `$build` 之外，检查 `$build` 的绝对路径及内容后，才可用 `cargo clean --locked --target-dir $build` 回收该次构建。验证脚本不会自动打包、提交或发布。
+
+**0.3.7 发布构建核对（2026-12-25，`Apache-2.0`，GNU/Zig）**：`x86_64-pc-windows-gnu`（Zig CC，Rust 1.100.1）下 `scripts/verify.ps1 -Release -TargetDir target/verify-0.3.7` 全套无头门禁通过——`rustfmt`、`clippy --workspace --release --all-targets --locked -- -D warnings`（0 告警）、`test --workspace --release --all-targets --locked` 共 **402 项测试全部通过**（`raptim-core` 252〔另 2 项 `#[ignore]`〕、`raptim-cpui` 123、`examples/ui_preview` 11、`raptim-icons-vec` 9、`tests/compat_v023` 7；另随仓 `vendor/cpui` **162** 项〔156 项单测 + 6 项 `zero_alloc`〕通过），`raptim.exe` 体积 **5,224,960 B（4.98 MiB）**，`--self-check` 输出 `raptim 0.3.7`（退出码 `0`），`Cargo.lock` 仅更新 4 个工作区包版本（仍为 **300** 个包）。已无头重新生成双语 66+66 张全场景预览并刷新 README 引用的 52 张双语预览截图（其中 28 张更新、24 张与基线逐字节一致；已人工目视核对中英文 `overview-light.png`、`settings-summon.png`、`settings-edge.png` 与深色 `settings-edge.png`，无裁切或重叠）；[真机回归项目](#测试与回归边界)尚需人工实机验收。
 
 **0.3.6 发布构建核对（2026-12-24，`Apache-2.0`，GNU/Zig）**：`x86_64-pc-windows-gnu`（Zig CC，Rust 1.100.1）下 `scripts/verify.ps1 -Release` 全套无头门禁通过——`rustfmt`、`clippy --workspace --release --all-targets --locked -- -D warnings`（0 告警）、`test --workspace --release --all-targets --locked` 共 **364 项测试全部通过**（`raptim-core` 239〔另 2 项 `#[ignore]`〕、`raptim-cpui` 98、`examples/ui_preview` 11、`raptim-icons-vec` 9、`tests/compat_v023` 7），`raptim.exe` 体积 **5,194,752 B（4.95 MiB）**，`Cargo.lock` 仅更新 4 个工作区包版本（仍为 **300** 个包）。已无头重新生成双语 66+66 张全场景预览并刷新 README 引用的 52 张双语预览截图（其中 4 张总览图随设置页新增开关更新，其余 48 张与基线逐字节一致；已人工目视核对中英文 `overview-light.png` 中设置页新增开关的排版与分隔线无裁切或重叠）；[真机回归项目](#测试与回归边界)尚需人工实机验收。
 
@@ -221,6 +223,9 @@ cargo run --release --locked --example ui_preview -- --help
   - `raptim-icons-vec` / `raptim-cpui` / `tests/compat_v023` / `examples/ui_preview`：42 项系统功能矢量路径构建与 `cpui-render` 光栅化检验、CPUI 壳层缩放与 4 项 Windows 补丁参数校验、视图逻辑与离屏渲染冒烟、v0.2.3 SQLite v2 / 旧 JSON v2 / 严格 `deny_unknown_fields` / OS 路径回归契约，以及无头预览 CLI、WIC 编码与画框合成。
   - `gestures` / `diagnostics` / `platform` / `zip_read`：180 ms/12 DIP 拖拽防误触、IME 组合保护、最长前缀优先日志脱敏与按行半段截断、WIC 编解码与预乘 Alpha 重采样、纯 Rust ZIP/DEFLATE/CRC-32 解包与白名单校验、SHA-256 与原地更新按次暂存隔离/回滚/精确进程名清理、软件发现/图标提取、`IDropTarget` 效果协商与 `text/x-moz-url` 解析、Fluent 菜单 `MFT_SEPARATOR` 标记、保护判定与 `SPI_SETWORKAREA` → `DisplayChanged` 路由、`.lnk` `%VAR%` 工作目录展开与 `.url` 快捷方式导出、网页图标标签解析与状态校验、`ShellExecuteExW` 前网址净化、`save_window` 相位守卫、120 ms 保护评估尾部节流与关联同步代际校验。
 - **需人工真机验收的边界**：
+  - 双击桌面空白处与双击任务栏空白处呼出/隐藏：验证桌面图标、任务栏按钮与系统托盘双击均不受拦截影响，且严格保护态与热键录制期间鼠标钩子及后台 UIA 线程状态正常。
+  - 「保持贴边/四角收纳位置」开关：配合「屏幕居中 / 跟随光标」呼出并常规隐藏后应经保护策略门控回到原收纳边或角；贴边态执行「快捷键」等需释焦项目应先真正隐藏交还前台焦点、完成后无焦点恢复收纳条；手动拖离边缘、重停靠或关闭开关应更新/清除停靠锚点。
+  - 网格框选多选、整批拖拽与独立视图：卡片缝隙/空白处左键框选（`Ctrl` 叠加、`Esc` 取消、`Delete` 批量确认、瀑布流吸顶标题不穿透）、跨分组/跨分类整批原子移动（`Ctrl` 复制及重名冲突回滚）、非网格空白区左键拖窗与窗口缩放边互不冲突，以及各分类独立视图记忆与「重置各分类独立视图」。
   - 直连原地更新 GUI 端到端闭环（需高于当前版本且支持 `--self-check` 的测试 Release）：点击「立即更新」验证进度条、取消/重试、退出同卷换包、重启提示及 Windows Defender / SmartScreen 对落盘新 EXE 的拦截或延迟表现，并人工复核 `0.3.5` 新 Fluent 导航外壳、滑移动效（含关闭系统动画即时切换）与外置自动隐藏滚动条观感。
   - 真实桌面运行期冷启动首帧、静默/可见空闲 Private 内存与句柄/对象计数（新 CPUI 二进制可于真机运行 `scripts/perf-baseline.ps1` 采集对照）。
   - 快捷键项目与聚焦释放类系统动作：点击键帽框测试录制与 `Esc` 取消（含长按 `Alt+Space` 与 `Ctrl+Alt+*` 组合键），再通过「选择按键」面板与 `Win/Ctrl/Alt/Shift` 开关组合（含仅选 `Win` 留空主键、设置 `Win+D`、取消已选修饰键），确认配置时不触发系统动作、保存重开回填正确；在贴边未固定状态下启动快捷键/截图/剪贴板历史等项目，验证 Win32 前台焦点正确交还、动作完成后无焦点恢复贴边收纳条，以及 UAC/UIPI 提权目标拦截表现。另在设置页验证呼出热键与临时固定快捷键的录制和取消。
