@@ -1099,70 +1099,97 @@ fn render_conversion_overlay(
                             }
 
                             if let Some(preview) = &app.tools_state.conversion_preview {
-                                ui.scroll()
-                                    .fill()
-                                    .gap(4)
-                                    .scrollbar(Scrollbar::Auto)
-                                    .scrollbar_gutter()
-                                    .children(|ui| {
-                                        if preview.entries.is_empty() && preview.skipped.is_empty()
-                                        {
-                                            ui.text(i18n::t(
-                                                "当前选中范围内没有需要修改的项目。",
-                                                "No items need path conversion in the selected scope.",
-                                            ))
-                                            .text_size(11.5)
-                                            .text_color(palette.muted);
-                                        }
+                                if preview.entries.is_empty() && preview.skipped.is_empty() {
+                                    ui.text(i18n::t(
+                                        "当前选中范围内没有需要修改的项目。",
+                                        "No items need path conversion in the selected scope.",
+                                    ))
+                                    .text_size(11.5)
+                                    .text_color(palette.muted);
+                                } else {
+                                    if !preview.entries.is_empty() {
+                                        const ENTRY_ROW_H: f32 = 68.0;
+                                        ui.list(preview.entries.len())
+                                            .row_height(ENTRY_ROW_H)
+                                            .fill()
+                                            .scrollbar(Scrollbar::Auto)
+                                            .scrollbar_gutter()
+                                            .show(|ui, row| {
+                                                let entry = &preview.entries[row];
+                                                let before = orig_by_id
+                                                    .get(&entry.id)
+                                                    .copied()
+                                                    .unwrap_or_default();
+                                                let after = entry.target.value();
+                                                ui.column()
+                                                    .w_fill()
+                                                    .h(ENTRY_ROW_H)
+                                                    .pb(4)
+                                                    .children(|ui| {
+                                                        ui.column()
+                                                            .w_fill()
+                                                            .h(ENTRY_ROW_H - 4.0)
+                                                            .px(8)
+                                                            .py(5)
+                                                            .gap(2)
+                                                            .bg(palette.elevated)
+                                                            .border(
+                                                                palette.hairline,
+                                                                palette.subtle_stroke,
+                                                            )
+                                                            .rounded(palette.radius_sm)
+                                                            .children(|ui| {
+                                                                ui.text(&entry.name)
+                                                                    .text_size(12)
+                                                                    .font_semibold()
+                                                                    .text_color(palette.foreground)
+                                                                    .truncate();
+                                                                ui.text(before)
+                                                                    .mono()
+                                                                    .text_size(11)
+                                                                    .text_color(palette.muted)
+                                                                    .truncate();
+                                                                ui.text(format!("-> {after}"))
+                                                                    .mono()
+                                                                    .text_size(11)
+                                                                    .text_color(palette.accent)
+                                                                    .truncate();
+                                                            });
+                                                    });
+                                            });
+                                    }
 
-                                        for entry in &preview.entries {
-                                            let before = orig_by_id
-                                                .get(&entry.id)
-                                                .copied()
-                                                .unwrap_or_default();
-                                            let after = entry.target.value();
-                                            ui.column()
+                                    if !preview.skipped.is_empty() {
+                                        ui.text(i18n::t(
+                                            "跳过项目（跨驱动器或无文件路径）：",
+                                            "Skipped items (cross-drive or non-path):",
+                                        ))
+                                        .text_size(11.5)
+                                        .font_semibold()
+                                        .text_color(palette.muted);
+
+                                        const SKIPPED_ROW_H: f32 = 20.0;
+                                        let skipped_list = ui
+                                            .list(preview.skipped.len())
+                                            .row_height(SKIPPED_ROW_H)
+                                            .scrollbar(Scrollbar::Auto)
+                                            .scrollbar_gutter();
+                                        let skipped_list = if preview.entries.is_empty() {
+                                            skipped_list.fill()
+                                        } else {
+                                            let h = (preview.skipped.len() as f32 * SKIPPED_ROW_H)
+                                                .min(72.0);
+                                            skipped_list.h(h)
+                                        };
+                                        skipped_list.show(|ui, row| {
+                                            ui.text(&preview.skipped[row])
+                                                .text_size(11)
+                                                .text_color(palette.danger)
                                                 .w_fill()
-                                                .px(8)
-                                                .py(5)
-                                                .gap(2)
-                                                .bg(palette.elevated)
-                                                .border(palette.hairline, palette.subtle_stroke)
-                                                .rounded(palette.radius_sm)
-                                                .children(|ui| {
-                                                    ui.text(&entry.name)
-                                                        .text_size(12)
-                                                        .font_semibold()
-                                                        .text_color(palette.foreground)
-                                                        .truncate();
-                                                    ui.text(before)
-                                                        .mono()
-                                                        .text_size(11)
-                                                        .text_color(palette.muted)
-                                                        .truncate();
-                                                    ui.text(format!("-> {after}"))
-                                                        .mono()
-                                                        .text_size(11)
-                                                        .text_color(palette.accent)
-                                                        .truncate();
-                                                });
-                                        }
-
-                                        if !preview.skipped.is_empty() {
-                                            ui.text(i18n::t(
-                                                "跳过项目（跨驱动器或无文件路径）：",
-                                                "Skipped items (cross-drive or non-path):",
-                                            ))
-                                            .text_size(11.5)
-                                            .font_semibold()
-                                            .text_color(palette.muted);
-                                            for skipped in &preview.skipped {
-                                                ui.text(skipped)
-                                                    .text_size(11)
-                                                    .text_color(palette.danger);
-                                            }
-                                        }
-                                    });
+                                                .truncate();
+                                        });
+                                    }
+                                }
                             }
                         });
 

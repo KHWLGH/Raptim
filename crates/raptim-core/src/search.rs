@@ -1,39 +1,55 @@
 use crate::model::Entry;
 use crate::pinyin_table::plain_pinyin;
-use std::{
-    borrow::Cow,
-    cell::OnceCell,
-    collections::{HashMap, hash_map::DefaultHasher},
-    hash::{Hash, Hasher},
-};
+use std::{borrow::Cow, cell::OnceCell, collections::HashMap};
 
 #[derive(Default)]
 pub struct SearchIndex {
+    arena: String,
     documents: Vec<Document>,
     by_id: OnceCell<HashMap<i64, usize>>,
 }
 
-/// Contiguous NUL-delimited arena: `[names]\0[full]\0[initials]\0[notes]`.
-/// One heap allocation per document and one `str::find` per query word rejects
-/// non-matches immediately and identifies rank 3/4/5 without scanning sections.
+/// Contiguous NUL-delimited slice inside `SearchIndex::arena`:
+/// `[names]\0[full]\0[initials]\0[notes]`.
+/// Zero per-document heap allocations and one hoisted SIMD/substring scan per query word
+/// rejects non-matches immediately and identifies rank 3/4/5 without scanning sections.
+#[derive(Clone, Copy)]
 struct Document {
     id: i64,
     source_hash: u64,
-    text: Box<str>,
+    text_start: u32,
     names_end: u32,
     full_end: u32,
     initials_end: u32,
+    text_end: u32,
 }
 
+#[inline]
+fn hash_str(mut h: u64, value: &str) -> u64 {
+    const K: u64 = 0x517c_c1b7_2722_0a95;
+    h = (h ^ (value.len() as u64)).wrapping_mul(K);
+    let (chunks, tail) = value.as_bytes().as_chunks::<8>();
+    for chunk in chunks {
+        h = (h ^ u64::from_le_bytes(*chunk)).wrapping_mul(K);
+    }
+    if !tail.is_empty() {
+        let mut last = [0u8; 8];
+        last[..tail.len()].copy_from_slice(tail);
+        h = (h ^ u64::from_le_bytes(last)).wrapping_mul(K);
+    }
+    h
+}
+
+#[inline]
 fn source_hash(name: &str, aliases: &str, notes: &str) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    (name.len(), name, aliases.len(), aliases, notes.len(), notes).hash(&mut hasher);
-    hasher.finish()
+    let h = hash_str(0xcbf2_9ce4_8422_2325, name);
+    let h = hash_str(h, aliases);
+    let h = hash_str(h, notes);
+    h ^ (h >> 33)
 }
 
 #[derive(Default)]
 struct BuildScratch {
-    text: String,
     full_buf: String,
     init_buf: String,
     tok_full: String,
@@ -279,41 +295,153 @@ fn split_aliases(aliases: &str) -> impl Iterator<Item = &str> {
         .filter(|s| !s.is_empty())
 }
 
-fn build_document(entry: &Entry, hash: u64, scratch: &mut BuildScratch) -> Document {
-    scratch.text.clear();
+fn build_document(
+    entry: &Entry,
+    hash: u64,
+    arena: &mut String,
+    scratch: &mut BuildScratch,
+) -> Document {
     scratch.full_buf.clear();
     scratch.init_buf.clear();
+    let text_start = arena.len() as u32;
 
     for token in std::iter::once(entry.name.as_str()).chain(split_aliases(&entry.aliases)) {
-        let before = scratch.text.len();
-        push_lowercase_sanitized(token, &mut scratch.text);
-        let lowered_len = scratch.text.len() - before;
-        scratch.text.push('\0');
+        let before = arena.len();
+        push_lowercase_sanitized(token, arena);
+        let lowered_len = arena.len() - before;
+        arena.push('\0');
         romanize_token(token, lowered_len, scratch);
     }
-    let names_end = scratch.text.len() as u32;
-    scratch.text.push_str(&scratch.full_buf);
-    let full_end = scratch.text.len() as u32;
-    scratch.text.push_str(&scratch.init_buf);
-    let initials_end = scratch.text.len() as u32;
-    push_lowercase_sanitized(&entry.notes, &mut scratch.text);
+    let names_end = arena.len() as u32;
+    arena.push_str(&scratch.full_buf);
+    let full_end = arena.len() as u32;
+    arena.push_str(&scratch.init_buf);
+    let initials_end = arena.len() as u32;
+    push_lowercase_sanitized(&entry.notes, arena);
+    let text_end = arena.len() as u32;
 
     Document {
         id: entry.id,
         source_hash: hash,
-        text: scratch.text.as_str().into(),
+        text_start,
         names_end,
         full_end,
         initials_end,
+        text_end,
+    }
+}
+
+/// Precomputed substring matcher hoisted outside the per-document scan loop.
+struct WordNeedle<'a> {
+    bytes: &'a [u8],
+    first: u8,
+    last: u8,
+}
+
+impl<'a> WordNeedle<'a> {
+    #[inline]
+    fn new(word: &'a str) -> Self {
+        let bytes = word.as_bytes();
+        Self {
+            bytes,
+            first: bytes[0],
+            last: bytes[bytes.len() - 1],
+        }
+    }
+
+    #[inline]
+    fn find_in(&self, haystack: &[u8]) -> Option<usize> {
+        let needle_len = self.bytes.len();
+        if needle_len > haystack.len() {
+            return None;
+        }
+        #[cfg(target_arch = "x86_64")]
+        {
+            self.find_sse2(haystack)
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        {
+            let last_off = needle_len - 1;
+            let limit = haystack.len() - needle_len;
+            for i in 0..=limit {
+                if haystack[i] == self.first
+                    && haystack[i + last_off] == self.last
+                    && (needle_len <= 2
+                        || &haystack[i + 1..i + last_off] == &self.bytes[1..last_off])
+                {
+                    return Some(i);
+                }
+            }
+            None
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[inline]
+    fn find_sse2(&self, haystack: &[u8]) -> Option<usize> {
+        use std::arch::x86_64::*;
+
+        let needle_len = self.bytes.len();
+        let last_off = needle_len - 1;
+        let max_start = haystack.len() - needle_len;
+        let ptr = haystack.as_ptr();
+        let mid_needle = if needle_len > 2 {
+            &self.bytes[1..last_off]
+        } else {
+            &[]
+        };
+
+        // SAFETY: SSE2 is baseline on x86_64; every load reads 16 bytes within `haystack`.
+        unsafe {
+            let v_first = _mm_set1_epi8(self.first as i8);
+            let v_last = _mm_set1_epi8(self.last as i8);
+            let mut i = 0usize;
+            while i + 15 <= max_start {
+                let b_first = _mm_loadu_si128(ptr.add(i) as *const __m128i);
+                let eq = if needle_len == 1 {
+                    _mm_cmpeq_epi8(b_first, v_first)
+                } else {
+                    let b_last = _mm_loadu_si128(ptr.add(i + last_off) as *const __m128i);
+                    _mm_and_si128(
+                        _mm_cmpeq_epi8(b_first, v_first),
+                        _mm_cmpeq_epi8(b_last, v_last),
+                    )
+                };
+                let mut mask = _mm_movemask_epi8(eq) as u32;
+                while mask != 0 {
+                    let bit = mask.trailing_zeros() as usize;
+                    let pos = i + bit;
+                    if mid_needle.is_empty() || &haystack[pos + 1..pos + last_off] == mid_needle {
+                        return Some(pos);
+                    }
+                    mask &= mask - 1;
+                }
+                i += 16;
+            }
+            while i <= max_start {
+                if *ptr.add(i) == self.first
+                    && *ptr.add(i + last_off) == self.last
+                    && (mid_needle.is_empty() || &haystack[i + 1..i + last_off] == mid_needle)
+                {
+                    return Some(i);
+                }
+                i += 1;
+            }
+        }
+        None
     }
 }
 
 #[inline]
-fn word_rank(document: &Document, word: &str) -> Option<i32> {
-    let pos = document.text.find(word)? as u32;
+fn word_rank(arena: &str, document: &Document, needle: &WordNeedle<'_>) -> Option<i32> {
+    let start = document.text_start as usize;
+    let end = document.text_end as usize;
+    let rel = needle.find_in(&arena.as_bytes()[start..end])? as u32;
+    let pos = document.text_start + rel;
     if pos < document.names_end {
+        let word = unsafe { std::str::from_utf8_unchecked(needle.bytes) };
         let mut best = 2;
-        for name in document.text[..document.names_end as usize].split('\0') {
+        for name in arena[start..document.names_end as usize].split('\0') {
             if name == word {
                 return Some(0);
             }
@@ -333,50 +461,148 @@ fn word_rank(document: &Document, word: &str) -> Option<i32> {
 
 impl SearchIndex {
     pub fn sync(&mut self, entries: &[Entry]) {
-        if self.documents.len() == entries.len()
-            && self.documents.iter().zip(entries).all(|(document, entry)| {
+        let prefix = self
+            .documents
+            .iter()
+            .zip(entries)
+            .take_while(|(document, entry)| {
                 document.id == entry.id
                     && document.source_hash
                         == source_hash(&entry.name, &entry.aliases, &entry.notes)
             })
-        {
+            .count();
+        if self.documents.len() == entries.len() && prefix == entries.len() {
             return;
         }
         let mut scratch = BuildScratch::default();
         let mut documents = Vec::with_capacity(entries.len());
-        if self.documents.is_empty() {
-            for entry in entries {
+        let mut new_arena = String::with_capacity(self.arena.len().max(entries.len() * 64));
+
+        if prefix > 0 {
+            let prefix_end = self.documents[prefix - 1].text_end as usize;
+            new_arena.push_str(&self.arena[..prefix_end]);
+            documents.extend_from_slice(&self.documents[..prefix]);
+        }
+
+        if prefix == self.documents.len() {
+            for entry in &entries[prefix..] {
                 let hash = source_hash(&entry.name, &entry.aliases, &entry.notes);
-                documents.push(build_document(entry, hash, &mut scratch));
+                documents.push(build_document(entry, hash, &mut new_arena, &mut scratch));
             }
         } else {
-            let mut old_documents: Vec<Option<Document>> = std::mem::take(&mut self.documents)
-                .into_iter()
-                .map(Some)
-                .collect();
-            let mut old_by_id = self.by_id.take().unwrap_or_else(|| {
-                old_documents
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(index, doc)| doc.as_ref().map(|d| (d.id, index)))
-                    .collect()
-            });
-            for entry in entries {
+            let old_arena = std::mem::take(&mut self.arena);
+            let old_documents = std::mem::take(&mut self.documents);
+            let mut old_by_id: HashMap<i64, usize> =
+                HashMap::with_capacity(old_documents.len().saturating_sub(prefix));
+            for (index, doc) in old_documents.iter().enumerate().skip(prefix) {
+                old_by_id.insert(doc.id, index);
+            }
+            for entry in &entries[prefix..] {
                 let hash = source_hash(&entry.name, &entry.aliases, &entry.notes);
-                let document = old_by_id
-                    .remove(&entry.id)
-                    .and_then(|index| old_documents[index].take())
-                    .filter(|document| document.source_hash == hash)
-                    .unwrap_or_else(|| build_document(entry, hash, &mut scratch));
-                documents.push(document);
+                let doc = if let Some(old_idx) = old_by_id.remove(&entry.id)
+                    && old_documents[old_idx].source_hash == hash
+                {
+                    let old = old_documents[old_idx];
+                    let new_start = new_arena.len() as u32;
+                    new_arena.push_str(&old_arena[old.text_start as usize..old.text_end as usize]);
+                    let delta_names = old.names_end - old.text_start;
+                    let delta_full = old.full_end - old.text_start;
+                    let delta_init = old.initials_end - old.text_start;
+                    Document {
+                        id: old.id,
+                        source_hash: old.source_hash,
+                        text_start: new_start,
+                        names_end: new_start + delta_names,
+                        full_end: new_start + delta_full,
+                        initials_end: new_start + delta_init,
+                        text_end: new_arena.len() as u32,
+                    }
+                } else {
+                    build_document(entry, hash, &mut new_arena, &mut scratch)
+                };
+                documents.push(doc);
             }
         }
         self.by_id.take();
+        self.arena = new_arena;
         self.documents = documents;
     }
 
     pub fn query(&self, query: &str, entries: &[Entry]) -> Vec<i64> {
-        self.query_filtered(query, entries, |_| true)
+        let trimmed = query.trim();
+        let query = if trimmed.is_ascii() && !trimmed.bytes().any(|byte| byte.is_ascii_uppercase())
+        {
+            Cow::Borrowed(trimmed)
+        } else {
+            Cow::Owned(trimmed.to_lowercase())
+        };
+        if query.is_empty() || query.as_bytes().contains(&0) {
+            return Vec::new();
+        }
+        let mut small_words = [""; 8];
+        let mut small_count = 0;
+        let mut large_words = Vec::new();
+        for word in query.split_whitespace() {
+            if large_words.is_empty() && small_count < small_words.len() {
+                small_words[small_count] = word;
+                small_count += 1;
+            } else {
+                if large_words.is_empty() {
+                    large_words.extend(small_words[..small_count].iter().copied());
+                }
+                large_words.push(word);
+            }
+        }
+        let words = if large_words.is_empty() {
+            &small_words[..small_count]
+        } else {
+            large_words.as_slice()
+        };
+        let needles: Vec<WordNeedle<'_>> = words.iter().map(|&w| WordNeedle::new(w)).collect();
+        let single_word = needles.len() == 1;
+        let arena = self.arena.as_str();
+        let mut found = Vec::new();
+        let mut entry_positions: Option<HashMap<i64, i64>> = None;
+
+        // Scan compact `Document`s and contiguous `arena` first, touching the 200-byte `Entry`
+        // array only for matching rows.
+        for (index, document) in self.documents.iter().enumerate() {
+            let mut score = 0;
+            let mut matched = true;
+            for needle in &needles {
+                if let Some(rank) = word_rank(arena, document, needle) {
+                    score += rank;
+                } else {
+                    matched = false;
+                    break;
+                }
+            }
+            if !matched {
+                continue;
+            }
+            let position = match entries.get(index) {
+                Some(entry) if entry.id == document.id => entry.position,
+                _ => {
+                    let map = entry_positions.get_or_insert_with(|| {
+                        entries.iter().map(|e| (e.id, e.position)).collect()
+                    });
+                    let Some(&pos) = map.get(&document.id) else {
+                        continue;
+                    };
+                    pos
+                }
+            };
+            let exact = if single_word {
+                score == 0
+            } else {
+                arena[document.text_start as usize..document.names_end as usize]
+                    .split('\0')
+                    .any(|name| name == query.as_ref())
+            };
+            found.push((!exact, score, position, document.id));
+        }
+        found.sort_unstable();
+        found.into_iter().map(|(_, _, _, id)| id).collect()
     }
 
     pub fn query_filtered(
@@ -414,7 +640,9 @@ impl SearchIndex {
         } else {
             large_words.as_slice()
         };
-        let single_word = words.len() == 1;
+        let needles: Vec<WordNeedle<'_>> = words.iter().map(|&w| WordNeedle::new(w)).collect();
+        let single_word = needles.len() == 1;
+        let arena = self.arena.as_str();
         let mut found = Vec::new();
         for (index, entry) in entries.iter().enumerate() {
             if !include(entry) {
@@ -438,8 +666,8 @@ impl SearchIndex {
             };
             let mut score = 0;
             let mut matched = true;
-            for &word in words {
-                if let Some(rank) = word_rank(document, word) {
+            for needle in &needles {
+                if let Some(rank) = word_rank(arena, document, needle) {
                     score += rank;
                 } else {
                     matched = false;
@@ -450,7 +678,7 @@ impl SearchIndex {
                 let exact = if single_word {
                     score == 0
                 } else {
-                    document.text[..document.names_end as usize]
+                    arena[document.text_start as usize..document.names_end as usize]
                         .split('\0')
                         .any(|name| name == query.as_ref())
                 };

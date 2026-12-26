@@ -51,9 +51,8 @@ fn render_scrim_modal(
     inset_px: f32,
     centered_card: bool,
     progress: f32,
-    panel: impl FnOnce(&mut Ui<'_>),
+    panel: &mut dyn FnMut(&mut Ui<'_>),
 ) -> bool {
-    let mut panel = Some(panel);
     let (pad, gap) = if centered_card {
         (16.0, 12.0)
     } else {
@@ -68,11 +67,7 @@ fn render_scrim_modal(
         pad,
         gap,
         progress,
-        &mut |ui| {
-            if let Some(panel) = panel.take() {
-                panel(ui);
-            }
-        },
+        panel,
     )
 }
 
@@ -90,7 +85,7 @@ fn render_discard_modal(
     let mut keep = false;
     let mut discard = false;
 
-    let _ = render_scrim_modal(ui, palette, 18.0, true, progress, |ui| {
+    let _ = render_scrim_modal(ui, palette, 18.0, true, progress, &mut |ui| {
         ui_helpers::text_styled(
             ui,
             i18n::t("放弃未保存的更改？", "Discard unsaved changes?"),
@@ -153,7 +148,7 @@ fn render_category_tree_modal(
     let mut pick_leaf = None;
     let mut next_cursor = None;
 
-    let backdrop = render_scrim_modal(ui, palette, 12.0, false, progress, |ui| {
+    let backdrop = render_scrim_modal(ui, palette, 12.0, false, progress, &mut |ui| {
         if modal_header(ui, palette, i18n::t("选择所属分类", "Choose category")) {
             close = true;
         }
@@ -228,7 +223,7 @@ fn render_system_action_modal(
     let mut close = false;
     let mut picked: Option<SystemAction> = None;
 
-    let backdrop = render_scrim_modal(ui, palette, 12.0, false, progress, |ui| {
+    let backdrop = render_scrim_modal(ui, palette, 12.0, false, progress, &mut |ui| {
         if modal_header(ui, palette, i18n::t("选择系统功能", "Choose system action")) {
             close = true;
         }
@@ -354,7 +349,7 @@ fn render_key_picker_modal(
     let mut clear_key = false;
     let mut picked: Option<&'static str> = None;
 
-    let backdrop = render_scrim_modal(ui, palette, 12.0, false, progress, |ui| {
+    let backdrop = render_scrim_modal(ui, palette, 12.0, false, progress, &mut |ui| {
         if modal_header(ui, palette, i18n::t("选择按键", "Choose key")) {
             close = true;
         }
@@ -461,7 +456,7 @@ fn render_app_picker_modal(
     let mut confirm: Option<(String, String)> = None;
     let mut select_row: Option<(String, String)> = None;
 
-    let backdrop = render_scrim_modal(ui, palette, 12.0, false, progress, |ui| {
+    let backdrop = render_scrim_modal(ui, palette, 12.0, false, progress, &mut |ui| {
         if modal_header(
             ui,
             palette,
@@ -689,7 +684,7 @@ pub(super) fn render_pe_icon_modal_ui(
     let mut select_index: Option<i32> = None;
     let mut apply_index: Option<i32> = None;
 
-    let backdrop = render_scrim_modal(ui, palette, 12.0, false, progress, |ui| {
+    let backdrop = render_scrim_modal(ui, palette, 12.0, false, progress, &mut |ui| {
         if modal_header(ui, palette, i18n::t("选择图标资源", "Choose icon resource")) {
             close = true;
         }

@@ -744,9 +744,18 @@ fn render_form_shell(
                         // ---------------------------------------------------------
                         // Card 1: Basic Info
                         // ---------------------------------------------------------
-                        render_card(ui, palette, i18n::t("基本信息", "Basics"), |ui| {
-                            // Name row
-                            field_row(ui, palette, label_width, i18n::t("名称", "Name"), |ui| {
+                        ui_helpers::editor_card(
+                            ui,
+                            palette,
+                            i18n::t("基本信息", "Basics"),
+                            &mut |ui| {
+                                // Name row
+                                ui_helpers::field_row(
+                                    ui,
+                                    palette,
+                                    label_width,
+                                    i18n::t("名称", "Name"),
+                                    &mut |ui| {
                                 let resp = ui
                                     .text_input(&mut state.name)
                                     .placeholder(i18n::t("项目名称", "Item name"))
@@ -774,7 +783,12 @@ fn render_form_shell(
                             });
 
                             // Icon row
-                            field_row(ui, palette, label_width, i18n::t("图标", "Icon"), |ui| {
+                            ui_helpers::field_row(
+                                ui,
+                                palette,
+                                label_width,
+                                i18n::t("图标", "Icon"),
+                                &mut |ui| {
                                 ui.row().w_fill().gap(5).items_center().children(|ui| {
                                     // Compact 28x28 icon preview box with 22x22 inner icon
                                     ui.column()
@@ -833,7 +847,12 @@ fn render_form_shell(
                             });
 
                             // Target kind selector (all 8 kinds)
-                            field_row(ui, palette, label_width, i18n::t("类型", "Type"), |ui| {
+                            ui_helpers::field_row(
+                                ui,
+                                palette,
+                                label_width,
+                                i18n::t("类型", "Type"),
+                                &mut |ui| {
                                 let options = kind_options();
                                 if ui
                                     .select(&mut state.kind, &options)
@@ -846,12 +865,12 @@ fn render_form_shell(
                             });
 
                             // Expandable Category Tree selector button
-                            field_row(
+                            ui_helpers::field_row(
                                 ui,
                                 palette,
                                 label_width,
                                 i18n::t("所属分类", "Category"),
-                                |ui| {
+                                &mut |ui| {
                                     let border = if !category_valid {
                                         palette.danger
                                     } else {
@@ -905,17 +924,17 @@ fn render_form_shell(
                             palette,
                             target_card_title,
                             is_program,
-                            |ui| {
+                            &mut |ui| {
                                 let kind = state.kind;
                                 match kind {
                                     6 => {
                                         // SystemAction grouped selector with live icon preview
-                                        field_row(
+                                        ui_helpers::field_row(
                                             ui,
                                             palette,
                                             label_width,
                                             i18n::t("系统功能", "Action"),
-                                            |ui| {
+                                            &mut |ui| {
                                                 let label = current_sys_action.dropdown_label();
                                                 let (_, resp) = ui
                                                     .row()
@@ -967,12 +986,12 @@ fn render_form_shell(
                                         );
                                         let has_combo = !tokens.is_empty();
                                         let recording = state.recording_keystroke;
-                                        field_row(
+                                        ui_helpers::field_row(
                                             ui,
                                             palette,
                                             label_width,
                                             i18n::t("快捷键", "Shortcut"),
-                                            |ui| {
+                                            &mut |ui| {
                                                 ui.row()
                                                     .w_fill()
                                                     .gap(6)
@@ -1113,12 +1132,12 @@ fn render_form_shell(
                                                     });
                                             },
                                         );
-                                        field_row(
+                                        ui_helpers::field_row(
                                             ui,
                                             palette,
                                             label_width,
                                             i18n::t("修饰键", "Modifiers"),
-                                            |ui| {
+                                            &mut |ui| {
                                                 ui.row().w_fill().gap(5).children(|ui| {
                                                     for (label, flag) in [
                                                         ("Win", &mut state.key_win),
@@ -1202,7 +1221,12 @@ fn render_form_shell(
                                             ),
                                             _ => i18n::t("选择或输入目标", "Choose or enter target"),
                                         };
-                                        field_row(ui, palette, label_width, target_label, |ui| {
+                                        ui_helpers::field_row(
+                                            ui,
+                                            palette,
+                                            label_width,
+                                            target_label,
+                                            &mut |ui| {
                                             ui.row().w_fill().gap(6).items_center().children(|ui| {
                                                 let t_resp = ui
                                                     .text_input(&mut state.target)
@@ -1298,12 +1322,12 @@ fn render_form_shell(
 
                                         // Path conversion row for local path targets (0, 1, 2, 4)
                                         if matches!(kind, 0 | 1 | 2 | 4) {
-                                            field_row(
+                                            ui_helpers::field_row(
                                                 ui,
                                                 palette,
                                                 label_width,
                                                 i18n::t("路径转换", "Path format"),
-                                                |ui| {
+                                                &mut |ui| {
                                                     ui.row().w_fill().gap(6).children(|ui| {
                                                         if ui
                                                             .button(i18n::t(
@@ -1336,12 +1360,12 @@ fn render_form_shell(
 
                                         // Program-specific fields: Arguments & Working Directory
                                         if kind == 0 {
-                                            field_row(
+                                            ui_helpers::field_row(
                                                 ui,
                                                 palette,
                                                 label_width,
                                                 i18n::t("启动参数", "Arguments"),
-                                                |ui| {
+                                                &mut |ui| {
                                                     let arg_resp = ui
                                                         .text_input(&mut state.arguments)
                                                         .placeholder(i18n::t(
@@ -1365,12 +1389,12 @@ fn render_form_shell(
                                                     }
                                                 },
                                             );
-                                            field_row(
+                                            ui_helpers::field_row(
                                                 ui,
                                                 palette,
                                                 label_width,
                                                 i18n::t("工作目录", "Working dir"),
-                                                |ui| {
+                                                &mut |ui| {
                                                     ui.row()
                                                         .w_fill()
                                                         .gap(6)
@@ -1423,12 +1447,12 @@ fn render_form_shell(
 
                                         // Window mode (Program & Shortcut)
                                         if kind == 0 || kind == 4 {
-                                            field_row(
+                                            ui_helpers::field_row(
                                                 ui,
                                                 palette,
                                                 label_width,
                                                 i18n::t("打开方式", "Run mode"),
-                                                |ui| {
+                                                &mut |ui| {
                                                     let modes = show_mode_options();
                                                     ui.segmented(&mut state.show_mode)
                                                         .w_fill()
@@ -1449,7 +1473,7 @@ fn render_form_shell(
                                     }
                                 }
                             },
-                            |ui| {
+                            &mut |ui| {
                                 // Program only: inset hairline divider + flush h(40) SwitchRow
                                 ui_helpers::card_divider(ui, palette);
                                 ui_helpers::setting_row(
@@ -1473,8 +1497,17 @@ fn render_form_shell(
                         // ---------------------------------------------------------
                         // Card 3: Search & Notes (Aliases + Multiline Notes)
                         // ---------------------------------------------------------
-                        render_card(ui, palette, i18n::t("搜索与备注", "Search & notes"), |ui| {
-                            field_row(ui, palette, label_width, i18n::t("别名", "Aliases"), |ui| {
+                        ui_helpers::editor_card(
+                            ui,
+                            palette,
+                            i18n::t("搜索与备注", "Search & notes"),
+                            &mut |ui| {
+                                ui_helpers::field_row(
+                                    ui,
+                                    palette,
+                                    label_width,
+                                    i18n::t("别名", "Aliases"),
+                                    &mut |ui| {
                                 let alias_resp = ui
                                     .text_input(&mut state.aliases)
                                     .placeholder(i18n::t(
@@ -1570,58 +1603,23 @@ fn render_form_shell(
     actions
 }
 
-fn render_card(
-    ui: &mut Ui<'_>,
-    palette: &FluentPalette,
-    title: &str,
-    content: impl FnOnce(&mut Ui<'_>),
-) {
-    let mut content = Some(content);
-    ui_helpers::editor_card(ui, palette, title, &mut |ui| {
-        if let Some(content) = content.take() {
-            content(ui);
-        }
-    });
-}
-
 fn render_target_card(
     ui: &mut Ui<'_>,
     palette: &FluentPalette,
     title: &str,
     with_flush_footer: bool,
-    fields: impl FnOnce(&mut Ui<'_>),
-    flush_footer: impl FnOnce(&mut Ui<'_>),
+    fields: &mut dyn FnMut(&mut Ui<'_>),
+    flush_footer: &mut dyn FnMut(&mut Ui<'_>),
 ) {
     if !with_flush_footer {
-        render_card(ui, palette, title, fields);
+        ui_helpers::editor_card(ui, palette, title, fields);
         return;
     }
-    let mut fields = Some(fields);
-    let mut flush_footer = Some(flush_footer);
     ui_helpers::section_card(ui, palette, title, None, 0.0, 0.0, &mut |ui| {
         ui.column().w_fill().px(14).py(6).gap(6).children(|ui| {
-            if let Some(fields) = fields.take() {
-                fields(ui);
-            }
+            fields(ui);
         });
-        if let Some(flush_footer) = flush_footer.take() {
-            flush_footer(ui);
-        }
-    });
-}
-
-fn field_row(
-    ui: &mut Ui<'_>,
-    palette: &FluentPalette,
-    label_width: f32,
-    label: &str,
-    control: impl FnOnce(&mut Ui<'_>),
-) {
-    let mut control = Some(control);
-    ui_helpers::field_row(ui, palette, label_width, label, &mut |ui| {
-        if let Some(control) = control.take() {
-            control(ui);
-        }
+        flush_footer(ui);
     });
 }
 

@@ -4,7 +4,8 @@
 use super::{linked_sync_matches, step_category_in_group};
 use crate::shell;
 use crate::state::{
-    AppEvent, CpuiApp, EntryAction, EventSink, LinkedFolderOp, ViewChange, spawn_bg,
+    AppEvent, CpuiApp, EntryAction, EventSink, LinkedFolderOp, MAIN_DEFAULT_LOGICAL, ViewChange,
+    spawn_bg,
 };
 use cpui::AppControl;
 use raptim_core::{
@@ -12,7 +13,7 @@ use raptim_core::{
     icons::{self, IconKey},
     importing::{self, ExternalDrop, ScannedFolder},
     launch::Failure,
-    model::{Collection, Entry, Error, Result, Target},
+    model::{Collection, Entry, Error, LayoutMode, Result, Target},
     paths,
     platform::{self, NativeSignal, drop_target::DropEvent},
     policy::{Protection, ShowSource},
@@ -478,6 +479,38 @@ impl CpuiApp {
         }
     }
 
+    /// Estimates first-screen item capacity plus 2 overscan rows (clamped to 48..=64) so cold
+    /// startup and scope switches prefetch only what is near the viewport instead of blindly
+    /// decoding 256 icons up front.
+    pub(crate) fn initial_icon_prefetch_limit(&self) -> usize {
+        let (base_w, base_h) = self.main_base_logical.unwrap_or(MAIN_DEFAULT_LOGICAL);
+        let view = self.effective_view();
+        let layout_mode = view.layout_mode();
+        let list_view = matches!(
+            layout_mode,
+            LayoutMode::RegularList | LayoutMode::CompactList
+        );
+        let compact_list = layout_mode == LayoutMode::CompactList;
+        let tile_view = layout_mode == LayoutMode::Tile;
+        let waterfall = self.settings.hide_category_rail;
+        let hide_frame = self.settings.hide_workspace_frame;
+        let area_w = crate::views::main_view::grid::grid_area_width(base_w, waterfall, hide_frame);
+        let scroll_mr: f32 = if hide_frame { 7.0 } else { 1.0 };
+        let avail_w = (area_w - (8.0 + scroll_mr + 14.0)).max(120.0);
+        let (cols, row_h) = crate::views::main_view::grid::grid_metrics(
+            avail_w,
+            list_view,
+            compact_list,
+            tile_view,
+            view.icon_size,
+            view.show_icon_labels,
+        );
+        let viewport_h = (base_h - 46.0).max(200.0);
+        let visible_rows = (viewport_h / row_h.max(1) as f32).ceil() as usize;
+        cols.saturating_mul(visible_rows.saturating_add(2))
+            .clamp(48, 64)
+    }
+
     pub fn update_visible_icons(&mut self, app: &AppControl<'_>) -> bool {
         self.update_visible_icons_with_prefetched(app, &HashMap::new())
     }
@@ -493,12 +526,13 @@ impl CpuiApp {
         let scale = self.main_effective_scale.max(0.5);
         let grid_edge = icons::target_physical_edge(self.grid_icon_logical_px(), scale);
         let search_edge = icons::target_physical_edge(24, scale);
-        let mut visible_pairs = HashSet::new();
-        for id in self.visible_entry_ids().into_iter().take(256) {
+        let grid_limit = self.initial_icon_prefetch_limit();
+        let mut visible_pairs = HashSet::with_capacity(grid_limit);
+        for id in self.visible_entry_ids().into_iter().take(grid_limit) {
             visible_pairs.insert((id, grid_edge));
         }
         if self.main_view.search_open {
-            for &id in self.search_results.iter().take(128) {
+            for &id in self.search_results.iter().take(48) {
                 visible_pairs.insert((id, search_edge));
             }
         }

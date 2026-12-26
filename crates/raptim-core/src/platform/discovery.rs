@@ -1,6 +1,6 @@
 //! Start Menu shortcut discovery, packaged AppsFolder enumeration and Shell icon extraction.
 use super::*;
-use shell_actions::{expand_env_vars, known_folder_path};
+use shell_actions::{LnkResolver, expand_env_vars, fill_wide_growing, known_folder_path};
 use windows::core::Interface;
 
 /// AppsFolder gives one display name plus one parsing name per child; only entries that parse to
@@ -65,8 +65,11 @@ pub fn installed_apps() -> Vec<(String, String)> {
                 apps.push(option);
             }
         }
-        apps.sort_by_key(|app| app.1.to_lowercase());
-        apps
+        let keys: Vec<String> = apps.iter().map(|app| app.1.to_lowercase()).collect();
+        let mut order: Vec<usize> = (0..apps.len()).collect();
+        order.sort_unstable_by(|&a, &b| keys[a].cmp(&keys[b]).then_with(|| a.cmp(&b)));
+        let mut slots: Vec<Option<(String, String)>> = apps.into_iter().map(Some).collect();
+        order.into_iter().filter_map(|i| slots[i].take()).collect()
     }
 }
 
@@ -131,14 +134,13 @@ fn lnk_icon_candidates(path: &Path) -> Vec<(std::path::PathBuf, i32)> {
         if persist.Load(PCWSTR(wide_path.as_ptr()), STGM_READ).is_err() {
             return candidates;
         }
-        let mut icon_buf = [0u16; 32768];
+        let mut buf = vec![0u16; 1024];
         let mut icon_index = 0i32;
-        if link.GetIconLocation(&mut icon_buf, &mut icon_index).is_ok() {
-            let end = icon_buf
-                .iter()
-                .position(|c| *c == 0)
-                .unwrap_or(icon_buf.len());
-            let raw = String::from_utf16_lossy(&icon_buf[..end]);
+        if fill_wide_growing(&mut buf, 32768, |slice| {
+            link.GetIconLocation(slice, &mut icon_index)
+        }) {
+            let end = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
+            let raw = String::from_utf16_lossy(&buf[..end]);
             let trimmed = raw.trim();
             if trimmed.is_empty() {
                 if icon_index != 0 {
@@ -155,26 +157,22 @@ fn lnk_icon_candidates(path: &Path) -> Vec<(std::path::PathBuf, i32)> {
             .ok()
             .and_then(|data| data.GetFlags().ok())
             .is_some_and(|flags| flags & SLDF_HAS_DARWINID.0 as u32 != 0);
-        if !darwin && !custom_icon_loc_unresolved {
-            let mut target_buf = [0u16; 32768];
-            if link
-                .GetPath(&mut target_buf, std::ptr::null_mut(), 0)
-                .is_ok()
-            {
-                let end = target_buf
-                    .iter()
-                    .position(|c| *c == 0)
-                    .unwrap_or(target_buf.len());
-                let raw = String::from_utf16_lossy(&target_buf[..end]);
-                if let Some(resolved) = resolve_icon_location(&raw) {
-                    if let Some(idx) = empty_loc_index
-                        && candidates.iter().all(|(p, i)| p != &resolved || *i != idx)
-                    {
-                        candidates.push((resolved.clone(), idx));
-                    }
-                    if candidates.iter().all(|(p, i)| p != &resolved || *i != 0) {
-                        candidates.push((resolved, 0));
-                    }
+        if !darwin
+            && !custom_icon_loc_unresolved
+            && fill_wide_growing(&mut buf, 32768, |slice| {
+                link.GetPath(slice, std::ptr::null_mut(), 0)
+            })
+        {
+            let end = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
+            let raw = String::from_utf16_lossy(&buf[..end]);
+            if let Some(resolved) = resolve_icon_location(&raw) {
+                if let Some(idx) = empty_loc_index
+                    && candidates.iter().all(|(p, i)| p != &resolved || *i != idx)
+                {
+                    candidates.push((resolved.clone(), idx));
+                }
+                if candidates.iter().all(|(p, i)| p != &resolved || *i != 0) {
+                    candidates.push((resolved, 0));
                 }
             }
         }
@@ -278,24 +276,45 @@ unsafe fn hbitmap_to_rgba(bitmap: HBITMAP) -> Option<crate::icons::RgbaBuffer> {
             DIB_RGB_COLORS,
         )
     };
-    if copied == 0 || bytes.iter().all(|&b| b == 0) {
+    if copied == 0 {
         return None;
     }
-    let all_alpha_zero = bytes.as_chunks::<4>().0.iter().all(|p| p[3] == 0);
-    for p in bytes.as_chunks_mut::<4>().0 {
-        p.swap(0, 2);
-        if all_alpha_zero {
+    let mut any_nonzero_byte = false;
+    let mut all_alpha_zero = true;
+    for p in bytes.as_chunks::<4>().0 {
+        if (p[0] | p[1] | p[2] | p[3]) != 0 {
+            any_nonzero_byte = true;
+        }
+        if p[3] != 0 {
+            all_alpha_zero = false;
+            break;
+        }
+    }
+    if !any_nonzero_byte {
+        return None;
+    }
+    if all_alpha_zero {
+        for p in bytes.as_chunks_mut::<4>().0 {
+            p.swap(0, 2);
             p[3] = 255;
-        } else if p[3] > 0 && p[3] < 255 {
-            let a = u32::from(p[3]);
-            for c in &mut p[..3] {
-                *c = ((u32::from(*c) * 255 + a / 2) / a).min(255) as u8;
+        }
+    } else {
+        for p in bytes.as_chunks_mut::<4>().0 {
+            p.swap(0, 2);
+            let a = p[3];
+            if a > 0 && a < 255 {
+                let a = u32::from(a);
+                let half = a / 2;
+                for c in &mut p[..3] {
+                    *c = ((u32::from(*c) * 255 + half) / a).min(255) as u8;
+                }
             }
         }
     }
     let image = crate::icons::RgbaBuffer::from_raw(width, height, bytes)?;
     let trimmed = crate::icons::trim_jumbo_corner_padding(image);
-    trimmed.pixels().any(|p| p[3] > 0).then_some(trimmed)
+    debug_assert!(trimmed.pixels().any(|p| p[3] > 0));
+    Some(trimmed)
 }
 
 unsafe fn shell_item_image(
@@ -581,6 +600,7 @@ fn collect_shortcuts_in(
     dir: &Path,
     depth: u8,
     self_exe: &str,
+    lnk_resolver: &mut Option<LnkResolver>,
     seen_keys: &mut std::collections::HashSet<String>,
     out: &mut Vec<DiscoveredApp>,
 ) {
@@ -596,7 +616,7 @@ fn collect_shortcuts_in(
         };
         let path = entry.path();
         if ft.is_dir() && !ft.is_symlink() {
-            collect_shortcuts_in(&path, depth + 1, self_exe, seen_keys, out);
+            collect_shortcuts_in(&path, depth + 1, self_exe, lnk_resolver, seen_keys, out);
             continue;
         }
         if !ft.is_file() {
@@ -628,10 +648,13 @@ fn collect_shortcuts_in(
                 },
             }
         } else {
-            resolve_lnk_file(&path).unwrap_or_else(|| Target::Shortcut {
-                path: path.to_string_lossy().into_owned(),
-                show: ShowMode::Normal,
-            })
+            lnk_resolver
+                .as_mut()
+                .and_then(|resolver| resolver.resolve(&path))
+                .unwrap_or_else(|| Target::Shortcut {
+                    path: path.to_string_lossy().into_owned(),
+                    show: ShowMode::Normal,
+                })
         };
         if target.validate().is_err() || is_noise_shortcut(&name, &target) {
             continue;
@@ -666,11 +689,19 @@ pub fn discover_installed_entries() -> Vec<DiscoveredApp> {
                 .replace('/', "\\")
         })
         .unwrap_or_default();
+    let mut lnk_resolver = LnkResolver::new();
     let mut seen_keys = std::collections::HashSet::new();
     let mut out = Vec::new();
     for folder in [&FOLDERID_CommonPrograms, &FOLDERID_Programs] {
         if let Ok(dir) = known_folder_path(folder) {
-            collect_shortcuts_in(&dir, 0, &self_exe, &mut seen_keys, &mut out);
+            collect_shortcuts_in(
+                &dir,
+                0,
+                &self_exe,
+                &mut lnk_resolver,
+                &mut seen_keys,
+                &mut out,
+            );
         }
     }
     let seen_names: std::collections::HashSet<String> =
@@ -691,8 +722,11 @@ pub fn discover_installed_entries() -> Vec<DiscoveredApp> {
             });
         }
     }
-    out.sort_by_key(|a| a.name.to_lowercase());
-    out
+    let keys: Vec<String> = out.iter().map(|a| a.name.to_lowercase()).collect();
+    let mut order: Vec<usize> = (0..out.len()).collect();
+    order.sort_unstable_by(|&a, &b| keys[a].cmp(&keys[b]).then_with(|| a.cmp(&b)));
+    let mut slots: Vec<Option<DiscoveredApp>> = out.into_iter().map(Some).collect();
+    order.into_iter().filter_map(|i| slots[i].take()).collect()
 }
 
 #[cfg(test)]

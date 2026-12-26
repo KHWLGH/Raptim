@@ -172,7 +172,9 @@ impl Presenter {
         None
     }
 
-    pub(crate) fn make_idle_purgeable(&mut self) {}
+    pub(crate) fn make_idle_purgeable(&mut self) -> bool {
+        false
+    }
 
     pub(crate) fn set_foreground(&mut self, _foreground: bool) {}
 

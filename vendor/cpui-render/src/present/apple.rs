@@ -377,11 +377,11 @@ impl Presenter {
 
     /// Marks idle surfaces purgeable: the spare after [`SPARE_IDLE`], others after
     /// [`PURGEABLE_IDLE`], all at once without an idle start. Busy ones are retried.
-    pub(crate) fn make_idle_purgeable(&mut self) {
+    pub(crate) fn make_idle_purgeable(&mut self) -> bool {
         let now = Instant::now();
         let idle = self.idle_since.map(|t| now.duration_since(t));
         if idle.is_some_and(|idle| idle < PURGEABLE_IDLE) {
-            return;
+            return false;
         }
         let (mut retry, mut kept) = (false, false);
         for (k, surface) in self.surfaces.iter_mut().enumerate() {
@@ -401,5 +401,6 @@ impl Presenter {
         } else if !kept {
             self.idle_since = None;
         }
+        false
     }
 }

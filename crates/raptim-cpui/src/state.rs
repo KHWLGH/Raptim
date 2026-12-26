@@ -343,6 +343,12 @@ struct RepeatingSlot {
     next_due: Instant,
 }
 
+#[derive(Clone, Copy, Debug)]
+enum InteractionSlot {
+    Repeating(RepeatingSlot),
+    OneShot(Instant),
+}
+
 /// Timers that reached or passed their deadline during a single [`Scheduler::take_due`] poll.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct DueTimers {
@@ -353,13 +359,14 @@ pub(crate) struct DueTimers {
 
 /// Zero-thread deadline wheel driven natively by CPUI's `AppControl::wake_at` event-loop timer.
 ///
-/// Tracks the 500ms background poll, 8/16/32ms interaction tick, and 120ms protection evaluation
-/// debounce without spawning any helper thread. When all slots are disarmed, `next_deadline()`
-/// returns `None` so the event loop parks indefinitely with zero CPU wakeups.
+/// Tracks the 500ms background poll, 8/16/250ms repeating or one-shot interaction tick, and
+/// 120ms protection evaluation debounce without spawning any helper thread. When all slots are
+/// disarmed, `next_deadline()` returns `None` so the event loop parks indefinitely with zero CPU
+/// wakeups.
 #[derive(Default)]
 pub(crate) struct Scheduler {
     poll: Option<RepeatingSlot>,
-    interaction: Option<RepeatingSlot>,
+    interaction: Option<InteractionSlot>,
     eval_debounce: Option<Instant>,
 }
 
@@ -393,17 +400,26 @@ impl Scheduler {
 
     pub fn set_interaction_at(&mut self, interval: Option<Duration>, now: Instant) {
         let unchanged = match (self.interaction, interval) {
-            (Some(cur), Some(want)) => cur.interval == want,
+            (Some(InteractionSlot::Repeating(cur)), Some(want)) => cur.interval == want,
             (None, None) => true,
             _ => false,
         };
         if unchanged {
             return;
         }
-        self.interaction = interval.map(|d| RepeatingSlot {
-            interval: d,
-            next_due: now + d,
+        self.interaction = interval.map(|d| {
+            InteractionSlot::Repeating(RepeatingSlot {
+                interval: d,
+                next_due: now + d,
+            })
         });
+    }
+
+    pub fn set_interaction_once(&mut self, deadline: Instant) {
+        if matches!(self.interaction, Some(InteractionSlot::OneShot(cur)) if cur == deadline) {
+            return;
+        }
+        self.interaction = Some(InteractionSlot::OneShot(deadline));
     }
 
     pub fn arm_eval_debounce(&mut self, delay: Duration) {
@@ -423,9 +439,13 @@ impl Scheduler {
 
     /// Returns the earliest armed deadline across all slots, or `None` when completely idle.
     pub fn next_deadline(&self) -> Option<Instant> {
+        let interaction_due = self.interaction.map(|slot| match slot {
+            InteractionSlot::Repeating(s) => s.next_due,
+            InteractionSlot::OneShot(at) => at,
+        });
         [
             self.poll.map(|s| s.next_due),
-            self.interaction.map(|s| s.next_due),
+            interaction_due,
             self.eval_debounce,
         ]
         .into_iter()
@@ -434,7 +454,7 @@ impl Scheduler {
     }
 
     /// Fires every slot due at or before `now`, rescheduling repeating slots relative to `now`
-    /// and disarming the one-shot evaluation debounce.
+    /// and disarming one-shot deadlines.
     pub fn take_due(&mut self, now: Instant) -> DueTimers {
         let mut due = DueTimers::default();
         if let Some(slot) = &mut self.poll
@@ -443,11 +463,16 @@ impl Scheduler {
             due.poll = true;
             slot.next_due = now + slot.interval;
         }
-        if let Some(slot) = &mut self.interaction
-            && now >= slot.next_due
-        {
-            due.interaction = true;
-            slot.next_due = now + slot.interval;
+        match &mut self.interaction {
+            Some(InteractionSlot::Repeating(slot)) if now >= slot.next_due => {
+                due.interaction = true;
+                slot.next_due = now + slot.interval;
+            }
+            Some(InteractionSlot::OneShot(at)) if now >= *at => {
+                due.interaction = true;
+                self.interaction = None;
+            }
+            _ => {}
         }
         if let Some(at) = self.eval_debounce
             && now >= at
@@ -467,6 +492,8 @@ impl Scheduler {
 
 /// Deferred UI-thread task invoked inside `App::update` with full `&mut AppControl<'_>` access.
 pub(crate) type DeferredControl = Box<dyn FnOnce(&mut CpuiApp, &mut AppControl<'_>)>;
+type FileDialogApply = Box<dyn FnOnce(&mut CpuiApp) + Send>;
+type FileDialogRun = Box<dyn FnOnce() -> FileDialogApply + Send>;
 
 /// Root CPUI application object implementing `cpui::App`.
 pub struct CpuiApp {
@@ -534,6 +561,16 @@ pub struct CpuiApp {
     pub(crate) main_target_zoom: f32,
     pub(crate) theme_sync_dirty: bool,
     pub(crate) locale_sync_dirty: bool,
+    /// Set whenever an `App::update` turn mutates UI-visible state; cleared by
+    /// [`CpuiApp::take_redraw_needed`] so no-op background ticks skip CPUI frame repaints.
+    pub(crate) redraw_needed: bool,
+    /// Last `(hwnd, dark)` synchronized via `platform::apply_native_dark_mode` per window slot
+    /// (`[main, settings, editor]`) so steady frames do not repeat DWM attribute syscalls.
+    pub(crate) applied_dark_mode: [Option<(isize, bool)>; 3],
+    /// Occlusion last reported to CPUI for `WINDOW_MAIN` (strip-less Cloaked dock), and the
+    /// change still waiting for an `App::update` turn with `&mut AppControl` to deliver it.
+    pub(crate) main_occluded_applied: bool,
+    pub(crate) pending_main_occluded: Option<bool>,
     pub(crate) phase: MainWindowPhase,
     pub(crate) drag: DragState,
     pub(crate) was_sizing: bool,
@@ -545,10 +582,15 @@ pub struct CpuiApp {
     pub(crate) edge_progress: f32,
     pub(crate) edge_motion: Option<Motion>,
     pub(crate) pending_edge_reveal: bool,
+    pub(crate) pending_edge_reveal_animated: bool,
+    pub(crate) pending_main_paint_now: bool,
     pub(crate) edge_watch_gen: u64,
     pub(crate) focus_hide: FocusHide,
     pub(crate) edge_hold: EdgeHold,
     pub(crate) edge_since: Instant,
+    /// Timestamp when the pointer first left the expanded docked window (starts the collapse
+    /// countdown cleanly without requiring 16 ms polling while the pointer rests inside).
+    pub(crate) edge_leave_since: Option<Instant>,
 
     // Dialog / import / linked-folder async state
     pub(crate) file_dialog_active: bool,
@@ -640,6 +682,35 @@ impl CpuiApp {
         self.events.wake_now();
     }
 
+    /// Marks that UI-visible state changed during this update turn and requires a CPUI frame.
+    #[inline]
+    pub(crate) fn mark_redraw(&mut self) {
+        self.redraw_needed = true;
+    }
+
+    /// Consumes and returns whether the last `App::update` turn requires a CPUI redraw.
+    pub(crate) fn take_redraw_needed(&mut self) -> bool {
+        std::mem::replace(&mut self.redraw_needed, false)
+    }
+
+    /// Returns `true` and records `(hwnd, dark)` when the window's native dark titlebar attribute
+    /// needs to be synchronized (first bind for this HWND or polarity change).
+    pub(crate) fn should_sync_native_dark_mode(
+        &mut self,
+        slot: Option<usize>,
+        hwnd: isize,
+        dark: bool,
+    ) -> bool {
+        let Some(idx) = slot.filter(|&i| i < self.applied_dark_mode.len()) else {
+            return true;
+        };
+        if self.applied_dark_mode[idx] == Some((hwnd, dark)) {
+            return false;
+        }
+        self.applied_dark_mode[idx] = Some((hwnd, dark));
+        true
+    }
+
     /// Runs a blocking native file/folder dialog on a background thread while dropping main and
     /// child topmost state and keeping auto-hide guarded, then delivers the result on the UI
     /// thread via `AppEvent::Callback` and restores topmost/protection state.
@@ -653,6 +724,14 @@ impl CpuiApp {
         F: FnOnce() -> T + Send + 'static,
         C: FnOnce(&mut CpuiApp, T) + Send + 'static,
     {
+        self.run_file_dialog_erased(Box::new(move || {
+            let result = pick();
+            Box::new(move |app: &mut CpuiApp| on_done(app, result))
+        }))
+    }
+
+    #[inline(never)]
+    fn run_file_dialog_erased(&mut self, run: FileDialogRun) -> bool {
         if self.file_dialog_open() || self.pending_file_dialog {
             return false;
         }
@@ -672,33 +751,16 @@ impl CpuiApp {
                     fn drop(&mut self) {
                         if let Some(sink) = self.0.take() {
                             sink.send(AppEvent::Callback(Box::new(|app| {
-                                app.file_dialog_active = false;
-                                app.focus_hide.reset();
-                                app.edge_since = Instant::now();
-                                app.defer_control(|app, ctrl| {
-                                    app.restore_topmost_after_dialog(ctrl);
-                                    app.evaluate(ctrl);
-                                    app.schedule_interaction(ctrl);
-                                    app.sync_poll_timer(ctrl);
-                                });
+                                app.finish_file_dialog(None);
                             })));
                         }
                     }
                 }
                 let mut guard = PanicReset(Some(sink.clone()));
-                let result = pick();
+                let apply = run();
                 guard.0 = None;
                 sink.send(AppEvent::Callback(Box::new(move |app| {
-                    app.file_dialog_active = false;
-                    app.focus_hide.reset();
-                    app.edge_since = Instant::now();
-                    on_done(app, result);
-                    app.defer_control(|app, ctrl| {
-                        app.restore_topmost_after_dialog(ctrl);
-                        app.evaluate(ctrl);
-                        app.schedule_interaction(ctrl);
-                        app.sync_poll_timer(ctrl);
-                    });
+                    app.finish_file_dialog(Some(apply));
                 })));
             }) {
                 app.file_dialog_active = false;
@@ -706,6 +768,22 @@ impl CpuiApp {
             }
         });
         true
+    }
+
+    #[inline(never)]
+    fn finish_file_dialog(&mut self, apply: Option<FileDialogApply>) {
+        self.file_dialog_active = false;
+        self.focus_hide.reset();
+        self.edge_since = Instant::now();
+        if let Some(apply) = apply {
+            apply(self);
+        }
+        self.defer_control(|app, ctrl| {
+            app.restore_topmost_after_dialog(ctrl);
+            app.evaluate(ctrl);
+            app.schedule_interaction(ctrl);
+            app.sync_poll_timer(ctrl);
+        });
     }
 
     pub fn is_dark(&self) -> bool {
@@ -961,5 +1039,23 @@ mod tests {
         scheduler.set_poll_at(None, t0 + Duration::from_millis(500));
         assert!(scheduler.is_parked());
         assert_eq!(scheduler.next_deadline(), None);
+
+        // One-shot interaction deadline fires once and returns to parked automatically.
+        let one_shot = t0 + Duration::from_millis(750);
+        scheduler.set_interaction_once(one_shot);
+        assert_eq!(scheduler.next_deadline(), Some(one_shot));
+        assert_eq!(
+            scheduler.take_due(t0 + Duration::from_millis(749)),
+            DueTimers::default()
+        );
+        assert_eq!(
+            scheduler.take_due(one_shot),
+            DueTimers {
+                eval: false,
+                interaction: true,
+                poll: false,
+            }
+        );
+        assert!(scheduler.is_parked());
     }
 }

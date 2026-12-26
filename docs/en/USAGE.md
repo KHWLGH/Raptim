@@ -2,7 +2,7 @@
 
 # Usage Guide
 
-This guide covers Raptim 0.3.8, including its CLI flags, daily interactions, keyboard shortcuts, settings, and database backup and restore. For internal design details see [Architecture](ARCHITECTURE.md); for build and verify instructions see [Development & Build](DEVELOPMENT.md).
+This guide covers Raptim 0.3.9, including its CLI flags, daily interactions, keyboard shortcuts, settings, and database backup and restore. For internal design details see [Architecture](ARCHITECTURE.md); for build and verify instructions see [Development & Build](DEVELOPMENT.md).
 
 - [Getting Started and CLI Flags](#getting-started-and-cli-flags)
 - [Window Layout & Browsing](#window-layout--browsing)

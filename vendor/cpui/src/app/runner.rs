@@ -217,9 +217,10 @@ impl<A: App> Runner<A> {
         self.in_update = true;
         self.update(event_loop, reopened);
         self.in_update = false;
-        if !event_loop.exiting() {
+        let needs_redraw = self.app.update_needs_redraw();
+        if !event_loop.exiting() && needs_redraw {
             for view in &self.views {
-                if view.visible && !self.drawn_in_update.contains(&view.key) {
+                if view.visible && !view.occluded && !self.drawn_in_update.contains(&view.key) {
                     view.request_app_frame(wake_loop);
                 }
             }
@@ -328,6 +329,27 @@ impl<A: App> Runner<A> {
             }
             self.sync_visible(event_loop);
         }
+        if !requests.occluded.is_empty() {
+            let mut any_occluded = false;
+            for (window, occluded) in requests.occluded {
+                if let Some(view) = self.views.iter_mut().find(|v| v.key == window) {
+                    view.set_occluded(occluded);
+                    any_occluded |= view.occluded;
+                }
+            }
+            if any_occluded {
+                self.maybe_purge_shared_caches();
+            }
+        }
+        for window in requests.paint_now {
+            if let Some(index) = self.index(window)
+                && self.views[index].visible
+                && !self.views[index].occluded
+                && !self.drawn_in_update.contains(&window)
+            {
+                self.redraw_frame(event_loop, index, false);
+            }
+        }
         for window in requests.minimize {
             // Minimizing a window not on screen would put it there on Windows.
             let view = (self.views.iter()).find(|v| v.key == window && v.visible && v.shown);
@@ -384,10 +406,15 @@ impl<A: App> Runner<A> {
             .map(|((window, parent), hidden)| (window, parent, hidden))
             .collect();
         let visible = visible(&windows);
+        let mut any_hid = false;
         for (view, &visible) in self.views.iter_mut().zip(&visible).rev() {
             if view.visible && !visible {
                 view.hide();
+                any_hid = true;
             }
+        }
+        if any_hid {
+            self.maybe_purge_shared_caches();
         }
         let showing: Vec<_> = (self.views.iter().zip(&visible))
             .filter(|(view, visible)| !view.visible && **visible)
@@ -599,11 +626,12 @@ impl<A: App> Runner<A> {
             }
             self.redraw_all();
         }
-        // Input may have changed app state that other windows show.
+        // Input may have changed app state that other windows show. Use an application frame so
+        // undamaged background windows on Windows can skip presenting and keep idle DIBs purged.
         if touched {
             for (i, other) in self.views.iter().enumerate() {
-                if i != index {
-                    other.redraw();
+                if i != index && other.visible && !other.occluded {
+                    other.request_app_frame(false);
                 }
             }
         }
@@ -629,6 +657,8 @@ impl<A: App> Runner<A> {
                 .then_some((key, ShowRequest::Hide))
                 .into_iter()
                 .collect(),
+            occluded: Vec::new(),
+            paint_now: Vec::new(),
             focus: Vec::new(),
             minimize: Vec::new(),
             wake_at: None,
@@ -683,11 +713,11 @@ impl<A: App> Runner<A> {
             self.views.remove(index);
             self.sync_windows();
         } else {
-            // The newly created window already drew its first frame (if visible); only redraw
-            // other open windows that may reflect `ui.windows()`.
+            // The newly created window already drew its first frame (if visible); only notify
+            // other open windows that may reflect `ui.windows()` via an app frame.
             for (i, other) in self.views.iter().enumerate() {
-                if i != index {
-                    other.redraw();
+                if i != index && other.visible && !other.occluded {
+                    other.request_app_frame(false);
                 }
             }
         }
@@ -742,6 +772,20 @@ impl<A: App> Runner<A> {
         }
         self.sync_windows();
         self.redraw_all();
+        self.maybe_purge_shared_caches();
+    }
+
+    /// Purges shared glyph/shaping/stroke caches when every open window is hidden or occluded
+    /// (multi-window safe: if any window remains visible and unoccluded, shared caches stay hot).
+    fn maybe_purge_shared_caches(&mut self) {
+        if self.views.iter().all(|v| !v.visible || v.occluded) {
+            for view in &mut self.views {
+                view.ctx.release_idle_buffers();
+                if let Some(surface) = &mut view.surface {
+                    surface.renderer.purge_idle_caches();
+                }
+            }
+        }
     }
 }
 
@@ -934,8 +978,11 @@ impl<A: App> ApplicationHandler<Event> for Runner<A> {
             WindowEvent::RedrawRequested => self.redraw_frame(event_loop, index, false),
             event => {
                 let sized = matches!(event, WindowEvent::Resized(_));
+                let became_occluded = matches!(event, WindowEvent::Occluded(true));
                 view.input(event, trace);
-                if sized && view.draws_rescaled() {
+                if became_occluded {
+                    self.maybe_purge_shared_caches();
+                } else if sized && view.draws_rescaled() {
                     self.frame(event_loop, index, false);
                 }
             }

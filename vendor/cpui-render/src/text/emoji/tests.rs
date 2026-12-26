@@ -114,3 +114,38 @@ fn only_emoji_presentation_characters_show_as_emoji_alone() {
         assert!(!presentation(c), "{c}");
     }
 }
+
+#[test]
+fn emoji_range_tables_are_sorted_disjoint_and_exhaustive() {
+    let assert_table = |ranges: &[u32], expected: usize, pred: fn(char) -> bool| {
+        let mut prev_end: Option<u32> = None;
+        let mut total = 0usize;
+        for &entry in ranges {
+            let start = entry >> 11;
+            let end = start + (entry & 0x7FF);
+            assert!(end <= 0x10_FFFF);
+            if let Some(prev) = prev_end {
+                assert!(start > prev + 1);
+            }
+            prev_end = Some(end);
+            total += (end - start + 1) as usize;
+        }
+        assert_eq!(total, expected);
+        let mut matched = 0usize;
+        for c in '\0'..=char::MAX {
+            if pred(c) {
+                matched += 1;
+            }
+        }
+        assert_eq!(matched, expected);
+    };
+
+    assert_table(EMOJI_PRESENTATION_RANGES, 1228, presentation);
+    assert_table(EMOJI_NON_ASCII_RANGES, 1435, emoji);
+    assert_table(EMOJI_MODIFIER_BASE_RANGES, 136, modifier_base);
+
+    assert!(emoji('©') && emoji('❤') && emoji('😀') && !emoji('#') && !emoji('0') && !emoji('中'));
+    assert!(
+        modifier_base('👍') && modifier_base('✌') && modifier_base('🧑') && !modifier_base('😀')
+    );
+}

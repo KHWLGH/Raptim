@@ -26,7 +26,7 @@ pub(super) fn render_dnd_tab(
         palette,
         i18n::t("保护策略", "Protection"),
         None,
-        |ui| {
+        &mut |ui| {
             if let Some(v) = switch_row(
                 ui,
                 palette,
@@ -91,7 +91,7 @@ pub(super) fn render_dnd_tab(
         palette,
         i18n::t("严格保护程序", "Strict Protected Apps"),
         Some(&count_meta),
-        |ui| {
+        &mut |ui| {
             let mut add_submitted = false;
             let mut browse_clicked = false;
 

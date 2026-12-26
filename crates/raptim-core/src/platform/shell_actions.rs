@@ -106,6 +106,145 @@ pub fn resolve_url_file(path: &Path) -> Option<String> {
     None
 }
 
+pub(super) unsafe fn fill_wide_growing(
+    buf: &mut Vec<u16>,
+    max_len: usize,
+    mut query: impl FnMut(&mut [u16]) -> windows::core::Result<()>,
+) -> bool {
+    if buf.is_empty() {
+        buf.resize(1024.min(max_len).max(1), 0);
+    }
+    loop {
+        buf[0] = 0;
+        if query(buf).is_err() {
+            return false;
+        }
+        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        if len + 1 < buf.len() || buf.len() >= max_len {
+            return true;
+        }
+        let next = (buf.len() * 2).min(max_len);
+        buf.resize(next, 0);
+    }
+}
+
+/// Reusable `.lnk` resolver that amortizes `IShellLinkW` / `IPersistFile` COM creation and
+/// keeps UTF-16 scratch buffers on the heap (avoiding 80 KiB per-call stack frames).
+pub(super) struct LnkResolver {
+    link: IShellLinkW,
+    persist: IPersistFile,
+    data_list: Option<IShellLinkDataList>,
+    target_buf: Vec<u16>,
+    args_buf: Vec<u16>,
+    dir_buf: Vec<u16>,
+    wide_path: Vec<u16>,
+}
+
+impl LnkResolver {
+    /// Requires the caller's thread to have an initialized COM apartment (e.g. `ComGuard`).
+    pub(super) fn new() -> Option<Self> {
+        unsafe {
+            let link: IShellLinkW =
+                CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+            let persist: IPersistFile = link.cast().ok()?;
+            let data_list = link.cast::<IShellLinkDataList>().ok();
+            Some(Self {
+                link,
+                persist,
+                data_list,
+                target_buf: vec![0u16; 1024],
+                args_buf: vec![0u16; 1024],
+                dir_buf: vec![0u16; 1024],
+                wide_path: Vec::with_capacity(260),
+            })
+        }
+    }
+
+    pub(super) fn resolve(&mut self, path: &Path) -> Option<Target> {
+        if !path.is_file() {
+            return None;
+        }
+        self.wide_path.clear();
+        self.wide_path
+            .extend(path.to_string_lossy().encode_utf16().chain(Some(0)));
+        unsafe {
+            self.persist
+                .Load(PCWSTR(self.wide_path.as_ptr()), STGM_READ)
+                .ok()?;
+            let flags = self
+                .data_list
+                .as_ref()
+                .and_then(|data| data.GetFlags().ok())
+                .unwrap_or(0);
+            // MSI advertised (Darwin) links resolve through installer tokens rather than a normal exe.
+            if flags & SLDF_HAS_DARWINID.0 as u32 != 0 {
+                return None;
+            }
+            if !fill_wide_growing(&mut self.target_buf, 32768, |buf| {
+                self.link.GetPath(buf, std::ptr::null_mut(), 0)
+            }) {
+                return None;
+            }
+            let target_path = expand_env_vars(decode_wide(&self.target_buf).trim())
+                .trim()
+                .to_string();
+            if target_path.is_empty() {
+                return None;
+            }
+            let arguments =
+                if fill_wide_growing(&mut self.args_buf, 4096, |buf| self.link.GetArguments(buf)) {
+                    decode_wide(&self.args_buf).trim().to_string()
+                } else {
+                    String::new()
+                };
+            let working_dir = if fill_wide_growing(&mut self.dir_buf, 4096, |buf| {
+                self.link.GetWorkingDirectory(buf)
+            }) {
+                expand_env_vars(decode_wide(&self.dir_buf).trim().trim_matches('"').trim())
+                    .trim()
+                    .to_string()
+            } else {
+                String::new()
+            };
+            let show = match self.link.GetShowCmd() {
+                Ok(cmd) if cmd == SW_SHOWMAXIMIZED => ShowMode::Maximized,
+                Ok(cmd) if cmd == SW_SHOWMINIMIZED || cmd == SW_SHOWMINNOACTIVE => {
+                    ShowMode::Minimized
+                }
+                _ => ShowMode::Normal,
+            };
+            let elevated = flags & SLDF_RUNAS_USER.0 as u32 != 0;
+            let ext = Path::new(&target_path)
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            let is_dir = Path::new(&target_path).is_dir();
+            let target = if is_dir && arguments.is_empty() && !elevated && show == ShowMode::Normal
+            {
+                Target::Folder { path: target_path }
+            } else if matches!(ext.as_str(), "exe" | "bat" | "cmd" | "com" | "msi")
+                || !arguments.is_empty()
+                || !working_dir.is_empty()
+                || elevated
+                || show != ShowMode::Normal
+            {
+                Target::Program {
+                    path: target_path,
+                    arguments,
+                    working_dir,
+                    elevated,
+                    show,
+                }
+            } else {
+                Target::File { path: target_path }
+            };
+            target.validate().ok()?;
+            Some(target)
+        }
+    }
+}
+
 /// Inspect a `.lnk` Shell link offline without UI or search heuristics. Returns `None` for MSI
 /// advertised shortcuts, virtual shell targets, or unparseable files so the caller can keep `Shortcut`.
 pub fn resolve_lnk_file(path: &Path) -> Option<Target> {
@@ -113,81 +252,8 @@ pub fn resolve_lnk_file(path: &Path) -> Option<Target> {
         return None;
     }
     let _com = ComGuard::new().ok()?;
-    unsafe {
-        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
-        let persist: IPersistFile = link.cast().ok()?;
-        persist
-            .Load(PCWSTR(wide(&path.to_string_lossy()).as_ptr()), STGM_READ)
-            .ok()?;
-        let flags = link
-            .cast::<IShellLinkDataList>()
-            .ok()
-            .and_then(|data| data.GetFlags().ok())
-            .unwrap_or(0);
-        // MSI advertised (Darwin) links resolve through installer tokens rather than a normal exe.
-        if flags & SLDF_HAS_DARWINID.0 as u32 != 0 {
-            return None;
-        }
-        let mut target_buf = [0u16; 32768];
-        if link
-            .GetPath(&mut target_buf, std::ptr::null_mut(), 0)
-            .is_err()
-        {
-            return None;
-        }
-        let target_path = expand_env_vars(decode_wide(&target_buf).trim())
-            .trim()
-            .to_string();
-        if target_path.is_empty() {
-            return None;
-        }
-        let mut args_buf = [0u16; 4096];
-        let arguments = if link.GetArguments(&mut args_buf).is_ok() {
-            decode_wide(&args_buf).trim().to_string()
-        } else {
-            String::new()
-        };
-        let mut dir_buf = [0u16; 4096];
-        let working_dir = if link.GetWorkingDirectory(&mut dir_buf).is_ok() {
-            expand_env_vars(decode_wide(&dir_buf).trim().trim_matches('"').trim())
-                .trim()
-                .to_string()
-        } else {
-            String::new()
-        };
-        let show = match link.GetShowCmd() {
-            Ok(cmd) if cmd == SW_SHOWMAXIMIZED => ShowMode::Maximized,
-            Ok(cmd) if cmd == SW_SHOWMINIMIZED || cmd == SW_SHOWMINNOACTIVE => ShowMode::Minimized,
-            _ => ShowMode::Normal,
-        };
-        let elevated = flags & SLDF_RUNAS_USER.0 as u32 != 0;
-        let ext = Path::new(&target_path)
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        let is_dir = Path::new(&target_path).is_dir();
-        let target = if is_dir && arguments.is_empty() && !elevated && show == ShowMode::Normal {
-            Target::Folder { path: target_path }
-        } else if matches!(ext.as_str(), "exe" | "bat" | "cmd" | "com" | "msi")
-            || !arguments.is_empty()
-            || !working_dir.is_empty()
-            || elevated
-            || show != ShowMode::Normal
-        {
-            Target::Program {
-                path: target_path,
-                arguments,
-                working_dir,
-                elevated,
-                show,
-            }
-        } else {
-            Target::File { path: target_path }
-        };
-        target.validate().ok()?;
-        Some(target)
-    }
+    let mut resolver = LnkResolver::new()?;
+    resolver.resolve(path)
 }
 
 /// Reserve a unique filename before writing. Never replace an existing desktop file.

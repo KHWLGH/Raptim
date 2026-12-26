@@ -6,6 +6,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use harfrust::Script;
+use skrifa::raw::model::glyph::outline::{DrawOptions, PathContourStart};
 use skrifa::raw::types::GlyphId;
 use skrifa::{DrawMemory, Font, HintOptions, RasterTarget, ScalerFont};
 use zeno::{Fill, Format, Join, Mask, Origin, Placement, Stroke, Style, Transform, Vector};
@@ -254,6 +255,29 @@ impl GlyphCache {
         self.glyphs.clear();
         self.advances = FastMap::default();
         self.lines = LineCache::default();
+        self.sequences = Default::default();
+        self.metrics.borrow_mut().clear();
+        self.blanks = FastMap::default();
+        self.ligated = Default::default();
+        self.opticals = FastMap::default();
+        self.last_text = LastText::default();
+        self.renderings = FastMap::default();
+        self.last_rendering = None;
+        self.grid_fits = FastMap::default();
+        self.last_grid_fit = None;
+    }
+
+    /// Releases cached glyph bitmaps, shaped lines/words, scaler scratch and lookup maps while
+    /// keeping loaded font faces mapped for fast recovery on next wake.
+    pub(crate) fn purge_idle_caches(&mut self) {
+        self.fonts.purge_caches();
+        self.scalers = Scalers::default();
+        self.shaper = Shaper::default();
+        self.glyphs.clear();
+        self.advances = FastMap::default();
+        self.lines = LineCache::default();
+        self.bidi = Default::default();
+        self.row_levels = Vec::new();
         self.sequences = Default::default();
         self.metrics.borrow_mut().clear();
         self.blanks = FastMap::default();
@@ -516,7 +540,10 @@ impl GlyphCache {
                 let mut index = 0;
                 for i in cut.clusters {
                     let cluster = &line.clusters[i];
-                    while starts.next_if(|&at| at < cluster.range.start as usize).is_some() {
+                    while starts
+                        .next_if(|&at| at < cluster.range.start as usize)
+                        .is_some()
+                    {
                         index += 1;
                     }
                     let next = line.clusters.get(i + 1).map_or(line.width, |next| next.pen);
@@ -613,11 +640,17 @@ impl GlyphCache {
     }
 
     fn compute_metrics(&self, kind: FontKind, size: f32) -> Metrics {
-        let face = self.fonts.primary_face(kind).expect("the primary font is always loaded");
+        let face = self
+            .fonts
+            .primary_face(kind)
+            .expect("the primary font is always loaded");
         let font = face.at(face.optical_size(size));
         let scale = size / face.units_per_em();
         let line = font.metrics().h_line().unwrap_or_default();
-        let cell = font.glyph_metrics().h_advance(GlyphId::new(face.glyph('0').into())) * scale;
+        let cell = font
+            .glyph_metrics()
+            .h_advance(GlyphId::new(face.glyph('0').into()))
+            * scale;
         let (x_height, cap_height) = heights(&font, size);
         Metrics {
             ascent: line.ascender.to_f32() * scale,
@@ -659,7 +692,8 @@ impl GlyphCache {
         c: char,
     ) -> Resolved {
         let found = if style.step != 0 {
-            self.fonts.resolve_weighted(kind, style.step, style.italic, c)
+            self.fonts
+                .resolve_weighted(kind, style.step, style.italic, c)
         } else {
             let (slot, glyph) = self.fonts.resolve(kind, style.italic, c);
             (slot, glyph, 0)
@@ -683,8 +717,10 @@ impl GlyphCache {
             Some(&known) => known,
             None => {
                 let optical = self.optical(slot, size);
-                let advance =
-                    self.fonts.face(slot).map_or(0.0, |face| face.advance(optical, glyph, size));
+                let advance = self
+                    .fonts
+                    .face(slot)
+                    .map_or(0.0, |face| face.advance(optical, glyph, size));
                 self.advances.insert(key, advance);
                 advance
             }
@@ -788,7 +824,10 @@ impl GlyphCache {
         if self.opticals.len() >= OPTICAL_ENTRIES && !self.opticals.contains_key(&key) {
             self.opticals.clear();
         }
-        *self.opticals.entry(key).or_insert_with(|| face.optical_size(size))
+        *self
+            .opticals
+            .entry(key)
+            .or_insert_with(|| face.optical_size(size))
     }
 
     /// Returns the cached glyph, rasterizing if needed; `None` if it has no visible pixels.
@@ -874,7 +913,9 @@ pub(crate) fn heights(font: &Font, size: f32) -> (f32, f32) {
             return stated * scale;
         }
         let glyph = GlyphId::new(crate::text::font::glyph(font, c).into());
-        font.glyph_metrics().extents(glyph).map_or(0.0, |ink| ink.y_bearing * scale)
+        font.glyph_metrics()
+            .extents(glyph)
+            .map_or(0.0, |ink| ink.y_bearing * scale)
     };
     (top(metrics.x_height, 'x'), top(metrics.cap_height, 'H'))
 }
@@ -938,6 +979,20 @@ fn outline(scaler: &ScalerFont, glyph: u16) -> Option<GlyphPath> {
     Some(path)
 }
 
+/// The unhinted outline of `glyph` directly from `read-fonts` without constructing `ScalerFont`.
+fn outline_unhinted(font: &Font, ppem: f32, glyph: u16) -> Option<GlyphPath> {
+    let mut path = GlyphPath::default();
+    let outline = font.outline_glyphs().get(GlyphId::new(glyph.into()))?;
+    let options = DrawOptions {
+        ppem: Some(ppem),
+        contour_start: PathContourStart::ScanBackward,
+    };
+    outline
+        .draw(&options, DrawMemory::Scratch, &mut path)
+        .ok()?;
+    Some(path)
+}
+
 /// Rasterizes the glyph of `key`; `None` without a usable outline or bitmap. System outlines are
 /// never hinted or subpixel, and color glyphs are never subpixel, monochrome or narrowed.
 fn rasterize(
@@ -993,8 +1048,12 @@ fn rasterize_mask(
     if let Some(glyph) = crate::text::color::glyph(&font, key.glyph, size_px, dx, slant) {
         return Some(glyph);
     }
-    let scaler = scalers.get(&font, (key.slot, optical), size_px, key.hinted);
-    let mut path = outline(scaler, key.glyph)?;
+    let mut path = if !key.hinted && !font.is_hint_reliant() {
+        outline_unhinted(&font, size_px, key.glyph)?
+    } else {
+        let scaler = scalers.get(&font, (key.slot, optical), size_px, key.hinted);
+        outline(scaler, key.glyph)?
+    };
     // Narrowed, then slanted, so the lean stays; both before widening, so strokes keep their width.
     if slant != 0.0 || squeeze != 1.0 {
         for point in &mut path.points {

@@ -589,7 +589,6 @@ dependencies = [
  "softbuffer",
  "sys-locale",
  "unicode-bidi",
- "unicode-properties",
  "unicode-segmentation",
  "wasm-bindgen",
  "wayland-backend",
@@ -1664,7 +1663,7 @@ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 
 [[package]]
 name = "raptim"
-version = "0.3.8"
+version = "0.3.9"
 dependencies = [
  "raptim-core",
  "raptim-cpui",
@@ -1676,7 +1675,7 @@ dependencies = [
 
 [[package]]
 name = "raptim-core"
-version = "0.3.8"
+version = "0.3.9"
 dependencies = [
  "base64",
  "rusqlite",
@@ -1690,7 +1689,7 @@ dependencies = [
 
 [[package]]
 name = "raptim-cpui"
-version = "0.3.8"
+version = "0.3.9"
 dependencies = [
  "cpui",
  "raptim-core",
@@ -1702,7 +1701,7 @@ dependencies = [
 
 [[package]]
 name = "raptim-icons-vec"
-version = "0.3.8"
+version = "0.3.9"
 dependencies = [
  "cpui-render",
  "raptim-core",
@@ -2269,12 +2268,6 @@ name = "unicode-ident"
 version = "1.0.26"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d245f478577f809a851594d02313b640fb437e0bb33866753cff937863096954"
-
-[[package]]
-name = "unicode-properties"
-version = "0.1.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "993ad287eb20e8ba755312801cfe1413e0f25d604075863acaddca10b04c1833"
 
 [[package]]
 name = "unicode-segmentation"

@@ -39,11 +39,21 @@ pub fn render_window(app: &mut CpuiApp, ui: &mut Ui<'_>) {
         });
     }
 
-    if hwnd != 0 {
-        platform::apply_native_dark_mode(hwnd, ui.theme().is_dark());
+    let window = ui.window();
+    let dark_slot = if window == WINDOW_MAIN {
+        Some(0)
+    } else if window == window_settings() {
+        Some(1)
+    } else if window == window_editor() {
+        Some(2)
+    } else {
+        None
+    };
+    let dark = ui.theme().is_dark();
+    if hwnd != 0 && app.should_sync_native_dark_mode(dark_slot, hwnd, dark) {
+        platform::apply_native_dark_mode(hwnd, dark);
     }
 
-    let window = ui.window();
     if window == WINDOW_MAIN {
         if (ui.zoom() - app.main_target_zoom).abs() > 0.001 {
             ui.set_zoom(app.main_target_zoom);

@@ -13,7 +13,7 @@ use crate::theme::Theme;
 #[derive(Debug, Clone, Copy)]
 enum Mode {
     Plain,
-    Scroll,
+    Scroll(ScrollSetup),
     Overlay(OverlayPlace),
 }
 
@@ -42,14 +42,11 @@ pub struct Container<'u, 'a> {
     line_height: Option<f32>,
     tabular_nums: Option<bool>,
     font: InheritedFont,
-    /// Looks for hover, press and focus within.
-    hover: Look,
-    active: Look,
-    focus: Look,
+    /// Optional index into `Context::container_looks` holding `[hover, active, focus]` diffs.
+    looks: Option<u32>,
     /// A scroll area keeps to its end while there.
     stick_to_end: bool,
     both_axes: bool,
-    setup: ScrollSetup,
     drag_window: bool,
     /// 2D scale and translation applied to the container's children.
     child_scale: f32,
@@ -108,12 +105,9 @@ impl<'u, 'a> Container<'u, 'a> {
             line_height: None,
             tabular_nums: None,
             font: InheritedFont::default(),
-            hover: Look::default(),
-            active: Look::default(),
-            focus: Look::default(),
+            looks: None,
             stick_to_end: false,
             both_axes: false,
-            setup: ScrollSetup::default(),
             drag_window: false,
             child_scale: 1.0,
             child_translate: (0.0, 0.0),
@@ -856,7 +850,9 @@ impl<'u, 'a> Container<'u, 'a> {
     /// # });
     /// ```
     pub fn scrollbar(mut self, show: Scrollbar) -> Self {
-        self.setup.show = show;
+        if let Mode::Scroll(setup) = &mut self.mode {
+            setup.show = show;
+        }
         self
     }
 
@@ -880,7 +876,9 @@ impl<'u, 'a> Container<'u, 'a> {
     /// # });
     /// ```
     pub fn scrollbar_gutter(mut self) -> Self {
-        self.setup.gutter = true;
+        if let Mode::Scroll(setup) = &mut self.mode {
+            setup.gutter = true;
+        }
         self
     }
 
@@ -903,7 +901,9 @@ impl<'u, 'a> Container<'u, 'a> {
     /// # });
     /// ```
     pub fn snap_start(mut self) -> Self {
-        self.setup.snap = Some(Align::Start);
+        if let Mode::Scroll(setup) = &mut self.mode {
+            setup.snap = Some(Align::Start);
+        }
         self
     }
 
@@ -926,7 +926,9 @@ impl<'u, 'a> Container<'u, 'a> {
     /// # });
     /// ```
     pub fn snap_center(mut self) -> Self {
-        self.setup.snap = Some(Align::Center);
+        if let Mode::Scroll(setup) = &mut self.mode {
+            setup.snap = Some(Align::Center);
+        }
         self
     }
 
@@ -949,7 +951,9 @@ impl<'u, 'a> Container<'u, 'a> {
     /// # });
     /// ```
     pub fn snap_end(mut self) -> Self {
-        self.setup.snap = Some(Align::End);
+        if let Mode::Scroll(setup) = &mut self.mode {
+            setup.snap = Some(Align::End);
+        }
         self
     }
 
@@ -1078,6 +1082,22 @@ impl<'u, 'a> Container<'u, 'a> {
         }
     }
 
+    fn set_look(&mut self, slot: usize, look: Look) {
+        if look.is_empty() {
+            return;
+        }
+        let idx = match self.looks {
+            Some(idx) => idx as usize,
+            None => {
+                let idx = self.ui.ctx.container_looks.len();
+                self.ui.ctx.container_looks.push([Look::default(); 3]);
+                self.looks = Some(idx as u32);
+                idx
+            }
+        };
+        self.ui.ctx.container_looks[idx][slot] = look;
+    }
+
     /// The look while the mouse pointer is over the container or a widget inside; a touch does
     /// not hover. `f` may change the background, border, radius, shadow, ring or opacity, eased
     /// over the theme's motion duration. Call it after the other style methods. Scroll areas and
@@ -1094,7 +1114,8 @@ impl<'u, 'a> Container<'u, 'a> {
     /// # });
     /// ```
     pub fn hover(mut self, f: impl FnOnce(Style) -> Style) -> Self {
-        self.hover = Look::diff(&self.style, &f(self.style));
+        let diff = Look::diff(&self.style, &f(self.style));
+        self.set_look(0, diff);
         self
     }
 
@@ -1113,7 +1134,8 @@ impl<'u, 'a> Container<'u, 'a> {
     /// # });
     /// ```
     pub fn active(mut self, f: impl FnOnce(Style) -> Style) -> Self {
-        self.active = Look::diff(&self.style, &f(self.style));
+        let diff = Look::diff(&self.style, &f(self.style));
+        self.set_look(1, diff);
         self
     }
 
@@ -1134,7 +1156,8 @@ impl<'u, 'a> Container<'u, 'a> {
     /// # });
     /// ```
     pub fn focus_within(mut self, f: impl FnOnce(Style) -> Style) -> Self {
-        self.focus = Look::diff(&self.style, &f(self.style));
+        let diff = Look::diff(&self.style, &f(self.style));
+        self.set_look(2, diff);
         self
     }
 
@@ -1235,7 +1258,8 @@ impl<'u, 'a> Container<'u, 'a> {
         ui.text_size = self.text_size.or(ui.text_size);
         ui.line_height = self.line_height.or(ui.line_height);
         ui.font = self.font.over(ui.font);
-        let states = !(self.hover.is_empty() && self.active.is_empty() && self.focus.is_empty());
+        let looks = self.looks.map(|idx| ui.ctx.container_looks[idx as usize]);
+        let states = looks.is_some();
         let response = match self.mode {
             Mode::Plain => {
                 let id = ui.next_id(Kind::Container);
@@ -1280,7 +1304,7 @@ impl<'u, 'a> Container<'u, 'a> {
                     let pressed = ui.ctx.active.or(ui.ctx.touched);
                     response.pressed = live && ui.within(id, widgets, pressed);
                 }
-                if states {
+                if let Some([hover_look, active_look, focus_look]) = looks {
                     let ctx = &mut *ui.ctx;
                     let focused = ctx
                         .focus
@@ -1289,20 +1313,20 @@ impl<'u, 'a> Container<'u, 'a> {
                     let hover = ctx.animate(id, 0, on(response.hovered));
                     let active = ctx.animate(id, 1, on(response.pressed));
                     let focus = ctx.animate(id, 2, on(focused));
-                    let style = self.hover.blend(self.style, hover);
-                    let style = self.active.blend(style, active);
-                    let style = self.focus.blend(style, focus);
+                    let style = hover_look.blend(self.style, hover);
+                    let style = active_look.blend(style, active);
+                    let style = focus_look.blend(style, focus);
                     ctx.tree.nodes[node as usize].style = style;
                 }
                 response
             }
-            Mode::Scroll => {
+            Mode::Scroll(setup) => {
                 let id = ui.peek_id(Kind::Scroll);
                 if self.stick_to_end {
                     ui.ctx.sticky.push(id);
                 }
                 let response = ui.respond(id);
-                ui.scroll_area_dyn(self.style, self.both_axes, self.setup, f);
+                ui.scroll_area_dyn(self.style, self.both_axes, setup, f);
                 response
             }
             Mode::Overlay(place) => {
@@ -1476,7 +1500,7 @@ impl<'a> Ui<'a> {
     /// # });
     /// ```
     pub fn scroll(&mut self) -> Container<'_, 'a> {
-        Container::new(self, Style::column(), Mode::Scroll)
+        Container::new(self, Style::column(), Mode::Scroll(ScrollSetup::default()))
     }
 
     /// A full-width column with the theme's card padding, gap, surface, border, radius and shadow.

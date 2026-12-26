@@ -68,8 +68,9 @@ pub(crate) struct Pending {
 /// ```
 pub struct Frame<'a> {
     pub(crate) canvas: Canvas<'a>,
-    /// Caches, buffers and tables borrowed from [`Renderer`](crate::Renderer).
-    pub(crate) glyphs: &'a mut GlyphCache,
+    /// Caches, buffers and tables borrowed from [`Renderer`](crate::Renderer) (`None` on a
+    /// font-free [`VectorRasterizer`](crate::VectorRasterizer)).
+    pub(crate) glyphs: Option<&'a mut GlyphCache>,
     pub(crate) strokes: &'a mut StrokeCache,
     pub(crate) scratch: &'a mut Scratch,
     pub(crate) gamma: &'a [u8; 256],
@@ -110,6 +111,20 @@ impl<'a> Frame<'a> {
 }
 
 impl Frame<'_> {
+    #[inline]
+    pub(crate) fn glyphs(&self) -> &GlyphCache {
+        self.glyphs
+            .as_deref()
+            .expect("text operations require a Renderer with FontSystem")
+    }
+
+    #[inline]
+    pub(crate) fn glyphs_mut(&mut self) -> &mut GlyphCache {
+        self.glyphs
+            .as_deref_mut()
+            .expect("text operations require a Renderer with FontSystem")
+    }
+
     pub(crate) fn flush(&mut self) {
         let Some(pending) = self.pending.as_deref_mut() else {
             return;
@@ -166,7 +181,9 @@ impl Frame<'_> {
         if clip.w <= 0.0 || clip.h <= 0.0 {
             return IRect::new(0, 0, 0, 0);
         }
-        clip.to_pixels_outer(self.scale).translate(self.shift).intersect(self.limit)
+        clip.to_pixels_outer(self.scale)
+            .translate(self.shift)
+            .intersect(self.limit)
     }
 
     /// Whether drawing `rect` could reach any pixel being redrawn: a partial redraw draws each
@@ -175,7 +192,10 @@ impl Frame<'_> {
     #[doc(hidden)]
     pub fn damaged(&self, rect: Rect) -> bool {
         let area = rect.to_pixels_outer(self.scale).translate(self.shift);
-        !area.intersect(self.canvas.region).intersect(self.limit).is_empty()
+        !area
+            .intersect(self.canvas.region)
+            .intersect(self.limit)
+            .is_empty()
     }
 
     /// [`Self::limit`] in logical pixels, where it is before the shift.
@@ -481,7 +501,9 @@ impl Frame<'_> {
             } else {
                 let all = IRect::new(0, 0, self.canvas.width as i32, self.canvas.height as i32);
                 let background = self.background | 0xff00_0000;
-                let tint = self.wall.map(|wall| wall.tinted(Color::hex(background & 0x00ff_ffff)));
+                let tint = self
+                    .wall
+                    .map(|wall| wall.tinted(Color::hex(background & 0x00ff_ffff)));
                 self.canvas.rect(all, background, all, None, tint);
             }
         }
@@ -621,7 +643,8 @@ impl Frame<'_> {
         let tint = surface.then(|| self.tinted(color)).flatten();
         if radius.max() > 0.0 {
             let radii = self.physical(radius);
-            self.canvas.rounded_rect(area, radii, color.argb(), clip, None, tint);
+            self.canvas
+                .rounded_rect(area, radii, color.argb(), clip, None, tint);
         } else {
             self.canvas.rect(area, color.argb(), clip, None, tint);
         }
@@ -761,7 +784,10 @@ impl Frame<'_> {
         let bounds = stroke_area(shapes, width, self.scale)
             .map_or(clip, |area| area.translate(shift).intersect(clip));
         self.settle(bounds);
-        match self.strokes.get(shapes, width, self.scale, &mut self.scratch.vector) {
+        match self
+            .strokes
+            .get(shapes, width, self.scale, &mut self.scratch.vector)
+        {
             // Stroke coverage is linear: no text gamma.
             Some((area, mask)) => {
                 (self.canvas).coverage(area.translate(shift), mask, color.argb(), clip);
@@ -1049,10 +1075,9 @@ impl Frame<'_> {
                     &mut vector.stroked_points,
                     &mut vector.stroked_verbs,
                 );
-                let Some(bounds) = raster_bounds(
-                    (&vector.stroked_points, &vector.stroked_verbs),
-                    None,
-                ) else {
+                let Some(bounds) =
+                    raster_bounds((&vector.stroked_points, &vector.stroked_verbs), None)
+                else {
                     return;
                 };
                 let Some(visible) = self.canvas.visible(bounds.translate(shift), clip_px) else {
@@ -1116,7 +1141,8 @@ impl Frame<'_> {
             cover,
             ..
         } = &mut *self.scratch;
-        self.canvas.polygon(scaled, shift, color.argb(), clip, cover);
+        self.canvas
+            .polygon(scaled, shift, color.argb(), clip, cover);
     }
 
     /// Draws a soft shadow of a rounded rectangle, moved down by `offset` and spread by `blur`
@@ -1158,7 +1184,8 @@ impl Frame<'_> {
         };
         self.settle(spread.intersect(clip));
         let radii = self.physical(radius.into());
-        self.canvas.shadow(area, radii, blur * self.scale, color.argb(), clip, covered);
+        self.canvas
+            .shadow(area, radii, blur * self.scale, color.argb(), clip, covered);
     }
 
     /// Draws text from `x` on the `baseline` and returns the x coordinate of its end.
@@ -1237,7 +1264,7 @@ impl Frame<'_> {
             return x;
         }
         let mut context = PunctuationContext::new(text);
-        match self.glyphs.range_line(face, text, range.clone()) {
+        match self.glyphs_mut().range_line(face, text, range.clone()) {
             Some(RangeLine::Cut(line)) => {
                 let cut = line.cut(range);
                 let at = (x - cut.start, baseline);
@@ -1246,7 +1273,10 @@ impl Frame<'_> {
             }
             Some(RangeLine::Alone(line)) => {
                 let pen = self.draw_line(style, size, (x, baseline), &line, color, clip);
-                return pen - self.glyphs.trim_after(face, &mut context, text, end, line.last);
+                return pen
+                    - self
+                        .glyphs_mut()
+                        .trim_after(face, &mut context, text, end, line.last);
             }
             None => {}
         }
@@ -1257,9 +1287,9 @@ impl Frame<'_> {
             let at = start + at;
             match unit {
                 sequence::Unit::Char(c) => {
-                    let resolved = self.glyphs.lookup_run(face, &mut context, at, c);
+                    let resolved = self.glyphs_mut().lookup_run(face, &mut context, at, c);
                     let mark = resolved.mark(c);
-                    if let Some(trim) = self.glyphs.trim(size, prev, mark) {
+                    if let Some(trim) = self.glyphs_mut().trim(size, prev, mark) {
                         pen -= trim.width;
                     }
                     prev = mark;
@@ -1284,11 +1314,15 @@ impl Frame<'_> {
                 }
                 sequence::Unit::Sequence(unit) => {
                     prev = None;
-                    pen += self.glyphs.sequence_advance(face, &mut context, at, unit);
+                    pen += self
+                        .glyphs_mut()
+                        .sequence_advance(face, &mut context, at, unit);
                 }
             }
         }
-        pen - self.glyphs.trim_after(face, &mut context, text, end, prev)
+        pen - self
+            .glyphs_mut()
+            .trim_after(face, &mut context, text, end, prev)
     }
 
     /// Draws one line of a paragraph with direction `dir` and returns the x of its right end.
@@ -1320,7 +1354,7 @@ impl Frame<'_> {
     ) -> f32 {
         let (kind, style, size) = font.parts();
         if needs_line(text, style, dir) {
-            let line = self.glyphs.line(kind, style, size, text, Some(dir));
+            let line = self.glyphs_mut().line(kind, style, size, text, Some(dir));
             self.draw_line(style, size, at, &line, color, clip)
         } else {
             self.text(font, at, text, color, clip)
@@ -1369,7 +1403,7 @@ impl Frame<'_> {
             // Laid out per character, a part sits where the whole puts it.
             return self.text_in(font, (x, baseline), text, range, color, clip);
         }
-        let line = self.glyphs.line(kind, style, size, text, Some(dir));
+        let line = self.glyphs_mut().line(kind, style, size, text, Some(dir));
         let cut = line.cut(range);
         let at = (x - cut.start, baseline);
         self.draw_glyphs(style, size, at, &line.glyphs[cut.glyphs], color, clip);
@@ -1412,7 +1446,10 @@ impl Frame<'_> {
         clip: Rect,
     ) -> f32 {
         let (kind, style, size) = font.parts();
-        match self.glyphs.line_row((kind, style, size), text, range.clone(), dir) {
+        match self
+            .glyphs_mut()
+            .line_row((kind, style, size), text, range.clone(), dir)
+        {
             Some(line) => self.draw_line(style, size, at, &line, color, clip),
             None => self.text_line(font, at, &text[range], dir, color, clip),
         }
@@ -1444,7 +1481,10 @@ impl Frame<'_> {
         dir: Direction,
     ) -> f32 {
         let (kind, style, size) = font.parts();
-        match self.glyphs.line_row((kind, style, size), text, range.clone(), dir) {
+        match self
+            .glyphs_mut()
+            .line_row((kind, style, size), text, range.clone(), dir)
+        {
             Some(line) => line.width,
             None => self.measure_line(font, &text[range], dir),
         }
@@ -1480,7 +1520,10 @@ impl Frame<'_> {
         let (kind, style, size) = font.parts();
         let start = row.start;
         let selected = range.start.saturating_sub(start)..range.end.saturating_sub(start);
-        match self.glyphs.line_row((kind, style, size), text, row.clone(), dir) {
+        match self
+            .glyphs_mut()
+            .line_row((kind, style, size), text, row.clone(), dir)
+        {
             Some(line) => line.spans(&text[row], selected, span),
             None => self.selection_spans(font, &text[row], dir, selected, span),
         }
@@ -1498,7 +1541,7 @@ impl Frame<'_> {
     /// # });
     /// ```
     pub fn measure_line(&mut self, font: Font, text: &str, dir: Direction) -> f32 {
-        self.glyphs.measure_line(font.parts(), text, dir)
+        self.glyphs_mut().measure_line(font.parts(), text, dir)
     }
 
     /// Returns the caret x before byte `index`, relative to the left end of a line.
@@ -1517,7 +1560,8 @@ impl Frame<'_> {
     /// ```
     pub fn caret_x(&mut self, font: Font, text: &str, dir: Direction, index: usize) -> f32 {
         let (kind, style, size) = font.parts();
-        self.glyphs.caret_x(kind, style, size, text, dir, index)
+        self.glyphs_mut()
+            .caret_x(kind, style, size, text, dir, index)
     }
 
     /// Returns the byte index of the caret nearest to `x`, relative to the left end of a line.
@@ -1534,7 +1578,7 @@ impl Frame<'_> {
     /// ```
     pub fn index_at(&mut self, font: Font, text: &str, dir: Direction, x: f32) -> usize {
         let (kind, style, size) = font.parts();
-        self.glyphs.index_at(kind, style, size, text, dir, x)
+        self.glyphs_mut().index_at(kind, style, size, text, dir, x)
     }
 
     /// Calls `span` with the horizontal extent of each visual piece of the byte `range`, left to
@@ -1562,7 +1606,8 @@ impl Frame<'_> {
         span: impl FnMut(f32, f32),
     ) {
         let (kind, style, size) = font.parts();
-        self.glyphs.spans(kind, style, size, text, dir, range, span);
+        self.glyphs_mut()
+            .spans(kind, style, size, text, dir, range, span);
     }
 
     /// Draws a shaped line and returns its right end in logical pixels.
@@ -1595,7 +1640,7 @@ impl Frame<'_> {
             if gx > right {
                 break;
             }
-            let fonts = &self.glyphs.fonts;
+            let fonts = &self.glyphs().fonts;
             let synthesized = if fonts.is_emoji_slot(g.slot) {
                 (false, 0)
             } else if fonts.is_derived_slot(g.slot) {
@@ -1625,14 +1670,19 @@ impl Frame<'_> {
         color: Color,
         clip: Rect,
     ) -> f32 {
-        if let Some(shaped) = self.glyphs.shaped(size, unit) {
+        if let Some(shaped) = self.glyphs_mut().shaped(size, unit) {
             let base = unit.chars().next().unwrap_or(' ');
             self.draw_shaped((size, size), (x, baseline), (&shaped, base), color, clip);
             return shaped.advance() * size;
         }
         let mut pen = x;
-        for (i, c) in unit.char_indices().filter(|&(_, c)| !sequence::ignorable(c)) {
-            let resolved = self.glyphs.lookup_run((kind, style, size), context, at + i, c);
+        for (i, c) in unit
+            .char_indices()
+            .filter(|&(_, c)| !sequence::ignorable(c))
+        {
+            let resolved = self
+                .glyphs_mut()
+                .lookup_run((kind, style, size), context, at + i, c);
             let synthesized = (self.slanted(style, resolved.slot), resolved.widen);
             let found = (resolved.slot, resolved.glyph);
             self.draw_glyph(synthesized, size, (pen, baseline), c, found, color, clip);
@@ -1680,7 +1730,7 @@ impl Frame<'_> {
     /// ```
     pub fn measure(&mut self, font: Font, text: &str) -> f32 {
         let (kind, style, size) = font.parts();
-        self.glyphs.measure(kind, style, size, text)
+        self.glyphs_mut().measure(kind, style, size, text)
     }
 
     /// Measures the byte range as [`Self::text_in`] draws it.
@@ -1700,7 +1750,7 @@ impl Frame<'_> {
     /// # });
     /// ```
     pub fn measure_in(&mut self, font: Font, text: &str, range: Range<usize>) -> f32 {
-        self.glyphs.measure_in(font.parts(), text, range)
+        self.glyphs_mut().measure_in(font.parts(), text, range)
     }
 
     /// Returns the advance of `c` drawn with `style`, in logical pixels.
@@ -1720,7 +1770,9 @@ impl Frame<'_> {
     /// ```
     pub fn advance(&mut self, font: Font, c: char) -> f32 {
         let (kind, style, size) = font.parts();
-        self.glyphs.lookup_styled(kind, style, size, c).advance
+        self.glyphs_mut()
+            .lookup_styled(kind, style, size, c)
+            .advance
     }
 
     /// Returns the advance of each of `chars` drawn with `style` in one run, as
@@ -1745,7 +1797,8 @@ impl Frame<'_> {
     pub fn advances(&mut self, font: Font, chars: &[char]) -> Vec<f32> {
         let (kind, style, size) = font.parts();
         let mut out = Vec::with_capacity(chars.len());
-        self.glyphs.advances(kind, style, size, chars, &mut out);
+        self.glyphs_mut()
+            .advances(kind, style, size, chars, &mut out);
         out
     }
 
@@ -1768,14 +1821,18 @@ impl Frame<'_> {
     /// ```
     pub fn advances_in(&mut self, font: Font, text: &str, range: Range<usize>) -> Vec<f32> {
         let mut out = vec![0.0; text[range.clone()].chars().count()];
-        self.glyphs.fill_advances(font.parts(), text, range, &mut out);
+        self.glyphs_mut()
+            .fill_advances(font.parts(), text, range, &mut out);
         out
     }
 
     /// Whether glyphs of `slot` at `quarters` (physical pixels × 4) are drawn hinted, for measuring
     /// them as they are drawn.
     fn hinted(&mut self, slot: u8, quarters: u32) -> bool {
-        (self.glyphs).raster(slot, quarters, self.antialias, self.opaque).1
+        let (antialias, opaque) = (self.antialias, self.opaque);
+        self.glyphs_mut()
+            .raster(slot, quarters, antialias, opaque)
+            .1
     }
 
     /// Returns how far the ink of `c` drawn with `style` reaches above and below the baseline, in
@@ -1797,7 +1854,7 @@ impl Frame<'_> {
     /// ```
     pub fn ink(&mut self, font: Font, c: char) -> Option<(f32, f32)> {
         let (kind, style, size) = font.parts();
-        let resolved = self.glyphs.lookup_styled(kind, style, size, c);
+        let resolved = self.glyphs_mut().lookup_styled(kind, style, size, c);
         let s = self.scale;
         let (_, logical) = crate::text::quantize(size);
         let (quarters, size_px) = crate::text::quantize(logical * s);
@@ -1814,7 +1871,8 @@ impl Frame<'_> {
             raster: Raster::Grayscale,
             hinted: self.hinted(resolved.slot, quarters),
         };
-        let glyph = self.glyphs.get(key, size_px, size, self.gamma)?;
+        let gamma = self.gamma;
+        let glyph = self.glyphs_mut().get(key, size_px, size, gamma)?;
         (glyph.height > 0).then(|| {
             let top = f32::from(glyph.top) / s;
             (top, f32::from(glyph.height) / s - top)
@@ -1835,13 +1893,13 @@ impl Frame<'_> {
     /// # });
     /// ```
     pub fn metrics(&self, font: Font) -> Metrics {
-        self.glyphs.metrics(font.kind, font.size)
+        self.glyphs().metrics(font.kind, font.size)
     }
 
     /// Returns whether glyphs of `slot` are slanted: italic is asked for and the font is upright,
     /// so that fallback fonts lean with the rest of the line.
     pub(crate) fn slanted(&self, style: FontStyle, slot: u8) -> bool {
-        style.italic && !self.glyphs.fonts.is_italic_slot(slot)
+        style.italic && !self.glyphs().fonts.is_italic_slot(slot)
     }
 
     /// Draws `c`, resolved to `slot` and `glyph`, slanted and widened as `oblique` and `widen`
@@ -1890,7 +1948,7 @@ impl Frame<'_> {
 
         let s = self.scale;
         // Quarter-pixel positions; full-width characters and emoji snap to whole pixels.
-        let quarters = if fit > 0 || full_width(c) || self.glyphs.fonts.is_emoji_slot(slot) {
+        let quarters = if fit > 0 || full_width(c) || self.glyphs().fonts.is_emoji_slot(slot) {
             round_half_up(x * s) * 4.0
         } else {
             round_half_up(x * s * 4.0)
@@ -1903,7 +1961,8 @@ impl Frame<'_> {
         // Quantize the size as measuring does, so glyphs match their advances.
         let (_, logical) = crate::text::quantize(size);
         let (quarters, size_px) = crate::text::quantize(logical * s);
-        let (raster, hinted) = (self.glyphs).raster(slot, quarters, self.antialias, self.opaque);
+        let (antialias, opaque, gamma) = (self.antialias, self.opaque, self.gamma);
+        let (raster, hinted) = self.glyphs_mut().raster(slot, quarters, antialias, opaque);
         let key = GlyphKey {
             slot,
             glyph,
@@ -1917,7 +1976,11 @@ impl Frame<'_> {
             raster,
             hinted,
         };
-        let Some(glyph) = self.glyphs.get(key, size_px, optical_size, self.gamma) else {
+        let glyphs = self
+            .glyphs
+            .as_deref_mut()
+            .expect("text operations require a Renderer with FontSystem");
+        let Some(glyph) = glyphs.get(key, size_px, optical_size, gamma) else {
             return;
         };
 

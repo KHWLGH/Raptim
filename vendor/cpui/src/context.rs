@@ -416,6 +416,9 @@ pub struct Context {
     pub(crate) tree: Tree,
     pub(crate) elements: Vec<Content>,
     pub(crate) strings: String,
+    /// Per-pass interaction styles (`[hover, active, focus]`) for containers that declare them,
+    /// keeping `Container` compact on the stack without per-frame heap allocation.
+    pub(crate) container_looks: Vec<[crate::style::Look; 3]>,
     pub(crate) clips: Vec<Rect>,
     /// Layer of each node: 0 is the base, each overlay subtree adds one in declaration order.
     pub(crate) layers: Vec<u16>,
@@ -870,6 +873,7 @@ impl Context {
             tree: Tree::default(),
             elements: Vec::new(),
             strings: String::new(),
+            container_looks: Vec::new(),
             clips: Vec::new(),
             clips_px: Vec::new(),
             layers: Vec::new(),
@@ -1559,6 +1563,7 @@ impl Context {
         self.opaque.clear();
         self.cmds.clear();
         self.paths.clear();
+        self.container_looks.clear();
         #[cfg(feature = "rich-text")]
         {
             self.runs.clear();
@@ -2396,6 +2401,38 @@ pub(crate) fn scroll_px(offset: f32, scale: f32) -> i32 {
 mod tests;
 
 impl Context {
+    /// Releases transient per-frame layout, paint, image-copy and wrapped-label buffers when a
+    /// window is hidden or occluded, while preserving persistent widget state (scroll offsets,
+    /// focus, text editing, locals and open popups).
+    pub(crate) fn release_idle_buffers(&mut self) {
+        self.strings = String::new();
+        self.container_looks = Vec::new();
+        self.elements = Vec::new();
+        self.clips = Vec::new();
+        self.clips_px = Vec::new();
+        self.layers = Vec::new();
+        self.layer_parents = Vec::new();
+        self.opacities = Vec::new();
+        self.paints = Vec::new();
+        self.painted = Vec::new();
+        self.scrolled = Vec::new();
+        self.scrolled_before = Vec::new();
+        self.painted_with = None;
+        self.base = Vec::new();
+        self.based = Vec::new();
+        self.chain = Vec::new();
+        self.non_base = Vec::new();
+        self.cmds = Vec::new();
+        self.paths = cpui_render::PathList::default();
+        self.lines = Vec::new();
+        self.input_lines = Vec::new();
+        self.input_highlights = Vec::new();
+        self.access = Vec::new();
+        self.images.clear();
+        self.labels.clear();
+        self.tree = Tree::default();
+    }
+
     /// Starts or stops timing frames, keeping the last 120 of them for
     /// [`frame_times`](Self::frame_times) and [`frame_trace`](Self::frame_trace). Off by default,
     /// and turning it off forgets the frames kept so far.

@@ -277,7 +277,9 @@ impl FontSystem {
     /// ```
     pub fn caret_x(&self, font: Font, text: &str, dir: Direction, index: usize) -> f32 {
         let (kind, style, size) = font.parts();
-        self.0.borrow_mut().caret_x(kind, style, size, text, dir, index)
+        self.0
+            .borrow_mut()
+            .caret_x(kind, style, size, text, dir, index)
     }
 
     /// Measures the row `range` of the paragraph `text` in direction `dir`, as
@@ -307,7 +309,10 @@ impl FontSystem {
         dir: Direction,
     ) -> f32 {
         let (kind, style, size) = font.parts();
-        let row = self.0.borrow_mut().line_row((kind, style, size), text, range.clone(), dir);
+        let row = self
+            .0
+            .borrow_mut()
+            .line_row((kind, style, size), text, range.clone(), dir);
         match row {
             Some(line) => line.width,
             None => self.measure_line(font, &text[range], dir),
@@ -341,11 +346,16 @@ impl FontSystem {
         let index = index.clamp(range.start, range.end);
         let start = range.start;
         let (kind, style, size) = font.parts();
-        let row = self.0.borrow_mut().line_row((kind, style, size), text, range.clone(), dir);
+        let row = self
+            .0
+            .borrow_mut()
+            .line_row((kind, style, size), text, range.clone(), dir);
         match row {
             Some(line) => line.caret_x(&text[range], index - start),
             None => {
-                self.0.borrow_mut().caret_x(kind, style, size, &text[range], dir, index - start)
+                self.0
+                    .borrow_mut()
+                    .caret_x(kind, style, size, &text[range], dir, index - start)
             }
         }
     }
@@ -377,10 +387,19 @@ impl FontSystem {
     ) -> usize {
         let start = range.start;
         let (kind, style, size) = font.parts();
-        let row = self.0.borrow_mut().line_row((kind, style, size), text, range.clone(), dir);
+        let row = self
+            .0
+            .borrow_mut()
+            .line_row((kind, style, size), text, range.clone(), dir);
         match row {
             Some(line) => start + line.index_at(&text[range], x),
-            None => start + self.0.borrow_mut().index_at(kind, style, size, &text[range], dir, x),
+            None => {
+                start
+                    + self
+                        .0
+                        .borrow_mut()
+                        .index_at(kind, style, size, &text[range], dir, x)
+            }
         }
     }
 
@@ -402,7 +421,9 @@ impl FontSystem {
     /// ```
     pub fn index_at(&self, font: Font, text: &str, dir: Direction, x: f32) -> usize {
         let (kind, style, size) = font.parts();
-        self.0.borrow_mut().index_at(kind, style, size, text, dir, x)
+        self.0
+            .borrow_mut()
+            .index_at(kind, style, size, text, dir, x)
     }
 
     /// Passes the left and right edge of each stretch of the selected bytes `range` to `span`,
@@ -432,7 +453,9 @@ impl FontSystem {
         span: impl FnMut(f32, f32),
     ) {
         let (kind, style, size) = font.parts();
-        self.0.borrow_mut().spans(kind, style, size, text, dir, range, span);
+        self.0
+            .borrow_mut()
+            .spans(kind, style, size, text, dir, range, span);
     }
 }
 
@@ -469,13 +492,17 @@ fn plan(
     }
     let changes = || missed.iter().flatten();
     let mut region = damage;
-    let mut moves = moved.iter().chain(changes().filter_map(|c| c.moved.as_ref()));
+    let mut moves = moved
+        .iter()
+        .chain(changes().filter_map(|c| c.moved.as_ref()));
     let shared = match moves.next() {
         Some(&(first, _)) if !wall && moves.all(|&(rect, _)| rect == first) => {
             Some(first.intersect(all))
         }
         Some(_) => {
-            let moved = moved.iter().chain(changes().filter_map(|c| c.moved.as_ref()));
+            let moved = moved
+                .iter()
+                .chain(changes().filter_map(|c| c.moved.as_ref()));
             moved.for_each(|&(rect, _)| region.add(rect));
             None
         }
@@ -1043,7 +1070,7 @@ impl Renderer {
     pub fn make_idle_purgeable(&mut self) {
         self.release_scratch();
         if let Target::Window(_, presenter) = &mut self.target {
-            presenter.make_idle_purgeable();
+            self.stale |= presenter.make_idle_purgeable();
         }
     }
 
@@ -1054,6 +1081,17 @@ impl Renderer {
         self.wall_rects = Vec::new();
         self.pending = Pending::default();
         self.scratch = Scratch::default();
+    }
+
+    /// Releases transient scratch buffers, cached stroke masks, and all shared glyph/shaping
+    /// caches in the [`FontSystem`] while keeping loaded font files mapped.
+    ///
+    /// Call only when no window sharing this [`FontSystem`] is currently visible.
+    pub fn purge_idle_caches(&mut self) {
+        self.release_scratch();
+        self.strokes.purge();
+        self.fonts.0.borrow_mut().purge_idle_caches();
+        self.stale = true;
     }
 
     /// Returns and resets the count of presentation buffers whose content the system reclaimed
@@ -1196,7 +1234,9 @@ impl Renderer {
             },
         ];
         let strips = left_behind(inner, by).into_iter().chain(part);
-        strips.filter(|strip| !strip.is_empty()).for_each(|strip| damage.add(strip));
+        strips
+            .filter(|strip| !strip.is_empty())
+            .for_each(|strip| damage.add(strip));
     }
 
     /// Draws a frame and presents it (offscreen, only into the image).
@@ -1207,14 +1247,18 @@ impl Renderer {
     ///
     /// Returns `true` once drawn. Returns `false` without calling `paint` when no presentation
     /// buffer is free; retry at the next refresh, declaring damage, cover and base again.
-    pub fn draw(&mut self, user: impl FnMut(&mut Frame<'_>)) -> bool {
-        self.draw_frame(false, user)
+    pub fn draw(&mut self, mut user: impl FnMut(&mut Frame<'_>)) -> bool {
+        self.draw_frame_dyn(false, &mut user)
     }
 
     /// Draws a frame. On Windows only an application frame may skip presenting an unchanged opaque
     /// window. A system redraw must pass `false`, even if its update rect is already clear.
     #[doc(hidden)]
-    pub fn draw_frame(&mut self, _app_frame: bool, mut user: impl FnMut(&mut Frame<'_>)) -> bool {
+    pub fn draw_frame(&mut self, app_frame: bool, mut user: impl FnMut(&mut Frame<'_>)) -> bool {
+        self.draw_frame_dyn(app_frame, &mut user)
+    }
+
+    fn draw_frame_dyn(&mut self, _app_frame: bool, user: &mut dyn FnMut(&mut Frame<'_>)) -> bool {
         if !self.stale
             && self.damage.as_ref().is_some_and(|r| r.area() == 0)
             && match &self.target {
@@ -1286,7 +1330,7 @@ impl Renderer {
                 let mut frame = Frame {
                     pending: (canvas.threads > 1).then_some(&mut *pending),
                     canvas,
-                    glyphs: &mut *glyphs,
+                    glyphs: Some(&mut *glyphs),
                     strokes: &mut *strokes,
                     scratch: &mut *scratch,
                     gamma,
@@ -1426,6 +1470,15 @@ impl Renderer {
         height: f32,
         mut paint: impl FnMut(&mut Frame<'_>),
     ) -> Snapshot {
+        self.draw_transparent_dyn(width, height, &mut paint)
+    }
+
+    fn draw_transparent_dyn(
+        &mut self,
+        width: f32,
+        height: f32,
+        paint: &mut dyn FnMut(&mut Frame<'_>),
+    ) -> Snapshot {
         let (w, h) = (
             (width * self.scale).round().max(0.0) as usize,
             (height * self.scale).round().max(0.0) as usize,
@@ -1442,7 +1495,7 @@ impl Renderer {
             let mut frame = Frame {
                 pending: (canvas.threads > 1).then_some(&mut self.pending),
                 canvas,
-                glyphs: &mut glyphs,
+                glyphs: Some(&mut glyphs),
                 strokes: &mut self.strokes,
                 scratch: &mut self.scratch,
                 gamma: &self.gamma,
@@ -1450,6 +1503,115 @@ impl Renderer {
                 antialias: self.text_antialias,
                 opaque: false,
                 scale: self.scale,
+                bounds,
+                limit: IRect::new(0, 0, w as i32, h as i32),
+                shift: (0, 0),
+                opacity: 1.0,
+                background: 0,
+                based: &[],
+                toward: None,
+                wall: None,
+            };
+            paint(&mut frame);
+            frame.flush();
+        }
+        Snapshot {
+            pixels,
+            width: w as u32,
+            height: h as u32,
+        }
+    }
+}
+
+/// Lightweight font-free offscreen rasterizer for pure vector shapes (paths, rounded rectangles,
+/// gradients) on a transparent canvas.
+///
+/// Unlike [`Renderer::offscreen`], this does not initialize a [`FontSystem`] or map system font
+/// files, and its scratch buffers can be dropped explicitly via [`Self::release_scratch`].
+pub struct VectorRasterizer {
+    strokes: StrokeCache,
+    scratch: Scratch,
+    gamma: [u8; 256],
+}
+
+impl Default for VectorRasterizer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl VectorRasterizer {
+    /// Creates an empty font-free vector rasterizer.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            strokes: StrokeCache::new(),
+            scratch: Scratch::default(),
+            gamma: gamma_for(Color::hex(0x00_0000)),
+        }
+    }
+
+    /// Releases internal scratch buffers and cached stroke masks.
+    pub fn release_scratch(&mut self) {
+        self.scratch = Scratch::default();
+        self.strokes.purge();
+    }
+
+    /// Rasterizes vector drawing commands onto a transparent `width × height` logical-pixel canvas
+    /// at `scale`, returning premultiplied `0xAARRGGBB` pixels.
+    ///
+    /// Text methods on [`Frame`] must not be called inside `paint` because no [`FontSystem`] is
+    /// attached.
+    pub fn draw_transparent(
+        &mut self,
+        width: f32,
+        height: f32,
+        scale: f32,
+        mut paint: impl FnMut(&mut Frame<'_>),
+    ) -> Snapshot {
+        self.draw_transparent_dyn(width, height, scale, &mut paint)
+    }
+
+    fn draw_transparent_dyn(
+        &mut self,
+        width: f32,
+        height: f32,
+        scale: f32,
+        paint: &mut dyn FnMut(&mut Frame<'_>),
+    ) -> Snapshot {
+        let scale = if scale.is_finite() && scale > 0.0 {
+            scale
+        } else {
+            1.0
+        };
+        let (w, h) = (
+            (width * scale).round().max(0.0) as usize,
+            (height * scale).round().max(0.0) as usize,
+        );
+        if w == 0 || h == 0 {
+            return Snapshot {
+                pixels: Vec::new(),
+                width: 0,
+                height: 0,
+            };
+        }
+        let mut pixels = vec![0; w * h];
+        let bounds = Rect::new(0.0, 0.0, width, height);
+        {
+            let mut canvas = Canvas::new(&mut pixels, w, h, w);
+            canvas.alpha = true;
+            canvas.threads = 1;
+            let mut frame = Frame {
+                pending: None,
+                canvas,
+                glyphs: None,
+                strokes: &mut self.strokes,
+                scratch: &mut self.scratch,
+                gamma: &self.gamma,
+                dark: false,
+                antialias: TextAntialias::Grayscale,
+                opaque: false,
+                scale,
                 bounds,
                 limit: IRect::new(0, 0, w as i32, h as i32),
                 shift: (0, 0),

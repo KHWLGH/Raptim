@@ -85,6 +85,132 @@ fn span_loops_match_the_single_pixel_functions() {
 }
 
 #[test]
+fn sse2_span_kernels_are_bit_exact_with_scalar_div255() {
+    // Non-multiple-of-4 length (259) exercises both SSE2 4-pixel chunks and scalar tail.
+    let len = 259usize;
+    let dst_opaque: Vec<u32> = (0..len as u32)
+        .map(|i| {
+            0xff00_0000 | ((i * 73) & 0xff) << 16 | ((i * 151) & 0xff) << 8 | ((i * 29) & 0xff)
+        })
+        .collect();
+    let dst_alpha: Vec<u32> = (0..len as u32)
+        .map(|i| {
+            let a = (i * 37) & 0xff;
+            // Premultiplied channels <= alpha.
+            let r = div255(((i * 73) & 0xff) * a);
+            let g = div255(((i * 151) & 0xff) * a);
+            let b = div255(((i * 29) & 0xff) * a);
+            (a << 24) | (r << 16) | (g << 8) | b
+        })
+        .collect();
+
+    // 1. mix_span & mix_span_alpha across every alpha 0..=255.
+    let color = 0x00c7_5a1e;
+    for sa in [0u32, 1, 2, 63, 127, 128, 191, 254, 255] {
+        let mut got = dst_opaque.clone();
+        wide::mix_span(&mut got, color, sa);
+        let want: Vec<u32> = dst_opaque.iter().map(|&p| mix(p, color, sa)).collect();
+        assert_eq!(got, want, "mix_span sa={sa}");
+
+        let mut got_a = dst_alpha.clone();
+        wide::mix_span_alpha(&mut got_a, color, sa);
+        let want_a: Vec<u32> = dst_alpha.iter().map(|&p| mix_alpha(p, color, sa)).collect();
+        assert_eq!(got_a, want_a, "mix_span_alpha sa={sa}");
+    }
+
+    // 2. coverage_span with zero runs, full-255 runs, and all coverage bytes 0..=255.
+    let mut mask = vec![0u8; len];
+    for (i, m) in mask.iter_mut().enumerate() {
+        *m = match i {
+            0..8 => 0,
+            8..16 => 255,
+            _ => ((i - 16) % 256) as u8,
+        };
+    }
+    for opacity in [0u32, 1, 64, 128, 254, 255] {
+        let col = (opacity << 24) | color;
+        let mut got = dst_opaque.clone();
+        wide::coverage_span::<false>(&mut got, &mask, col, opacity);
+        let want: Vec<u32> = dst_opaque
+            .iter()
+            .zip(&mask)
+            .map(|(&p, &m)| {
+                let sa = if opacity == 255 {
+                    u32::from(m)
+                } else {
+                    div255(opacity * u32::from(m))
+                };
+                if sa == 0 { p } else { mix(p, col, sa) }
+            })
+            .collect();
+        assert_eq!(got, want, "coverage_span<false> opacity={opacity}");
+
+        let mut got_a = dst_alpha.clone();
+        wide::coverage_span::<true>(&mut got_a, &mask, col, opacity);
+        let want_a: Vec<u32> = dst_alpha
+            .iter()
+            .zip(&mask)
+            .map(|(&p, &m)| {
+                let sa = if opacity == 255 {
+                    u32::from(m)
+                } else {
+                    div255(opacity * u32::from(m))
+                };
+                if sa == 0 { p } else { mix_alpha(p, col, sa) }
+            })
+            .collect();
+        assert_eq!(got_a, want_a, "coverage_span<true> opacity={opacity}");
+    }
+
+    // 3. rgba_span with 4-px transparent runs, opaque runs, and varying RGBA values.
+    let mut rgba = Vec::with_capacity(len * 4);
+    for i in 0..len {
+        let (r, g, b, a) = match i {
+            0..8 => (200u8, 100, 50, 0),
+            8..12 => (12, 234, 99, 255),
+            _ => (
+                ((i * 19) & 0xff) as u8,
+                ((i * 83) & 0xff) as u8,
+                ((i * 137) & 0xff) as u8,
+                ((i - 12) % 256) as u8,
+            ),
+        };
+        rgba.extend_from_slice(&[r, g, b, a]);
+    }
+    for opacity in [0u32, 1, 127, 128, 254, 255] {
+        let mut got = dst_opaque.clone();
+        wide::rgba_span::<false>(&mut got, &rgba, opacity);
+        let want: Vec<u32> = dst_opaque
+            .iter()
+            .zip(rgba.as_chunks::<4>().0)
+            .map(|(&p, &[r, g, b, a])| {
+                let c = (u32::from(a) << 24)
+                    | (u32::from(r) << 16)
+                    | (u32::from(g) << 8)
+                    | u32::from(b);
+                blend(p, c, opacity)
+            })
+            .collect();
+        assert_eq!(got, want, "rgba_span<false> opacity={opacity}");
+
+        let mut got_a = dst_alpha.clone();
+        wide::rgba_span::<true>(&mut got_a, &rgba, opacity);
+        let want_a: Vec<u32> = dst_alpha
+            .iter()
+            .zip(rgba.as_chunks::<4>().0)
+            .map(|(&p, &[r, g, b, a])| {
+                let c = (u32::from(a) << 24)
+                    | (u32::from(r) << 16)
+                    | (u32::from(g) << 8)
+                    | u32::from(b);
+                blend_alpha(p, c, opacity)
+            })
+            .collect();
+        assert_eq!(got_a, want_a, "rgba_span<true> opacity={opacity}");
+    }
+}
+
+#[test]
 fn lerp_matches_per_channel() {
     let per_channel = |d: u32, s: u32, a: u32| {
         let ch = |shift: u32| {
@@ -385,7 +511,10 @@ fn strokes_of_no_length_draw_their_round_ends() {
     };
     for scale in [1.0, 1.25, 1.5, 2.0] {
         for dot in dots {
-            let ink: f32 = mask(&[dot], scale).iter().map(|&a| f32::from(a) / 255.0).sum();
+            let ink: f32 = mask(&[dot], scale)
+                .iter()
+                .map(|&a| f32::from(a) / 255.0)
+                .sum();
             let disc = PI * scale * scale;
             assert!((ink / disc - 1.0).abs() < 0.2, "{dot:?} ×{scale}: {ink}");
         }

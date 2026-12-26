@@ -36,7 +36,7 @@ const TILE_ROW_H: i32 = 48;
 
 /// Computes adaptive column count (`>= 2` in grid mode, `>= 1` in tile cards mode, `1` in list mode)
 /// and row height in DIP, matching `raptim_core::session::GridLayout`.
-pub(super) fn grid_metrics(
+pub(crate) fn grid_metrics(
     viewport_w: f32,
     list_view: bool,
     compact_list: bool,
@@ -166,6 +166,9 @@ pub(super) fn render_entry_icon(
 }
 
 /// Attaches the Fluent rich hover tooltip (name + full path/URL + up to 6 lines of notes).
+///
+/// Uses `&entry.name` directly as the zero-allocation accessibility summary and defers path/notes
+/// formatting into `.children(...)` so non-hovered items perform zero per-frame allocations.
 #[inline(never)]
 pub(super) fn attach_entry_tooltip(
     app: &CpuiApp,
@@ -173,18 +176,13 @@ pub(super) fn attach_entry_tooltip(
     resp: &cpui::Response,
     entry: &Entry,
 ) {
-    let path_str = match &entry.target {
-        Target::SystemAction { action } => action.label().to_string(),
-        Target::Keystroke { keys } => keys.clone(),
-        _ => paths::display_target(&entry.target, &app.data_dir).to_string(),
-    };
-    let notes_str = format_tooltip_notes(&entry.notes, 6);
-    let summary = if notes_str.is_empty() {
-        format!("{}\n{path_str}", entry.name)
-    } else {
-        format!("{}\n{path_str}\n{notes_str}", entry.name)
-    };
-    ui.tooltip_with(resp, &summary).children(|ui| {
+    ui.tooltip_with(resp, &entry.name).children(|ui| {
+        let path_str = match &entry.target {
+            Target::SystemAction { action } => action.label().to_string(),
+            Target::Keystroke { keys } => keys.clone(),
+            _ => paths::display_target(&entry.target, &app.data_dir).to_string(),
+        };
+        let notes_str = format_tooltip_notes(&entry.notes, 6);
         ui.text(&entry.name).font_semibold().text_size(12);
         if !path_str.is_empty() {
             ui.text(&path_str).text_size(11).muted();
@@ -309,7 +307,7 @@ fn sync_viewport_icons(
     app.main_view.last_icon_band_sig = sig;
 }
 
-pub(super) fn grid_area_width(surface_w: f32, waterfall: bool, hide_frame: bool) -> f32 {
+pub(crate) fn grid_area_width(surface_w: f32, waterfall: bool, hide_frame: bool) -> f32 {
     let chrome_w = if hide_frame {
         if waterfall { 0.0 } else { 76.0 }
     } else if waterfall {
@@ -516,31 +514,40 @@ pub(super) fn render_entry_area(
     };
 
     // Outer shell gutter holding the inset rounded Fluent workspace card (or flush seamless
-    // surface when `hide_workspace_frame` is enabled)
+    // surface when `hide_workspace_frame` is enabled). Decouple the outer rounded background and
+    // border (no clip) from the inner rectangular `overflow_hidden` viewport so `ui.scroll` does
+    // not sit under a rounded clip and can hit CPUI's `moved_area` pixel-shift fast path.
     let (
-        ((scroll_resp, empty_clicked_add, empty_clicked_scan, empty_linked_act, sticky_bottom), area_resp),
+        (
+            (
+                (scroll_resp, empty_clicked_add, empty_clicked_scan, empty_linked_act, sticky_bottom),
+                inner_clip_resp,
+            ),
+            area_resp,
+        ),
         _,
-    ) =
-        ui.column()
-            .fill()
-            .pl(if !hide_frame && waterfall { 6 } else { 0 })
-            .pr(if hide_frame { 0 } else { 6 })
-            .pb(if hide_frame { 0 } else { 6 })
-            .children_with_response(|ui| {
-                ui.stack()
-                    .fill()
-                    .overflow_hidden()
-                    .bg(workspace_bg)
-                    .border(
-                        if hide_frame { 0.0 } else { palette.hairline },
-                        if hide_frame {
-                            transparent()
-                        } else {
-                            palette.subtle_stroke
-                        },
-                    )
-                    .rounded(if hide_frame { 0.0 } else { palette.radius_lg })
-                    .children_with_response(|ui| {
+    ) = ui
+        .column()
+        .fill()
+        .pl(if !hide_frame && waterfall { 6 } else { 0 })
+        .pr(if hide_frame { 0 } else { 6 })
+        .pb(if hide_frame { 0 } else { 6 })
+        .children_with_response(|ui| {
+            ui.stack()
+                .fill()
+                .p(if hide_frame { 0.0 } else { palette.hairline })
+                .bg(workspace_bg)
+                .border(
+                    if hide_frame { 0.0 } else { palette.hairline },
+                    if hide_frame {
+                        transparent()
+                    } else {
+                        palette.subtle_stroke
+                    },
+                )
+                .rounded(if hide_frame { 0.0 } else { palette.radius_lg })
+                .children_with_response(|ui| {
+                    ui.stack().fill().overflow_hidden().children_with_response(|ui| {
             let mut empty_add = false;
             let mut empty_scan = false;
             let mut empty_linked: Option<LinkedFolderOp> = None;
@@ -926,25 +933,26 @@ pub(super) fn render_entry_area(
                                         let Some(&entry_id) = grid_ids.get(idx) else {
                                             continue;
                                         };
-                                        let Some(entry) = app
+                                        let Some(entry_idx) = app
                                             .icon_index
                                             .get(&entry_id)
-                                            .and_then(|slot| app.entries.get(slot.index))
-                                            .cloned()
+                                            .map(|slot| slot.index)
+                                            .filter(|&i| i < app.entries.len())
                                         else {
                                             continue;
                                         };
+                                        let entry_cat = app.entries[entry_idx].collection_id;
                                         let item_linked =
-                                            app.settings.is_linked_category(entry.collection_id);
-                                        let selected = app.main_view.selected_id == entry.id;
-                                        let checked = app.browsing.selected.contains(&entry.id);
+                                            app.settings.is_linked_category(entry_cat);
+                                        let selected = app.main_view.selected_id == entry_id;
+                                        let checked = app.browsing.selected.contains(&entry_id);
                                         let is_drag_source = matches!(
                                             app.main_view.drag.active,
-                                            Some(DragPayload::Entry { id, .. }) if id == entry.id
+                                            Some(DragPayload::Entry { id, .. }) if id == entry_id
                                         );
 
-                                        ui.key(("item", entry.id), |ui| {
-                                            let item_rect_key = ("item_rect", entry.id);
+                                        ui.key(("item", entry_id), |ui| {
+                                            let item_rect_key = ("item_rect", entry_id);
                                             let prev_rect: cpui::Rect =
                                                 ui.local(item_rect_key, cpui::Rect::default);
 
@@ -960,12 +968,15 @@ pub(super) fn render_entry_area(
                                                     app,
                                                     src_id,
                                                     src_cat,
-                                                    entry.collection_id,
+                                                    entry_cat,
                                                     copy,
                                                 );
                                                 app.main_view.drag.drop_clash = clash;
                                                 app.main_view.drag.drop_hint = hint;
-                                                if valid && !item_linked && (src_id != entry.id || copy) {
+                                                if valid
+                                                    && !item_linked
+                                                    && (src_id != entry_id || copy)
+                                                {
                                                     let after = if let Some((px, py)) = pointer {
                                                         if list_view || columns <= 1 {
                                                             py > prev_rect.y + prev_rect.h * 0.5
@@ -978,69 +989,76 @@ pub(super) fn render_entry_area(
                                                     insert_side = Some(after);
                                                     app.main_view.drag.drop_action =
                                                         Some(DropAction::EntrySlot {
-                                                            before_id: entry.id,
+                                                            before_id: entry_id,
                                                             after,
-                                                            dest_cat: entry.collection_id,
+                                                            dest_cat: entry_cat,
                                                         });
                                                 }
                                             }
 
-                                            let resp = if list_view {
-                                                render_list_item(
-                                                    app,
-                                                    ui,
-                                                    &entry,
-                                                    icon_logical as f32,
-                                                    grid_edge,
-                                                    item_h,
-                                                    compact_list,
-                                                    selected,
-                                                    app.main_view.keyboard_focus,
-                                                    batch_mode,
-                                                    checked,
-                                                    item_linked,
-                                                    is_drag_source,
-                                                    insert_side,
-                                                    palette,
-                                                )
-                                            } else if tile_view {
-                                                render_tile_item(
-                                                    app,
-                                                    ui,
-                                                    &entry,
-                                                    cell_w,
-                                                    item_h,
-                                                    icon_logical as f32,
-                                                    grid_edge,
-                                                    selected,
-                                                    app.main_view.keyboard_focus,
-                                                    batch_mode,
-                                                    checked,
-                                                    item_linked,
-                                                    is_drag_source,
-                                                    insert_side,
-                                                    columns <= 1,
-                                                    palette,
-                                                )
-                                            } else {
-                                                render_grid_item(
-                                                    app,
-                                                    ui,
-                                                    &entry,
-                                                    cell_w,
-                                                    item_h,
-                                                    icon_logical as f32,
-                                                    grid_edge,
-                                                    show_icon_labels,
-                                                    selected,
-                                                    app.main_view.keyboard_focus,
-                                                    batch_mode,
-                                                    checked,
-                                                    item_linked,
-                                                    is_drag_source,
-                                                    insert_side,
-                                                    palette,
-                                                )
+                                            let resp = {
+                                                let entry = &app.entries[entry_idx];
+                                                let resp = if list_view {
+                                                    render_list_item(
+                                                        app,
+                                                        ui,
+                                                        entry,
+                                                        icon_logical as f32,
+                                                        grid_edge,
+                                                        item_h,
+                                                        compact_list,
+                                                        selected,
+                                                        app.main_view.keyboard_focus,
+                                                        batch_mode,
+                                                        checked,
+                                                        item_linked,
+                                                        is_drag_source,
+                                                        insert_side,
+                                                        palette,
+                                                    )
+                                                } else if tile_view {
+                                                    render_tile_item(
+                                                        app,
+                                                        ui,
+                                                        entry,
+                                                        cell_w,
+                                                        item_h,
+                                                        icon_logical as f32,
+                                                        grid_edge,
+                                                        selected,
+                                                        app.main_view.keyboard_focus,
+                                                        batch_mode,
+                                                        checked,
+                                                        item_linked,
+                                                        is_drag_source,
+                                                        insert_side,
+                                                        columns <= 1,
+                                                        palette,
+                                                    )
+                                                } else {
+                                                    render_grid_item(
+                                                        app,
+                                                        ui,
+                                                        entry,
+                                                        cell_w,
+                                                        item_h,
+                                                        icon_logical as f32,
+                                                        grid_edge,
+                                                        show_icon_labels,
+                                                        selected,
+                                                        app.main_view.keyboard_focus,
+                                                        batch_mode,
+                                                        checked,
+                                                        item_linked,
+                                                        is_drag_source,
+                                                        insert_side,
+                                                        palette,
+                                                    )
+                                                };
+                                                if app.main_view.drag.active.is_none() {
+                                                    attach_entry_tooltip(app, ui, &resp, entry);
+                                                }
+                                                resp
                                             };
 
                                             ui.local_mut(item_rect_key, cpui::Rect::default, |r| {
@@ -1048,13 +1066,11 @@ pub(super) fn render_entry_area(
                                             });
                                             app.main_view
                                                 .marquee_item_rects
-                                                .push((entry.id, resp.rect()));
+                                                .push((entry_id, resp.rect()));
 
-                                            if resp.hovered() && app.main_view.drag.active.is_none() {
+                                            if resp.hovered() && app.main_view.drag.active.is_none()
+                                            {
                                                 ui.set_cursor(CursorIcon::Pointer);
-                                            }
-                                            if app.main_view.drag.active.is_none() {
-                                                attach_entry_tooltip(app, ui, &resp, &entry);
                                             }
 
                                             // Press begins DragGuard candidate for non-linked items
@@ -1063,14 +1079,15 @@ pub(super) fn render_entry_area(
                                                 && sortable
                                                 && !item_linked
                                             {
-                                                if !app.browsing.selected.contains(&entry.id) {
+                                                if !app.browsing.selected.contains(&entry_id) {
                                                     app.browsing.clear_selection();
                                                 }
+                                                let entry = &app.entries[entry_idx];
                                                 pending_drag_press = Some((
                                                     DragPayload::Entry {
-                                                        id: entry.id,
+                                                        id: entry_id,
                                                         name: entry.name.clone(),
-                                                        source_category: entry.collection_id,
+                                                        source_category: entry_cat,
                                                         kind: entry.target.kind_index(),
                                                     },
                                                     resp.rect(),
@@ -1081,14 +1098,14 @@ pub(super) fn render_entry_area(
                                             if !app.main_view.drag.suppress_click_until_release {
                                                 if resp.double_clicked() {
                                                     pending_entry_click = Some((
-                                                        entry.id,
+                                                        entry_id,
                                                         true,
                                                         ui.input().command,
                                                         ui.input().shift,
                                                     ));
                                                 } else if resp.clicked() {
                                                     pending_entry_click = Some((
-                                                        entry.id,
+                                                        entry_id,
                                                         false,
                                                         ui.input().command,
                                                         ui.input().shift,
@@ -1102,22 +1119,22 @@ pub(super) fn render_entry_area(
                                                 && !app.settings.middle_click_summon
                                                 && !batch_mode
                                                 && matches!(
-                                                    entry.target,
+                                                    app.entries[entry_idx].target,
                                                     Target::Program { .. }
                                                         | Target::File { .. }
                                                         | Target::Folder { .. }
                                                         | Target::Shortcut { .. }
                                                 )
                                             {
-                                                pending_middle_reveal = Some(entry.id);
+                                                pending_middle_reveal = Some(entry_id);
                                             }
 
                                             // Right-click native Fluent item menu
                                             if resp.secondary_clicked() && !batch_mode {
-                                                app.main_view.selected_id = entry.id;
+                                                app.main_view.selected_id = entry_id;
                                                 app.main_view.keyboard_focus = true;
                                                 app.main_view.nav_focus = None;
-                                                pending_menu = Some((MenuKind::Entry, entry.id));
+                                                pending_menu = Some((MenuKind::Entry, entry_id));
                                             }
                                         });
                                     }
@@ -1362,10 +1379,14 @@ pub(super) fn render_entry_area(
 
             (scroll_resp, empty_add, empty_scan, empty_linked, sticky_bottom)
                     })
-            });
+                })
+        });
 
     app.main_view.grid_area_rect = area_resp.rect();
     app.main_view.marquee_blank_ids_cur.push(area_resp.id());
+    app.main_view
+        .marquee_blank_ids_cur
+        .push(inner_clip_resp.id());
     // Workspace blank left-drag is reserved for marquee selection; window can still be moved
     // by left-dragging title bar / nav rails blank space.
 

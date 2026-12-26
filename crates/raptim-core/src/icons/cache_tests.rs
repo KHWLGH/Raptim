@@ -277,6 +277,8 @@ fn stale_generation_jobs_are_discarded_without_aba_blank_overwrite() {
     let active_generation = Arc::new(AtomicU64::new(3));
     let (tx, rx) = std::sync::mpsc::channel();
     icon_worker(
+        0,
+        WORKER_IDLE_TIMEOUT,
         queue,
         tx,
         active_generation,
@@ -906,4 +908,93 @@ fn bgra_resample_matches_rgba_resample_bit_for_bit() {
         );
         assert_eq!(from_bgra, from_rgba, "{dst_w}x{dst_h} {filter:?}");
     }
+}
+
+#[test]
+fn idle_workers_exit_after_timeout_and_respawn_cleanly_on_next_request() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut cache = Cache::new(move || {
+        let _ = tx.send(());
+    });
+    cache.set_target_edge(48);
+    cache.idle_timeout = std::time::Duration::from_millis(60);
+    let png = encode_png_rgba(64, 64);
+    let key = fingerprint(&png);
+    let keys = std::collections::HashMap::from([(
+        11,
+        IconKey {
+            fingerprint: key,
+            index: 0,
+        },
+    )]);
+    let visible = std::collections::HashSet::from([11]);
+
+    cache.request_owned(11, key, png.clone());
+    rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+    let changed = cache.drain(&keys, &visible);
+    assert_eq!(changed, [11]);
+
+    // Wait for all workers to time out and release their scratch buffers & handles.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        let live = cache.queue.0.lock().unwrap().live_workers;
+        if live == 0 {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "workers did not exit after idle timeout (live={live})"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(15));
+    }
+
+    // A subsequent request must reap exited handles and respawn workers cleanly.
+    let png2 = encode_png_rgba(48, 48);
+    let key2 = fingerprint(&png2);
+    let keys2 = std::collections::HashMap::from([(
+        12,
+        IconKey {
+            fingerprint: key2,
+            index: 0,
+        },
+    )]);
+    let visible2 = std::collections::HashSet::from([12]);
+    cache.request_owned(12, key2, png2);
+    rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+    let changed2 = cache.drain(&keys2, &visible2);
+    assert_eq!(changed2, [12]);
+    assert_eq!(cache.get(12).0.dimensions(), (48, 48));
+}
+
+#[test]
+fn translucent_ring_buffer_resample_handles_odd_widths_and_large_downscale() {
+    // 256x256 rounded translucent icon -> odd widths (not divisible by 4) exercises
+    // both the 4-pixel SSE2 unpremul path, scalar tail, and ring-buffer wraparound.
+    let mut img = RgbaBuffer::new(256, 256);
+    for y in 0..256u32 {
+        for x in 0..256u32 {
+            let dx = x as f32 - 127.5;
+            let dy = y as f32 - 127.5;
+            let dist = (dx * dx + dy * dy).sqrt();
+            let a = if dist < 90.0 {
+                255
+            } else if dist < 115.0 {
+                (((115.0 - dist) / 25.0) * 255.0).round().clamp(0.0, 255.0) as u8
+            } else {
+                0
+            };
+            let r = ((x * 3 + y) & 0xFF) as u8;
+            let g = ((x + y * 5) & 0xFF) as u8;
+            let b = ((x * 7 + y * 2) & 0xFF) as u8;
+            img.put_pixel(x, y, [r, g, b, a]);
+        }
+    }
+    let out =
+        resample::resample_premultiplied_rgba(&img, 37, 37, resample::ResampleFilter::Lanczos3);
+    assert_eq!(out.dimensions(), (37, 37));
+    // Corners must remain transparent, center must remain opaque, ring must have anti-aliased alpha.
+    assert_eq!(out.get_pixel(0, 0), [0, 0, 0, 0]);
+    assert_eq!(out.get_pixel(36, 36), [0, 0, 0, 0]);
+    assert_eq!(out.get_pixel(18, 18)[3], 255);
+    assert!(out.pixels().any(|p| p[3] > 0 && p[3] < 255));
 }

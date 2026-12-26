@@ -158,6 +158,12 @@ impl App for CpuiApp {
         self.on_update(app);
     }
 
+    /// Background wakeups (timers, worker callbacks) repaint only when `on_update` changed state
+    /// a view reads; user input still repaints through CPUI's own input path.
+    fn update_needs_redraw(&mut self) -> bool {
+        self.take_redraw_needed()
+    }
+
     fn close_requested(&mut self, window: Window) -> bool {
         if window == WINDOW_MAIN {
             // Closing MainWindow hides to tray (preserving docked anchor) instead of quitting.
@@ -432,6 +438,10 @@ fn run_at_with_launch(
         main_target_zoom: initial_zoom,
         theme_sync_dirty: false,
         locale_sync_dirty: false,
+        redraw_needed: true,
+        applied_dark_mode: [None; 3],
+        main_occluded_applied: false,
+        pending_main_occluded: None,
         phase: MainWindowPhase::hidden(initial_dock),
         drag: DragState::Idle,
         was_sizing: false,
@@ -443,10 +453,13 @@ fn run_at_with_launch(
         edge_progress: 0.0,
         edge_motion: None,
         pending_edge_reveal: false,
+        pending_edge_reveal_animated: false,
+        pending_main_paint_now: false,
         edge_watch_gen: 0,
         focus_hide: Default::default(),
         edge_hold: Default::default(),
         edge_since: Instant::now(),
+        edge_leave_since: None,
         file_dialog_active: false,
         pending_file_dialog: false,
         pending_files: Vec::new(),

@@ -19,7 +19,8 @@ use crate::{
 };
 use serde::Deserialize;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashSet,
+    marker::PhantomData,
     path::{Path, PathBuf},
 };
 
@@ -142,20 +143,64 @@ struct MayeItem {
     o: i64,
 }
 
+fn de_null_map_vec<'de, D, T>(deserializer: D) -> std::result::Result<Vec<(String, T)>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    struct MapVecVisitor<T>(PhantomData<T>);
+
+    impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for MapVecVisitor<T> {
+        type Value = Vec<(String, T)>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a map or null")
+        }
+
+        fn visit_unit<E>(self) -> std::result::Result<Self::Value, E> {
+            Ok(Vec::new())
+        }
+
+        fn visit_none<E>(self) -> std::result::Result<Self::Value, E> {
+            Ok(Vec::new())
+        }
+
+        fn visit_some<D>(self, deserializer: D) -> std::result::Result<Self::Value, D::Error>
+        where
+            D: serde::Deserializer<'de>,
+        {
+            deserializer.deserialize_map(self)
+        }
+
+        fn visit_map<A>(self, mut map: A) -> std::result::Result<Self::Value, A::Error>
+        where
+            A: serde::de::MapAccess<'de>,
+        {
+            let mut out = Vec::with_capacity(map.size_hint().unwrap_or(0));
+            while let Some((key, value)) = map.next_entry::<String, T>()? {
+                out.push((key, value));
+            }
+            Ok(out)
+        }
+    }
+
+    deserializer.deserialize_option(MapVecVisitor(PhantomData))
+}
+
 #[derive(serde::Deserialize)]
 struct MayeCategory {
     #[serde(default, deserialize_with = "de_null_default")]
     name: String,
     #[serde(default, deserialize_with = "de_null_default")]
     order: i64,
-    #[serde(default, deserialize_with = "de_null_default")]
-    item: HashMap<String, MayeItem>,
+    #[serde(default, deserialize_with = "de_null_map_vec")]
+    item: Vec<(String, MayeItem)>,
 }
 
 #[derive(serde::Deserialize)]
 struct MayeDatabase {
-    #[serde(default, deserialize_with = "de_null_default")]
-    data: HashMap<String, MayeCategory>,
+    #[serde(default, deserialize_with = "de_null_map_vec")]
+    data: Vec<(String, MayeCategory)>,
 }
 
 fn parse_maye_jdb(path: &Path) -> Result<ImportedData> {
@@ -179,30 +224,32 @@ fn parse_maye_jdb(path: &Path) -> Result<ImportedData> {
         )
     })?;
 
-    let mut categories: Vec<(i64, ImportedCategory)> = Vec::new();
+    let mut categories: Vec<(i64, usize, ImportedCategory)> = Vec::new();
     let mut warnings: Vec<String> = Vec::new();
 
-    for category in database.data.into_values() {
+    for (cat_idx, (_, category)) in database.data.into_iter().enumerate() {
         let category_name = category.name.trim();
         let category_name = if category_name.is_empty() {
             i18n::t("未命名分类", "Unnamed category").to_string()
         } else {
             category_name.to_string()
         };
-        let mut items: Vec<(i64, &String, &MayeItem)> = category
+        let mut items: Vec<(i64, usize, &str, &MayeItem)> = category
             .item
             .iter()
-            .map(|(item_id, item)| (item.o, item_id, item))
+            .enumerate()
+            .map(|(idx, (item_id, item))| (item.o, idx, item_id.as_str(), item))
             .collect();
         // Maye stores explicit timestamps or indexes in `o`; tie-break numeric string ids numerically.
-        items.sort_by(|a, b| {
+        items.sort_unstable_by(|a, b| {
             a.0.cmp(&b.0)
-                .then_with(|| a.1.parse::<u64>().ok().cmp(&b.1.parse::<u64>().ok()))
-                .then_with(|| a.1.cmp(b.1))
+                .then_with(|| a.2.parse::<u64>().ok().cmp(&b.2.parse::<u64>().ok()))
+                .then_with(|| a.2.cmp(b.2))
+                .then_with(|| a.1.cmp(&b.1))
         });
 
         let mut entries = Vec::new();
-        for (_, item_id, item) in items {
+        for (_, _, item_id, item) in items {
             match build_maye_entry(item, cfg_dir) {
                 Ok(entry) => entries.push(entry),
                 Err(error) => warnings.push(format!("{category_name} [{item_id}]: {error}")),
@@ -211,6 +258,7 @@ fn parse_maye_jdb(path: &Path) -> Result<ImportedData> {
         if !entries.is_empty() {
             categories.push((
                 category.order,
+                cat_idx,
                 ImportedCategory {
                     name: category_name,
                     entries,
@@ -219,13 +267,17 @@ fn parse_maye_jdb(path: &Path) -> Result<ImportedData> {
         }
     }
 
-    categories.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.name.cmp(&b.1.name)));
+    categories.sort_unstable_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| a.2.name.cmp(&b.2.name))
+            .then_with(|| a.1.cmp(&b.1))
+    });
     let data = ImportedData {
         source_id: MAYE_ID.to_string(),
         suggested_group_name: MAYE_IMPORTER.descriptor().group_name.to_string(),
         categories: categories
             .into_iter()
-            .map(|(_, category)| category)
+            .map(|(_, _, category)| category)
             .collect(),
         warnings,
     };

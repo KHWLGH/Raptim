@@ -85,6 +85,7 @@ impl Tray {
         let worker_state = Arc::clone(&state);
         let worker = thread::Builder::new()
             .name("Raptim tray".into())
+            .stack_size(256 * 1024)
             .spawn(move || {
                 if let Err(error) = run_tray(notify, worker_state, &ready) {
                     let _ = ready.send(Err(error));

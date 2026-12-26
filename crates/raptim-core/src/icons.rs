@@ -281,28 +281,49 @@ pub fn trim_jumbo_corner_padding(image: RgbaBuffer) -> RgbaBuffer {
     if width < 128 || height < 128 {
         return image;
     }
+    let corner_limit = (width.min(height) / 2).min(96) as usize;
+    let w = width as usize;
+    let h = height as usize;
+    let stride = w * 4;
+    let raw = image.as_raw();
+
+    // Fast rejection: any visible pixel outside the top-left corner box means this is a full-bleed
+    // icon, avoiding full-canvas coordinate divisions on normal 256px icons.
+    for y in corner_limit..h {
+        let row = &raw[y * stride..(y + 1) * stride];
+        if row.as_chunks::<4>().0.iter().any(|px| px[3] > 8) {
+            return image;
+        }
+    }
+    for y in 0..corner_limit {
+        let row = &raw[y * stride + corner_limit * 4..(y + 1) * stride];
+        if row.as_chunks::<4>().0.iter().any(|px| px[3] > 8) {
+            return image;
+        }
+    }
+
     let mut max_x = None;
     let mut max_y = 0u32;
-    for (x, y, px) in image.enumerate_pixels() {
-        if px[3] > 8 {
-            max_x = Some(max_x.map_or(x, |cur: u32| cur.max(x)));
-            max_y = max_y.max(y);
+    for y in 0..corner_limit {
+        let row = &raw[y * stride..y * stride + corner_limit * 4];
+        for (x, px) in row.as_chunks::<4>().0.iter().enumerate() {
+            if px[3] > 8 {
+                let x = x as u32;
+                max_x = Some(max_x.map_or(x, |cur: u32| cur.max(x)));
+                max_y = y as u32;
+            }
         }
     }
     let Some(max_x) = max_x else {
         return image;
     };
-    let corner_limit = (width.min(height) / 2).min(96);
-    if max_x < corner_limit && max_y < corner_limit {
-        let extent = (max_x + 1).max(max_y + 1);
-        let side = [32u32, 48, 64, 72, 96]
-            .into_iter()
-            .find(|&bucket| extent <= bucket)
-            .unwrap_or(corner_limit)
-            .min(width.min(height));
-        return image.crop(0, 0, side, side);
-    }
-    image
+    let extent = (max_x + 1).max(max_y + 1);
+    let side = [32u32, 48, 64, 72, 96]
+        .into_iter()
+        .find(|&bucket| extent <= bucket)
+        .unwrap_or(corner_limit as u32)
+        .min(width.min(height));
+    image.crop(0, 0, side, side)
 }
 
 fn shell_ring_stats(image: &RgbaBuffer, d: u32) -> (u32, u32, u32, u32) {
@@ -404,14 +425,25 @@ pub fn legacy_shell_frame_core_side(image: &RgbaBuffer) -> Option<u32> {
     }
     let (inset, _) = shell_frame_inset(image)?;
 
+    let max_core = (min_dim * 2) / 5;
+    let margin_x = width / 5;
+    let margin_y = height / 5;
+    let raw = image.as_raw();
+    let stride = width as usize * 4;
     let mut min_x = width;
     let mut min_y = height;
     let mut max_x = 0u32;
     let mut max_y = 0u32;
     let mut any_interior = false;
     for y in inset..height - inset {
-        for x in inset..width - inset {
-            if image.get_pixel(x, y)[3] > 16 {
+        let row = &raw[y as usize * stride + inset as usize * 4
+            ..y as usize * stride + (width - inset) as usize * 4];
+        for (dx, px) in row.as_chunks::<4>().0.iter().enumerate() {
+            if px[3] > 16 {
+                let x = inset + dx as u32;
+                if x < margin_x || x >= width - margin_x || y < margin_y || y >= height - margin_y {
+                    return None;
+                }
                 any_interior = true;
                 min_x = min_x.min(x);
                 min_y = min_y.min(y);
@@ -424,15 +456,7 @@ pub fn legacy_shell_frame_core_side(image: &RgbaBuffer) -> Option<u32> {
         return None;
     }
     let span = (max_x - min_x + 1).max(max_y - min_y + 1);
-    let max_core = (min_dim * 2) / 5;
-    let margin_x = width / 5;
-    let margin_y = height / 5;
-    if span > max_core
-        || min_x < margin_x
-        || max_x >= width - margin_x
-        || min_y < margin_y
-        || max_y >= height - margin_y
-    {
+    if span > max_core {
         return None;
     }
     Some(
@@ -570,7 +594,7 @@ pub fn decode_best_ico(bytes: &[u8]) -> Option<RgbaBuffer> {
             end,
         ));
     }
-    candidates.sort_by_key(|c| std::cmp::Reverse(c.0));
+    candidates.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.6.cmp(&b.6)));
     let session = wic::WicSession::new().ok()?;
     candidates.into_iter().find_map(|c| {
         decode_icon_frame(&session, &bytes[c.6..c.7], c.1, c.2, c.3, c.4, c.5)
@@ -888,7 +912,7 @@ impl<R: Read + Seek> PeIconTable<R> {
             // For grid preview thumbnails, prefer the smallest frame >= target_edge (with highest
             // color depth) so decoding hundreds of DLL icons avoids decompressing 256px PNGs when
             // crisp 48/64px frames already exist; fall back to the largest smaller frame.
-            frames.sort_by_key(|f| {
+            frames.sort_unstable_by_key(|f| {
                 let dim = f.0.0;
                 let covers = dim >= target_edge;
                 let dist = if covers {
@@ -901,10 +925,11 @@ impl<R: Read + Seek> PeIconTable<R> {
                     dist,
                     std::cmp::Reverse(f.0.2),
                     std::cmp::Reverse(f.0.3),
+                    f.6,
                 )
             });
         } else {
-            frames.sort_by_key(|f| std::cmp::Reverse(f.0));
+            frames.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.6.cmp(&b.6)));
         }
 
         for frame in frames {
@@ -1135,10 +1160,14 @@ struct Job {
     data: Vec<u8>,
 }
 
+const WORKER_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
 #[derive(Default)]
 struct JobQueue {
     jobs: VecDeque<Job>,
     shutdown: bool,
+    live_workers: usize,
+    exited_slots: Vec<usize>,
 }
 
 type SharedQueue = Arc<(Mutex<JobQueue>, Condvar)>;
@@ -1241,7 +1270,9 @@ pub struct Cache {
     queue: SharedQueue,
     sender: std::sync::mpsc::Sender<Decoded>,
     receiver: std::sync::mpsc::Receiver<Decoded>,
-    workers: Vec<std::thread::JoinHandle<()>>,
+    workers: Vec<Option<std::thread::JoinHandle<()>>>,
+    max_workers: usize,
+    idle_timeout: std::time::Duration,
     notify: Arc<Mutex<Box<dyn Fn() + Send>>>,
     active_generation: Arc<AtomicU64>,
     notified: Arc<AtomicBool>,
@@ -1255,11 +1286,14 @@ pub struct Cache {
 impl Cache {
     pub fn new(notify: impl Fn() + Send + 'static) -> Self {
         let (output, receiver) = std::sync::mpsc::channel();
+        let max_workers = std::thread::available_parallelism().map_or(2, |n| n.get().clamp(2, 4));
         Self {
             queue: Arc::new((Mutex::new(JobQueue::default()), Condvar::new())),
             sender: output,
             receiver,
             workers: Vec::new(),
+            max_workers,
+            idle_timeout: WORKER_IDLE_TIMEOUT,
             notify: Arc::new(Mutex::new(Box::new(notify))),
             active_generation: Arc::new(AtomicU64::new(0)),
             notified: Arc::new(AtomicBool::new(false)),
@@ -1317,13 +1351,16 @@ impl Cache {
             return;
         }
         let generation = self.generation;
-        self.ensure_workers();
-        if self.workers.is_empty() {
+        if !self.ensure_workers() {
             return;
         }
-        let (queue, condition) = &*self.queue;
-        let mut queue = queue.lock().unwrap();
-        if !queue.shutdown && queue.jobs.len() < 64 {
+        let (queue_lock, condition) = &*self.queue;
+        let mut respawn_needed = false;
+        {
+            let mut queue = queue_lock.lock().unwrap();
+            if queue.shutdown || queue.jobs.len() >= 64 {
+                return;
+            }
             queue.jobs.push_back(Job {
                 id,
                 key,
@@ -1332,31 +1369,87 @@ impl Cache {
                 data: bytes,
             });
             self.pending.insert((id, key, edge, generation));
+            if queue.live_workers == 0 {
+                respawn_needed = true;
+            } else {
+                condition.notify_one();
+            }
+        }
+        if respawn_needed {
+            // A worker timed out in the brief window between `ensure_workers` and pushing the job;
+            // re-spawn so the newly queued job is never stranded.
+            let _ = self.ensure_workers();
+            let (_, condition) = &*self.queue;
             condition.notify_one();
         }
     }
 
-    fn ensure_workers(&mut self) {
-        if !self.workers.is_empty() {
-            return;
+    fn ensure_workers(&mut self) -> bool {
+        let exited = {
+            let (lock, _) = &*self.queue;
+            let mut queue = lock.lock().unwrap();
+            if queue.shutdown {
+                return false;
+            }
+            let exited = std::mem::take(&mut queue.exited_slots);
+            if exited.is_empty() && queue.live_workers >= self.max_workers {
+                return true;
+            }
+            exited
+        };
+        if self.workers.len() < self.max_workers {
+            self.workers.resize_with(self.max_workers, || None);
         }
-        let count = std::thread::available_parallelism().map_or(2, |n| n.get().clamp(2, 4));
-        for worker_index in 0..count {
+        for slot in exited {
+            if let Some(handle) = self.workers.get_mut(slot).and_then(Option::take) {
+                let _ = handle.join();
+            }
+        }
+        for slot in 0..self.max_workers {
+            if self.workers[slot].is_some() {
+                continue;
+            }
+            {
+                let (lock, _) = &*self.queue;
+                let mut queue = lock.lock().unwrap();
+                if queue.shutdown {
+                    return false;
+                }
+                queue.live_workers += 1;
+            }
             let queue = Arc::clone(&self.queue);
             let output = self.sender.clone();
             let active_generation = Arc::clone(&self.active_generation);
             let notified = Arc::clone(&self.notified);
             let notify = Arc::clone(&self.notify);
-            if let Ok(worker) = std::thread::Builder::new()
-                .name(format!("icon-decode-{worker_index}"))
+            let idle_timeout = self.idle_timeout;
+            match std::thread::Builder::new()
+                .name(format!("icon-decode-{slot}"))
                 .stack_size(256 * 1024)
                 .spawn(move || {
-                    icon_worker(queue, output, active_generation, notified, notify);
-                })
-            {
-                self.workers.push(worker);
+                    icon_worker(
+                        slot,
+                        idle_timeout,
+                        queue,
+                        output,
+                        active_generation,
+                        notified,
+                        notify,
+                    );
+                }) {
+                Ok(worker) => {
+                    self.workers[slot] = Some(worker);
+                }
+                Err(_) => {
+                    let (lock, _) = &*self.queue;
+                    let mut queue = lock.lock().unwrap();
+                    queue.live_workers = queue.live_workers.saturating_sub(1);
+                }
             }
         }
+        let (lock, _) = &*self.queue;
+        let live = lock.lock().unwrap().live_workers;
+        live > 0
     }
     pub fn target_edge(&self) -> u32 {
         self.target_edge
@@ -1473,12 +1566,31 @@ impl Cache {
 }
 
 fn icon_worker(
+    slot: usize,
+    idle_timeout: std::time::Duration,
     queue: SharedQueue,
     output: std::sync::mpsc::Sender<Decoded>,
     active_generation: Arc<AtomicU64>,
     notified: Arc<AtomicBool>,
     notify: Arc<Mutex<Box<dyn Fn() + Send>>>,
 ) {
+    struct WorkerExitGuard {
+        slot: usize,
+        queue: SharedQueue,
+    }
+    impl Drop for WorkerExitGuard {
+        fn drop(&mut self) {
+            let (lock, _) = &*self.queue;
+            if let Ok(mut queue) = lock.lock() {
+                queue.live_workers = queue.live_workers.saturating_sub(1);
+                queue.exited_slots.push(self.slot);
+            }
+        }
+    }
+    let _exit_guard = WorkerExitGuard {
+        slot,
+        queue: Arc::clone(&queue),
+    };
     let session = wic::WicSession::new().ok();
     let mut decode_buf = Vec::new();
     let mut scratch = resample::ResampleScratch::default();
@@ -1493,7 +1605,11 @@ fn icon_worker(
                 if queue.shutdown {
                     return;
                 }
-                queue = condition.wait(queue).unwrap();
+                let (next_q, wait_res) = condition.wait_timeout(queue, idle_timeout).unwrap();
+                queue = next_q;
+                if wait_res.timed_out() && queue.jobs.is_empty() {
+                    return;
+                }
             }
         };
         if active_generation.load(Ordering::Acquire) != job.generation {
@@ -1579,7 +1695,7 @@ impl Drop for Cache {
             queue.jobs.clear();
             condition.notify_all();
         }
-        for worker in self.workers.drain(..) {
+        for worker in self.workers.drain(..).flatten() {
             let _ = worker.join();
         }
     }

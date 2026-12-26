@@ -809,6 +809,7 @@ fn pending_edge_reveal_defers_motion_until_post_show_sync() {
     app.position_restored = true;
     app.phase.dock_at(anchor, true);
     app.pending_edge_reveal = true;
+    app.pending_edge_reveal_animated = true;
     app.edge_progress = 1.0;
     app.edge_motion = None;
 
@@ -1019,4 +1020,172 @@ fn multi_window_dirty_editor_close_opens_discard_modal_and_escape_keeps_editor_o
     assert!(!mh.editor_state.discard_confirm);
     assert!(mh.editor_state.open);
     assert!(mh.is_visible(window_editor()));
+}
+
+#[test]
+fn docked_expanded_interaction_plan_eliminates_idle_62hz_polling() {
+    let now = Instant::now();
+
+    // Disabled edge-hide or blocked auto-collapse (pinned / search / modal / child) -> 0 Hz.
+    assert_eq!(
+        plan_docked_expanded_interaction(false, false, false, false, None, None, 300, now),
+        DockInteractionPlan::None
+    );
+    assert_eq!(
+        plan_docked_expanded_interaction(true, true, true, false, None, None, 300, now),
+        DockInteractionPlan::None
+    );
+
+    // Pointer inside main client area -> gentle 250 ms fallback (not 16 ms).
+    assert_eq!(
+        plan_docked_expanded_interaction(true, false, true, false, None, None, 300, now),
+        DockInteractionPlan::Fallback(DOCK_INSIDE_FALLBACK_INTERVAL)
+    );
+
+    // Active resize grace -> exact one-shot wakeup at grace deadline.
+    let grace = now + Duration::from_millis(500);
+    assert_eq!(
+        plan_docked_expanded_interaction(true, false, false, false, Some(grace), None, 300, now),
+        DockInteractionPlan::OneShot(grace)
+    );
+
+    // Pointer outside during leave-collapse countdown -> exact single wake_at deadline.
+    let left_at = now - Duration::from_millis(120);
+    assert_eq!(
+        plan_docked_expanded_interaction(true, false, false, false, None, Some(left_at), 300, now),
+        DockInteractionPlan::OneShot(left_at + Duration::from_millis(300))
+    );
+}
+
+#[test]
+fn should_poll_tick_flags_stops_poll_in_cloaked_dock_and_keeps_visible_strip_check() {
+    // Cloak collapsed (`strip == 0`), normal protection, no child windows -> 0 Hz poll.
+    assert!(!should_poll_tick_flags(
+        true, false, false, false, true, true, true, false, 0, false, false
+    ));
+    // Visible edge strip (`strip > 0`) -> keeps lightweight 500 ms fullscreen rect check.
+    assert!(should_poll_tick_flags(
+        true, false, false, false, true, true, true, false, 4, false, false
+    ));
+    // Cloak collapsed while protection is active -> keeps poll to detect fullscreen exit.
+    assert!(should_poll_tick_flags(
+        false, false, false, false, true, true, true, false, 0, true, false
+    ));
+    // Expanded docked window -> keeps poll.
+    assert!(should_poll_tick_flags(
+        true, false, false, false, true, true, false, false, 0, false, false
+    ));
+    // Hidden to tray (not docked, normal protection) -> 0 Hz poll.
+    assert!(!should_poll_tick_flags(
+        false, false, false, false, false, true, false, false, 0, false, false
+    ));
+}
+
+#[test]
+fn redraw_dirty_flag_stays_clean_on_noop_poll_and_marks_on_state_change() {
+    let (mut app, waker, _wakes) = crate::test_harness::new_headless_app_with_waker(false, true);
+    app.main_opened = true;
+    // Consume initial startup dirty bit.
+    assert!(app.take_redraw_needed());
+    assert!(!app.take_redraw_needed());
+
+    // No-op PollTick on hidden/idle window must NOT request a CPUI redraw.
+    app.events.send(AppEvent::PollTick);
+    let _ = cpui::doctest::update_with(&[WINDOW_MAIN], &[WINDOW_MAIN], &waker, |ctrl| {
+        app.on_update(ctrl);
+    });
+    assert!(!app.take_redraw_needed());
+
+    // State-changing StatusMessage must request a CPUI redraw.
+    app.events.send(AppEvent::Native(
+        NativeSignal::StatusMessage("ok".into()),
+        0,
+    ));
+    let _ = cpui::doctest::update_with(&[WINDOW_MAIN], &[WINDOW_MAIN], &waker, |ctrl| {
+        app.on_update(ctrl);
+    });
+    assert!(app.take_redraw_needed());
+    assert!(!app.take_redraw_needed());
+}
+
+#[test]
+fn initial_icon_prefetch_limit_stays_tight_and_dark_mode_sync_deduplicates() {
+    use raptim_core::model::LayoutMode;
+
+    let mut app = crate::test_harness::new_headless_app(false, true);
+    for mode in [
+        LayoutMode::IconGrid,
+        LayoutMode::Tile,
+        LayoutMode::RegularList,
+        LayoutMode::CompactList,
+    ] {
+        app.settings.set_default_layout_mode(mode);
+        let limit = app.initial_icon_prefetch_limit();
+        assert!(
+            (48..=64).contains(&limit),
+            "expected tight initial prefetch in 48..=64 for {mode:?}, got {limit}"
+        );
+    }
+
+    // Native dark-mode sync only fires on first HWND bind, polarity change, or HWND change.
+    assert!(app.should_sync_native_dark_mode(Some(0), 1001, false));
+    assert!(!app.should_sync_native_dark_mode(Some(0), 1001, false));
+    assert!(app.should_sync_native_dark_mode(Some(0), 1001, true));
+    assert!(!app.should_sync_native_dark_mode(Some(0), 1001, true));
+    assert!(app.should_sync_native_dark_mode(Some(0), 2002, true));
+    assert!(app.should_sync_native_dark_mode(Some(1), 3003, false));
+    assert!(!app.should_sync_native_dark_mode(Some(1), 3003, false));
+}
+
+#[test]
+fn pending_edge_reveal_unoccludes_and_exits_collapsed_fast_path() {
+    assert!(window_ops::should_mark_main_occluded(
+        CollapsedAppearance::Cloaked,
+        false
+    ));
+    assert!(!window_ops::should_mark_main_occluded(
+        CollapsedAppearance::Cloaked,
+        true
+    ));
+    assert!(!window_ops::should_mark_main_occluded(
+        CollapsedAppearance::StripOnly,
+        false
+    ));
+    assert!(!window_ops::should_mark_main_occluded(
+        CollapsedAppearance::Normal,
+        false
+    ));
+
+    let (mut app, waker, _) = crate::test_harness::new_headless_app_with_waker(false, true);
+    let rect = Rect {
+        x: 1520,
+        y: 120,
+        width: 400,
+        height: 540,
+    };
+    let work = Rect {
+        x: 0,
+        y: 0,
+        width: 1920,
+        height: 1040,
+    };
+    let anchor = DockAnchor::new(Edge::Right, rect, work, 1.0, "DISPLAY1".into());
+    app.settings.edge_hide = true;
+    app.settings.edge_strip_visible = false;
+    app.position_restored = true;
+    app.phase.dock_at(anchor, true);
+    app.edge_progress = 1.0;
+    app.edge_motion = None;
+    app.main_occluded_applied = true;
+
+    let _ = cpui::doctest::update_with(&[WINDOW_MAIN], &[], &waker, |ctrl| {
+        app.pending_edge_reveal = true;
+        app.pending_edge_reveal_animated = true;
+        app.sync_edge_appearance(ctrl);
+    });
+    assert!(
+        app.main_view.edge_moving,
+        "pending_edge_reveal must clear main_view's fully_collapsed blank fast path"
+    );
+    assert_eq!(app.pending_main_occluded, Some(false));
 }

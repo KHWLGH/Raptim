@@ -8,7 +8,9 @@
 use std::cell::RefCell;
 use std::f32::consts::TAU;
 
-use cpui_render::{Color, FillRule, Frame, LineCap, LineJoin, Path, Rect, Renderer, StrokeStyle};
+use cpui_render::{
+    Color, FillRule, Frame, LineCap, LineJoin, Path, Rect, StrokeStyle, VectorRasterizer,
+};
 use raptim_core::model::SystemAction;
 
 /// Minimum X/Y coordinate of the shared SVG viewBox (`viewBox="-5 -5 34 34"`).
@@ -30,11 +32,66 @@ pub enum PathCmd {
 }
 
 /// Static vector icon geometry and rounded-square badge RGB color for a [`SystemAction`].
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VectorIcon {
     pub badge_rgb: [u8; 3],
-    pub cmds: &'static [PathCmd],
+    ops: &'static [u8],
+    coords: &'static [i16],
 }
+
+/// Decoded iterator over a [`VectorIcon`]'s fixed-point command stream.
+#[derive(Clone, Debug)]
+pub struct PathCmdIter {
+    ops: &'static [u8],
+    coords: &'static [i16],
+    op_idx: usize,
+    coord_idx: usize,
+}
+
+impl Iterator for PathCmdIter {
+    type Item = PathCmd;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let &op = self.ops.get(self.op_idx)?;
+        self.op_idx += 1;
+        let decode = |v: i16| f32::from(v) / COORD_SCALE;
+        let cmd = match op {
+            0 => {
+                let x = decode(self.coords[self.coord_idx]);
+                let y = decode(self.coords[self.coord_idx + 1]);
+                self.coord_idx += 2;
+                PathCmd::MoveTo(x, y)
+            }
+            1 => {
+                let x = decode(self.coords[self.coord_idx]);
+                let y = decode(self.coords[self.coord_idx + 1]);
+                self.coord_idx += 2;
+                PathCmd::LineTo(x, y)
+            }
+            2 => {
+                let c = &self.coords[self.coord_idx..self.coord_idx + 6];
+                self.coord_idx += 6;
+                PathCmd::CubicTo(
+                    decode(c[0]),
+                    decode(c[1]),
+                    decode(c[2]),
+                    decode(c[3]),
+                    decode(c[4]),
+                    decode(c[5]),
+                )
+            }
+            _ => PathCmd::Close,
+        };
+        Some(cmd)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let rem = self.ops.len() - self.op_idx;
+        (rem, Some(rem))
+    }
+}
+
+impl ExactSizeIterator for PathCmdIter {}
 
 impl VectorIcon {
     /// Returns the opaque [`Color`] of the icon's rounded-square badge.
@@ -43,6 +100,29 @@ impl VectorIcon {
         let [r, g, b] = self.badge_rgb;
         Color::hex(((r as u32) << 16) | ((g as u32) << 8) | (b as u32))
     }
+
+    /// Returns an iterator over the decoded [`PathCmd`] commands in SVG viewBox coordinates.
+    #[must_use]
+    pub const fn cmds(self) -> PathCmdIter {
+        PathCmdIter {
+            ops: self.ops,
+            coords: self.coords,
+            op_idx: 0,
+            coord_idx: 0,
+        }
+    }
+
+    /// Returns the number of path commands in this icon.
+    #[must_use]
+    pub const fn len(self) -> usize {
+        self.ops.len()
+    }
+
+    /// Returns `true` if this icon has no path commands.
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.ops.is_empty()
+    }
 }
 
 include!(concat!(env!("OUT_DIR"), "/system_icons_data.rs"));
@@ -50,10 +130,11 @@ include!(concat!(env!("OUT_DIR"), "/system_icons_data.rs"));
 /// Returns the static vector icon definition for `action`.
 #[must_use]
 pub fn vector_icon(action: SystemAction) -> VectorIcon {
-    let (badge_rgb, start, end) = ICON_META[icon_index(action)];
+    let (badge_rgb, op_start, op_end, coord_start) = ICON_META[icon_index(action)];
     VectorIcon {
         badge_rgb,
-        cmds: &ALL_CMDS[usize::from(start)..usize::from(end)],
+        ops: &ALL_OPS[usize::from(op_start)..usize::from(op_end)],
+        coords: &ALL_COORDS[usize::from(coord_start)..],
     }
 }
 
@@ -105,7 +186,7 @@ pub fn write_icon_path(action: SystemAction, bounds: Rect, path: &mut Path) {
     let map_x = |vx: f32| square.x + (vx - VIEWBOX_MIN) * scale;
     let map_y = |vy: f32| square.y + (vy - VIEWBOX_MIN) * scale;
 
-    for &cmd in vector_icon(action).cmds {
+    for cmd in vector_icon(action).cmds() {
         match cmd {
             PathCmd::MoveTo(x, y) => {
                 path.move_to(map_x(x), map_y(y));
@@ -141,7 +222,6 @@ pub fn build_icon_path(action: SystemAction, bounds: Rect) -> Path {
 
 thread_local! {
     static PATH_SCRATCH: RefCell<Path> = const { RefCell::new(Path::new()) };
-    static OFFSCREEN_RENDERER: RefCell<Option<Renderer>> = const { RefCell::new(None) };
 }
 
 /// Paints the rounded-square badge and white foreground strokes for `action` into `frame` within
@@ -186,16 +266,10 @@ fn render_offscreen_rgba(
     if edge == 0 {
         return (0, 0, Vec::new());
     }
-    let snapshot = OFFSCREEN_RENDERER.with(|cell| {
-        let mut slot = cell.borrow_mut();
-        let renderer = slot.get_or_insert_with(|| {
-            Renderer::offscreen(1.0, 1.0, 1.0, Color::hex(0x00_0000))
-                .expect("cpui-render offscreen renderer requires a usable system font")
-        });
-        let side = edge as f32;
-        let bounds = Rect::new(0.0, 0.0, side, side);
-        renderer.draw_transparent(side, side, |frame| draw(frame, bounds))
-    });
+    let side = edge as f32;
+    let bounds = Rect::new(0.0, 0.0, side, side);
+    let mut rasterizer = VectorRasterizer::new();
+    let snapshot = rasterizer.draw_transparent(side, side, 1.0, |frame| draw(frame, bounds));
 
     let mut rgba = Vec::with_capacity(snapshot.pixels.len() * 4);
     for &argb in &snapshot.pixels {
@@ -498,10 +572,10 @@ mod tests {
 
     use super::*;
 
-    fn hash_cmds(cmds: &[PathCmd]) -> u64 {
+    fn hash_cmds(cmds: PathCmdIter) -> u64 {
         let mut hasher = DefaultHasher::new();
         cmds.len().hash(&mut hasher);
-        for &cmd in cmds {
+        for cmd in cmds {
             match cmd {
                 PathCmd::MoveTo(x, y) => {
                     0u8.hash(&mut hasher);
@@ -575,7 +649,7 @@ mod tests {
         let mut seen_hashes = HashSet::new();
         for &action in SystemAction::ALL {
             let icon = vector_icon(action);
-            assert!(!icon.cmds.is_empty(), "{action:?} has empty cmds");
+            assert!(!icon.is_empty(), "{action:?} has empty cmds");
 
             // Badge RGB must match the source SVG in raptim-core verbatim (proves exact ordering).
             let expected_rgb =
@@ -591,7 +665,7 @@ mod tests {
                 "{action:?} invalid white badge"
             );
 
-            for &cmd in icon.cmds {
+            for cmd in icon.cmds() {
                 let coords: &[f32] = match cmd {
                     PathCmd::MoveTo(x, y) | PathCmd::LineTo(x, y) => &[x, y],
                     PathCmd::CubicTo(x1, y1, x2, y2, x, y) => &[x1, y1, x2, y2, x, y],
@@ -605,7 +679,7 @@ mod tests {
                 }
             }
 
-            let h = hash_cmds(icon.cmds);
+            let h = hash_cmds(icon.cmds());
             assert!(
                 seen_hashes.insert(h),
                 "{action:?} collides with another icon's geometry hash"
@@ -852,9 +926,8 @@ mod tests {
 
     #[test]
     fn paint_system_icon_centers_within_non_square_bounds_and_ignores_degenerate() {
-        let mut renderer =
-            Renderer::offscreen(1.0, 1.0, 1.0, Color::hex(0x00_0000)).expect("offscreen renderer");
-        let snap = renderer.draw_transparent(60.0, 36.0, |frame| {
+        let mut rasterizer = VectorRasterizer::new();
+        let snap = rasterizer.draw_transparent(60.0, 36.0, 1.0, |frame| {
             // Degenerate bounds must be a silent no-op.
             paint_system_icon(
                 SystemAction::Shutdown,
@@ -883,13 +956,15 @@ mod tests {
 
     #[test]
     fn static_table_size_is_compact() {
-        let cmds_bytes = std::mem::size_of_val(&ALL_CMDS);
+        let ops_bytes = std::mem::size_of_val(&ALL_OPS);
+        let coords_bytes = std::mem::size_of_val(&ALL_COORDS);
         let meta_bytes = std::mem::size_of_val(&ICON_META);
-        let total_bytes = cmds_bytes + meta_bytes;
+        let total_bytes = ops_bytes + coords_bytes + meta_bytes;
         assert!(
-            total_bytes < 32 * 1024,
-            "static table unexpectedly large: {total_bytes} bytes ({} cmds)",
-            ALL_CMDS.len()
+            total_bytes < 8 * 1024,
+            "static table unexpectedly large: {total_bytes} bytes ({} ops, {} coords)",
+            ALL_OPS.len(),
+            ALL_COORDS.len()
         );
     }
 

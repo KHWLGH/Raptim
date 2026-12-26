@@ -97,11 +97,16 @@ fn icon_links(html: &str, page: &Url) -> Vec<Url> {
         {
             let declared = declared_edge(&names);
             let touch = rel.contains("apple-touch") && declared == 0;
-            found.push((if touch { TOUCH_ICON_EDGE } else { declared }, resolved));
+            let idx = found.len();
+            found.push((
+                if touch { TOUCH_ICON_EDGE } else { declared },
+                idx,
+                resolved,
+            ));
         }
     }
-    found.sort_by_key(|entry| std::cmp::Reverse(entry.0));
-    found.into_iter().map(|(_, url)| url).collect()
+    found.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    found.into_iter().map(|(_, _, url)| url).collect()
 }
 
 /// Every `<link …>` body in the document as a lowercased copy and the original. ASCII

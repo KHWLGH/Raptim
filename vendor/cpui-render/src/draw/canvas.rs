@@ -480,12 +480,15 @@ impl Stroke {
 /// Physical pixels the stroke may cover; `None` when `shapes` is empty.
 pub(crate) fn stroke_area(shapes: &[Stroke], width: f32, scale: f32) -> Option<IRect> {
     let half = width * scale / 2.0;
-    shapes.iter().map(|s| s.pixel_area(half, scale)).reduce(|a, b| IRect {
-        x0: a.x0.min(b.x0),
-        y0: a.y0.min(b.y0),
-        x1: a.x1.max(b.x1),
-        y1: a.y1.max(b.y1),
-    })
+    shapes
+        .iter()
+        .map(|s| s.pixel_area(half, scale))
+        .reduce(|a, b| IRect {
+            x0: a.x0.min(b.x0),
+            y0: a.y0.min(b.y0),
+            x1: a.x1.max(b.x1),
+            y1: a.y1.max(b.y1),
+        })
 }
 
 /// Shorter spans of a shadow row blend pixel by pixel: finding their constant part costs more
@@ -843,7 +846,10 @@ impl Canvas<'_> {
         for (tile, r) in tiles.into_iter().zip(radii) {
             for y in tile.y0..tile.y1 {
                 let py = y as f32 + 0.5;
-                let row = self.span(y, tile.x0, tile.x1).iter_mut().zip(saved.by_ref());
+                let row = self
+                    .span(y, tile.x0, tile.x1)
+                    .iter_mut()
+                    .zip(saved.by_ref());
                 for (x, (p, &backdrop)) in (tile.x0..).zip(row) {
                     let d = rounded_distance(area, r, x as f32 + 0.5, py);
                     match ((0.5 - d).clamp(0.0, 1.0) * 255.0) as u32 {
@@ -986,30 +992,11 @@ impl Canvas<'_> {
             return;
         };
         let (w, cols) = (area.width(), v.width());
-        let alpha = ALPHA;
 
         for y in v.y0..v.y1 {
             let src = (y - area.y0) as usize * w + (v.x0 - area.x0) as usize;
-            let pixels = self.row(y, v).iter_mut().zip(&data[src..src + cols]);
-
-            if opacity == 255 {
-                for (p, &m) in pixels {
-                    *p = if alpha {
-                        mix_alpha(*p, color, u32::from(m))
-                    } else {
-                        mix(*p, color, u32::from(m))
-                    };
-                }
-            } else {
-                for (p, &m) in pixels {
-                    let sa = div255(opacity * u32::from(m));
-                    *p = if alpha {
-                        mix_alpha(*p, color, sa)
-                    } else {
-                        mix(*p, color, sa)
-                    };
-                }
-            }
+            let mask = &data[src..src + cols];
+            wide::coverage_span::<ALPHA>(self.row(y, v), mask, color, opacity);
         }
     }
 
@@ -1076,26 +1063,15 @@ impl Canvas<'_> {
 
     /// [`Self::rgba`] with the canvas mode fixed, so that its loops do not branch on it.
     fn rgba_as<const ALPHA: bool>(&mut self, area: IRect, data: &[u8], opacity: u32, clip: IRect) {
-        let Some(v) = self.visible(area, clip) else {
+        let Some(v) = self.visible(area, clip).filter(|_| opacity > 0) else {
             return;
         };
         let (w, cols) = (area.width(), v.width());
-        let alpha = ALPHA;
 
         for y in v.y0..v.y1 {
             let src = ((y - area.y0) as usize * w + (v.x0 - area.x0) as usize) * 4;
-
-            for (p, rgba) in
-                self.row(y, v).iter_mut().zip(data[src..src + cols * 4].as_chunks::<4>().0)
-            {
-                let [r, g, b, a] = rgba.map(u32::from);
-                let color = (a << 24) | (r << 16) | (g << 8) | b;
-                *p = if alpha {
-                    blend_alpha(*p, color, opacity)
-                } else {
-                    blend(*p, color, opacity)
-                };
-            }
+            let rgba = &data[src..src + cols * 4];
+            wide::rgba_span::<ALPHA>(self.row(y, v), rgba, opacity);
         }
     }
 
@@ -1242,7 +1218,10 @@ impl Canvas<'_> {
 
     pub(crate) fn visible(&self, area: IRect, clip: IRect) -> Option<IRect> {
         let canvas = IRect::new(0, 0, self.width as i32, self.height as i32);
-        let v = area.intersect(clip).intersect(canvas).intersect(self.region);
+        let v = area
+            .intersect(clip)
+            .intersect(canvas)
+            .intersect(self.region);
         (!v.is_empty()).then_some(v)
     }
 

@@ -18,7 +18,7 @@ Raptim 是面向 Windows 的本地快速启动器，基于 **Rust（Edition 2024
 | --- | --- |
 | `src/main.rs` · `src/lib.rs` | 根包薄入口（`raptim_cpui::run()`）与重导出库入口（`pub use raptim_core::*; pub use raptim_cpui;`） |
 | `crates/raptim-core/` | 零 UI 依赖的核心业务与 Windows 原生平台层（23 个模块：模型、SQLite 存储、去重、搜索、`pinyin_table`、`url_norm`、`data_import`、WIC/重采样图标、策略、`summon`、停靠、窗口缩放几何、菜单树、诊断脱敏、纯 Rust `zip_read` 与 `platform/` 全部 Win32 实现含 `updater.rs`） |
-| `crates/raptim-icons-vec/` | 编译期纯 `std` 将 42 项 `ui/icons/system/*.svg` 转为静态矢量路径表（约 22.1 KiB `.rodata`，零 `resvg`）并经 `cpui-render` 光栅化 |
+| `crates/raptim-icons-vec/` | 编译期纯 `std` 将 42 项 `ui/icons/system/*.svg` 转为静态定点矢量命令流（约 6.15 KiB `.rodata`，零 `resvg`）并经无字体 `cpui-render` `VectorRasterizer` 光栅化 |
 | `crates/raptim-cpui/` | CPUI 桌面前端与离屏渲染（`shell` Win32 桥接与 `0xD1A6` 子类、`dock_loop` 主状态机、`state`、`theme` Fluent 令牌、`icons` 位图缓存、`ui_helpers` 非泛型 UI 构件、`views/{main,editor,settings,tools}_view` 与 `offscreen` 模块） |
 | `vendor/cpui/` · `vendor/cpui-render/` | 随仓 vendored 的 CPUI 0.4.0 与 `cpui-render 0.4.0`（Apache-2.0，保留各自 `LICENSE` 与 `NOTICE`），经根 `Cargo.toml` `[patch.crates-io]` 接管，包含 Windows 集成补丁、零扫描字体直连、空闲 DIB 释放与 `&mut dyn` 去单态化优化 |
 | `ui/icons/` | 应用图标 `raptim.ico`、42 项 `ui/icons/system/*.svg` 矢量源及辅助图标资源 |

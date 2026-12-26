@@ -4,10 +4,11 @@
 use super::{
     DelaySliderSpec, card_divider, commit, delay_slider_row,
     logic::{self, SettingErrorTarget},
-    setting_row_210, settings_card, stepper_button, strip_width_value_box, switch_row,
+    settings_card, stepper_button, strip_width_value_box, switch_row,
 };
 use crate::state::{AppEvent, CpuiApp, UiCommand};
 use crate::theme::FluentPalette;
+use crate::ui_helpers;
 use cpui::Ui;
 use raptim_core::{hotkey, i18n, model::Settings};
 
@@ -32,7 +33,7 @@ pub(super) fn render_summon_window_tab(
         palette,
         i18n::t("键盘呼出", "Keyboard Summon"),
         None,
-        |ui| {
+        &mut |ui| {
             let recording_any = app.settings_state.recording_hotkey
                 || app.settings_state.recording_pin_shortcut
                 || app.editor_state.recording_keystroke;
@@ -69,13 +70,13 @@ pub(super) fn render_summon_window_tab(
                 } else {
                     app.settings.hotkey.clone()
                 };
-                setting_row_210(
+                ui_helpers::setting_row_210(
                     ui,
                     palette,
                     i18n::t("呼出热键", "Global hotkey"),
                     None,
                     show_warning,
-                    |ui| {
+                    &mut |ui| {
                         let rec_btn = ui.button(&rec_label).w(128);
                         let rec_btn = if recording {
                             rec_btn.primary()
@@ -148,7 +149,7 @@ pub(super) fn render_summon_window_tab(
         palette,
         i18n::t("鼠标呼出", "Mouse Summon"),
         None,
-        |ui| {
+        &mut |ui| {
             let mid_on = app.settings.middle_click_summon;
             if let Some(v) = switch_row(
                 ui,
@@ -166,13 +167,13 @@ pub(super) fn render_summon_window_tab(
 
             if mid_on {
                 let mut long_press = app.settings.middle_click_long_press;
-                setting_row_210(
+                ui_helpers::setting_row_210(
                     ui,
                     palette,
                     i18n::t("触发方式", "Trigger mode"),
                     None,
                     true,
-                    |ui| {
+                    &mut |ui| {
                         if ui
                             .segmented(&mut long_press)
                             .w_fill()
@@ -190,13 +191,13 @@ pub(super) fn render_summon_window_tab(
                 );
 
                 let mut scope = app.settings.middle_click_scope.min(1);
-                setting_row_210(
+                ui_helpers::setting_row_210(
                     ui,
                     palette,
                     i18n::t("生效范围", "Scope"),
                     None,
                     true,
-                    |ui| {
+                    &mut |ui| {
                         if ui
                             .segmented(&mut scope)
                             .w_fill()
@@ -268,15 +269,15 @@ pub(super) fn render_summon_window_tab(
         palette,
         i18n::t("呼出位置与贴边收纳", "Summon Position & Edge Docking"),
         None,
-        |ui| {
+        &mut |ui| {
             let mut summon_pos = app.settings.effective_summon_position();
-            setting_row_210(
+            ui_helpers::setting_row_210(
                 ui,
                 palette,
                 i18n::t("呼出位置", "Summon position"),
                 None,
                 true,
-                |ui| {
+                &mut |ui| {
                     if ui
                         .segmented(&mut summon_pos)
                         .w_fill()
@@ -370,13 +371,13 @@ pub(super) fn render_summon_window_tab(
                     .strip_width_draft
                     .unwrap_or(applied_width)
                     .clamp(1, 12);
-                setting_row_210(
+                ui_helpers::setting_row_210(
                     ui,
                     palette,
                     i18n::t("露边宽度", "Strip width"),
                     Some(strip_desc),
                     true,
-                    |ui| {
+                    &mut |ui| {
                         let resp = ui
                             .slider(&mut draft_width, 1u32..=12u32)
                             .step(1)
@@ -510,7 +511,7 @@ pub(super) fn render_summon_window_tab(
         palette,
         i18n::t("窗口与固定", "Window & Pin"),
         None,
-        |ui| {
+        &mut |ui| {
             // Always on top (persisted independently in local_state, uses platform::topmost only)
             if let Some(v) = switch_row(
                 ui,
@@ -564,13 +565,13 @@ pub(super) fn render_summon_window_tab(
                 } else {
                     app.settings.pin_shortcut.clone()
                 };
-                setting_row_210(
+                ui_helpers::setting_row_210(
                     ui,
                     palette,
                     i18n::t("固定快捷键", "Pin shortcut"),
                     None,
                     true,
-                    |ui| {
+                    &mut |ui| {
                         let rec_btn = ui.button(&rec_label).w(128);
                         let rec_btn = if recording {
                             rec_btn.primary()
@@ -606,13 +607,13 @@ pub(super) fn render_summon_window_tab(
                 card_divider(ui, palette);
             }
 
-            setting_row_210(
+            ui_helpers::setting_row_210(
                 ui,
                 palette,
                 i18n::t("主窗口位置", "Main window position"),
                 None,
                 false,
-                |ui| {
+                &mut |ui| {
                     if ui
                         .button(i18n::t("恢复窗口位置", "Restore window position"))
                         .outline()

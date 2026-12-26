@@ -232,39 +232,38 @@ Raptim 可以集中管理常用的程序、文件、文件夹、网址和系统�
 
 ## 性能与轻量化实测
 
-单文件体积与依赖精简数据来自当前 CPUI 工作区 `x86_64-pc-windows-gnu`（Zig CC）发布构建实测，启动、运行期内存与热路径数据来自同机 **300 条项目** 夹具基准（`scripts/perf-baseline.ps1`，完整前后对照见 [性能基准与边界](docs/PERFORMANCE.md)）。个人真实大库长期驻留及浏览器拖放、混合 DPI、游戏勿扰等交互仍需人工真机验收。
+单文件体积与依赖精简数据来自当前 `0.3.9` 工作区 `x86_64-pc-windows-gnu`（Zig CC，`scripts/verify.ps1 -Release` 含 `--remap-path-prefix`）发布构建实测，静默运行期与热路径数据来自同机 **300 条项目** 夹具基准（`scripts/perf-baseline.ps1`，完整前后对照及 `d2646b9` 历史可见启动基线见 [性能基准与边界](docs/PERFORMANCE.md)）。个人真实大库长期驻留及浏览器拖放、混合 DPI、贴边无闪展开、游戏勿扰等交互仍需人工真机验收。
 
 <table width="100%">
   <tr>
     <td width="25%" align="center">
-      <h3>4.70 MiB</h3>
-      <sub>单文件发布体积 · 7z 约 1.75 MiB</sub>
+      <h3>4.92 MiB</h3>
+      <sub>0.3.9 单文件体积 · 7z 约 1.84 MiB</sub>
     </td>
     <td width="25%" align="center">
-      <h3>300 包</h3>
-      <sub>Cargo.lock 依赖数（原 562，↓ 46.6%）</sub>
+      <h3>299 包</h3>
+      <sub>Cargo.lock 依赖数（原 562，↓ 46.8%）</sub>
     </td>
     <td width="25%" align="center">
-      <h3>2.92 MiB</h3>
-      <sub>--silent 夹具私有内存（可见 6.54 MiB）</sub>
+      <h3>2.93 MiB</h3>
+      <sub>--silent 夹具私有内存（0 ms 空闲 CPU）</sub>
     </td>
     <td width="25%" align="center">
-      <h3>0.015 ms</h3>
-      <sub>300 条拼音多词检索（14.7 µs/次）</sub>
+      <h3>0.009 ms</h3>
+      <sub>300 条拼音多词检索（9.2 µs/次）</sub>
     </td>
   </tr>
 </table>
 
 | 指标 | 实测基线 | 关键机制 |
 | --- | ---: | --- |
-| Release 单文件体积（CPUI · GNU/Zig） | **4.70 MiB**（4,923,392 B） | `opt-level = "z"` + `lto = true` + `strip = true` + vendored CPUI 0.4.0 / `cpui-render 0.4.0`（`&mut dyn` 去单态化）+ Windows WIC + 编译期矢量路径（零 `resvg`）+ 内嵌 56 KiB 拼音表 + 零外部依赖 URL 规范化 + SQLite 裁剪；较 GNU Slint 基线（13.37 MiB）↓ **64.9%**，较 `0.2.3` MSVC Slint（12.77 MiB）↓ **63.2%** |
-| 7z（`-mx=9`）分发压缩体积 | **1.75 MiB**（1,838,339 B） | `.text` 3.66 MiB / `.rdata` 862.5 KiB / `.rsrc` 66.0 KiB，较迁移前 ~4.71 MiB ↓ **62.8%** |
-| `Cargo.lock` 依赖包总数 | **300**（原 562） | ↓ **46.6%**（-262 包；Windows x64 第三方依赖 90 个），零 `slint` / `parley` / `resvg` / `image` / `png` / `flate2` / `url` / `idna` / `pinyin` / `cpui-icons` / `icu_segmenter*` / `miniz_oxide` / `adler2` |
-| 启动至首次输入空闲（300 条夹具） | **39.6 ms**（`--silent` **35.0 ms**） | 较 Slint 基线（50.0 / 41.5 ms）↓ **20.8%** / **15.7%**；直连 `%SystemRoot%\Fonts` 与 `msyh.ttc` 索引（零字体目录扫描）+ 托盘与钩子延后初始化 |
-| 静置私有内存（300 条夹具） | **2.92 MiB**（可见 **6.54 MiB**） | `--silent` 2,988 KiB（↓ **34.6%** vs. 4,570 KiB，8 线程，10 s 空闲 CPU **0 ms**）；可见启动稳定后 6,702 KiB（↓ **42.6%** vs. 11,668 KiB，空闲自动释放 DIB 缓冲） |
-| 36 图标视口解码（48 / 64 px）与元数据刷新 | **1.26 / 1.29 ms** · **0.244 ms** | WIC + SSE2 预乘重采样较 Slint 基线（6.13 / 8.57 ms）↓ **79.5%** / **85.0%**；`entries_meta` 走 `PRAGMA data_version` 覆盖索引快路径 |
-| 300 条拼音多词检索 | **0.015 ms**（6 组共 88.2 µs） | 内嵌约 56 KiB 静态拼音查表 + 单次分配 NUL 字符区懒索引（均值 14.7 µs/次） |
-| 隐藏态轮询 / 置顶滑帧改框 | **0 次 / 0 笔** | 隐藏态零轮询等待系统唤醒；「始终置顶」贴边滑动全程无改框写入 |
+| Release 单文件体积（`0.3.9` · GNU/Zig） | **4.92 MiB**（5,157,888 B） | `opt-level = "z"` + `lto = true` + `strip = true` + `--remap-path-prefix` + vendored CPUI 0.4.0 / `cpui-render 0.4.0`（`&mut dyn` 去单态化、无 `unicode-properties`）+ Windows WIC + 6.15 KiB 定点矢量路径（零 `resvg`）+ `.rsrc` 徽标直读 + SQLite 裁剪；较 `0.3.8`（5,238,784 B）↓ **79.0 KiB**，较 GNU Slint 基线（13.37 MiB）↓ **63.2%**，较 `0.2.3` MSVC Slint（12.77 MiB）↓ **61.5%** |
+| 7z（`-mx=9`）分发压缩体积 | **1.84 MiB**（1,933,445 B） | `.text` 3.92 MiB / `.rdata` 826.5 KiB / `.pdata` 101.0 KiB / `.rsrc` 64.0 KiB，较迁移前 ~4.71 MiB ↓ **60.8%** |
+| `Cargo.lock` 依赖包总数 | **299**（原 562） | ↓ **46.8%**（-263 包；Windows x64 第三方依赖 89 个），零 `slint` / `parley` / `resvg` / `image` / `png` / `flate2` / `url` / `idna` / `pinyin` / `cpui-icons` / `icu_segmenter*` / `unicode-properties` / `miniz_oxide` / `adler2` |
+| 静默启动与静置私有内存（300 条夹具） | **2.93 MiB**（**55.1 ms** 输入空闲） | `--silent` 2,996 KiB（8 线程、173 句柄、10 s 空闲 CPU **0 ms**，较 Slint 4,570 KiB ↓ **34.4%**）；历史 `d2646b9` 可见启动稳定后 **6.54 MiB**（6,702 KiB，↓ **42.6%** vs. 11,668 KiB） |
+| 36 图标视口解码（1,000 项，48 / 64 px）与元数据刷新 | **1.01 / 0.95 ms** · **0.253 ms** | WIC + SSE2 半透明反预乘与 L1 环形缓冲重采样，解码线程空闲 5 s 自动退出；`entries_meta` 走 `PRAGMA data_version` 覆盖索引快路径 |
+| 300 / 1,000 条拼音多词检索 | **0.009 / 0.031 ms**（6 组 55.4 / 188.0 µs） | 连续文本 Arena + 轻量 64 位指纹 + 提升式 SSE2 子串过滤（较 `d2646b9` 88.2 / 307.5 µs ↓ **37.2% / 38.9%**）；无变更 `sync` 降至 **7.9 / 25.8 µs**（↓ **54.9% / 59.4%**） |
+| 空闲展开唤醒 / 隐藏态轮询 / 置顶滑帧改框 | **0 Hz / 0 次 / 0 笔** | 贴边展开静止/固定态停用 62.5 Hz 空转轮询，无露边条收纳与隐藏态零轮询并回收共享缓存；「始终置顶」贴边滑动全程无改框写入 |
 
 ```mermaid
 xychart-beta
@@ -299,12 +298,12 @@ flowchart LR
 
 | 技术层 | 选型 | 选型原因 |
 | --- | --- | --- |
-| 核心语言与工作区 | Rust 1.92+（Edition 2024）多 crate 工作区 | 拆分为薄根二进制 `raptim`、零 UI 核心 `raptim-core`、编译期矢量图标 `raptim-icons-vec` 与前端 `raptim-cpui`；发布构建启用 `opt-level = "z"`、`lto = true` 与 `strip = true`，生成 5.00 MiB 单文件 `.exe` |
-| 界面与渲染 | Vendored CPUI 0.4.0 & `cpui-render 0.4.0`（Apache-2.0、CPU 软件渲染、`winit` 0.30、`softbuffer`、`AccessKit`、自定义 Fluent 主题） | 纯 Rust 即时模式 CPU 软件渲染，避开 WebView / Electron 的浏览器进程开销与 GPU 显存常驻；`vendor/cpui` 与 `vendor/cpui-render` 包含 Windows 集成补丁、零扫描字体直连、空闲 DIB 释放与 `&mut dyn` 去单态化优化 |
-| 图像与矢量图标 | Windows 原生 WIC + 纯 Rust 重采样器 + `raptim-icons-vec` | 直接调用系统 WIC 编解码 PNG/JPEG/ICO 并配合预乘 Alpha 重采样器，无需 `image` 依赖；42 项 Lucide 系统动作 SVG 在编译期降为静态矢量路径（约 22.1 KiB `.rodata`，零 `resvg`） |
+| 核心语言与工作区 | Rust 1.92+（Edition 2024）多 crate 工作区 | 拆分为薄根二进制 `raptim`、零 UI 核心 `raptim-core`、编译期矢量图标 `raptim-icons-vec` 与前端 `raptim-cpui`；发布构建启用 `opt-level = "z"`、`lto = true`、`strip = true` 与 `--remap-path-prefix`，生成 4.92 MiB 单文件 `.exe` |
+| 界面与渲染 | Vendored CPUI 0.4.0 & `cpui-render 0.4.0`（Apache-2.0、CPU 软件渲染、`winit` 0.30、`softbuffer`、`AccessKit`、自定义 Fluent 主题） | 纯 Rust 即时模式 CPU 软件渲染，避开 WebView / Electron 的浏览器进程开销与 GPU 显存常驻；`vendor/cpui` 与 `vendor/cpui-render` 包含 Windows 集成补丁、显式 SSE2 混合、滚动像素搬移、零扫描字体直连、空闲 DIB 与共享缓存释放及 `&mut dyn` 去单态化优化 |
+| 图像与矢量图标 | Windows 原生 WIC + 纯 Rust 重采样器 + `raptim-icons-vec` | 直接调用系统 WIC 编解码 PNG/JPEG/ICO 并配合 SSE2 预乘 Alpha 重采样器，无需 `image` 依赖；42 项 Lucide 系统动作 SVG 在编译期降为静态定点矢量命令流（**6.15 KiB** `.rodata`，经无字体轻量 `VectorRasterizer` 光栅化，零 `resvg`） |
 | 本地存储 | `rusqlite`（内嵌 SQLite，WAL 模式） | 内置单文件数据库即可存下全部配置、分组和图标，不依赖外部服务；通过 `.cargo/config.toml` 裁掉 FTS、RTree、JSON1 等未用模块控制体积 |
 | Windows 系统集成 | `windows` 0.62 | 直接调用 Win32 Shell、DWM、WIC、OLE 拖放、全局热键、系统托盘、原生对话框、剪贴板与 WinHTTP |
-| 精简依赖策略 | `serde` / `serde_json`、`base64`、`thiserror` + 内嵌拼音表与 Win32 IDN URL 规范化 | 内嵌约 56 KiB `mozillazg/pinyin-data` 静态查表并以 Win32 IDN 替代 `url`/`idna`/`pinyin`，`Cargo.lock` 收敛至 300 个包（Windows x64 第三方依赖 90 个），耗时任务全部在后台线程处理 |
+| 精简依赖策略 | `serde` / `serde_json`、`base64`、`thiserror` + 内嵌拼音表与 Win32 IDN URL 规范化 | 内嵌约 56 KiB `mozillazg/pinyin-data` 静态查表并以 Win32 IDN 替代 `url`/`idna`/`pinyin`，移除 `unicode-properties`，`Cargo.lock` 收敛至 299 个包（Windows x64 第三方依赖 89 个），耗时任务全部在后台线程处理 |
 
 更多模块分工、线程模型与 Win32 窗口边界见[技术架构](docs/ARCHITECTURE.md)。
 
@@ -312,7 +311,7 @@ flowchart LR
 
 ### 下载使用
 
-前往 [GitHub Releases](https://github.com/KHWLGH/Raptim/releases) 下载 `Raptim-0.3.8-windows-x64.zip` 和同版本的 `SHA256SUMS.txt`。在下载目录运行 `Get-FileHash .\Raptim-0.3.8-windows-x64.zip -Algorithm SHA256`，将结果与清单中同名文件的哈希对照（忽略大小写）。一致后解压并运行 `raptim.exe`。数据默认保存在同级目录的 `raptim.db` 中。从 0.3.5 起，后续版本可直接在「设置 → 数据与关于」中一键原地更新（仍保留手动下载兜底）。
+前往 [GitHub Releases](https://github.com/KHWLGH/Raptim/releases) 下载 `Raptim-0.3.9-windows-x64.zip` 和同版本的 `SHA256SUMS.txt`。在下载目录运行 `Get-FileHash .\Raptim-0.3.9-windows-x64.zip -Algorithm SHA256`，将结果与清单中同名文件的哈希对照（忽略大小写）。一致后解压并运行 `raptim.exe`。数据默认保存在同级目录的 `raptim.db` 中。从 0.3.5 起，后续版本可直接在「设置 → 数据与关于」中一键原地更新（仍保留手动下载兜底）。
 
 从 0.1.6 升级前，请先备份数据库，退出程序后再替换 `raptim.exe`。旧版不识别新增的项目类型和设置字段，回退时请使用升级前的备份。
 
@@ -348,7 +347,7 @@ cargo run --release --locked
 | [技术架构](docs/ARCHITECTURE.md) | 模块划分、事件模型、SQLite 存储结构、防打扰状态机与窗口边界 |
 | [开发与构建](docs/DEVELOPMENT.md) | 环境要求、编译配置、无头验证脚本、测试边界与更新日志流程 |
 | [性能基准与边界](docs/PERFORMANCE.md) | 存储与启动实测数据、图标缓存策略及 DWM 合成器已知边界 |
-| [更新日志](CHANGELOG.md) | 版本发布索引与各版本变更记录（最新 [0.3.8](changelog/0.3.8/zh-CN.md) · [English](changelog/0.3.8/en-US.md)） |
+| [更新日志](CHANGELOG.md) | 版本发布索引与各版本变更记录（最新 [0.3.9](changelog/0.3.9/zh-CN.md) · [English](changelog/0.3.9/en-US.md)） |
 | [许可证 (Apache-2.0)](LICENSE) · [第三方组件](THIRD_PARTY_NOTICES.md) | Apache License 2.0 协议全文、直接依赖许可核查与内置资产归属 |
 
 <details>

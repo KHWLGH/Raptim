@@ -17,6 +17,9 @@ const METHOD_DEFLATE: u16 = 8;
 const FLAG_ENCRYPTED: u16 = 1;
 
 const MAX_BITS: usize = 15;
+const FAST_BITS: usize = 9;
+const FAST_SIZE: usize = 1 << FAST_BITS;
+const FAST_MASK: u64 = (FAST_SIZE as u64) - 1;
 const MAX_LCODES: usize = 286;
 const MAX_DCODES: usize = 30;
 const CODE_LENGTH_ORDER: [usize; 19] = [
@@ -85,6 +88,21 @@ impl<'a> BitReader<'a> {
         }
     }
 
+    #[inline]
+    fn fill_bits(&mut self) {
+        while self.bit_count <= 56 && self.pos < self.src.len() {
+            self.bit_buf |= u64::from(self.src[self.pos]) << self.bit_count;
+            self.pos += 1;
+            self.bit_count += 8;
+        }
+    }
+
+    #[inline]
+    fn consume_bits(&mut self, n: u8) {
+        self.bit_buf >>= n;
+        self.bit_count -= n;
+    }
+
     fn ensure_bits(&mut self, n: u8) -> Result<(), String> {
         while self.bit_count < n {
             if self.pos >= self.src.len() {
@@ -97,14 +115,16 @@ impl<'a> BitReader<'a> {
         Ok(())
     }
 
+    #[inline]
     fn read_bits(&mut self, n: u8) -> Result<u32, String> {
         if n == 0 {
             return Ok(0);
         }
-        self.ensure_bits(n)?;
+        if self.bit_count < n {
+            self.ensure_bits(n)?;
+        }
         let val = (self.bit_buf & ((1u64 << n) - 1)) as u32;
-        self.bit_buf >>= n;
-        self.bit_count -= n;
+        self.consume_bits(n);
         Ok(val)
     }
 
@@ -141,13 +161,27 @@ impl<'a> BitReader<'a> {
     }
 }
 
+#[inline]
+fn reverse_bits(mut code: u32, len: usize) -> usize {
+    let mut rev = 0usize;
+    for _ in 0..len {
+        rev = (rev << 1) | ((code & 1) as usize);
+        code >>= 1;
+    }
+    rev
+}
+
 struct Huffman {
     counts: [u16; MAX_BITS + 1],
     symbols: Vec<u16>,
+    /// 9-bit primary LSB-first lookup table: `0` means miss (>9 bits or invalid);
+    /// non-zero encodes `(code_len << 12) | symbol`.
+    fast: [u16; FAST_SIZE],
 }
 
 impl Huffman {
-    /// Builds a canonical Huffman table matching Mark Adler's `puff.c`.
+    /// Builds a canonical Huffman table matching Mark Adler's `puff.c`, plus a 9-bit
+    /// primary lookup table for fast decoding of short codes.
     /// Rejects oversubscribed trees (`left < 0`); allows incomplete/empty trees
     /// (needed for valid DEFLATE streams whose distance alphabet is unused).
     fn construct(lengths: &[u8]) -> Result<Self, String> {
@@ -161,10 +195,12 @@ impl Huffman {
                 .checked_add(1)
                 .ok_or_else(|| "Huffman count overflow".to_string())?;
         }
+        let mut fast = [0u16; FAST_SIZE];
         if counts[0] as usize == lengths.len() {
             return Ok(Self {
                 counts,
                 symbols: Vec::new(),
+                fast,
             });
         }
         let mut left = 1i32;
@@ -189,10 +225,52 @@ impl Huffman {
                 offsets[l] += 1;
             }
         }
-        Ok(Self { counts, symbols })
+
+        // Populate the 9-bit fast lookup table for canonical code lengths 1..=FAST_BITS.
+        let mut code = 0u32;
+        let mut sym_idx = 0usize;
+        for (len, &raw_count) in counts.iter().enumerate().take(FAST_BITS + 1).skip(1) {
+            let count = raw_count as usize;
+            let step = 1usize << len;
+            for _ in 0..count {
+                let sym = symbols[sym_idx];
+                sym_idx += 1;
+                let entry = ((len as u16) << 12) | sym;
+                let mut slot = reverse_bits(code, len);
+                while slot < FAST_SIZE {
+                    fast[slot] = entry;
+                    slot += step;
+                }
+                code += 1;
+            }
+            code <<= 1;
+        }
+
+        Ok(Self {
+            counts,
+            symbols,
+            fast,
+        })
     }
 
+    #[inline]
     fn decode(&self, reader: &mut BitReader<'_>) -> Result<u16, String> {
+        if reader.bit_count < FAST_BITS as u8 {
+            reader.fill_bits();
+        }
+        let entry = self.fast[(reader.bit_buf & FAST_MASK) as usize];
+        if entry != 0 {
+            let len = (entry >> 12) as u8;
+            if reader.bit_count >= len {
+                reader.consume_bits(len);
+                return Ok(entry & 0x0FFF);
+            }
+        }
+        self.decode_slow(reader)
+    }
+
+    #[cold]
+    fn decode_slow(&self, reader: &mut BitReader<'_>) -> Result<u16, String> {
         let mut code = 0i32;
         let mut first = 0i32;
         let mut index = 0usize;
@@ -318,11 +396,16 @@ fn decode_codes(
             if out.len().checked_add(len).is_none_or(|next| next > max_out) {
                 return Err("DEFLATE output exceeds allowed size".into());
             }
-            // Byte-by-byte copy handles overlapping RLE matches cleanly.
-            out.reserve(len);
-            for copy_from in (out.len() - dist..).take(len) {
-                let b = out[copy_from];
-                out.push(b);
+            let start = out.len() - dist;
+            if dist >= len {
+                out.extend_from_within(start..start + len);
+            } else {
+                // Byte-by-byte copy handles overlapping RLE matches cleanly.
+                out.reserve(len);
+                for copy_from in (start..).take(len) {
+                    let b = out[copy_from];
+                    out.push(b);
+                }
             }
         } else {
             return Err("invalid DEFLATE literal/length symbol".into());
@@ -330,10 +413,17 @@ fn decode_codes(
     }
 }
 
-/// Decompresses an RFC 1951 raw DEFLATE stream, failing if output exceeds `max_out`.
-pub fn inflate_raw(src: &[u8], max_out: usize) -> Result<Vec<u8>, String> {
+/// Caps initial output preallocation so a forged ZIP header claiming a huge uncompressed size
+/// for a tiny compressed payload cannot trigger an OOM zip-bomb allocation.
+#[inline]
+fn safe_inflate_prealloc(src_len: usize, max_out: usize, hint: usize) -> usize {
+    let ratio_cap = src_len.saturating_mul(6).max(65_536);
+    hint.min(max_out).min(ratio_cap)
+}
+
+fn inflate_raw_with_hint(src: &[u8], max_out: usize, hint: usize) -> Result<Vec<u8>, String> {
     let mut reader = BitReader::new(src);
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(safe_inflate_prealloc(src.len(), max_out, hint));
     loop {
         let bfinal = reader.read_bits(1)?;
         let btype = reader.read_bits(2)?;
@@ -366,6 +456,11 @@ pub fn inflate_raw(src: &[u8], max_out: usize) -> Result<Vec<u8>, String> {
             return Ok(out);
         }
     }
+}
+
+/// Decompresses an RFC 1951 raw DEFLATE stream, failing if output exceeds `max_out`.
+pub fn inflate_raw(src: &[u8], max_out: usize) -> Result<Vec<u8>, String> {
+    inflate_raw_with_hint(src, max_out, src.len().saturating_mul(2))
 }
 
 fn read_u16(bytes: &[u8], offset: usize) -> Result<u16, String> {
@@ -528,7 +623,7 @@ pub fn extract_whitelisted(
                 payload.to_vec()
             }
             METHOD_DEFLATE => {
-                let out = inflate_raw(payload, max_bytes)?;
+                let out = inflate_raw_with_hint(payload, max_bytes, expected_len)?;
                 if out.len() != expected_len {
                     return Err(format!("ZIP deflated entry size mismatch: {key}"));
                 }
@@ -817,6 +912,36 @@ mod tests {
         // Flip a byte inside stored payload (after LFH 30 + name len 7 = offset 37)
         bad_crc[37] ^= 0xFF;
         assert!(extract_whitelisted(&bad_crc, &[("license", 1024)]).is_err());
+    }
+
+    #[test]
+    fn inflate_non_overlapping_copy_and_safe_prealloc_cap() {
+        // Non-overlapping back-reference (dist=6 >= len=6): "abcdef" + copy(dist=6, len=6) -> "abcdefabcdef"
+        let mut stream = build_stored_block(b"abcdef", false);
+        let mut w = BitWriter::new();
+        w.write_bits(1, 1); // bfinal
+        w.write_bits(1, 2); // fixed Huffman
+        fixed_literal(&mut w, 260); // length 6
+        w.write_rev_bits(4, 5); // dist code 4 -> base 5, 1 extra bit
+        w.write_bits(1, 1); // dist = 5 + 1 = 6
+        fixed_literal(&mut w, 256); // EOB
+        stream.extend_from_slice(&w.finish());
+        assert_eq!(inflate_raw(&stream, 64).unwrap(), b"abcdefabcdef");
+
+        // Bomb-safe prealloc cap: tiny compressed input with huge declared hint caps at 64 KiB.
+        assert_eq!(
+            safe_inflate_prealloc(128, 32 * 1024 * 1024, 32 * 1024 * 1024),
+            65_536
+        );
+        // Large compressed input allows up to 6x src_len (bounded by hint and max_out).
+        assert_eq!(
+            safe_inflate_prealloc(100_000, 32 * 1024 * 1024, 500_000),
+            500_000
+        );
+        assert_eq!(
+            safe_inflate_prealloc(100_000, 32 * 1024 * 1024, 1_000_000),
+            600_000
+        );
     }
 
     #[test]

@@ -54,7 +54,7 @@ impl Frame<'_> {
     ) {
         let (kind, style, size) = font.parts();
         let width = cell * cells as f32;
-        let resolved = self.glyphs.lookup_styled(kind, style, size, c);
+        let resolved = self.glyphs_mut().lookup_styled(kind, style, size, c);
         let synthesized = (self.slanted(style, resolved.slot), resolved.widen);
         let found = (resolved.slot, resolved.glyph);
         // A line or block as wide as its cell is stretched to the pixels of the cell, so that
@@ -147,7 +147,8 @@ impl Frame<'_> {
             raster: Raster::Grayscale,
             hinted: self.hinted(slot, quarters),
         };
-        let Some(measured) = self.glyphs.get(key, size_px, size, self.gamma) else {
+        let gamma = self.gamma;
+        let Some(measured) = self.glyphs_mut().get(key, size_px, size, gamma) else {
             return;
         };
         let (mut left, mut width_px, mut draw_size) =
@@ -163,7 +164,7 @@ impl Frame<'_> {
                 // The width says how much to take off, but not what slant and soft edges add.
                 key.squeeze = squeeze_for(room, width_px);
                 loop {
-                    let Some(narrowed) = self.glyphs.get(key, size_px, size, self.gamma) else {
+                    let Some(narrowed) = self.glyphs_mut().get(key, size_px, size, gamma) else {
                         return;
                     };
                     (left, width_px) = (i32::from(narrowed.left), i32::from(narrowed.width));
@@ -181,7 +182,7 @@ impl Frame<'_> {
                     draw_size = q as f32 / 4.0;
                     let (quarters, size_px) = crate::text::quantize(draw_size * s);
                     (key.size, key.hinted) = (quarters, self.hinted(slot, quarters));
-                    let Some(scaled) = self.glyphs.get(key, size_px, size, self.gamma) else {
+                    let Some(scaled) = self.glyphs_mut().get(key, size_px, size, gamma) else {
                         return;
                     };
                     (left, width_px) = (i32::from(scaled.left), i32::from(scaled.width));
@@ -259,7 +260,7 @@ impl Frame<'_> {
     ) {
         let (kind, style, size) = font.letter_spacing(0.0).parts();
         let dir = Some(Direction::of(text));
-        let line = self.glyphs.line(kind, style, size, text, dir);
+        let line = self.glyphs_mut().line(kind, style, size, text, dir);
         let offset = ((cell * cells as f32 - line.width) / 2.0).max(0.0);
         self.draw_line(style, size, (x + offset, baseline), &line, color, clip);
     }
@@ -284,7 +285,7 @@ impl Frame<'_> {
         dir: Direction,
         each: impl FnMut(TextCluster),
     ) {
-        self.glyphs.clusters(font.parts(), text, dir, each);
+        self.glyphs_mut().clusters(font.parts(), text, dir, each);
     }
 
     /// Draws the emoji sequence `unit` in `cells` cells of `cell` logical pixels from `x`, and
@@ -319,7 +320,7 @@ impl Frame<'_> {
         color: Color,
         clip: Rect,
     ) -> bool {
-        let Some(shaped) = self.glyphs.shaped(size, unit) else {
+        let Some(shaped) = self.glyphs_mut().shaped(size, unit) else {
             return false;
         };
         let room = cell * cells.max(1) as f32;
@@ -374,7 +375,7 @@ impl Frame<'_> {
         clip: Rect,
     ) -> bool {
         let (kind, style, size) = font.parts();
-        let Some(ligated) = self.glyphs.ligatures(kind, style.italic, size, run) else {
+        let Some(ligated) = self.glyphs_mut().ligatures(kind, style.italic, size, run) else {
             return false;
         };
         for &(at, glyph, dx, dy) in &ligated.glyphs {

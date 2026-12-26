@@ -147,10 +147,12 @@ impl Store {
         };
         // Fail visibly on damaged payload/settings. Never silently replace user data.
         let (validated, stale_dup_keys, snapshot_version) = store.read_initial_state()?;
-        validate_library(
+        // SQLite's `entries.id INTEGER PRIMARY KEY` already enforces unique row IDs.
+        validate_library_inner(
             &validated.collections,
             &validated.entries,
             &validated.settings,
+            false,
         )?;
         store.update_stale_dup_keys(stale_dup_keys)?;
         store.last_entry_count = validated.entries.len();
@@ -434,31 +436,48 @@ impl Store {
             },
         )?
         .into_iter();
-        for entry in selected {
-            if let Some(dest) = destination {
-                let entry_id = entry.id;
-                let mut updated = entry;
-                updated.collection_id = dest;
-                updated.position = position;
-                if copy {
+        if let Some(dest) = destination {
+            if copy {
+                let mut insert = tx.prepare_cached(
+                    "INSERT INTO entries(id,collection_id,payload,position,icon,dup_key) SELECT ?6,?1,?2,?3,icon,?4 FROM entries WHERE id=?5",
+                )?;
+                for entry in selected {
+                    let entry_id = entry.id;
+                    let mut updated = entry;
+                    updated.collection_id = dest;
+                    updated.position = position;
                     updated.id = 0;
+                    let payload = Self::payload_of(&updated)?;
+                    let dup_key = self.dup_key(&updated);
+                    insert.execute(params![
+                        dest,
+                        payload,
+                        position,
+                        dup_key,
+                        entry_id,
+                        copy_ids.next().unwrap()
+                    ])?;
+                    position += 1;
                 }
-                let payload = Self::payload_of(&updated)?;
-                let dup_key = self.dup_key(&updated);
-                if copy {
-                    tx.execute(
-                        "INSERT INTO entries(id,collection_id,payload,position,icon,dup_key) SELECT ?6,?1,?2,?3,icon,?4 FROM entries WHERE id=?5",
-                        params![dest, payload, position, dup_key, entry_id, copy_ids.next().unwrap()],
-                    )?;
-                } else {
-                    tx.execute(
-                        "UPDATE entries SET collection_id=?1,payload=?2,position=?3,dup_key=?4 WHERE id=?5",
-                        params![dest, payload, position, dup_key, entry_id],
-                    )?;
-                }
-                position += 1;
             } else {
-                tx.execute("DELETE FROM entries WHERE id=?1", [entry.id])?;
+                let mut update = tx.prepare_cached(
+                    "UPDATE entries SET collection_id=?1,payload=?2,position=?3,dup_key=?4 WHERE id=?5",
+                )?;
+                for entry in selected {
+                    let entry_id = entry.id;
+                    let mut updated = entry;
+                    updated.collection_id = dest;
+                    updated.position = position;
+                    let payload = Self::payload_of(&updated)?;
+                    let dup_key = self.dup_key(&updated);
+                    update.execute(params![dest, payload, position, dup_key, entry_id])?;
+                    position += 1;
+                }
+            }
+        } else {
+            let mut delete = tx.prepare_cached("DELETE FROM entries WHERE id=?1")?;
+            for entry in selected {
+                delete.execute([entry.id])?;
             }
         }
         tx.commit()?;
@@ -485,6 +504,7 @@ impl Store {
         }
         let append = |text: &str, dst: &mut String| {
             if text.is_ascii() {
+                dst.reserve(text.len());
                 dst.extend(text.bytes().map(|byte| {
                     char::from(if byte == b'/' {
                         b'\\'
@@ -521,7 +541,7 @@ impl Store {
             Target::Url { .. }
             | Target::App { .. }
             | Target::SystemAction { .. }
-            | Target::Keystroke { .. } => out.push_str(&target.duplicate_key()),
+            | Target::Keystroke { .. } => target.write_non_path_duplicate_key_into(out),
             Target::Program {
                 path,
                 arguments,
@@ -856,7 +876,7 @@ impl Store {
     fn entry_positions(&self) -> Result<Vec<(i64, i64)>> {
         let mut statement = self
             .conn
-            .prepare("SELECT id,collection_id FROM entries ORDER BY position,id")?;
+            .prepare_cached("SELECT id,collection_id FROM entries ORDER BY position,id")?;
         let rows = statement.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
@@ -1878,11 +1898,11 @@ impl Store {
         let index = order.iter().position(|e| *e == before).unwrap();
         order.insert(index + usize::from(after), id);
         let tx = self.conn.transaction()?;
-        for (position, id) in order.iter().enumerate() {
-            tx.execute(
-                "UPDATE entries SET position=?1 WHERE id=?2",
-                params![position as i64, id],
-            )?;
+        {
+            let mut update = tx.prepare_cached("UPDATE entries SET position=?1 WHERE id=?2")?;
+            for (position, id) in order.iter().enumerate() {
+                update.execute(params![position as i64, id])?;
+            }
         }
         tx.commit()?;
         Ok(())
@@ -1972,11 +1992,11 @@ impl Store {
                 params![dest_collection, next_payload, new_pos, dup_key, id],
             )?;
         }
-        for (position, eid) in order.iter().enumerate() {
-            tx.execute(
-                "UPDATE entries SET position=?1 WHERE id=?2",
-                params![position as i64, eid],
-            )?;
+        {
+            let mut update = tx.prepare_cached("UPDATE entries SET position=?1 WHERE id=?2")?;
+            for (position, eid) in order.iter().enumerate() {
+                update.execute(params![position as i64, eid])?;
+            }
         }
         tx.commit()?;
         Ok(id)
@@ -2004,11 +2024,11 @@ impl Store {
             .collect();
         order.push(id);
         let tx = self.conn.transaction()?;
-        for (position, eid) in order.iter().enumerate() {
-            tx.execute(
-                "UPDATE entries SET position=?1 WHERE id=?2",
-                params![position as i64, eid],
-            )?;
+        {
+            let mut update = tx.prepare_cached("UPDATE entries SET position=?1 WHERE id=?2")?;
+            for (position, eid) in order.iter().enumerate() {
+                update.execute(params![position as i64, eid])?;
+            }
         }
         tx.commit()?;
         Ok(())
@@ -2036,11 +2056,11 @@ impl Store {
         }
         siblings.swap(index, next as usize);
         let tx = self.conn.transaction()?;
-        for (position, eid) in siblings.iter().enumerate() {
-            tx.execute(
-                "UPDATE entries SET position=?1 WHERE id=?2",
-                params![position as i64, eid],
-            )?;
+        {
+            let mut update = tx.prepare_cached("UPDATE entries SET position=?1 WHERE id=?2")?;
+            for (position, eid) in siblings.iter().enumerate() {
+                update.execute(params![position as i64, eid])?;
+            }
         }
         tx.commit()?;
         Ok(())
@@ -2058,7 +2078,19 @@ impl Store {
     }
     /// Resolve relative targets against the destination, including when the snapshot lives elsewhere.
     fn restore_keys(base: &Path, data: &Export) -> Result<Vec<String>> {
-        validate_export(data)?;
+        if data.format_version != SCHEMA_VERSION {
+            return Err(Error::Invalid(match crate::i18n::locale() {
+                crate::i18n::Locale::ZhCn => format!(
+                    "此导出文件为版本 {}，Raptim 只能恢复版本 {SCHEMA_VERSION} 的导出",
+                    data.format_version
+                ),
+                crate::i18n::Locale::EnUs => format!(
+                    "Export format version is {}; Raptim only supports version {SCHEMA_VERSION}.",
+                    data.format_version
+                ),
+            }));
+        }
+        validate_library(&data.collections, &data.entries, &data.settings)?;
         let keys: Vec<_> = data
             .entries
             .iter()
@@ -2079,29 +2111,39 @@ impl Store {
         Ok(keys)
     }
     pub fn restore(&mut self, data: &Export) -> Result<()> {
-        self.replace_library(data, None)
+        let keys = Self::restore_keys(&self.base, data)?;
+        self.replace_library_with_keys(data, &keys, None)
     }
     fn replace_library(&mut self, data: &Export, icon_source: Option<&Connection>) -> Result<()> {
         let keys = Self::restore_keys(&self.base, data)?;
+        self.replace_library_with_keys(data, &keys, icon_source)
+    }
+    fn replace_library_with_keys(
+        &mut self,
+        data: &Export,
+        keys: &[String],
+        icon_source: Option<&Connection>,
+    ) -> Result<()> {
         let tx = self.conn.transaction()?;
         tx.execute("DELETE FROM entries", [])?;
         tx.execute("DELETE FROM collections WHERE parent_id IS NOT NULL", [])?;
         tx.execute("DELETE FROM collections", [])?;
-        for collection in data
-            .collections
-            .iter()
-            .filter(|c| c.parent_id.is_none())
-            .chain(data.collections.iter().filter(|c| c.parent_id.is_some()))
         {
-            tx.execute(
-                "INSERT INTO collections VALUES(?1,?2,?3,?4)",
-                params![
+            let mut insert_col =
+                tx.prepare_cached("INSERT INTO collections VALUES(?1,?2,?3,?4)")?;
+            for collection in data
+                .collections
+                .iter()
+                .filter(|c| c.parent_id.is_none())
+                .chain(data.collections.iter().filter(|c| c.parent_id.is_some()))
+            {
+                insert_col.execute(params![
                     collection.id,
                     collection.parent_id,
                     collection.name.trim(),
                     collection.position
-                ],
-            )?;
+                ])?;
+            }
         }
         let mut insert = tx.prepare_cached("INSERT INTO entries(id,collection_id,payload,position,icon,dup_key) VALUES(?1,?2,?3,?4,?5,?6)")?;
         for (entry, dup_key) in data.entries.iter().zip(keys) {
@@ -2118,7 +2160,7 @@ impl Store {
                 Self::payload_of(entry)?,
                 entry.position,
                 icon.as_slice(),
-                dup_key
+                dup_key.as_str()
             ])?;
         }
         drop(insert);
@@ -2173,11 +2215,11 @@ impl Store {
             .collect();
         let at = ids.iter().position(|c| *c == before).unwrap();
         ids.insert(at + usize::from(after), id);
-        for (position, cid) in ids.iter().enumerate() {
-            tx.execute(
-                "UPDATE collections SET position=?1 WHERE id=?2",
-                params![position as i64, cid],
-            )?;
+        {
+            let mut update = tx.prepare_cached("UPDATE collections SET position=?1 WHERE id=?2")?;
+            for (position, cid) in ids.iter().enumerate() {
+                update.execute(params![position as i64, cid])?;
+            }
         }
         tx.commit()?;
         Ok(())
@@ -2302,6 +2344,9 @@ impl Store {
                 [destination],
                 |r| r.get(0),
             )?;
+            let mut update = tx.prepare_cached(
+                "UPDATE entries SET collection_id=?1,payload=?2,position=?3 WHERE id=?4",
+            )?;
             for (offset, (entry, dup_key)) in moving_entries.iter().enumerate() {
                 if !taken.insert(dup_key.clone()) {
                     return Err(Error::Invalid(match crate::i18n::locale() {
@@ -2317,10 +2362,12 @@ impl Store {
                 let mut entry = entry.clone();
                 entry.collection_id = destination;
                 entry.position = position;
-                tx.execute(
-                    "UPDATE entries SET collection_id=?1,payload=?2,position=?3 WHERE id=?4",
-                    params![destination, Self::payload_of(&entry)?, position, entry.id],
-                )?;
+                update.execute(params![
+                    destination,
+                    Self::payload_of(&entry)?,
+                    position,
+                    entry.id
+                ])?;
             }
         }
 
@@ -2396,30 +2443,51 @@ impl Store {
             rusqlite::TransactionBehavior::Immediate,
         )?;
         let linked = Self::linked_set_in(&tx)?;
-        let mut stmt =
-            tx.prepare("SELECT id,collection_id,payload FROM entries ORDER BY position,id")?;
-        let mut entries: Vec<(i64, String)> = stmt
-            .query_map([], |r| {
-                let entry: Entry = json_from_row(r, 2)?;
-                Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, entry))
-            })?
-            .filter_map(|row| match row {
-                Ok((id, collection_id, entry))
-                    if selected.contains(&collection_id) && !linked.contains(&collection_id) =>
-                {
-                    Some(Ok((id, entry.name.to_lowercase())))
-                }
-                Ok(_) => None,
-                Err(e) => Some(Err(e.into())),
-            })
-            .collect::<std::result::Result<Vec<_>, crate::model::Error>>()?;
-        drop(stmt);
-        entries.sort_by(|(aid, aname), (bid, bname)| (aname, *aid).cmp(&(bname, *bid)));
-        for (position, (id, _)) in entries.into_iter().enumerate() {
-            tx.execute(
-                "UPDATE entries SET position=?1 WHERE id=?2",
-                params![position as i64, id],
+        let target_ids: Vec<i64> = selected
+            .iter()
+            .copied()
+            .filter(|id| !linked.contains(id))
+            .collect();
+        if target_ids.is_empty() {
+            return Ok(());
+        }
+        let mut entries: Vec<(i64, String)> = if target_ids.len() == 1 {
+            let mut stmt = tx.prepare_cached(
+                "SELECT id,payload FROM entries WHERE collection_id=?1 ORDER BY position,id",
             )?;
+            let mut rows = stmt.query([target_ids[0]])?;
+            let mut list = Vec::new();
+            while let Some(r) = rows.next()? {
+                let id: i64 = r.get(0)?;
+                let entry: Entry = json_from_row(r, 1)?;
+                list.push((id, entry.name.to_lowercase()));
+            }
+            list
+        } else {
+            let mut stmt = tx.prepare_cached(
+                "SELECT id,collection_id,payload FROM entries ORDER BY position,id",
+            )?;
+            let mut rows = stmt.query([])?;
+            let mut list = Vec::new();
+            while let Some(r) = rows.next()? {
+                let collection_id: i64 = r.get(1)?;
+                if !selected.contains(&collection_id) || linked.contains(&collection_id) {
+                    continue;
+                }
+                let id: i64 = r.get(0)?;
+                let entry: Entry = json_from_row(r, 2)?;
+                list.push((id, entry.name.to_lowercase()));
+            }
+            list
+        };
+        entries.sort_unstable_by(|(aid, aname), (bid, bname)| {
+            aname.cmp(bname).then_with(|| aid.cmp(bid))
+        });
+        {
+            let mut update = tx.prepare_cached("UPDATE entries SET position=?1 WHERE id=?2")?;
+            for (position, (id, _)) in entries.into_iter().enumerate() {
+                update.execute(params![position as i64, id])?;
+            }
         }
         tx.commit()?;
         Ok(())
@@ -2706,6 +2774,15 @@ fn validate_library(
     items: &[Entry],
     settings: &Settings,
 ) -> Result<()> {
+    validate_library_inner(collections, items, settings, true)
+}
+
+fn validate_library_inner(
+    collections: &[Collection],
+    items: &[Entry],
+    settings: &Settings,
+    check_entry_id_uniqueness: bool,
+) -> Result<()> {
     if collections.len() > MAX_COLLECTIONS || items.len() > MAX_ENTRIES {
         return Err(Error::Invalid(
             crate::i18n::t(
@@ -2758,21 +2835,36 @@ fn validate_library(
             ));
         }
     }
-    let mut entries = HashSet::with_capacity(items.len());
-    for e in items {
-        e.validate()?;
-        if e.id <= 0
-            || e.id > i32::MAX as i64
-            || !entries.insert(e.id)
-            || !ids.contains(&e.collection_id)
-        {
-            return Err(Error::Invalid(
-                crate::i18n::t(
-                    "项目编号重复或分类不存在",
-                    "Duplicate item ID or missing category.",
-                )
-                .into(),
-            ));
+    if check_entry_id_uniqueness {
+        let mut entries = HashSet::with_capacity(items.len());
+        for e in items {
+            e.validate()?;
+            if e.id <= 0
+                || e.id > i32::MAX as i64
+                || !entries.insert(e.id)
+                || !ids.contains(&e.collection_id)
+            {
+                return Err(Error::Invalid(
+                    crate::i18n::t(
+                        "项目编号重复或分类不存在",
+                        "Duplicate item ID or missing category.",
+                    )
+                    .into(),
+                ));
+            }
+        }
+    } else {
+        for e in items {
+            e.validate()?;
+            if e.id <= 0 || e.id > i32::MAX as i64 || !ids.contains(&e.collection_id) {
+                return Err(Error::Invalid(
+                    crate::i18n::t(
+                        "项目编号重复或分类不存在",
+                        "Duplicate item ID or missing category.",
+                    )
+                    .into(),
+                ));
+            }
         }
     }
     let subcategory_ids: HashSet<i64> = collections

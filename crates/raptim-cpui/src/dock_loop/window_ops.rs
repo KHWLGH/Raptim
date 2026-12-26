@@ -2,8 +2,9 @@
 //! fullscreen & Game DND protection enforcement, summon positioning, and window state persistence.
 
 use super::{
-    EVAL_COOLDOWN, POLL_INTERVAL, can_return_to_dock_on_hide, can_save_window_phase,
-    can_toggle_summon_off, eval_throttle_remaining, should_defer_post_hide_cleanup,
+    DockInteractionPlan, EVAL_COOLDOWN, POLL_INTERVAL, can_return_to_dock_on_hide,
+    can_save_window_phase, can_toggle_summon_off, eval_throttle_remaining,
+    plan_docked_expanded_interaction, should_defer_post_hide_cleanup, should_poll_tick_flags,
     should_reposition_on_summon,
 };
 use crate::shell::{self, WINDOW_MAIN, window_editor, window_settings};
@@ -23,6 +24,13 @@ use std::{
     sync::atomic::Ordering,
     time::{Duration, Instant},
 };
+
+pub(super) fn should_mark_main_occluded(
+    appearance: CollapsedAppearance,
+    pending_edge_reveal: bool,
+) -> bool {
+    appearance == CollapsedAppearance::Cloaked && !pending_edge_reveal
+}
 
 impl CpuiApp {
     pub fn auto_hide_guard(&self, app: &AppControl<'_>) -> AutoHideGuard {
@@ -146,7 +154,7 @@ impl CpuiApp {
         self.main_view.dock_edge = self.phase.dock_edge();
         self.main_view.edge_progress = self.edge_progress;
         self.main_view.edge_strip_dip = self.edge_strip_px() as f32 / scale;
-        self.main_view.edge_moving = self.edge_motion.is_some();
+        self.main_view.edge_moving = self.edge_motion.is_some() || self.pending_edge_reveal;
         let hwnd = self.main_hwnd(app);
         if hwnd != 0 {
             let dock_target = self
@@ -303,22 +311,36 @@ impl CpuiApp {
         if hwnd != 0 {
             shell::set_collapsed_appearance(hwnd, appearance);
         }
+        let occluded = should_mark_main_occluded(appearance, self.pending_edge_reveal);
+        // Applied by `flush_main_occluded` once `on_update` holds `&mut AppControl`.
+        self.pending_main_occluded = (occluded != self.main_occluded_applied).then_some(occluded);
         self.sync_main_resize_edges(app);
         self.sync_edge_watcher(app);
     }
 
+    /// Trims decoded icon bitmaps to the last active viewport band and drops rasterized
+    /// `SystemAction` bitmaps when the launcher hides or finishes collapsing to a docked edge.
+    fn trim_icons_for_inactive_window(&mut self) {
+        self.icon_store.retain_pairs(&self.visible_icons);
+        self.icon_store.clear_system_bitmaps();
+    }
+
     pub fn apply_theme(&mut self, app: &AppControl<'_>) {
         let mode = self.settings.theme_mode;
-        for hwnd in [
+        let dark = platform::resolve_dark_mode(mode);
+        let hwnds = [
             self.main_hwnd(app),
             self.settings_hwnd(app),
             self.editor_hwnd(app),
-        ] {
+        ];
+        for (slot, hwnd) in hwnds.into_iter().enumerate() {
             if hwnd != 0 {
                 shell::apply_native_dark_mode(hwnd, mode);
+                self.applied_dark_mode[slot] = Some((hwnd, dark));
             }
         }
         self.theme_sync_dirty = true;
+        self.mark_redraw();
     }
 
     pub fn apply_language(&mut self, app: &AppControl<'_>) {
@@ -444,7 +466,7 @@ impl CpuiApp {
         let displaced =
             self.phase.is_collapsed() || self.pending_edge_reveal || self.edge_progress > 0.0;
         self.edge_watch_gen = self.edge_watch_gen.wrapping_add(1);
-        self.pending_edge_reveal = false;
+        self.clear_pending_edge_reveal();
         self.edge_motion = None;
         self.edge_progress = 0.0;
         self.phase.set_collapsed(false);
@@ -468,23 +490,72 @@ impl CpuiApp {
         }
     }
 
-    /// Starts the deferred cold-wake reveal motion once `Runner::apply` has rebuilt the surface,
-    /// painted Frame 1, and mapped `WINDOW_MAIN`, keeping `Motion` at `t = 0` with zero jump.
+    fn clear_pending_edge_reveal(&mut self) {
+        self.pending_edge_reveal = false;
+        self.pending_edge_reveal_animated = false;
+        self.pending_main_paint_now = false;
+    }
+
+    /// Pre-paints the full expanded launcher UI while the docked HWND remains cloaked or parked
+    /// at the strip position, then defers uncloak/slide startup to `PostShowSync` on the next
+    /// turn so a cold DIB or purged glyph cache never flashes a blank frame.
+    fn prepare_edge_reveal(&mut self, animated: bool, focus_main: bool, app: &mut AppControl<'_>) {
+        if self.pending_edge_reveal {
+            self.pending_edge_reveal_animated = animated;
+            if focus_main {
+                let mut upgraded = false;
+                for event in &mut self.next_turn_events {
+                    if let AppEvent::PostShowSync { focus_main: f } = event {
+                        *f = true;
+                        upgraded = true;
+                    }
+                }
+                if !upgraded {
+                    self.post_apply(AppEvent::PostShowSync { focus_main: true });
+                }
+            }
+            return;
+        }
+        self.edge_watch_gen = self.edge_watch_gen.wrapping_add(1);
+        self.focus_hide.reset();
+        let hwnd = self.main_hwnd(app);
+        shell::set_opacity(hwnd, 1.0, true);
+        self.pending_edge_reveal = true;
+        self.pending_edge_reveal_animated = animated;
+        self.pending_main_paint_now = true;
+        if self.visible_icons.is_empty() {
+            self.update_visible_icons(app);
+        }
+        self.apply_theme(app);
+        self.sync_edge_appearance(app);
+        self.edge_since = Instant::now();
+        self.post_apply(AppEvent::PostShowSync { focus_main });
+        self.schedule_interaction(app);
+    }
+
+    /// Starts the deferred edge reveal motion once `Runner::apply` has rebuilt the surface,
+    /// painted the full expanded UI, and mapped/un-occluded `WINDOW_MAIN`, keeping `Motion` at
+    /// `t = 0` with zero jump or blank flash.
     pub fn start_pending_edge_reveal(&mut self, app: &mut AppControl<'_>) {
         if !self.pending_edge_reveal {
             return;
         }
-        self.pending_edge_reveal = false;
+        let animated = self.pending_edge_reveal_animated;
+        self.clear_pending_edge_reveal();
         if self.policy.protection() != Protection::Normal
             || !self.is_main_visible(app)
             || self.phase.dock_anchor().is_none()
         {
-            self.sync_edge_watcher(app);
+            self.sync_edge_appearance(app);
             return;
         }
-        self.edge_progress = 1.0;
-        self.edge_motion = None;
-        self.animate_edge(false, app);
+        if animated {
+            self.edge_progress = 1.0;
+            self.edge_motion = None;
+            self.animate_edge_inner(false, true, app);
+        } else {
+            self.reveal_edge(app);
+        }
         self.edge_since = Instant::now();
         self.schedule_interaction(app);
     }
@@ -495,7 +566,7 @@ impl CpuiApp {
     }
 
     pub fn collapse_docked_edge(&mut self, app: &mut AppControl<'_>) {
-        self.pending_edge_reveal = false;
+        self.clear_pending_edge_reveal();
         self.dismiss_search_state(app);
         self.clear_grid_focus();
         self.settings_state.recording_hotkey = false;
@@ -545,6 +616,11 @@ impl CpuiApp {
                 app.show_window_unfocused(window_editor());
             }
             self.sync_child_layering(app);
+            if self.phase.is_collapsed() && self.edge_motion.is_none() && self.edge_progress >= 0.99
+            {
+                self.prepare_edge_reveal(platform::animations_enabled(), false, app);
+                return;
+            }
             self.animate_edge(false, app);
             self.edge_since = Instant::now();
             self.schedule_interaction(app);
@@ -588,6 +664,10 @@ impl CpuiApp {
         }
         self.edge_progress = 1.0;
         self.edge_motion = None;
+        let animate = platform::animations_enabled();
+        self.pending_edge_reveal = animate;
+        self.pending_edge_reveal_animated = animate;
+        self.pending_main_paint_now = false;
         self.apply_main_topmost(true, app);
         self.sync_edge_appearance(app);
         shell::set_opacity(hwnd, 1.0, false);
@@ -601,9 +681,8 @@ impl CpuiApp {
         if self.visible_icons.is_empty() {
             self.update_visible_icons(app);
         }
-        if platform::animations_enabled() {
+        if animate {
             shell::apply_native_dark_mode(hwnd, self.settings.theme_mode);
-            self.pending_edge_reveal = true;
             self.sync_edge_watcher(app);
             app.show_window_unfocused(WINDOW_MAIN);
         } else {
@@ -619,13 +698,16 @@ impl CpuiApp {
 
     pub fn settle_edge_hidden(&mut self, app: &AppControl<'_>) {
         self.edge_watch_gen = self.edge_watch_gen.wrapping_add(1);
-        self.pending_edge_reveal = false;
+        self.clear_pending_edge_reveal();
         self.edge_motion = None;
         self.edge_progress = 1.0;
         self.phase.set_collapsed(true);
         self.dock_had_focus = false;
         self.edge_hold.clear();
+        self.edge_leave_since = None;
+        self.trim_icons_for_inactive_window();
         self.sync_edge_appearance(app);
+        self.mark_redraw();
     }
 
     fn resolve_monitor_for_anchor(&self, anchor: &DockAnchor) -> Option<MonitorInfo> {
@@ -733,7 +815,7 @@ impl CpuiApp {
         };
 
         self.edge_watch_gen = self.edge_watch_gen.wrapping_add(1);
-        self.pending_edge_reveal = false;
+        self.clear_pending_edge_reveal();
         self.position_restored = true;
         self.phase.dock_at(anchor, true);
         self.edge_motion = None;
@@ -742,7 +824,10 @@ impl CpuiApp {
         self.dock_had_focus = false;
         self.focus_hide.reset();
         self.edge_since = Instant::now();
+        self.edge_leave_since = None;
         self.pending_main_ready.clear();
+        self.trim_icons_for_inactive_window();
+        self.mark_redraw();
         if app.windows().contains(&WINDOW_MAIN) && self.is_main_visible(app) {
             app.hide_window(WINDOW_MAIN);
             if hwnd != 0 && should_defer_post_hide_cleanup(platform::is_native_visible(hwnd)) {
@@ -865,6 +950,10 @@ impl CpuiApp {
     }
 
     pub fn animate_edge(&mut self, hidden: bool, app: &AppControl<'_>) {
+        self.animate_edge_inner(hidden, false, app);
+    }
+
+    fn animate_edge_inner(&mut self, hidden: bool, pre_painted: bool, app: &AppControl<'_>) {
         if self.policy.protection() != Protection::Normal {
             self.settle_edge_hidden(app);
             return;
@@ -882,7 +971,7 @@ impl CpuiApp {
             return;
         }
         self.edge_watch_gen = self.edge_watch_gen.wrapping_add(1);
-        self.pending_edge_reveal = false;
+        self.clear_pending_edge_reveal();
         let now = Instant::now();
         let (position, velocity, _) = self
             .edge_motion
@@ -897,7 +986,7 @@ impl CpuiApp {
             platform::animations_enabled(),
         ));
         self.sync_edge_appearance(app);
-        if !hidden {
+        if !hidden && !pre_painted {
             // Queue a paint while still parked at the edge so the icon grid replaces any
             // collapsed strip-only canvas before the first slide frame exposes it.
             shell::request_redraw_hwnd(hwnd);
@@ -958,7 +1047,7 @@ impl CpuiApp {
                 let anchor =
                     DockAnchor::with_monitor_bounds(edge, aligned, work, bounds, os_scale, monitor);
                 self.phase.dock_at(anchor, false);
-                self.pending_edge_reveal = false;
+                self.clear_pending_edge_reveal();
                 self.edge_progress = 0.0;
                 self.edge_motion = None;
                 self.sync_dock_overhang_force(true, app);
@@ -966,7 +1055,7 @@ impl CpuiApp {
                 self.sync_edge_watcher(app);
             } else {
                 self.phase.float_window();
-                self.pending_edge_reveal = false;
+                self.clear_pending_edge_reveal();
                 self.edge_hold.clear();
                 self.dock_had_focus = false;
                 self.sync_dock_overhang_force(true, app);
@@ -975,7 +1064,7 @@ impl CpuiApp {
             }
         } else {
             self.phase.float_window();
-            self.pending_edge_reveal = false;
+            self.clear_pending_edge_reveal();
             self.edge_hold.clear();
             self.dock_had_focus = false;
             self.sync_dock_overhang_force(true, app);
@@ -987,40 +1076,52 @@ impl CpuiApp {
         self.save_window(true, app);
     }
 
-    pub fn tick_window(&mut self, advance_motion: bool, app: &mut AppControl<'_>) {
+    pub fn tick_window(&mut self, advance_motion: bool, app: &mut AppControl<'_>) -> bool {
         let now = Instant::now();
         let hwnd = self.main_hwnd(app);
         if !self.is_main_visible(app) || self.policy.protection() != Protection::Normal {
+            let mut changed = false;
             if self.drag.is_engaged() {
                 let _ = platform::take_drag_moved(hwnd);
                 platform::cancel_launcher_drag(hwnd);
                 self.drag = DragState::Idle;
+                changed = true;
+            }
+            if self.was_sizing {
+                changed = true;
             }
             self.was_sizing = false;
             let _ = platform::take_sized(hwnd);
             self.resize_grace_until = None;
+            if self.edge_motion.is_some() {
+                changed = true;
+            }
             self.edge_motion = None;
             self.edge_hold.clear();
+            self.edge_leave_since = None;
             self.dock_had_focus = false;
             self.focus_hide.reset();
-            return;
+            return changed;
         }
         if self.pending_edge_reveal {
-            return;
+            return false;
         }
         let sizing = platform::is_sizing(hwnd);
         if sizing {
             self.was_sizing = true;
             self.edge_hold.refresh_pending(now);
             self.edge_since = now;
-            return;
+            self.edge_leave_since = None;
+            return true;
         }
         let geometry = self.main_geometry(app);
         let finished_sizing = self.was_sizing || platform::take_sized(hwnd);
+        let mut ui_changed = finished_sizing;
         if finished_sizing {
             self.was_sizing = false;
             self.resize_grace_until = Some(now + Duration::from_millis(700));
             self.edge_since = now;
+            self.edge_leave_since = None;
             if let Some(old_anchor) = self.phase.dock_anchor().cloned()
                 && let Some((actual, live_work)) = geometry
             {
@@ -1068,6 +1169,7 @@ impl CpuiApp {
                     } else {
                         self.edge_since = now;
                     }
+                    return true;
                 } else if platform::is_launcher_drag_active(hwnd)
                     || docking::exceeded_drag_threshold(start_cursor, cursor, threshold_px)
                 {
@@ -1076,13 +1178,15 @@ impl CpuiApp {
                         self.reveal_edge(app);
                         self.phase.float_window();
                         self.edge_hold.clear();
+                        self.edge_leave_since = None;
                         self.dock_had_focus = false;
                         self.sync_dock_overhang_force(true, app);
                         shell::decorate(hwnd);
                         platform::reanchor_launcher_drag(hwnd);
                     }
+                    return true;
                 }
-                return;
+                return ui_changed;
             }
             DragState::Active { .. } => {
                 if !platform::mouse_down() {
@@ -1090,13 +1194,16 @@ impl CpuiApp {
                     platform::cancel_launcher_drag(hwnd);
                     self.drag = DragState::Idle;
                     self.finish_launcher_drag_release(hwnd, geometry, cursor, now, app);
+                    return true;
                 }
-                return;
+                return ui_changed;
             }
             DragState::Idle => {}
         }
 
-        self.sync_dock_geometry_with(geometry, app);
+        if self.sync_dock_geometry_with(geometry, app) {
+            ui_changed = true;
+        }
         let guard = self.auto_hide_guard(app);
         let captured = platform::has_mouse_capture(hwnd);
         let edge_paused = guard.blocks_edge_auto_collapse()
@@ -1112,11 +1219,13 @@ impl CpuiApp {
         if self.phase.dock_anchor().is_none() && focus_paused {
             self.focus_hide.reset();
             shell::set_opacity(hwnd, 1.0, true);
-            return;
+            return ui_changed;
         }
         if edge_paused {
+            self.edge_leave_since = None;
             if self.edge_progress > 0.0 || self.edge_motion.is_some() {
                 self.animate_edge(false, app);
+                ui_changed = true;
             } else if self.phase.dock_anchor().is_some() {
                 self.edge_hold.refresh_pending(now);
                 self.edge_since = now;
@@ -1126,12 +1235,12 @@ impl CpuiApp {
                     && self.dock_had_focus
                 {
                     self.collapse_docked_edge(app);
-                    return;
+                    return true;
                 } else {
                     if platform::app_has_focus() {
                         self.dock_had_focus = true;
                     }
-                    return;
+                    return ui_changed;
                 }
             }
         }
@@ -1145,11 +1254,12 @@ impl CpuiApp {
                 self.reveal_edge(app);
                 self.phase.clear_dock_memory();
                 self.edge_hold.clear();
+                self.edge_leave_since = None;
                 self.dock_had_focus = false;
                 self.sync_dock_overhang_force(true, app);
                 shell::decorate(hwnd);
                 self.save_window(true, app);
-                return;
+                return true;
             }
             let strip = self.edge_strip_px();
             let hotzone = anchor.reveal_hotzone(strip);
@@ -1158,10 +1268,12 @@ impl CpuiApp {
             if edge_paused {
                 self.edge_hold.refresh_pending(now);
                 self.edge_since = now;
+                self.edge_leave_since = None;
             } else if collapsed {
                 // Collapsed at-rest hover is owned exclusively by `EdgeWatcher`; handle only
                 // mid-collapse pointer re-entry reversal here.
                 self.edge_hold.clear();
+                self.edge_leave_since = None;
                 self.dock_had_focus = false;
                 let button_down = platform::any_mouse_button_down();
                 if self.edge_motion.is_some()
@@ -1174,6 +1286,7 @@ impl CpuiApp {
                 {
                     self.animate_edge(false, app);
                     self.edge_since = now;
+                    ui_changed = true;
                 }
             } else {
                 let focused = platform::app_has_focus();
@@ -1213,7 +1326,9 @@ impl CpuiApp {
                     && !in_resize_grace
                     && (self.dock_had_focus || (!pointer_inside && !holding))
                 {
+                    self.edge_leave_since = None;
                     self.collapse_docked_edge(app);
+                    ui_changed = true;
                 } else if pointer_inside
                     || on_resize_border
                     || in_resize_grace
@@ -1221,14 +1336,19 @@ impl CpuiApp {
                     || self.edge_motion.is_some()
                 {
                     self.edge_since = now;
+                    self.edge_leave_since = None;
                 } else {
+                    let leave_start = *self.edge_leave_since.get_or_insert(now);
+                    self.edge_since = leave_start;
                     let delay_ms = docking::effective_collapse_delay_ms(
                         self.settings.edge_collapse_delay_ms,
                         near_edge,
                     );
-                    if self.edge_since.elapsed() >= Duration::from_millis(delay_ms) {
+                    if leave_start.elapsed() >= Duration::from_millis(delay_ms) {
+                        self.edge_leave_since = None;
                         self.animate_edge(true, app);
                         self.edge_since = now;
+                        ui_changed = true;
                     }
                 }
             }
@@ -1255,6 +1375,7 @@ impl CpuiApp {
                     self.edge_motion = None;
                     if collapsed_now {
                         self.edge_watch_gen = self.edge_watch_gen.wrapping_add(1);
+                        self.trim_icons_for_inactive_window();
                     } else {
                         shell::finish_edge_motion(hwnd);
                         self.apply_main_topmost(self.wants_topmost(), app);
@@ -1263,10 +1384,12 @@ impl CpuiApp {
                 self.sync_edge_appearance(app);
                 if done || (strip > 0 && (self.edge_progress > 0.76 || prev_progress > 0.76)) {
                     shell::request_redraw_hwnd(hwnd);
+                    ui_changed = true;
                 }
             }
         } else {
             self.edge_hold.clear();
+            self.edge_leave_since = None;
             self.dock_had_focus = false;
             let focused = platform::app_has_focus();
             let animated = if self.settings.hide_on_focus_loss && !focused {
@@ -1283,10 +1406,12 @@ impl CpuiApp {
                 }
                 self.hide_all(app);
                 self.focus_hide.reset();
-            } else {
-                shell::set_opacity(hwnd, opacity, true);
+                ui_changed = true;
+            } else if shell::set_opacity(hwnd, opacity, true) {
+                ui_changed = true;
             }
         }
+        ui_changed
     }
 
     pub fn main_geometry(&self, app: &AppControl<'_>) -> Option<(Rect, Rect)> {
@@ -1297,18 +1422,22 @@ impl CpuiApp {
         platform::geometry_for_dock(hwnd, expanded)
     }
 
-    pub fn sync_dock_geometry(&mut self, app: &AppControl<'_>) {
+    pub fn sync_dock_geometry(&mut self, app: &AppControl<'_>) -> bool {
         let geom = self.main_geometry(app);
-        self.sync_dock_geometry_with(geom, app);
+        self.sync_dock_geometry_with(geom, app)
     }
 
-    fn sync_dock_geometry_with(&mut self, live_geom: Option<(Rect, Rect)>, app: &AppControl<'_>) {
+    fn sync_dock_geometry_with(
+        &mut self,
+        live_geom: Option<(Rect, Rect)>,
+        app: &AppControl<'_>,
+    ) -> bool {
         let Some(anchor) = self.phase.dock_anchor().cloned() else {
-            return;
+            return false;
         };
         let hwnd = self.main_hwnd(app);
         if platform::is_sizing(hwnd) || self.drag.is_engaged() {
-            return;
+            return false;
         }
         let resolved_anchor = self.resolve_monitor_for_anchor(&anchor);
         let Some((work, bounds, os_scale, monitor)) = resolved_anchor
@@ -1325,10 +1454,10 @@ impl CpuiApp {
                 })
             })
         else {
-            return;
+            return false;
         };
         if work.width < 160 || work.height < 160 {
-            return;
+            return false;
         }
         let edge = anchor.edge;
         let applied_pad = self.dock_overhang_for(edge);
@@ -1362,14 +1491,14 @@ impl CpuiApp {
             && applied_pad == wanted_pad
             && !expanded_pos_drifted
         {
-            return;
+            return false;
         }
         if !collapsed && self.edge_motion.is_some() {
             self.reveal_edge(app);
         }
         if resolved_anchor.is_some() && monitor_or_scale_changed {
             self.reconcile_dock_monitor_scale(app);
-            return;
+            return true;
         }
         let next_anchor = anchor.realigned_with_bounds(work, bounds, os_scale, Some(monitor));
         self.phase.dock_at(next_anchor.clone(), collapsed);
@@ -1392,6 +1521,7 @@ impl CpuiApp {
             shell::set_bounds(hwnd, rect);
             shell::move_clipped(hwnd, (rect.x, rect.y), next_anchor.work);
         }
+        true
     }
 
     pub fn focus_hide_active(&self, app: &AppControl<'_>) -> bool {
@@ -1416,33 +1546,92 @@ impl CpuiApp {
             }
             return;
         }
-        // Collapsed dock is watched exclusively by `EdgeWatcher` (Raw Input 0 Hz at rest), so no
-        // CPUI timer wakes while collapsed. If `FrameClock` failed to start mid-animation, fall
-        // back to the 8 ms `Scheduler` slot instead of freezing motion.
+        if !visible {
+            if let Some(sched) = &mut self.scheduler {
+                sched.set_interaction(None);
+            }
+            return;
+        }
         let hwnd = self.main_hwnd(app);
-        let edge_active = docked && !self.phase.is_collapsed();
-        let interval = session::interaction_interval(
-            visible,
-            want_anim || focus_hide,
-            edge_active
-                || self.drag.is_engaged()
-                || self.was_sizing
-                || (hwnd != 0 && platform::is_sizing(hwnd)),
-            false,
-        );
+        let active_drag_or_size =
+            self.drag.is_engaged() || self.was_sizing || (hwnd != 0 && platform::is_sizing(hwnd));
+        if want_anim || focus_hide || active_drag_or_size {
+            let interval = session::interaction_interval(
+                true,
+                want_anim || focus_hide,
+                active_drag_or_size,
+                false,
+            );
+            if let Some(sched) = &mut self.scheduler {
+                sched.set_interaction(interval.map(Duration::from_millis));
+            }
+            return;
+        }
+        // Collapsed dock is watched exclusively by `EdgeWatcher` (Raw Input 0 Hz at rest).
+        // Expanded dock avoids 62.5 Hz polling: parks at 0 Hz when auto-collapse is blocked
+        // (pinned / search / modal / child), uses a gentle 250 ms fallback while the pointer
+        // rests inside (paired with instant `WM_MOUSELEAVE` wakeup), and schedules a single
+        // exact `wake_at` deadline during leave-collapse countdown.
+        if let Some(anchor) = self.phase.dock_anchor().cloned()
+            && !self.phase.is_collapsed()
+        {
+            let now = Instant::now();
+            let guard = self.auto_hide_guard(app);
+            let cursor = platform::cursor();
+            let strip = self.edge_strip_px();
+            let hotzone = anchor.reveal_hotzone(strip);
+            let pointer_inside =
+                docking::contains(anchor.visible, cursor) || docking::contains(hotzone, cursor);
+            let on_resize_border =
+                platform::cursor_on_resize_border(hwnd, cursor, self.main_resize_mask());
+            let near_edge = docking::near_expanded_edge(
+                anchor.visible,
+                anchor.edge,
+                cursor,
+                docking::edge_near_margin_px(anchor.os_scale),
+            );
+            let delay_ms = docking::effective_collapse_delay_ms(
+                self.settings.edge_collapse_delay_ms,
+                near_edge,
+            );
+            let plan = plan_docked_expanded_interaction(
+                self.settings.effective_edge_hide(),
+                guard.blocks_edge_auto_collapse(),
+                pointer_inside || on_resize_border,
+                self.edge_hold.is_active(),
+                self.resize_grace_until,
+                self.edge_leave_since,
+                delay_ms,
+                now,
+            );
+            if let Some(sched) = &mut self.scheduler {
+                match plan {
+                    DockInteractionPlan::None => sched.set_interaction(None),
+                    DockInteractionPlan::Fallback(d) => sched.set_interaction(Some(d)),
+                    DockInteractionPlan::OneShot(at) => sched.set_interaction_once(at),
+                }
+            }
+            return;
+        }
         if let Some(sched) = &mut self.scheduler {
-            sched.set_interaction(interval.map(Duration::from_millis));
+            sched.set_interaction(None);
         }
     }
 
     pub fn should_poll_tick(&self, app: &AppControl<'_>) -> bool {
-        self.is_main_visible(app)
-            || self.is_settings_visible(app)
-            || self.is_editor_visible(app)
-            || self.any_child_pending()
-            || self.phase.dock_anchor().is_some()
-            || self.policy.protection() != Protection::Normal
-            || self.phase.has_protection_resume()
+        should_poll_tick_flags(
+            self.is_main_visible(app),
+            self.is_settings_visible(app),
+            self.is_editor_visible(app),
+            self.any_child_pending(),
+            self.phase.dock_anchor().is_some(),
+            self.settings.effective_edge_hide(),
+            self.phase.is_collapsed(),
+            self.edge_motion.is_some(),
+            self.edge_strip_px(),
+            self.policy.protection() != Protection::Normal,
+            self.phase.has_protection_resume(),
+        )
     }
 
     pub fn needs_poll_timer(&self, app: &AppControl<'_>) -> bool {
@@ -1540,6 +1729,7 @@ impl CpuiApp {
         let previous = self.policy.protection();
         let changed = self.policy.update(signal, now, hold);
         if changed {
+            self.mark_redraw();
             diagnostics::protection(
                 "transition",
                 "",
@@ -1685,7 +1875,7 @@ impl CpuiApp {
         self.sync_summon_inputs();
         let was_visible = self.is_main_visible(app);
         self.edge_watch_gen = self.edge_watch_gen.wrapping_add(1);
-        self.pending_edge_reveal = false;
+        self.clear_pending_edge_reveal();
         self.edge_hold.clear();
         self.pending_main_ready.clear();
         if let Some(sched) = &mut self.scheduler {
@@ -1701,6 +1891,10 @@ impl CpuiApp {
         if app.windows().contains(&WINDOW_MAIN) {
             app.hide_window(WINDOW_MAIN);
         }
+        // CPUI's own hide/show resets the view's occlusion, so the next docked appearance must
+        // report it again rather than be deduplicated against a stale value.
+        self.main_occluded_applied = false;
+        self.pending_main_occluded = None;
         if main_hwnd != 0 {
             // CPUI applies the hide request after update. Keep collapsed appearance and final
             // fade alpha until the HWND is hidden so uncloaking or dropping WS_EX_LAYERED cannot
@@ -1726,8 +1920,9 @@ impl CpuiApp {
                 }
             }
         }
-        self.icon_store.retain_pairs(&self.visible_icons);
+        self.trim_icons_for_inactive_window();
         self.main_view.more_open = false;
+        self.mark_redraw();
         self.sync_poll_timer(app);
     }
 
@@ -1880,7 +2075,7 @@ impl CpuiApp {
             ));
         }
         self.edge_watch_gen = self.edge_watch_gen.wrapping_add(1);
-        self.pending_edge_reveal = false;
+        self.clear_pending_edge_reveal();
         self.restore_dock_after_launch = None;
         self.summon_return_anchor = None;
         self.edge_motion = None;
@@ -2078,7 +2273,7 @@ impl CpuiApp {
             && (self.edge_progress > 0.0 || self.edge_motion.is_some());
 
         self.edge_watch_gen = self.edge_watch_gen.wrapping_add(1);
-        self.pending_edge_reveal = false;
+        self.clear_pending_edge_reveal();
         self.restore_dock_after_launch = None;
         self.initialize_native_state(app);
         if reposition && !positioned {
@@ -2105,6 +2300,9 @@ impl CpuiApp {
             );
             self.edge_progress = 1.0;
             self.edge_motion = None;
+            self.pending_edge_reveal = true;
+            self.pending_edge_reveal_animated = true;
+            self.pending_main_paint_now = false;
             self.sync_edge_appearance(app);
             shell::set_opacity(hwnd, 1.0, false);
         }
@@ -2131,14 +2329,18 @@ impl CpuiApp {
                 shell::request_redraw_hwnd(hwnd);
             }
         } else if animate_from_edge {
-            self.pending_edge_reveal = true;
             self.edge_progress = 1.0;
             self.edge_motion = None;
             self.edge_since = Instant::now();
             self.sync_edge_watcher(app);
         } else if visible_edge && !self.auto_hide_guard(app).auxiliary_open() {
-            self.animate_edge(false, app);
-            self.edge_since = Instant::now();
+            if self.phase.is_collapsed() && self.edge_motion.is_none() && self.edge_progress >= 0.99
+            {
+                self.prepare_edge_reveal(platform::animations_enabled(), true, app);
+            } else {
+                self.animate_edge(false, app);
+                self.edge_since = Instant::now();
+            }
         } else {
             self.user_summon_edge(app);
             self.sync_dock_geometry(app);
@@ -2152,23 +2354,25 @@ impl CpuiApp {
             app,
         );
         if already_visible {
-            if !shell::focus(hwnd) {
-                app.focus_window(WINDOW_MAIN);
-            }
-            if self.phase.dock_anchor().is_some()
-                && self.settings.effective_edge_hide()
-                && !self.phase.is_collapsed()
-            {
-                let focused = platform::app_has_focus();
-                if focused {
-                    self.dock_had_focus = true;
+            if !self.pending_edge_reveal {
+                if !shell::focus(hwnd) {
+                    app.focus_window(WINDOW_MAIN);
                 }
-                self.edge_hold.arm(Instant::now(), focused);
+                if self.phase.dock_anchor().is_some()
+                    && self.settings.effective_edge_hide()
+                    && !self.phase.is_collapsed()
+                {
+                    let focused = platform::app_has_focus();
+                    if focused {
+                        self.dock_had_focus = true;
+                    }
+                    self.edge_hold.arm(Instant::now(), focused);
+                }
+                if self.visible_icons.is_empty() {
+                    self.update_visible_icons(app);
+                }
+                self.apply_theme(app);
             }
-            if self.visible_icons.is_empty() {
-                self.update_visible_icons(app);
-            }
-            self.apply_theme(app);
         } else {
             // Defer Win32 focus, `app_has_focus`, `edge_hold`, OLE drop registration, and async
             // icon decoding until `PostShowSync` (immediately after `Runner::apply` maps and

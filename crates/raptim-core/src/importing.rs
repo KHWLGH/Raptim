@@ -121,15 +121,21 @@ pub fn scan_linked_folder(
         }
         items.push((is_dir, name.to_lowercase(), model_entry));
     }
-    items.sort_by(|a, b| {
-        b.0.cmp(&a.0)
-            .then_with(|| a.1.cmp(&b.1))
-            .then_with(|| a.2.target.value().cmp(b.2.target.value()))
+    let mut order: Vec<usize> = (0..items.len()).collect();
+    order.sort_unstable_by(|&a, &b| {
+        items[b]
+            .0
+            .cmp(&items[a].0)
+            .then_with(|| items[a].1.cmp(&items[b].1))
+            .then_with(|| items[a].2.target.value().cmp(items[b].2.target.value()))
+            .then_with(|| a.cmp(&b))
     });
-    let truncated = items.len() > MAX_LINKED_FOLDER_ITEMS;
-    items.truncate(MAX_LINKED_FOLDER_ITEMS);
+    let truncated = order.len() > MAX_LINKED_FOLDER_ITEMS;
+    order.truncate(MAX_LINKED_FOLDER_ITEMS);
+    let mut slots: Vec<Option<Entry>> =
+        items.into_iter().map(|(_, _, entry)| Some(entry)).collect();
     Ok(ScannedFolder {
-        entries: items.into_iter().map(|(_, _, entry)| entry).collect(),
+        entries: order.into_iter().filter_map(|i| slots[i].take()).collect(),
         truncated,
     })
 }

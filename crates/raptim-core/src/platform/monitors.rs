@@ -366,7 +366,18 @@ fn reg_string_tag(
     (!text.is_empty()).then_some(text)
 }
 
+static SYSTEM_LOCALE: AtomicU8 = AtomicU8::new(0);
+
+pub fn invalidate_system_locale_cache() {
+    SYSTEM_LOCALE.store(0, Ordering::Relaxed);
+}
+
 pub fn system_locale() -> crate::i18n::Locale {
+    match SYSTEM_LOCALE.load(Ordering::Relaxed) {
+        1 => return crate::i18n::Locale::ZhCn,
+        2 => return crate::i18n::Locale::EnUs,
+        _ => {}
+    }
     use windows::Win32::System::Registry::{RRF_RT_REG_MULTI_SZ, RRF_RT_REG_SZ};
     let tag = reg_string_tag(
         w!("Control Panel\\Desktop"),
@@ -387,8 +398,17 @@ pub fn system_locale() -> crate::i18n::Locale {
             RRF_RT_REG_SZ,
         )
     });
-    tag.as_deref()
-        .map_or(crate::i18n::Locale::EnUs, crate::i18n::parse_locale_tag)
+    let locale = tag
+        .as_deref()
+        .map_or(crate::i18n::Locale::EnUs, crate::i18n::parse_locale_tag);
+    SYSTEM_LOCALE.store(
+        match locale {
+            crate::i18n::Locale::ZhCn => 1,
+            crate::i18n::Locale::EnUs => 2,
+        },
+        Ordering::Relaxed,
+    );
+    locale
 }
 
 pub fn geometry(window: NativeWindow) -> Option<(crate::windowing::Rect, crate::windowing::Rect)> {
@@ -595,4 +615,22 @@ pub fn plan_restore_saved(
         min_height,
         monitor: resolved_monitor,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn system_locale_cache_populates_and_invalidates_cleanly() {
+        invalidate_system_locale_cache();
+        assert_eq!(SYSTEM_LOCALE.load(Ordering::Relaxed), 0);
+        let first = system_locale();
+        assert_ne!(SYSTEM_LOCALE.load(Ordering::Relaxed), 0);
+        let second = system_locale();
+        assert_eq!(first, second);
+        invalidate_system_locale_cache();
+        assert_eq!(SYSTEM_LOCALE.load(Ordering::Relaxed), 0);
+        assert_eq!(system_locale(), first);
+    }
 }

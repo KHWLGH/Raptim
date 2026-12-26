@@ -291,6 +291,7 @@ type BlankHitTestSender = mpsc::SyncSender<BlankHitTestItem>;
 struct HookThreadState {
     machine: MiddleClickMachine,
     dblclick: DoubleClickMachine,
+    dblclick_metrics: DoubleClickMetrics,
     config: MouseHookConfig,
     thread_id: u32,
     hittest_tx: Option<BlankHitTestSender>,
@@ -301,6 +302,11 @@ thread_local! {
         RefCell::new(HookThreadState {
             machine: MiddleClickMachine::new(),
             dblclick: DoubleClickMachine::new(),
+            dblclick_metrics: DoubleClickMetrics {
+                max_interval_ms: 500,
+                max_dx: 4,
+                max_dy: 4,
+            },
             config: MouseHookConfig {
                 middle_click: false,
                 middle_long_press: true,
@@ -379,17 +385,30 @@ pub(super) fn is_target_elevated_for_uipi(pid: u32) -> bool {
     }
 }
 
-fn classify_shell_class(
-    hwnd_class: &str,
-    root_class: &str,
+#[inline]
+fn eq_wide_ascii(wide: &[u16], ascii: &str) -> bool {
+    wide.len() == ascii.len()
+        && wide
+            .iter()
+            .zip(ascii.bytes())
+            .all(|(&w, b)| w == u16::from(b))
+}
+
+fn classify_shell_class_wide(
+    hwnd_class: &[u16],
+    root_class: &[u16],
     root_has_shelldll: bool,
 ) -> Option<DoubleClickZone> {
-    if matches!(root_class, "Shell_TrayWnd" | "Shell_SecondaryTrayWnd") {
+    if eq_wide_ascii(root_class, "Shell_TrayWnd")
+        || eq_wide_ascii(root_class, "Shell_SecondaryTrayWnd")
+    {
         Some(DoubleClickZone::Taskbar)
-    } else if root_class == "Progman"
-        || (root_class == "WorkerW"
+    } else if eq_wide_ascii(root_class, "Progman")
+        || (eq_wide_ascii(root_class, "WorkerW")
             && (root_has_shelldll
-                || matches!(hwnd_class, "SysListView32" | "SHELLDLL_DefView" | "WorkerW")))
+                || eq_wide_ascii(hwnd_class, "SysListView32")
+                || eq_wide_ascii(hwnd_class, "SHELLDLL_DefView")
+                || eq_wide_ascii(hwnd_class, "WorkerW")))
     {
         Some(DoubleClickZone::Desktop)
     } else {
@@ -397,13 +416,23 @@ fn classify_shell_class(
     }
 }
 
-unsafe fn window_class_name(hwnd: HWND) -> String {
-    let mut buf = [0u16; 64];
-    let len = unsafe { GetClassNameW(hwnd, &mut buf).max(0) as usize };
-    String::from_utf16_lossy(&buf[..len])
+#[cfg(test)]
+fn classify_shell_class(
+    hwnd_class: &str,
+    root_class: &str,
+    root_has_shelldll: bool,
+) -> Option<DoubleClickZone> {
+    let hwnd_w: Vec<u16> = hwnd_class.encode_utf16().collect();
+    let root_w: Vec<u16> = root_class.encode_utf16().collect();
+    classify_shell_class_wide(&hwnd_w, &root_w, root_has_shelldll)
 }
 
-unsafe fn classify_target_at(pt: POINT) -> TargetKind {
+#[inline]
+unsafe fn window_class_wide(hwnd: HWND, buf: &mut [u16; 64]) -> usize {
+    unsafe { GetClassNameW(hwnd, buf).max(0) as usize }
+}
+
+unsafe fn classify_target_at(pt: POINT, check_uipi: bool) -> TargetKind {
     let hwnd = unsafe { WindowFromPoint(pt) };
     if hwnd.0.is_null() {
         return TargetKind::OtherApp;
@@ -423,23 +452,28 @@ unsafe fn classify_target_at(pt: POINT) -> TargetKind {
         return TargetKind::OwnWindow;
     }
 
-    let root_class = unsafe { window_class_name(root) };
+    let mut root_buf = [0u16; 64];
+    let root_len = unsafe { window_class_wide(root, &mut root_buf) };
+    let root_class = &root_buf[..root_len];
+
+    let mut hwnd_buf = [0u16; 64];
     let hwnd_class = if hwnd == root {
-        root_class.clone()
+        root_class
     } else {
-        unsafe { window_class_name(hwnd) }
+        let hwnd_len = unsafe { window_class_wide(hwnd, &mut hwnd_buf) };
+        &hwnd_buf[..hwnd_len]
     };
-    let root_has_shelldll = root_class == "WorkerW"
+    let root_has_shelldll = eq_wide_ascii(root_class, "WorkerW")
         && unsafe { FindWindowExW(Some(root), None, w!("SHELLDLL_DefView"), None) }
             .is_ok_and(|h| !h.0.is_null());
-    if let Some(zone) = classify_shell_class(&hwnd_class, &root_class, root_has_shelldll) {
+    if let Some(zone) = classify_shell_class_wide(hwnd_class, root_class, root_has_shelldll) {
         return match zone {
             DoubleClickZone::Desktop => TargetKind::Desktop,
             DoubleClickZone::Taskbar => TargetKind::Taskbar,
         };
     }
 
-    if pid != 0 && is_target_elevated_for_uipi(pid) {
+    if check_uipi && pid != 0 && is_target_elevated_for_uipi(pid) {
         TargetKind::ElevatedApp
     } else {
         TargetKind::OtherApp
@@ -560,11 +594,22 @@ unsafe extern "system" fn mouse_hook_proc(code: i32, wparam: WPARAM, lparam: LPA
             return unsafe { CallNextHookEx(None, code, wparam, lparam) };
         }
 
-        let need_target = msg == WM_MBUTTONDOWN
-            || ((msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP)
-                && HOOK_STATE.with(|cell| cell.borrow().config.double_click_enabled()));
+        let (need_target, check_uipi) = match msg {
+            WM_MBUTTONDOWN => HOOK_STATE.with(|cell| {
+                let cfg = cell.borrow().config;
+                (
+                    cfg.middle_click,
+                    cfg.middle_click && cfg.middle_long_press && !cfg.middle_desktop_taskbar_only,
+                )
+            }),
+            WM_LBUTTONDOWN | WM_LBUTTONUP => {
+                let dbl = HOOK_STATE.with(|cell| cell.borrow().config.double_click_enabled());
+                (dbl, false)
+            }
+            _ => (false, false),
+        };
         let target = if need_target {
-            Some(unsafe { classify_target_at(info.pt) })
+            Some(unsafe { classify_target_at(info.pt, check_uipi) })
         } else {
             None
         };
@@ -589,9 +634,8 @@ unsafe extern "system" fn mouse_hook_proc(code: i32, wparam: WPARAM, lparam: LPA
                 }
                 WM_MOUSEMOVE => {
                     if config.double_click_enabled() && state.dblclick.is_tracking_move() {
-                        state
-                            .dblclick
-                            .on_move(info.pt.x, info.pt.y, system_double_click_metrics());
+                        let metrics = state.dblclick_metrics;
+                        state.dblclick.on_move(info.pt.x, info.pt.y, metrics);
                     }
                     if config.middle_click && state.machine.is_tracking_move() {
                         state.machine.on_move(info.pt.x, info.pt.y)
@@ -613,13 +657,10 @@ unsafe extern "system" fn mouse_hook_proc(code: i32, wparam: WPARAM, lparam: LPA
                             .and_then(TargetKind::double_click_zone)
                             .filter(|&z| config.zone_enabled(z));
                         let modifiers = unsafe { any_modifier_down() };
+                        let metrics = system_double_click_metrics();
+                        state.dblclick_metrics = metrics;
                         state.dblclick.on_left_down(
-                            info.pt.x,
-                            info.pt.y,
-                            info.time,
-                            zone,
-                            modifiers,
-                            system_double_click_metrics(),
+                            info.pt.x, info.pt.y, info.time, zone, modifiers, metrics,
                         );
                     }
                     if config.middle_click {
@@ -634,14 +675,11 @@ unsafe extern "system" fn mouse_hook_proc(code: i32, wparam: WPARAM, lparam: LPA
                             .and_then(TargetKind::double_click_zone)
                             .filter(|&z| config.zone_enabled(z));
                         let modifiers = unsafe { any_modifier_down() };
-                        if let Some(hit_zone) = state.dblclick.on_left_up(
-                            info.pt.x,
-                            info.pt.y,
-                            info.time,
-                            zone,
-                            modifiers,
-                            system_double_click_metrics(),
-                        ) && config.zone_enabled(hit_zone)
+                        let metrics = state.dblclick_metrics;
+                        if let Some(hit_zone) = state
+                            .dblclick
+                            .on_left_up(info.pt.x, info.pt.y, info.time, zone, modifiers, metrics)
+                            && config.zone_enabled(hit_zone)
                             && let Some(tx) = state.hittest_tx.as_ref()
                         {
                             dbl_hit = Some((info.pt, hit_zone, tx.clone()));
@@ -809,7 +847,7 @@ impl MouseHook {
                     if !zone_on {
                         continue;
                     }
-                    let current_zone = unsafe { classify_target_at(pt) }.double_click_zone();
+                    let current_zone = unsafe { classify_target_at(pt, false) }.double_click_zone();
                     if current_zone != Some(zone) {
                         continue;
                     }

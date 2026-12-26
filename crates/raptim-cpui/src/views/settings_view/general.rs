@@ -2,7 +2,7 @@
 
 use super::{
     DelaySliderSpec, commit, delay_slider_row, logic::SettingErrorTarget, scale_percent_box,
-    setting_row_210, settings_card, stepper_button, switch_row,
+    settings_card, stepper_button, switch_row,
 };
 use crate::state::CpuiApp;
 use crate::theme::FluentPalette;
@@ -19,164 +19,170 @@ use raptim_core::{
 #[inline(never)]
 pub(super) fn render_general_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
     // Card 1: Appearance
-    settings_card(ui, palette, i18n::t("外观", "Appearance"), None, |ui| {
-        // Theme mode
-        let mut theme_mode = app.settings.theme_mode.min(2);
-        setting_row_210(
-            ui,
-            palette,
-            i18n::t("外观主题", "Theme"),
-            None,
-            true,
-            |ui| {
-                if ui
-                    .segmented(&mut theme_mode)
-                    .w_fill()
-                    .aria_label(i18n::t("外观主题", "Theme"))
-                    .children(|g| {
-                        g.item(0, i18n::t("自动", "Auto"));
-                        g.item(1, i18n::t("浅色", "Light"));
-                        g.item(2, i18n::t("深色", "Dark"));
-                    })
-                {
-                    let mut draft = app.settings.clone();
-                    draft.theme_mode = theme_mode;
-                    commit(app, draft, SettingErrorTarget::Status, false);
-                }
-            },
-        );
-
-        // Language
-        let mut lang = app.settings.language.min(2);
-        setting_row_210(
-            ui,
-            palette,
-            i18n::t("界面语言", "Language"),
-            None,
-            true,
-            |ui| {
-                if ui
-                    .segmented(&mut lang)
-                    .w_fill()
-                    .aria_label(i18n::t("界面语言", "Language"))
-                    .children(|g| {
-                        g.item(0, i18n::t("自动", "Auto"));
-                        g.item(1, "中文");
-                        g.item(2, "EN");
-                    })
-                {
-                    let mut draft = app.settings.clone();
-                    draft.language = lang;
-                    commit(app, draft, SettingErrorTarget::Status, false);
-                }
-            },
-        );
-
-        // UI Scale (80%–150%, 5% step, slider preview-on-drag & commit-on-release + -/+ + reset)
-        let applied_scale = app.settings.ui_scale_percent;
-        let mut draft_scale = app
-            .settings_state
-            .ui_scale_draft
-            .unwrap_or(applied_scale)
-            .clamp(UI_SCALE_UI_MIN_PERCENT, UI_SCALE_UI_MAX_PERCENT);
-
-        setting_row_210(
-            ui,
-            palette,
-            i18n::t("界面大小", "UI Scale"),
-            None,
-            true,
-            |ui| {
-                let slider_resp = ui
-                    .slider(
-                        &mut draft_scale,
-                        UI_SCALE_UI_MIN_PERCENT..=UI_SCALE_UI_MAX_PERCENT,
-                    )
-                    .step(5)
-                    .w(96)
-                    .min_h(28)
-                    .response();
-                if slider_resp.pressed() {
-                    app.settings_state.ui_scale_draft = Some(draft_scale);
-                }
-                if slider_resp.released() || (slider_resp.changed() && !slider_resp.pressed()) {
-                    app.settings_state.ui_scale_draft = None;
-                    if draft_scale != applied_scale {
+    settings_card(
+        ui,
+        palette,
+        i18n::t("外观", "Appearance"),
+        None,
+        &mut |ui| {
+            // Theme mode
+            let mut theme_mode = app.settings.theme_mode.min(2);
+            ui_helpers::setting_row_210(
+                ui,
+                palette,
+                i18n::t("外观主题", "Theme"),
+                None,
+                true,
+                &mut |ui| {
+                    if ui
+                        .segmented(&mut theme_mode)
+                        .w_fill()
+                        .aria_label(i18n::t("外观主题", "Theme"))
+                        .children(|g| {
+                            g.item(0, i18n::t("自动", "Auto"));
+                            g.item(1, i18n::t("浅色", "Light"));
+                            g.item(2, i18n::t("深色", "Dark"));
+                        })
+                    {
                         let mut draft = app.settings.clone();
-                        draft.ui_scale_percent = draft_scale;
+                        draft.theme_mode = theme_mode;
                         commit(app, draft, SettingErrorTarget::Status, false);
                     }
-                } else if !slider_resp.pressed() {
-                    app.settings_state.ui_scale_draft = None;
-                }
+                },
+            );
 
-                let shown_scale = app.settings_state.ui_scale_draft.unwrap_or(applied_scale);
-                ui.row().w(108).h(28).gap(4).items_center().children(|ui| {
-                    if stepper_button(
-                        ui,
-                        palette,
-                        "−",
-                        i18n::t("缩小界面大小", "Decrease UI scale"),
-                        applied_scale > UI_SCALE_UI_MIN_PERCENT,
-                    ) {
-                        let next = step_ui_scale_percent(applied_scale, -1);
+            // Language
+            let mut lang = app.settings.language.min(2);
+            ui_helpers::setting_row_210(
+                ui,
+                palette,
+                i18n::t("界面语言", "Language"),
+                None,
+                true,
+                &mut |ui| {
+                    if ui
+                        .segmented(&mut lang)
+                        .w_fill()
+                        .aria_label(i18n::t("界面语言", "Language"))
+                        .children(|g| {
+                            g.item(0, i18n::t("自动", "Auto"));
+                            g.item(1, "中文");
+                            g.item(2, "EN");
+                        })
+                    {
                         let mut draft = app.settings.clone();
-                        draft.ui_scale_percent = next;
+                        draft.language = lang;
                         commit(app, draft, SettingErrorTarget::Status, false);
                     }
+                },
+            );
 
-                    if scale_percent_box(ui, palette, shown_scale, applied_scale) {
-                        let mut draft = app.settings.clone();
-                        draft.ui_scale_percent = DEFAULT_UI_SCALE_PERCENT;
-                        commit(app, draft, SettingErrorTarget::Status, false);
+            // UI Scale (80%–150%, 5% step, slider preview-on-drag & commit-on-release + -/+ + reset)
+            let applied_scale = app.settings.ui_scale_percent;
+            let mut draft_scale = app
+                .settings_state
+                .ui_scale_draft
+                .unwrap_or(applied_scale)
+                .clamp(UI_SCALE_UI_MIN_PERCENT, UI_SCALE_UI_MAX_PERCENT);
+
+            ui_helpers::setting_row_210(
+                ui,
+                palette,
+                i18n::t("界面大小", "UI Scale"),
+                None,
+                true,
+                &mut |ui| {
+                    let slider_resp = ui
+                        .slider(
+                            &mut draft_scale,
+                            UI_SCALE_UI_MIN_PERCENT..=UI_SCALE_UI_MAX_PERCENT,
+                        )
+                        .step(5)
+                        .w(96)
+                        .min_h(28)
+                        .response();
+                    if slider_resp.pressed() {
+                        app.settings_state.ui_scale_draft = Some(draft_scale);
+                    }
+                    if slider_resp.released() || (slider_resp.changed() && !slider_resp.pressed()) {
+                        app.settings_state.ui_scale_draft = None;
+                        if draft_scale != applied_scale {
+                            let mut draft = app.settings.clone();
+                            draft.ui_scale_percent = draft_scale;
+                            commit(app, draft, SettingErrorTarget::Status, false);
+                        }
+                    } else if !slider_resp.pressed() {
+                        app.settings_state.ui_scale_draft = None;
                     }
 
-                    if stepper_button(
-                        ui,
-                        palette,
-                        "+",
-                        i18n::t("放大界面大小", "Increase UI scale"),
-                        applied_scale < UI_SCALE_UI_MAX_PERCENT,
-                    ) {
-                        let next = step_ui_scale_percent(applied_scale, 1);
-                        let mut draft = app.settings.clone();
-                        draft.ui_scale_percent = next;
-                        commit(app, draft, SettingErrorTarget::Status, false);
-                    }
-                });
-            },
-        );
+                    let shown_scale = app.settings_state.ui_scale_draft.unwrap_or(applied_scale);
+                    ui.row().w(108).h(28).gap(4).items_center().children(|ui| {
+                        if stepper_button(
+                            ui,
+                            palette,
+                            "−",
+                            i18n::t("缩小界面大小", "Decrease UI scale"),
+                            applied_scale > UI_SCALE_UI_MIN_PERCENT,
+                        ) {
+                            let next = step_ui_scale_percent(applied_scale, -1);
+                            let mut draft = app.settings.clone();
+                            draft.ui_scale_percent = next;
+                            commit(app, draft, SettingErrorTarget::Status, false);
+                        }
 
-        // Seamless borderless workspace (`hide_workspace_frame`)
-        if let Some(v) = switch_row(
-            ui,
-            palette,
-            i18n::t(
-                "隐藏内容区边框（一体背景）",
-                "Hide workspace border (seamless background)",
-            ),
-            None,
-            app.settings.hide_workspace_frame,
-            true,
-            false,
-        ) {
-            let mut draft = app.settings.clone();
-            draft.hide_workspace_frame = v;
-            commit(app, draft, SettingErrorTarget::Status, false);
-        }
-    });
+                        if scale_percent_box(ui, palette, shown_scale, applied_scale) {
+                            let mut draft = app.settings.clone();
+                            draft.ui_scale_percent = DEFAULT_UI_SCALE_PERCENT;
+                            commit(app, draft, SettingErrorTarget::Status, false);
+                        }
+
+                        if stepper_button(
+                            ui,
+                            palette,
+                            "+",
+                            i18n::t("放大界面大小", "Increase UI scale"),
+                            applied_scale < UI_SCALE_UI_MAX_PERCENT,
+                        ) {
+                            let next = step_ui_scale_percent(applied_scale, 1);
+                            let mut draft = app.settings.clone();
+                            draft.ui_scale_percent = next;
+                            commit(app, draft, SettingErrorTarget::Status, false);
+                        }
+                    });
+                },
+            );
+
+            // Seamless borderless workspace (`hide_workspace_frame`)
+            if let Some(v) = switch_row(
+                ui,
+                palette,
+                i18n::t(
+                    "隐藏内容区边框（一体背景）",
+                    "Hide workspace border (seamless background)",
+                ),
+                None,
+                app.settings.hide_workspace_frame,
+                true,
+                false,
+            ) {
+                let mut draft = app.settings.clone();
+                draft.hide_workspace_frame = v;
+                commit(app, draft, SettingErrorTarget::Status, false);
+            }
+        },
+    );
 
     // Card 2: View
-    settings_card(ui, palette, i18n::t("视图", "View"), None, |ui| {
+    settings_card(ui, palette, i18n::t("视图", "View"), None, &mut |ui| {
         // Global default view mode (used by collections without an independent override)
         let mut default_mode = app.settings.default_layout_mode();
-        setting_row_210(
+        ui_helpers::setting_row_210(
             ui,
             palette,
             i18n::t("默认视图模式", "Default view mode"),
             None,
             true,
-            |ui| {
+            &mut |ui| {
                 if ui
                     .segmented(&mut default_mode)
                     .w_fill()
@@ -198,13 +204,13 @@ pub(super) fn render_general_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &F
         // Global default icon size (shown when default view is icon grid)
         if default_mode == LayoutMode::IconGrid {
             let mut default_icon_size = app.settings.icon_size.min(2);
-            setting_row_210(
+            ui_helpers::setting_row_210(
                 ui,
                 palette,
                 i18n::t("默认图标大小", "Default icon size"),
                 None,
                 true,
-                |ui| {
+                &mut |ui| {
                     if ui
                         .segmented(&mut default_icon_size)
                         .w_fill()
@@ -287,16 +293,16 @@ pub(super) fn render_general_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &F
         palette,
         i18n::t("启动与系统", "Launch & System"),
         None,
-        |ui| {
+        &mut |ui| {
             // Launch mode
             let mut dbl = app.settings.double_click;
-            setting_row_210(
+            ui_helpers::setting_row_210(
                 ui,
                 palette,
                 i18n::t("启动方式", "Launch mode"),
                 None,
                 true,
-                |ui| {
+                &mut |ui| {
                     if ui
                         .segmented(&mut dbl)
                         .w_fill()
@@ -395,7 +401,7 @@ pub(super) fn render_general_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &F
         palette,
         i18n::t("搜索与鼠标", "Search & Mouse"),
         None,
-        |ui| {
+        &mut |ui| {
             if let Some(v) = switch_row(
                 ui,
                 palette,

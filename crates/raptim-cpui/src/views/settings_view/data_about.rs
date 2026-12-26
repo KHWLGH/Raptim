@@ -4,7 +4,7 @@
 use super::{
     card_divider, commit,
     logic::{self, SettingErrorTarget, URL_CHANGELOG, URL_CPUI, URL_ISSUES, URL_REPO, URL_RUST},
-    setting_row_210, settings_card, switch_row,
+    settings_card, switch_row,
 };
 use crate::icons::app_logo_bitmap;
 use crate::state::{AppEvent, CpuiApp, UiCommand};
@@ -69,17 +69,17 @@ pub(super) fn render_data_about_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette:
         palette,
         i18n::t("数据与备份", "Data & Backup"),
         None,
-        |ui| {
+        &mut |ui| {
             let data_path = paths::normal_path(&app.data_dir)
                 .to_string_lossy()
                 .into_owned();
-            setting_row_210(
+            ui_helpers::setting_row_210(
                 ui,
                 palette,
                 i18n::t("数据目录", "Data folder"),
                 None,
                 true,
-                |ui| {
+                &mut |ui| {
                     let (_, pill_resp) = ui
                         .row()
                         .w(176)
@@ -209,7 +209,7 @@ pub(super) fn render_data_about_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette:
     );
 
     // Card 2: About
-    settings_card(ui, palette, i18n::t("关于", "About"), None, |ui| {
+    settings_card(ui, palette, i18n::t("关于", "About"), None, &mut |ui| {
         let mut check_updates_clicked = false;
         let mut start_update_clicked = false;
         let mut cancel_update_clicked = false;

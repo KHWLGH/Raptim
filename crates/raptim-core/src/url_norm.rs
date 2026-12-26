@@ -4,7 +4,7 @@
 //! conversion, eliminating the `url` / `idna` / `icu_*` dependency tree (~145 KiB saved) while
 //! preserving exact v0.2.3 `Target::Url::duplicate_key()` canonical serialization.
 
-use std::fmt;
+use std::{borrow::Cow, fmt};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ParseError {
@@ -264,33 +264,178 @@ fn is_special_scheme(scheme: &str) -> bool {
 
 /// WHATWG URL input preprocessing: strip leading/trailing C0 controls & space, and remove all
 /// ASCII tab (`\t`), LF (`\n`), and CR (`\r`) characters throughout.
-fn preprocess(input: &str) -> String {
+fn preprocess(input: &str) -> Cow<'_, str> {
     let trimmed = input.trim_matches(|c: char| c <= '\u{0020}');
     if !trimmed.bytes().any(|b| matches!(b, b'\t' | b'\n' | b'\r')) {
-        return trimmed.to_string();
+        return Cow::Borrowed(trimmed);
     }
-    trimmed
-        .chars()
-        .filter(|&c| !matches!(c, '\t' | '\n' | '\r'))
-        .collect()
+    Cow::Owned(
+        trimmed
+            .chars()
+            .filter(|&c| !matches!(c, '\t' | '\n' | '\r'))
+            .collect(),
+    )
 }
 
-fn split_scheme(input: &str) -> Option<(String, &str)> {
+fn split_scheme(input: &str) -> Option<(Cow<'_, str>, &str)> {
     let bytes = input.as_bytes();
     if bytes.is_empty() || !bytes[0].is_ascii_alphabetic() {
         return None;
     }
+    let mut has_upper = bytes[0].is_ascii_uppercase();
     for (i, &b) in bytes.iter().enumerate().skip(1) {
         if b == b':' {
-            let mut scheme = input[..i].to_string();
-            scheme.make_ascii_lowercase();
+            let raw = &input[..i];
+            let scheme = if has_upper {
+                Cow::Owned(raw.to_ascii_lowercase())
+            } else {
+                Cow::Borrowed(raw)
+            };
             return Some((scheme, &input[i + 1..]));
         }
-        if !(b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.')) {
+        if b.is_ascii_uppercase() {
+            has_upper = true;
+        } else if !(b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'+' | b'-' | b'.'))
+        {
             return None;
         }
     }
     None
+}
+
+/// Validates and classifies an already-canonical ASCII `http://` or `https://` URL without any
+/// heap allocation. Returns `Some(auth_end_in_raw)` if `raw` is guaranteed valid and canonical
+/// (except possibly missing the `/` separator between authority and empty/`?`/`#` tail), or
+/// `None` to fall back to the full `Url::parse` path.
+fn check_fast_http_url(raw: &str) -> Option<(usize, bool)> {
+    let bytes = raw.as_bytes();
+    let (prefix_len, default_port): (usize, u16) = if raw.starts_with("https://") {
+        (8, 443)
+    } else if raw.starts_with("http://") {
+        (7, 80)
+    } else {
+        return None;
+    };
+    if bytes.iter().any(|&b| !(0x21..=0x7E).contains(&b)) {
+        return None;
+    }
+    let after = &raw[prefix_len..];
+    let after_bytes = after.as_bytes();
+    let auth_end = after_bytes
+        .iter()
+        .position(|&b| matches!(b, b'/' | b'?' | b'#'))
+        .unwrap_or(after_bytes.len());
+    if auth_end == 0 {
+        return None;
+    }
+    let authority = &after[..auth_end];
+    if authority
+        .bytes()
+        .any(|b| matches!(b, b'@' | b'\\' | b'[' | b']' | b'%'))
+    {
+        return None;
+    }
+    let (host, port_raw) = match authority.find(':') {
+        Some(colon) => {
+            let port_part = &authority[colon + 1..];
+            if port_part.is_empty() || port_part.contains(':') {
+                return None;
+            }
+            (&authority[..colon], Some(port_part))
+        }
+        None => (authority, None),
+    };
+    if host.is_empty()
+        || host
+            .bytes()
+            .any(|b| b.is_ascii_uppercase() || is_forbidden_domain_byte(b))
+        || has_xn_label(host)
+        || ends_in_a_number(host)
+    {
+        return None;
+    }
+    if let Some(port_str) = port_raw {
+        if !port_str.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        if port_str.len() > 1 && port_str.starts_with('0') {
+            return None;
+        }
+        let port: u16 = port_str.parse().ok()?;
+        if port == default_port {
+            return None;
+        }
+    }
+
+    let tail = &after[auth_end..];
+    let has_slash = tail.starts_with('/');
+    let (path, query_frag) = split_path_query_fragment(tail);
+    if has_slash {
+        if path
+            .bytes()
+            .any(|b| b == b'\\' || should_encode(b, EncodeSet::Path))
+        {
+            return None;
+        }
+        for seg in path[1..].split('/') {
+            if is_single_dot(seg) || is_double_dot(seg) {
+                return None;
+            }
+        }
+    } else if !path.is_empty() {
+        return None;
+    }
+
+    if let Some(qf) = query_frag {
+        if let Some(after_q) = qf.strip_prefix('?') {
+            let (query, frag) = match after_q.split_once('#') {
+                Some((q, f)) => (q, Some(f)),
+                None => (after_q, None),
+            };
+            if query
+                .bytes()
+                .any(|b| should_encode(b, EncodeSet::SpecialQuery))
+            {
+                return None;
+            }
+            if let Some(f) = frag
+                && f.bytes().any(|b| should_encode(b, EncodeSet::Fragment))
+            {
+                return None;
+            }
+        } else if let Some(frag) = qf.strip_prefix('#')
+            && frag.bytes().any(|b| should_encode(b, EncodeSet::Fragment))
+        {
+            return None;
+        }
+    }
+
+    Some((prefix_len + auth_end, has_slash))
+}
+
+/// Zero-allocation fast validator for common canonical ASCII `http(s)://` URLs.
+/// Returns `true` only when `Url::parse(raw)` is guaranteed to succeed as an `http`/`https`
+/// URL with a valid host.
+#[inline]
+pub(crate) fn is_valid_fast_http_url(raw: &str) -> bool {
+    check_fast_http_url(raw).is_some()
+}
+
+/// Zero-allocation fast normalizer that appends the canonical WHATWG serialization of `raw`
+/// directly into `out`. Returns `false` if `raw` needs the full `Url::parse` path.
+#[inline]
+pub(crate) fn write_canonical_http_url_into(raw: &str, out: &mut String) -> bool {
+    let Some((split_at, has_slash)) = check_fast_http_url(raw) else {
+        return false;
+    };
+    if has_slash {
+        out.push_str(raw);
+    } else {
+        out.push_str(&raw[..split_at]);
+        out.push('/');
+        out.push_str(&raw[split_at..]);
+    }
+    true
 }
 
 fn parse_special_url(scheme: &str, rest: &str) -> Result<Url, ParseError> {
@@ -646,9 +791,9 @@ fn parse_special_host(raw: &str) -> Result<String, ParseError> {
     }
 }
 
-fn percent_decode_utf8(raw: &str) -> Result<String, ParseError> {
+fn percent_decode_utf8(raw: &str) -> Result<Cow<'_, str>, ParseError> {
     if !raw.as_bytes().contains(&b'%') {
-        return Ok(raw.to_string());
+        return Ok(Cow::Borrowed(raw));
     }
     let bytes = raw.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -665,7 +810,9 @@ fn percent_decode_utf8(raw: &str) -> Result<String, ParseError> {
         out.push(bytes[i]);
         i += 1;
     }
-    String::from_utf8(out).map_err(|_| ParseError::InvalidDomain)
+    String::from_utf8(out)
+        .map(Cow::Owned)
+        .map_err(|_| ParseError::InvalidDomain)
 }
 
 #[inline]
@@ -882,14 +1029,12 @@ fn punycode_digit(d: u32) -> char {
 }
 
 fn ends_in_a_number(input: &str) -> bool {
-    let mut parts: Vec<&str> = input.split('.').collect();
-    if parts.last() == Some(&"") {
-        if parts.len() == 1 {
-            return false;
-        }
-        parts.pop();
-    }
-    let Some(&last) = parts.last() else {
+    let trimmed = match input.strip_suffix('.') {
+        Some("") => return false,
+        Some(rest) => rest,
+        None => input,
+    };
+    let Some(last) = trimmed.rsplit('.').next() else {
         return false;
     };
     if !last.is_empty() && last.bytes().all(|b| b.is_ascii_digit()) {
@@ -1176,6 +1321,20 @@ fn append_normalized_path(
     } else {
         raw_path.strip_prefix('/').unwrap_or(raw_path)
     };
+
+    // Fast streaming path: no backslashes, no file-drive rewrite, and no dot-segments.
+    if !is_file
+        && (!special || !raw_path.as_bytes().contains(&b'\\'))
+        && !trimmed
+            .split('/')
+            .any(|seg| is_single_dot(seg) || is_double_dot(seg))
+    {
+        for seg in trimmed.split('/') {
+            out.push('/');
+            percent_encode_into(seg, out, EncodeSet::Path);
+        }
+        return;
+    }
 
     let raw_segments: Vec<&str> = if special {
         trimmed.split(['/', '\\']).collect()
@@ -1570,6 +1729,30 @@ mod tests {
         for (raw, expected) in valid_cases {
             let parsed = Url::parse(raw).unwrap_or_else(|e| panic!("failed on {raw:?}: {e}"));
             assert_eq!(parsed.to_string(), expected, "input={raw:?}");
+            let mut fast = String::new();
+            if write_canonical_http_url_into(raw, &mut fast) {
+                assert!(is_valid_fast_http_url(raw));
+                assert_eq!(fast, expected, "fast path mismatch on input={raw:?}");
+                assert!(matches!(parsed.scheme(), "http" | "https"));
+                assert!(parsed.has_host());
+            }
+        }
+        // Common canonical HTTP(S) URLs must hit the zero-allocation fast path.
+        for canonical in [
+            "https://example.com",
+            "https://example.com/",
+            "http://example.com:8080/a/b?k=v#top",
+            "https://github.com/KHWLGH/Raptim/releases?page=2#latest",
+            "https://example.com?a=1",
+            "https://example.com#frag",
+        ] {
+            assert!(
+                is_valid_fast_http_url(canonical),
+                "expected fast hit on {canonical}"
+            );
+            let mut fast = String::new();
+            assert!(write_canonical_http_url_into(canonical, &mut fast));
+            assert_eq!(fast, Url::parse(canonical).unwrap().as_str());
         }
     }
 
@@ -1604,6 +1787,10 @@ mod tests {
             "http://user:pass@",
             "custom://:80/a",
         ] {
+            assert!(
+                !is_valid_fast_http_url(raw),
+                "{raw:?} must not pass fast HTTP URL check"
+            );
             assert!(Url::parse(raw).is_err(), "{raw:?} should fail to parse");
         }
     }

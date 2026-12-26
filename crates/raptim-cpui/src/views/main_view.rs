@@ -10,7 +10,7 @@
 //! - Inline modals, scrims, 8s Undo toast + 4.2s Status toast (pause-on-hover), broken-launch relocate dialog, full keyboard navigation & layered `Esc`, and `tools_view::render_overlays`
 
 mod chrome;
-mod grid;
+pub(crate) mod grid;
 mod input;
 mod overlays;
 

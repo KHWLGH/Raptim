@@ -20,7 +20,7 @@
 | 操作系统 | Windows 10 / 11 (x64) | 仅支持 Windows 目标平台，Manifest 启用 PerMonitorV2 DPI |
 | Rust 工具链 | Rust 1.92+（Edition 2024） | `Cargo.toml` 声明 `rust-version = "1.92"`；工程已于 Rust 1.98.1（MSVC）与 Rust 1.100.1（GNU/Zig）验证 |
 | C/C++ 工具链 | GNU ABI：Zig 0.17+（`zig cc` + cargo-zigbuild 参数过滤）；或 MSVC ABI：Visual Studio C++ Build Tools + Windows SDK | `x86_64-pc-windows-gnu` 由 `zig cc` 编译 `libsqlite3-sys` 并链接，`zig rc`（缺失时回退 MinGW `windres`）编译 `raptim.rc`；`x86_64-pc-windows-msvc` 需 MSVC 链接器与 `rc.exe` |
-| 依赖锁 | `Cargo.lock`（使用 `--locked`） | 全工作区共 300 个包（Windows x64 第三方依赖 90 个）；`cpui = "0.4.0"` 与 `cpui-render = "0.4.0"` 经根 `Cargo.toml` `[patch.crates-io]` 指向随仓 `vendor/cpui` 与 `vendor/cpui-render`（零 Slint / `image` / `resvg` / `pinyin` / `url` / `idna` / `cpui-icons` / `icu_segmenter*` / `miniz_oxide`） |
+| 依赖锁 | `Cargo.lock`（使用 `--locked`） | 全工作区共 299 个包（Windows x64 第三方依赖 89 个）；`cpui = "0.4.0"` 与 `cpui-render = "0.4.0"` 经根 `Cargo.toml` `[patch.crates-io]` 指向随仓 `vendor/cpui` 与 `vendor/cpui-render`（零 Slint / `image` / `resvg` / `pinyin` / `url` / `idna` / `cpui-icons` / `icu_segmenter*` / `unicode-properties` / `miniz_oxide`） |
 
 ## 构建与运行
 
@@ -60,8 +60,8 @@ $env:CARGO_INCREMENTAL = '1'
 - **`.cargo/config.toml`（必须保留）**：通过按目标限定的 `[env] CFLAGS_x86_64_pc_windows_msvc`（cl 语法 `/USQLITE_ENABLE_FTS5 ... /DSQLITE_OMIT_LOAD_EXTENSION`）与 `CFLAGS_x86_64_pc_windows_gnu`（同一裁剪集的 GCC/Clang 语法 `-U` / `-D`）裁剪 SQLite 未使用的全文检索、RTree、JSON1 与动态扩展模块，显著减小二进制体积。cc-rs 会合并 `CFLAGS_<target>` 与无后缀 `CFLAGS`，因此两种语法必须分别限定目标，不要改回无后缀 `CFLAGS`；同时通过 `[target.x86_64-pc-windows-msvc]` 传入 `-C link-arg=/DEBUG:NONE` 消除数百 MB 冗余 PDB 文件。删除或修改裁剪集会静默改变出厂产物。
 - **根 `build.rs` 与子 crate 构建脚本**：
   - 根 `build.rs`：MSVC 目标自动探测 Windows SDK `rc.exe` 编译 `raptim.rc`（嵌入 `ui/icons/raptim.ico`）并通过链接参数嵌入 `raptim.manifest`；GNU 目标在 `OUT_DIR` 生成追加 `RT_MANIFEST` 条目的 `raptim-gnu.rc`，用 `zig rc`（可用 `ZIG` 环境变量指定路径，缺失时回退 MinGW `windres`）编译后作为链接输入，图标与 manifest 同样嵌入；同时抓取本机 `rustc --version` 写入 `RAPTIM_RUST_VERSION` 供根包及 `perf_bench` 使用。
-  - `crates/raptim-cpui/build.rs`：编译期从 `ui/icons/raptim.ico` 中提取 64×64 PNG 帧写入 `OUT_DIR/app_logo.png`（约 4.2 KiB，避免向 `.rdata` 重复嵌入 65.5 KiB 多帧 `.ico`），并写入 `RAPTIM_RUST_VERSION` 供关于页使用（`raptim-cpui` 为纯库 crate，不产出重复可执行文件）。
-  - `crates/raptim-icons-vec/build.rs`：纯 `std` 解析 42 项 `ui/icons/system/*.svg`，在编译期生成 `OUT_DIR/system_icons_data.rs` 静态矢量路径表（约 22.1 KiB `.rodata`，零 `resvg`）。
+  - `crates/raptim-cpui/build.rs`：仅写入编译期 `RAPTIM_RUST_VERSION` 供关于页使用（`0.3.9` 起界面徽标直接经 Win32 `FindResourceW` 从 `.rsrc` 读取 64×64 PNG 帧，无 `.rsrc` 的测试与 `ui_preview` 环境回退读取磁盘 `ui/icons/raptim.ico`，不再向 `.rdata` 重复嵌入 `app_logo.png`；`raptim-cpui` 为纯库 crate）。
+  - `crates/raptim-icons-vec/build.rs`：纯 `std` 解析 42 项 `ui/icons/system/*.svg`，在编译期生成 `OUT_DIR/system_icons_data.rs` 定点命令流静态表（**6,301 B / 6.15 KiB** `.rodata`，零 `resvg`）。
 
 ## 质量检查与验证门禁
 
@@ -102,7 +102,7 @@ powershell -File scripts/verify.ps1 -Prune
 在仓库根目录执行。`-TargetDir` 指定 Cargo 构建目录，`-OutDir` 指定预览输出目录。两种语言分开生成，避免相互覆盖。
 
 ```powershell
-$build = 'target/verify-0.3.8'
+$build = 'target/verify-0.3.9'
 if (Test-Path -LiteralPath $build) { throw '请选择尚不存在的构建目录' }
 powershell -NoProfile -File scripts/verify.ps1 -Release -TargetDir $build
 if ($LASTEXITCODE) { throw 'Release 验证失败' }
@@ -115,6 +115,8 @@ foreach ($lang in 'zh', 'en') {
 1. 对照 `docs/previews/` 和 `docs/previews/en/` 检查截图。每种语言生成 32 个场景的浅色、深色图和两张总览，共 66 张；仓库只收录 README 引用的子集（共 52 张）。检查文档链接、版本号和 `git diff --check`。
 2. 在构建目录之外的 `target/dist/<version>/` 准备发布包。Windows x64 ZIP 根目录只放本次生成的 `$build/release/raptim.exe`、`LICENSE` 和 `THIRD_PARTY_NOTICES.md`。源码 ZIP 使用 `Raptim-<version>/` 前缀，包含本次构建对应的源码、资源、`Cargo.lock`、`.cargo/config.toml` 和双语文档。排除构建目录、运行数据和日志。
 3. 重新打开两份 ZIP，比对文件清单和各项内容，尤其是程序哈希。将两份 ZIP 的 SHA-256 写入 `SHA256SUMS.txt` 并复核。确认发布包和需保留的程序已放在 `$build` 之外，检查 `$build` 的绝对路径及内容后，才可用 `cargo clean --locked --target-dir $build` 回收该次构建。验证脚本不会自动打包、提交或发布。
+
+**0.3.9 发布构建核对（2026-12-26，`Apache-2.0`，GNU/Zig）**：`x86_64-pc-windows-gnu`（Zig CC，Rust 1.100.1）下 `scripts/verify.ps1 -Release -TargetDir target/verify-0.3.9`（含动态 `--remap-path-prefix`）全套无头门禁通过——`rustfmt`、`clippy --workspace --release --all-targets --locked -- -D warnings`（0 告警）、`test --workspace --release --all-targets --locked` 共 **417 项测试全部通过**（`raptim-core` 257〔另 2 项 `#[ignore]`〕、`raptim-cpui` 133、`examples/ui_preview` 11、`raptim-icons-vec` 9、`tests/compat_v023` 7；另随仓 `vendor/cpui` **163** 项〔157 项单测 + 6 项 `zero_alloc`〕与 `vendor/cpui-render` **188** 项单测通过），`raptim.exe` 体积 **5,157,888 B（4.92 MiB）**（7z `-mx=9` 为 `1,933,445 B`），`--self-check` 输出 `raptim 0.3.9`（退出码 `0`），`Cargo.lock` 移除 `unicode-properties` 并更新 4 个工作区包版本（共 **299** 个包、Windows x64 第三方依赖 **89** 个）。另在独立目录 `target/perf-0.3.9` 运行 `scripts/perf-baseline.ps1 -BenchRuns 5` 采集 300/1,000 项热路径与 `--silent` 基线（详见 [PERFORMANCE.md](PERFORMANCE.md)）。已无头重新生成双语 66+66 张全场景预览并刷新 README 引用的 52 张双语预览截图（其中 32 张更新、20 张与基线逐字节一致；已人工目视核对双语 `overview-light.png`、`overview-dark.png`、`settings-about.png` 及 `main-search-wide.png`、`main-tiles.png`、`main-waterfall.png`、`main-batch.png`、`editor-system-action.png`，应用徽标、定点矢量图标、圆角外框与虚拟化搜索列表均无重叠或裁切）；贴边久置 >2 s 无闪展开、`0.3.9` `-Visible` 探针及[真机回归项目](#测试与回归边界)尚需人工实机验收。
 
 **0.3.8 发布构建核对（2026-12-26，`Apache-2.0`，GNU/Zig）**：`x86_64-pc-windows-gnu`（Zig CC，Rust 1.100.1）下 `scripts/verify.ps1 -Release -TargetDir target/verify-0.3.8` 全套无头门禁通过——`rustfmt`、`clippy --workspace --release --all-targets --locked -- -D warnings`（0 告警）、`test --workspace --release --all-targets --locked` 共 **407 项测试全部通过**（`raptim-core` 253〔另 2 项 `#[ignore]`〕、`raptim-cpui` 127、`examples/ui_preview` 11、`raptim-icons-vec` 9、`tests/compat_v023` 7），`raptim.exe` 体积 **5,238,784 B（5.00 MiB）**，`--self-check` 输出 `raptim 0.3.8`（退出码 `0`），`Cargo.lock` 仅更新 4 个工作区包版本（仍为 **300** 个包）。已无头重新生成双语 66+66 张全场景预览并刷新 README 引用的 52 张双语预览截图（其中 4 张总览图更新、48 张与基线逐字节一致；已人工目视核对双语 `overview-light.png`、`overview-dark.png` 及中英文浅色 `settings-general.png`，拆分后的「外观 / 视图」卡片、分隔线与文字无重叠或异常裁切）；[真机回归项目](#测试与回归边界)尚需人工实机验收。
 

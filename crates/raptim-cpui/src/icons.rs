@@ -15,13 +15,185 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-const APP_LOGO_PNG: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/app_logo.png"));
 const MAX_SYSTEM_BITMAP_CACHE: usize = 256;
 
-/// Returns the cached 64x64 Raptim logo `Bitmap` decoded once from `OUT_DIR/app_logo.png`.
+#[cfg(windows)]
+mod rsrc_logo {
+    use core::ffi::c_void;
+
+    const fn make_int_resource(id: u16) -> *const u16 {
+        core::ptr::without_provenance(id as usize)
+    }
+
+    const RT_ICON: *const u16 = make_int_resource(3);
+    const RT_GROUP_ICON: *const u16 = make_int_resource(14);
+    const APP_ICON_GROUP_ID: *const u16 = make_int_resource(1);
+    const PNG_SIG: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn FindResourceW(
+            module: *mut c_void,
+            name: *const u16,
+            rsrc_type: *const u16,
+        ) -> *mut c_void;
+        fn LoadResource(module: *mut c_void, res_info: *mut c_void) -> *mut c_void;
+        fn LockResource(res_data: *mut c_void) -> *const u8;
+        fn SizeofResource(module: *mut c_void, res_info: *mut c_void) -> u32;
+    }
+
+    unsafe fn load_resource_bytes(
+        name: *const u16,
+        rsrc_type: *const u16,
+    ) -> Option<&'static [u8]> {
+        unsafe {
+            let hrsrc = FindResourceW(core::ptr::null_mut(), name, rsrc_type);
+            if hrsrc.is_null() {
+                return None;
+            }
+            let size = SizeofResource(core::ptr::null_mut(), hrsrc) as usize;
+            if size == 0 {
+                return None;
+            }
+            let hglob = LoadResource(core::ptr::null_mut(), hrsrc);
+            if hglob.is_null() {
+                return None;
+            }
+            let ptr = LockResource(hglob);
+            if ptr.is_null() {
+                return None;
+            }
+            Some(core::slice::from_raw_parts(ptr, size))
+        }
+    }
+
+    /// Parses a Win32 `GRPICONDIR` (`6 + 14 * n` bytes) and returns the `nId` of the first
+    /// `RT_ICON` entry matching `edge x edge`.
+    pub(super) fn find_group_icon_id(group: &[u8], edge: u16) -> Option<u16> {
+        if group.len() < 6 {
+            return None;
+        }
+        let count = u16::from_le_bytes([group[4], group[5]]) as usize;
+        for i in 0..count {
+            let off = 6 + i * 14;
+            if off + 14 > group.len() {
+                break;
+            }
+            let w = if group[off] == 0 {
+                256
+            } else {
+                group[off] as u16
+            };
+            let h = if group[off + 1] == 0 {
+                256
+            } else {
+                group[off + 1] as u16
+            };
+            if w == edge && h == edge {
+                return Some(u16::from_le_bytes([group[off + 12], group[off + 13]]));
+            }
+        }
+        None
+    }
+
+    /// Reads the 64x64 PNG frame directly from this executable's `.rsrc` `RT_GROUP_ICON` (#1)
+    /// and `RT_ICON` entries (zero extra `.rdata` copy). Returns `None` in binaries that do not
+    /// link `raptim.rc` (such as `cargo test` harnesses and `examples/ui_preview`).
+    pub(super) fn load_64px_png_from_rsrc() -> Option<&'static [u8]> {
+        let group = unsafe { load_resource_bytes(APP_ICON_GROUP_ID, RT_GROUP_ICON) }?;
+        let icon_id = find_group_icon_id(group, 64)?;
+        let bytes = unsafe { load_resource_bytes(make_int_resource(icon_id), RT_ICON) }?;
+        bytes.starts_with(PNG_SIG).then_some(bytes)
+    }
+}
+
+fn extract_ico_64px_png(data: &[u8]) -> Option<&[u8]> {
+    const PNG_SIG: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+    if data.len() < 6 {
+        return None;
+    }
+    let count = u16::from_le_bytes([data[4], data[5]]) as usize;
+    for i in 0..count {
+        let entry = 6 + i * 16;
+        if entry + 16 > data.len() {
+            break;
+        }
+        let w = if data[entry] == 0 {
+            256
+        } else {
+            data[entry] as usize
+        };
+        let h = if data[entry + 1] == 0 {
+            256
+        } else {
+            data[entry + 1] as usize
+        };
+        let size = u32::from_le_bytes([
+            data[entry + 8],
+            data[entry + 9],
+            data[entry + 10],
+            data[entry + 11],
+        ]) as usize;
+        let offset = u32::from_le_bytes([
+            data[entry + 12],
+            data[entry + 13],
+            data[entry + 14],
+            data[entry + 15],
+        ]) as usize;
+        if w == 64
+            && h == 64
+            && offset
+                .checked_add(size)
+                .is_some_and(|end| end <= data.len())
+        {
+            let slice = &data[offset..offset + size];
+            if slice.starts_with(PNG_SIG) {
+                return Some(slice);
+            }
+        }
+    }
+    None
+}
+
+fn load_fallback_logo_bitmap() -> Option<Bitmap> {
+    let mut roots = Vec::with_capacity(2);
+    if let Ok(cwd) = std::env::current_dir() {
+        roots.push(cwd);
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        roots.push(dir.to_path_buf());
+    }
+    for root in roots {
+        for ancestor in root.ancestors().take(6) {
+            let candidate = ancestor.join("ui/icons/raptim.ico");
+            if let Ok(data) = std::fs::read(&candidate) {
+                let bytes = extract_ico_64px_png(&data).unwrap_or(&data);
+                if let Some(bmp) = display_bitmap(bytes) {
+                    return Some(bmp);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Returns the cached 64x64 Raptim logo `Bitmap`, reading directly from this process's `.rsrc`
+/// `RT_GROUP_ICON`/`RT_ICON` on Windows (avoiding a duplicate `.rdata` copy) and falling back to
+/// `ui/icons/raptim.ico` on disk for test harnesses and `examples/ui_preview`.
 pub fn app_logo_bitmap() -> Option<Bitmap> {
     static LOGO: OnceLock<Option<Bitmap>> = OnceLock::new();
-    LOGO.get_or_init(|| display_bitmap(APP_LOGO_PNG)).clone()
+    LOGO.get_or_init(|| {
+        #[cfg(windows)]
+        if let Some(png) = rsrc_logo::load_64px_png_from_rsrc()
+            && let Some(bmp) = display_bitmap(png)
+        {
+            return Some(bmp);
+        }
+        load_fallback_logo_bitmap()
+    })
+    .clone()
 }
 
 /// Converts an RGBA buffer from `raptim-core` into a `cpui::Bitmap` without copying pixels.
@@ -163,6 +335,17 @@ impl IconStore {
         self.core.retain_pairs(keep);
         self.bitmaps.retain(|pair, _| keep.contains(pair));
     }
+
+    /// Drops cached rasterized [`SystemAction`] bitmaps when the launcher hides or collapses
+    /// to a docked edge; they re-rasterize on demand from `raptim-icons-vec` in microseconds.
+    pub fn clear_system_bitmaps(&self) {
+        self.system_bitmaps.borrow_mut().clear();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn system_bitmap_count(&self) -> usize {
+        self.system_bitmaps.borrow().len()
+    }
 }
 
 /// Built-in vector fallback icon when an entry has no cached bitmap yet (or is a virtual action).
@@ -236,5 +419,34 @@ mod tests {
         // Clamps below minimum edge cleanly.
         let clamped = store.system_action_bitmap(SystemAction::LockScreen, 0);
         assert_eq!(clamped.size(), (16, 16));
+        assert!(store.system_bitmap_count() > 0);
+        store.clear_system_bitmaps();
+        assert_eq!(store.system_bitmap_count(), 0);
+        // Re-rasterizes transparently after clearing.
+        let restored = store.get_system_action_bitmap(SystemAction::LockScreen, 36);
+        assert_eq!(restored.size(), (36, 36));
+        assert_eq!(store.system_bitmap_count(), 1);
+    }
+
+    #[test]
+    fn app_logo_bitmap_loads_64px_fallback_and_parses_group_icon_dir() {
+        let bmp = app_logo_bitmap().expect("64x64 fallback logo from ui/icons/raptim.ico");
+        assert_eq!(bmp.size(), (64, 64));
+
+        #[cfg(windows)]
+        {
+            // Synthetic GRPICONDIR with 256x256 (id=1) and 64x64 (id=3).
+            let mut dir = Vec::new();
+            dir.extend_from_slice(&0u16.to_le_bytes()); // reserved
+            dir.extend_from_slice(&1u16.to_le_bytes()); // type = icon
+            dir.extend_from_slice(&2u16.to_le_bytes()); // count = 2
+            // Entry 0: 256x256 -> w=0, h=0, ..., nId=1
+            dir.extend_from_slice(&[0, 0, 0, 0, 1, 0, 32, 0, 0, 0, 0, 0, 1, 0]);
+            // Entry 1: 64x64 -> w=64, h=64, ..., nId=3
+            dir.extend_from_slice(&[64, 64, 0, 0, 1, 0, 32, 0, 0, 0, 0, 0, 3, 0]);
+            assert_eq!(rsrc_logo::find_group_icon_id(&dir, 64), Some(3));
+            assert_eq!(rsrc_logo::find_group_icon_id(&dir, 256), Some(1));
+            assert_eq!(rsrc_logo::find_group_icon_id(&dir, 32), None);
+        }
     }
 }

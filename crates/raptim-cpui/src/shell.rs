@@ -390,13 +390,18 @@ mod win32_subclass {
             Foundation::{HANDLE, HWND, LPARAM, LRESULT, WPARAM},
             Graphics::Gdi::InvalidateRect,
             UI::{
-                Input::KeyboardAndMouse::{GetAsyncKeyState, GetKeyState, VK_MENU},
+                Controls::WM_MOUSELEAVE,
+                Input::KeyboardAndMouse::{
+                    GetAsyncKeyState, GetKeyState, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+                    VK_MENU,
+                },
                 Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
                 WindowsAndMessaging::{
                     GetPropW, MINMAXINFO, RemovePropW, SC_KEYMENU, SWP_NOMOVE, SWP_NOSIZE,
                     SetPropW, WA_INACTIVE, WINDOWPOS, WM_ACTIVATE, WM_DESTROY, WM_DPICHANGED,
-                    WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_MOVE,
-                    WM_NCDESTROY, WM_SIZE, WM_SYSCOMMAND, WM_SYSKEYUP, WM_WINDOWPOSCHANGING,
+                    WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS,
+                    WM_MOUSEMOVE, WM_MOVE, WM_NCDESTROY, WM_SIZE, WM_SYSCOMMAND, WM_SYSKEYUP,
+                    WM_WINDOWPOSCHANGING,
                 },
             },
         },
@@ -419,6 +424,7 @@ mod win32_subclass {
         dock_monitor: String,
         dock_visible: Option<Rect>,
         suppress_dpi_reposition: bool,
+        tracking_mouse_leave: bool,
     }
 
     unsafe fn is_alt_held() -> bool {
@@ -475,6 +481,7 @@ mod win32_subclass {
                 dock_monitor: String::new(),
                 dock_visible: None,
                 suppress_dpi_reposition: false,
+                tracking_mouse_leave: false,
             }));
             if SetWindowSubclass(hwnd, Some(shell_proc), SUBCLASS_ID, data as usize).as_bool() {
                 let _ = SetPropW(hwnd, marker, Some(HANDLE(data as _)));
@@ -724,6 +731,35 @@ mod win32_subclass {
                         let moving = prop_usize(hwnd, w!("Raptim.EdgeMoving")) != 0;
                         if !moving {
                             (*state).events.send(AppEvent::WindowMoved);
+                        }
+                    }
+                }
+                WM_MOUSEMOVE => {
+                    if !state.is_null()
+                        && (*state).is_main
+                        && !(*state).tracking_mouse_leave
+                        && (*state).dock_visible.is_some()
+                        && prop_usize(hwnd, w!("Raptim.DockCollapsed")) == 0
+                    {
+                        let mut tme = TRACKMOUSEEVENT {
+                            cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                            dwFlags: TME_LEAVE,
+                            hwndTrack: hwnd,
+                            dwHoverTime: 0,
+                        };
+                        if TrackMouseEvent(&mut tme).is_ok() {
+                            (*state).tracking_mouse_leave = true;
+                        }
+                        (*state).events.send(AppEvent::WindowInteraction);
+                    }
+                }
+                WM_MOUSELEAVE => {
+                    if !state.is_null() && (*state).is_main {
+                        (*state).tracking_mouse_leave = false;
+                        if (*state).dock_visible.is_some()
+                            && prop_usize(hwnd, w!("Raptim.DockCollapsed")) == 0
+                        {
+                            (*state).events.send(AppEvent::WindowInteraction);
                         }
                     }
                 }

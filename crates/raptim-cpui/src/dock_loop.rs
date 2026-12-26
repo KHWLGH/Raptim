@@ -33,6 +33,75 @@ use std::{
 
 pub(super) const POLL_INTERVAL: Duration = Duration::from_millis(500);
 pub(super) const EVAL_COOLDOWN: Duration = Duration::from_millis(120);
+pub(super) const DOCK_INSIDE_FALLBACK_INTERVAL: Duration = Duration::from_millis(250);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DockInteractionPlan {
+    /// Parked at 0 Hz (pinned, search/modal/child open, or edge-hide disabled).
+    None,
+    /// Gentle safety-net fallback while pointer rests inside the expanded docked window,
+    /// guarding against missed `WM_MOUSELEAVE` without 62.5 Hz polling.
+    Fallback(Duration),
+    /// Single exact `wake_at` deadline during leave-collapse countdown or resize-grace expiry.
+    OneShot(Instant),
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn plan_docked_expanded_interaction(
+    edge_hide_enabled: bool,
+    blocks_edge_auto_collapse: bool,
+    pointer_inside_or_border: bool,
+    holding: bool,
+    resize_grace_until: Option<Instant>,
+    edge_leave_since: Option<Instant>,
+    collapse_delay_ms: u64,
+    now: Instant,
+) -> DockInteractionPlan {
+    if !edge_hide_enabled || blocks_edge_auto_collapse {
+        return DockInteractionPlan::None;
+    }
+    if pointer_inside_or_border {
+        return DockInteractionPlan::Fallback(DOCK_INSIDE_FALLBACK_INTERVAL);
+    }
+    if let Some(until) = resize_grace_until
+        && now < until
+    {
+        return DockInteractionPlan::OneShot(until);
+    }
+    if holding {
+        return DockInteractionPlan::Fallback(DOCK_INSIDE_FALLBACK_INTERVAL);
+    }
+    let start = edge_leave_since.unwrap_or(now);
+    let deadline = start + Duration::from_millis(collapse_delay_ms);
+    DockInteractionPlan::OneShot(deadline.max(now + Duration::from_millis(1)))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn should_poll_tick_flags(
+    main_visible: bool,
+    settings_visible: bool,
+    editor_visible: bool,
+    any_child_pending: bool,
+    docked: bool,
+    edge_hide_enabled: bool,
+    collapsed: bool,
+    edge_motion_active: bool,
+    edge_strip_px: i32,
+    protection_active: bool,
+    has_protection_resume: bool,
+) -> bool {
+    let cloaked_dock =
+        docked && edge_hide_enabled && collapsed && !edge_motion_active && edge_strip_px == 0;
+    let main_on_screen = main_visible && !cloaked_dock;
+    let visible_strip = docked && edge_hide_enabled && edge_strip_px > 0;
+    main_on_screen
+        || settings_visible
+        || editor_visible
+        || any_child_pending
+        || visible_strip
+        || protection_active
+        || has_protection_resume
+}
 
 pub fn can_save_window_phase(phase: &MainWindowPhase) -> bool {
     !matches!(
@@ -233,6 +302,25 @@ impl CpuiApp {
         app.wake_at(deadline);
     }
 
+    /// Delivers a pending `WINDOW_MAIN` occlusion change recorded by `sync_edge_appearance`, then
+    /// requests a synchronous pre-paint when an edge reveal needs the expanded UI presented before
+    /// the HWND is uncloaked or slid into view.
+    fn flush_main_occluded(&mut self, app: &mut AppControl<'_>) {
+        if let Some(occluded) = self.pending_main_occluded.take()
+            && app.windows().contains(&WINDOW_MAIN)
+        {
+            app.set_window_occluded(WINDOW_MAIN, occluded);
+            self.main_occluded_applied = occluded;
+            if !occluded {
+                self.mark_redraw();
+            }
+        }
+        if std::mem::take(&mut self.pending_main_paint_now) && app.windows().contains(&WINDOW_MAIN)
+        {
+            app.paint_window_now(WINDOW_MAIN);
+        }
+    }
+
     /// Ensures `WINDOW_MAIN` is open and has a live Win32 HWND.
     ///
     /// Returns `true` when `WINDOW_MAIN`'s HWND already exists. When `WINDOW_MAIN` was kept lazily
@@ -374,6 +462,7 @@ impl CpuiApp {
             }
             while !self.deferred_control.is_empty() {
                 progressed = true;
+                self.mark_redraw();
                 let batch = std::mem::take(&mut self.deferred_control);
                 for task in batch {
                     task(self, app);
@@ -381,6 +470,7 @@ impl CpuiApp {
             }
             if self.main_hwnd(app) != 0 && !self.pending_main_ready.is_empty() {
                 progressed = true;
+                self.mark_redraw();
                 let ready = std::mem::take(&mut self.pending_main_ready);
                 for task in ready {
                     task(self, app);
@@ -406,6 +496,7 @@ impl CpuiApp {
         // returns, pass `after_apply = false` so newly pending windows keep `*_state.open = true`.
         self.ensure_child_windows_decorated(app, false);
         self.sync_shortcut_recording_flags(app);
+        self.flush_main_occluded(app);
 
         if !self.next_turn_events.is_empty()
             || (!self.pending_main_ready.is_empty() && self.main_opened)
@@ -419,6 +510,7 @@ impl CpuiApp {
     pub(crate) fn handle_event(&mut self, event: AppEvent, app: &mut AppControl<'_>) {
         match event {
             AppEvent::StartupShow => {
+                self.mark_redraw();
                 self.ensure_main_hwnd_subclass(app);
                 self.show_main(ShowSource::Startup, app);
                 if let Some(prev) = self.updated_from_version.take() {
@@ -452,6 +544,7 @@ impl CpuiApp {
                 self.sync_poll_timer(app);
             }
             AppEvent::PostShowSync { focus_main } => {
+                self.mark_redraw();
                 if !self.is_main_visible(app) {
                     return;
                 }
@@ -497,9 +590,11 @@ impl CpuiApp {
                 }
             }
             AppEvent::HideToTray => {
+                self.mark_redraw();
                 self.collapse_or_hide_main(app);
             }
             AppEvent::UiCommand(cmd) => {
+                self.mark_redraw();
                 self.handle_ui_command(cmd, app);
             }
             AppEvent::Native(signal, ticket) => {
@@ -519,20 +614,38 @@ impl CpuiApp {
                 }
                 match signal {
                     NativeSignal::Summon(trigger) => {
+                        self.mark_redraw();
                         self.handle_summon(trigger, app);
                     }
                     NativeSignal::EdgeHoverReveal(generation) => {
                         if generation == self.edge_watch_gen {
+                            self.mark_redraw();
                             self.reveal_hovered_edge(app);
                         }
                     }
-                    NativeSignal::StatusMessage(text) => self.status(text),
-                    NativeSignal::TrayShow => self.show_main(ShowSource::Tray, app),
-                    NativeSignal::TraySettings => self.open_settings(None, app),
-                    NativeSignal::TrayQuit => self.request_quit(app),
-                    NativeSignal::TrayRestorePosition => self.restore_main_position(app),
+                    NativeSignal::StatusMessage(text) => {
+                        self.mark_redraw();
+                        self.status(text);
+                    }
+                    NativeSignal::TrayShow => {
+                        self.mark_redraw();
+                        self.show_main(ShowSource::Tray, app);
+                    }
+                    NativeSignal::TraySettings => {
+                        self.mark_redraw();
+                        self.open_settings(None, app);
+                    }
+                    NativeSignal::TrayQuit => {
+                        self.mark_redraw();
+                        self.request_quit(app);
+                    }
+                    NativeSignal::TrayRestorePosition => {
+                        self.mark_redraw();
+                        self.restore_main_position(app);
+                    }
                     NativeSignal::SecondaryInstanceSummon => {
-                        self.show_main(ShowSource::SecondaryInstance, app)
+                        self.mark_redraw();
+                        self.show_main(ShowSource::SecondaryInstance, app);
                     }
                     NativeSignal::FrameClockTick(generation) => {
                         if self
@@ -540,7 +653,9 @@ impl CpuiApp {
                             .as_ref()
                             .is_some_and(|fc| fc.acknowledge(generation))
                         {
-                            self.tick_window(true, app);
+                            if self.tick_window(true, app) {
+                                self.mark_redraw();
+                            }
                             self.schedule_interaction(app);
                         }
                     }
@@ -549,25 +664,31 @@ impl CpuiApp {
                         self.schedule_interaction(app);
                     }
                     NativeSignal::DisplayChanged => {
+                        self.mark_redraw();
                         platform::invalidate_monitors();
                         self.sync_dock_geometry(app);
                         self.sync_edge_watcher(app);
                         self.evaluate_suggested(app);
                     }
                     NativeSignal::TrayTogglePin => {
+                        self.mark_redraw();
                         self.main_view.pinned = !self.main_view.pinned;
                         self.apply_pin(ShowSource::Tray, app);
                     }
                     NativeSignal::TrayToggleProtectionBypass => {
+                        self.mark_redraw();
                         self.toggle_protection_bypass(app);
                     }
                     NativeSignal::SystemThemeChanged => {
                         platform::invalidate_system_dark_mode();
                         platform::invalidate_animations_cache();
+                        platform::invalidate_system_locale_cache();
                         self.apply_theme(app);
                         self.sync_edge_watcher(app);
+                        self.mark_redraw();
                     }
                     NativeSignal::SessionEnding => {
+                        self.mark_redraw();
                         self.save_window(true, app);
                         if let Some(watcher) = &mut self.edge_watcher {
                             watcher.configure(None);
@@ -594,17 +715,21 @@ impl CpuiApp {
                     && self
                         .policy
                         .allows(ShowSource::Restore, self.policy.ticket())
+                    && self.sync_dock_geometry(app)
                 {
-                    self.sync_dock_geometry(app);
+                    self.mark_redraw();
                 }
                 if !self.pending_files.is_empty() {
                     self.process_files();
+                    self.mark_redraw();
                 }
                 self.save_window(false, app);
                 self.sync_poll_timer(app);
             }
             AppEvent::InteractionTick => {
-                self.tick_window(true, app);
+                if self.tick_window(true, app) {
+                    self.mark_redraw();
+                }
                 self.schedule_interaction(app);
             }
             AppEvent::EvaluateProtection => {
@@ -613,29 +738,38 @@ impl CpuiApp {
             }
             AppEvent::WindowInteraction => {
                 self.initialize_native_state(app);
-                self.tick_window(false, app);
+                if self.tick_window(false, app) {
+                    self.mark_redraw();
+                }
                 self.schedule_interaction(app);
             }
             AppEvent::WindowMoved => {
                 self.initialize_native_state(app);
                 if self.edge_motion.is_none() {
-                    self.tick_window(false, app);
+                    if self.tick_window(false, app) {
+                        self.mark_redraw();
+                    }
                     self.schedule_interaction(app);
                 }
             }
             AppEvent::ScaleChanged => {
+                self.mark_redraw();
                 self.sync_zoom_targets(app);
                 self.sync_all_min_physical_sizes(app);
                 self.sync_edge_watcher(app);
                 self.update_visible_icons(app);
             }
             AppEvent::DockMonitorSync => {
+                self.mark_redraw();
                 self.reconcile_dock_monitor_scale(app);
             }
             AppEvent::IconsDecoded => {
-                self.update_visible_icons(app);
+                if self.update_visible_icons(app) {
+                    self.mark_redraw();
+                }
             }
             AppEvent::ExternalDropHover(screen_x, screen_y) => {
+                self.mark_redraw();
                 let hwnd = self.main_hwnd(app);
                 if let Some((r, _)) = platform::geometry(hwnd) {
                     let scale = self.main_effective_scale.max(0.5);
@@ -647,12 +781,15 @@ impl CpuiApp {
                 self.main_view.drop_hover = true;
             }
             AppEvent::ExternalDropLeave => {
+                self.mark_redraw();
                 self.main_view.drop_hover = false;
             }
             AppEvent::ExternalDrop(drop_data) => {
+                self.mark_redraw();
                 self.handle_external_drop(drop_data, app);
             }
             AppEvent::EditorDrop(paths) => {
+                self.mark_redraw();
                 self.handle_editor_drop(paths, app);
             }
             AppEvent::BatchIconsReady { epoch, icons } => {
@@ -683,6 +820,7 @@ impl CpuiApp {
                 if !prefetched.is_empty() {
                     self.library_mutation_seq = self.library_mutation_seq.wrapping_add(1);
                     self.update_visible_icons_with_prefetched(app, &prefetched);
+                    self.mark_redraw();
                 }
             }
             AppEvent::RefreshIconReady {
@@ -716,6 +854,7 @@ impl CpuiApp {
                 }
             }
             AppEvent::FilesReady(result) => {
+                self.mark_redraw();
                 self.importing = false;
                 let outcome = result.and_then(|mut entries| {
                     if self.settings.relative_paths {
@@ -744,6 +883,7 @@ impl CpuiApp {
             }
             AppEvent::RestorePrepared { generation, result } => {
                 if generation == self.restore_generation {
+                    self.mark_redraw();
                     match result {
                         Ok(data) => {
                             self.settings_state.recording_hotkey = false;
@@ -767,6 +907,7 @@ impl CpuiApp {
                 {
                     return;
                 }
+                self.mark_redraw();
                 match result {
                     Ok(data) => {
                         crate::views::tools_view::logic::begin_external_import_apply(
@@ -790,6 +931,7 @@ impl CpuiApp {
                 if task_id != self.import_task_seq || epoch != self.data_epoch {
                     return;
                 }
+                self.mark_redraw();
                 match result {
                     Ok(payload) => {
                         let message =
@@ -808,6 +950,7 @@ impl CpuiApp {
                 self.sync_poll_timer(app);
             }
             AppEvent::LaunchFinished(id, failure) => {
+                self.mark_redraw();
                 let restore_anchor = self.restore_dock_after_launch.take();
                 self.main_view.busy = false;
                 self.evaluate(app);
@@ -861,6 +1004,7 @@ impl CpuiApp {
                 manual,
                 result,
             } => {
+                self.mark_redraw();
                 self.finish_linked_folder_scan(
                     epoch,
                     generation,
@@ -879,6 +1023,7 @@ impl CpuiApp {
                 if self.tools_state.discover_open
                     && generation == self.tools_state.discover_generation
                 {
+                    self.mark_redraw();
                     let preferred = if self.tools_state.discover_collection != 0 {
                         self.tools_state.discover_collection
                     } else {
@@ -897,6 +1042,7 @@ impl CpuiApp {
                 }
             }
             AppEvent::Callback(cb) => {
+                self.mark_redraw();
                 cb(self);
             }
         }
@@ -1166,6 +1312,7 @@ impl CpuiApp {
             return;
         }
         self.main_view.status = text;
+        self.mark_redraw();
     }
 
     pub fn dismiss_search_state(&mut self, app: &AppControl<'_>) {

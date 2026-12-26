@@ -129,6 +129,16 @@ pub trait App: 'static {
             app.quit();
         }
     }
+
+    /// Returns whether the event loop should schedule application frames for visible windows after
+    /// [`update`](Self::update) completes.
+    ///
+    /// Defaults to `true` for backward compatibility. Apps driven by periodic timer ticks via
+    /// [`AppControl::wake_at`] may return `false` when an update tick did not mutate any
+    /// UI-observable state, avoiding needless full-tree rebuilds on idle timers.
+    fn update_needs_redraw(&mut self) -> bool {
+        true
+    }
 }
 
 /// Opens and closes windows and quits from [`App::update`], where no window is being built.
@@ -187,6 +197,11 @@ pub(crate) struct Requests {
     pub(crate) minimize: Vec<Window>,
     /// Windows to hide or show.
     pub(crate) show: Vec<(Window, ShowRequest)>,
+    /// Explicit occlusion overrides (e.g. when a window is cloaked offscreen natively).
+    pub(crate) occluded: Vec<(Window, bool)>,
+    /// Windows to paint and present synchronously during `Runner::apply` after visibility and
+    /// occlusion changes settle.
+    pub(crate) paint_now: Vec<Window>,
     /// Updated event-loop wake deadline (`None` = leave unchanged, `Some(None)` = cancel,
     /// `Some(Some(t))` = wake at `t`).
     pub(crate) wake_at: Option<Option<Instant>>,
@@ -550,6 +565,34 @@ impl<'a> AppControl<'a> {
     /// ```
     pub fn quit(&mut self) {
         self.requests.quit = true;
+    }
+
+    /// Marks `window` as occluded or visible to the renderer and cache lifecycle without altering
+    /// its native visibility state (for example when a window is DWM-cloaked or parked offscreen).
+    ///
+    /// Marking a window occluded releases its presentation buffer and transient UI buffers; once
+    /// every open window is hidden or occluded, shared glyph and text-shaping caches are purged as
+    /// well.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use cpui::Window;
+    /// # cpui::doctest::update(|app| {
+    /// app.set_window_occluded(Window::MAIN, true);
+    /// # });
+    /// ```
+    pub fn set_window_occluded(&mut self, window: Window, occluded: bool) {
+        self.requests.occluded.push((window, occluded));
+    }
+
+    /// Synchronously paints and presents `window` during `Runner::apply` (after visibility
+    /// and occlusion updates) so its native surface is up to date before subsequent native
+    /// uncloak or slide moves expose it.
+    pub fn paint_window_now(&mut self, window: Window) {
+        if !self.requests.paint_now.contains(&window) {
+            self.requests.paint_now.push(window);
+        }
     }
 
     /// Schedules [`App::update`] to run at or shortly after `when`, or cancels a previously
@@ -1993,6 +2036,33 @@ mod tests {
             app.wake_at(None);
         }
         assert_eq!(cancel.wake_at, Some(None));
+    }
+
+    #[test]
+    fn app_update_needs_redraw_defaults_true_and_set_window_occluded_records() {
+        let mut plain = Plain;
+        assert!(plain.update_needs_redraw());
+
+        let waker = Waker::new(|| {});
+        let mut requests = Requests::default();
+        let windows = [Window::MAIN];
+        {
+            let mut app = AppControl::new(
+                &windows,
+                &[],
+                &|_| false,
+                &|_| Err(HandleError::Unavailable),
+                &waker,
+                false,
+                &mut requests,
+            );
+            app.set_window_occluded(Window::MAIN, true);
+            app.set_window_occluded(Window::MAIN, false);
+        }
+        assert_eq!(
+            requests.occluded,
+            vec![(Window::MAIN, true), (Window::MAIN, false)]
+        );
     }
 
     #[test]

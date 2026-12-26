@@ -71,11 +71,58 @@ if ($Jobs -gt 0) {
     $cargoJobs += @('-j', "$Jobs")
 }
 
+function Invoke-WithRemapPathPrefix([scriptblock]$body) {
+    $prevEncoded = $env:CARGO_ENCODED_RUSTFLAGS
+    $prevRustflags = $env:RUSTFLAGS
+    $sep = [char]0x1f
+    $flags = [System.Collections.Generic.List[string]]::new()
+    if (-not [string]::IsNullOrEmpty($prevEncoded)) {
+        foreach ($item in $prevEncoded.Split($sep)) {
+            if ($item.Length -gt 0) {
+                $flags.Add($item)
+            }
+        }
+    } elseif (-not [string]::IsNullOrEmpty($prevRustflags)) {
+        foreach ($item in ($prevRustflags -split '\s+')) {
+            if ($item.Length -gt 0) {
+                $flags.Add($item)
+            }
+        }
+    }
+    $repoRoot = (Get-Location).Path
+    if ($repoRoot) {
+        $flags.Add("--remap-path-prefix=$repoRoot=/raptim")
+    }
+    $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME '.cargo' }
+    $regSrc = Join-Path $cargoHome 'registry\src'
+    if (Test-Path -LiteralPath $regSrc) {
+        foreach ($dir in (Get-ChildItem -LiteralPath $regSrc -Directory -ErrorAction SilentlyContinue)) {
+            $flags.Add("--remap-path-prefix=$($dir.FullName)=/cargo")
+        }
+    }
+    $env:CARGO_ENCODED_RUSTFLAGS = ($flags -join $sep)
+    try {
+        & $body
+    }
+    finally {
+        if ($null -eq $prevEncoded) {
+            Remove-Item Env:CARGO_ENCODED_RUSTFLAGS -ErrorAction SilentlyContinue
+        } else {
+            $env:CARGO_ENCODED_RUSTFLAGS = $prevEncoded
+        }
+        if ($null -eq $prevRustflags) {
+            Remove-Item Env:RUSTFLAGS -ErrorAction SilentlyContinue
+        } else {
+            $env:RUSTFLAGS = $prevRustflags
+        }
+    }
+}
+
 try {
     Invoke-Gate 'rustfmt' { cargo fmt --check }
     Invoke-Gate 'clippy' { cargo clippy --workspace @cargoProfile @cargoJobs --all-targets --locked -- -D warnings }
     Invoke-Gate 'test' { cargo test --workspace @cargoProfile @cargoJobs --all-targets --locked }
-    Invoke-Gate 'release build' { cargo build --release @cargoJobs --locked }
+    Invoke-Gate 'release build' { Invoke-WithRemapPathPrefix { cargo build --release @cargoJobs --locked } }
 
     $exe = Get-Item (Join-Path $resolvedTargetDir 'release/raptim.exe')
     Write-Output ''

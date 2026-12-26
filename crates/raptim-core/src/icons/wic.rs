@@ -157,7 +157,7 @@ impl WicSession {
                 }
                 candidates.push(((w.max(h), w.min(h)), index, frame));
             }
-            candidates.sort_by_key(|c| std::cmp::Reverse(c.0));
+            candidates.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
             let mut fallback: Option<(u32, u32, bool, Vec<u8>)> = None;
             for (_, _, frame) in candidates {
                 if let Ok((w, h, bgra)) =
@@ -270,11 +270,13 @@ unsafe fn decode_frame_into(
         unsafe { frame.CopyPixels(std::ptr::null(), stride, &mut buf[..total]) }?;
         false
     } else {
+        // Prefer WIC's native 32bppBGRA conversion first: downstream `premultiply_row` handles
+        // BGRA in-register at zero extra cost, avoiding an internal WIC channel swap or retry.
         let converter = unsafe { factory.CreateFormatConverter() }?;
         if unsafe {
             converter.Initialize(
                 frame,
-                &GUID_WICPixelFormat32bppRGBA,
+                &GUID_WICPixelFormat32bppBGRA,
                 WICBitmapDitherTypeNone,
                 None::<&IWICPalette>,
                 0.0,
@@ -284,13 +286,13 @@ unsafe fn decode_frame_into(
         .is_ok()
         {
             unsafe { converter.CopyPixels(std::ptr::null(), stride, &mut buf[..total]) }?;
-            false
+            true
         } else {
             let converter = unsafe { factory.CreateFormatConverter() }?;
             unsafe {
                 converter.Initialize(
                     frame,
-                    &GUID_WICPixelFormat32bppBGRA,
+                    &GUID_WICPixelFormat32bppRGBA,
                     WICBitmapDitherTypeNone,
                     None::<&IWICPalette>,
                     0.0,
@@ -298,7 +300,7 @@ unsafe fn decode_frame_into(
                 )
             }?;
             unsafe { converter.CopyPixels(std::ptr::null(), stride, &mut buf[..total]) }?;
-            true
+            false
         }
     };
 

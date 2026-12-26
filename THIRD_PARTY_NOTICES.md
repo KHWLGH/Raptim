@@ -4,7 +4,7 @@
 
 ## 直接依赖与核心传递依赖清单
 
-以下版本与许可证信息基于当前锁定配置 `Cargo.lock`（全锁共 **300** 个包，经离线 `cargo metadata --locked --offline --filter-platform x86_64-pc-windows-gnu` 与 `x86_64-pc-windows-msvc` 核对，Windows x64 目标实际解析 **94** 个包，含 4 个工作区 crate 与 **90** 个第三方依赖；`slint`、`i-slint-*`、`parley`、`resvg`、`usvg`、`roxmltree`、`image`、`png`、`zune-jpeg`、`fdeflate`、`flate2`、`cpui-icons`、`pinyin`、`url`、`idna`、`icu_segmenter*`、`miniz_oxide`、`adler2` 均已移除）：
+以下版本与许可证信息基于当前锁定配置 `Cargo.lock`（全锁共 **299** 个包，经离线 `cargo metadata --locked --offline --filter-platform x86_64-pc-windows-gnu` 与 `x86_64-pc-windows-msvc` 核对，Windows x64 目标实际解析 **93** 个包，含 4 个工作区 crate 与 **89** 个第三方依赖；`slint`、`i-slint-*`、`parley`、`resvg`、`usvg`、`roxmltree`、`image`、`png`、`zune-jpeg`、`fdeflate`、`flate2`、`cpui-icons`、`pinyin`、`url`、`idna`、`icu_segmenter*`、`unicode-properties`、`miniz_oxide`、`adler2` 均已移除）：
 
 ### 直接与随仓 vendored 依赖
 
@@ -30,11 +30,11 @@
 | `zeno` | `0.3.3` | `Apache-2.0 OR MIT` | CPU 2D 矢量路径抗锯齿光栅化（`cpui-render` 传递依赖） |
 | `raw-window-handle` | `0.6.2` | `MIT OR Apache-2.0 OR Zlib` | 跨层读取 Win32 原生 `HWND` 句柄（经 `cpui` 重导出） |
 
-经离线 `cargo metadata --locked --offline --filter-platform x86_64-pc-windows-gnu` 与 `x86_64-pc-windows-msvc` 逐包核对，Windows x64 构建图中的全部 90 个第三方依赖均采用与 `Apache-2.0` 兼容的宽松开源许可（`MIT`、`Apache-2.0`、`Unicode-3.0`、`Zlib`、`Unlicense` 及其多选或组合表达）。公开分发二进制产物时，应按 Apache-2.0 第 4(a) 与 4(d) 条随附 [LICENSE](LICENSE) 与本文件（含下方 CPUI / Winc `NOTICE` 与内嵌数据许可声明）；分发源码时应保留 `vendor/cpui/` 与 `vendor/cpui-render/` 各自的 `LICENSE` 与 `NOTICE`。
+经离线 `cargo metadata --locked --offline --filter-platform x86_64-pc-windows-gnu` 与 `x86_64-pc-windows-msvc` 逐包核对，Windows x64 构建图中的全部 89 个第三方依赖均采用与 `Apache-2.0` 兼容的宽松开源许可（`MIT`、`Apache-2.0`、`Unicode-3.0`、`Zlib`、`Unlicense` 及其多选或组合表达）。公开分发二进制产物时，应按 Apache-2.0 第 4(a) 与 4(d) 条随附 [LICENSE](LICENSE) 与本文件（含下方 CPUI / Winc `NOTICE` 与内嵌数据许可声明）；分发源码时应保留 `vendor/cpui/` 与 `vendor/cpui-render/` 各自的 `LICENSE` 与 `NOTICE`。
 
 ## CPUI 与 Winc 上游 NOTICE 声明（Apache-2.0）
 
-本项目在 `vendor/cpui/` 与 `vendor/cpui-render/` 中随仓包含并修改了 **CPUI 0.4.0** 与 **cpui-render 0.4.0**（均采用 Apache License 2.0，完整许可文本见 [vendor/cpui/LICENSE](vendor/cpui/LICENSE) 与 [vendor/cpui-render/LICENSE](vendor/cpui-render/LICENSE)），在原版基础上裁剪了未使用的可选特性（`i18n`、`cpui-icons` 全量表、ICU 分词、PNG 解码器等），并增加了面向 Windows 的原生钩子/拖放开关、单窗口阻尼缩放、无焦点显示、事件循环 `wake_at` 定时唤醒、按需初始化的 `DirectManipulation` 触控板支持、`enable_passive_ime` 被动 IME 锚点、`clear_text` 单帧文本消费、`focus_visible()` 焦点环区分、`14 DIP` 全轨滚动条、零稳态分配动效原语（`animate_length_with` / `snap_length` / `animate_enter`）、`topmost_widget_at` 命中查询、`FontSpec::PathIndex` 集合索引直读、常见 Windows 字体粗细直达快速路径、延迟等宽斜体查找、隐藏/空闲 DIB 缓冲释放及 `&mut dyn` 去单态化优化。依据 Apache-2.0 第 4(d) 条，完整保留上游 [vendor/cpui/NOTICE](vendor/cpui/NOTICE) 与 [vendor/cpui-render/NOTICE](vendor/cpui-render/NOTICE) 内容如下：
+本项目在 `vendor/cpui/` 与 `vendor/cpui-render/` 中随仓包含并修改了 **CPUI 0.4.0** 与 **cpui-render 0.4.0**（均采用 Apache License 2.0，完整许可文本见 [vendor/cpui/LICENSE](vendor/cpui/LICENSE) 与 [vendor/cpui-render/LICENSE](vendor/cpui-render/LICENSE)），在原版基础上裁剪了未使用的可选特性与依赖（`i18n`、`cpui-icons` 全量表、ICU 分词、PNG 解码器、`unicode-properties` 等），并增加了面向 Windows 的原生钩子/拖放开关、单窗口阻尼缩放、无焦点显示、事件循环 `wake_at` 定时唤醒、按需初始化的 `DirectManipulation` 触控板支持、`enable_passive_ime` 被动 IME 锚点、`clear_text` 单帧文本消费、`focus_visible()` 焦点环区分、`14 DIP` 全轨滚动条、零稳态分配动效原语（`animate_length_with` / `snap_length` / `animate_enter`）、`topmost_widget_at` 命中查询、`FontSpec::PathIndex` 集合索引直读、常见 Windows 字体粗细直达快速路径、延迟等宽斜体查找、显式 x86_64 SSE2 跨度混合、无 `FontSystem` 轻量矢量离屏光栅器（`VectorRasterizer`）、`App::update_needs_redraw` / `AppControl::set_window_occluded` / `Renderer::purge_idle_caches` 隐藏态缓存与 DIB 缓冲释放、滚动画布像素搬移与裁剪子树脏区剪枝、内置精简 Unicode 18.0.0 区间查表以及 `&mut dyn` / `Container` 去单态化与栈帧瘦身优化。依据 Apache-2.0 第 4(d) 条，完整保留上游 [vendor/cpui/NOTICE](vendor/cpui/NOTICE) 与 [vendor/cpui-render/NOTICE](vendor/cpui-render/NOTICE) 内容如下：
 
 ```text
 CPUI
@@ -50,6 +50,10 @@ licensed under the Apache License, Version 2.0.
 The license does not grant permission to use the CPUI name or logo; see
 https://github.com/DEEIX-AI/cpui/blob/main/TRADEMARKS.md.
 ```
+
+## 内嵌 Unicode 字符属性区间表（Unicode Character Database 18.0.0，`Unicode-3.0`）
+
+`vendor/cpui-render/src/text/unicode.rs`（`Mn | Me | Mc | Cf` 附着标记区间）与 `vendor/cpui-render/src/text/emoji.rs`（`Emoji`、`Emoji_Presentation`、`Emoji_Modifier_Base` 区间）内嵌的约 2.4 KiB 静态压缩区间查表（替代原 `unicode-properties` crate）源自 Unicode Character Database 18.0.0，遵循 **Unicode License v3（`Unicode-3.0`）**（`https://www.unicode.org/license.txt`）。
 
 ## 内嵌拼音数据表（`mozillazg/pinyin-data` v0.13.0，MIT）
 

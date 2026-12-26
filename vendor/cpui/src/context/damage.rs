@@ -339,14 +339,30 @@ impl Context {
                 return None;
             }
         }
+        const IMAGE_COST: f32 = 8.0;
+        const TEXT_COST: f32 = 6.0;
         let area = |r: Rect| r.w * r.h;
-        let shadowed: f32 = (start + 1..end)
-            .filter_map(|i| {
-                self.shadow_ink(i)
-                    .map(|r| area(r.intersect(self.clips[i]).intersect(clip)))
-            })
-            .sum();
-        if shadowed * SHADOW_COST < area(clip) {
+        let mut weighted = 0.0f32;
+        for i in start + 1..end {
+            if let Some(r) = self.shadow_ink(i) {
+                weighted += area(r.intersect(self.clips[i]).intersect(clip)) * SHADOW_COST;
+            }
+            let content_weight = match self.elements[i] {
+                Content::Image(_) => IMAGE_COST,
+                Content::Text { .. } | Content::Input { .. } => TEXT_COST,
+                #[cfg(feature = "rich-text")]
+                Content::Rich { .. } => TEXT_COST,
+                _ => 0.0,
+            };
+            if content_weight > 0.0 {
+                let vis = self.reach(i, 0.0).intersect(clip);
+                weighted += area(vis) * content_weight;
+            }
+            if weighted >= area(clip) {
+                break;
+            }
+        }
+        if weighted < area(clip) {
             return None;
         }
         let by = (by_px.0 as f32 / self.scale, by_px.1 as f32 / self.scale);

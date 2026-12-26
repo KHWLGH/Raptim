@@ -65,6 +65,7 @@ struct TapSlot {
 pub(super) struct ResampleScratch {
     row_premul: Vec<[f32; 4]>,
     horiz: Vec<[f32; 4]>,
+    row_opaque: Vec<bool>,
     acc_row: Vec<[f32; 4]>,
     tap_slots: Vec<TapSlot>,
     tap_cursor: usize,
@@ -399,6 +400,7 @@ fn horiz_pass_row(row_premul: &[[f32; 4]], dst_row: &mut [[f32; 4]], h_taps: &Ax
 #[inline(always)]
 fn vert_pass_row(
     horiz: &[[f32; 4]],
+    ring_mask: Option<usize>,
     dst_w: usize,
     start: usize,
     weights: &[f32],
@@ -409,13 +411,17 @@ fn vert_pass_row(
     debug_assert!(!weights.is_empty());
     debug_assert_eq!(acc_row.len(), dst_w);
     let acc_base = acc_row.as_mut_ptr() as *mut f32;
+    let slot_of = |row: usize| match ring_mask {
+        Some(mask) => row & mask,
+        None => row,
+    };
 
-    // SAFETY: `start + weights.len() <= src_h` and `horiz.len() >= src_h * dst_w`;
+    // SAFETY: every `(start + k)` slot is populated inside `horiz` before this call;
     // `acc_row.len() == dst_w`; SSE2 is baseline on x86_64.
     unsafe {
         // First tap initializes `acc_row` directly without a separate zeroing pass.
         let w0 = _mm_set1_ps(*weights.get_unchecked(0));
-        let src0 = horiz.as_ptr().add(start * dst_w) as *const f32;
+        let src0 = horiz.as_ptr().add(slot_of(start) * dst_w) as *const f32;
         let mut x = 0usize;
         while x + 4 <= dst_w {
             _mm_storeu_ps(
@@ -446,7 +452,7 @@ fn vert_pass_row(
 
         for (k, &w) in weights.iter().enumerate().skip(1) {
             let wv = _mm_set1_ps(w);
-            let src = horiz.as_ptr().add((start + k) * dst_w) as *const f32;
+            let src = horiz.as_ptr().add(slot_of(start + k) * dst_w) as *const f32;
             let mut x = 0usize;
             while x + 4 <= dst_w {
                 let a0 = _mm_loadu_ps(acc_base.add(x * 4));
@@ -487,18 +493,25 @@ fn vert_pass_row(
 #[inline]
 fn vert_pass_row(
     horiz: &[[f32; 4]],
+    ring_mask: Option<usize>,
     dst_w: usize,
     start: usize,
     weights: &[f32],
     acc_row: &mut [[f32; 4]],
 ) {
+    let slot_of = |row: usize| match ring_mask {
+        Some(mask) => row & mask,
+        None => row,
+    };
     let w0 = weights[0];
-    let src0 = &horiz[start * dst_w..(start + 1) * dst_w];
+    let s0 = slot_of(start);
+    let src0 = &horiz[s0 * dst_w..(s0 + 1) * dst_w];
     for (acc, s) in acc_row.iter_mut().zip(src0) {
         *acc = [s[0] * w0, s[1] * w0, s[2] * w0, s[3] * w0];
     }
     for (k, &w) in weights.iter().enumerate().skip(1) {
-        let src = &horiz[(start + k) * dst_w..(start + k + 1) * dst_w];
+        let sk = slot_of(start + k);
+        let src = &horiz[sk * dst_w..(sk + 1) * dst_w];
         for (acc, s) in acc_row.iter_mut().zip(src) {
             acc[0] += s[0] * w;
             acc[1] += s[1] * w;
@@ -520,13 +533,14 @@ fn unpremul_row(acc_row: &[[f32; 4]], dst_bytes: &mut [u8], all_opaque: bool) {
     // SAFETY: SSE2 is baseline on x86_64.
     unsafe {
         let zero = _mm_setzero_ps();
+        let zero_i = _mm_setzero_si128();
         let v255 = _mm_set1_ps(255.0);
         let half = _mm_set1_ps(0.5);
+        let opaque_a = _mm_set1_epi32(0xFF00_0000u32 as i32);
+        let ap = acc_row.as_ptr() as *const f32;
+        let dp = dst_pxs.as_mut_ptr() as *mut u8;
 
         if all_opaque {
-            let opaque_a = _mm_set1_epi32(0xFF00_0000u32 as i32);
-            let ap = acc_row.as_ptr() as *const f32;
-            let dp = dst_pxs.as_mut_ptr() as *mut u8;
             let mut x = 0usize;
             while x + 4 <= n {
                 let i0 = _mm_cvttps_epi32(_mm_add_ps(
@@ -564,7 +578,90 @@ fn unpremul_row(acc_row: &[[f32; 4]], dst_bytes: &mut [u8], all_opaque: bool) {
             return;
         }
 
-        for (dst_px, acc) in dst_pxs.iter_mut().zip(acc_row) {
+        let v254_5 = _mm_set1_ps(254.5);
+        let one = _mm_set1_ps(1.0);
+        let alpha_lane_mask = _mm_castsi128_ps(_mm_set_epi32(-1, 0, 0, 0));
+
+        let mut x = 0usize;
+        while x + 4 <= n {
+            let p0 = _mm_loadu_ps(ap.add(x * 4));
+            let p1 = _mm_loadu_ps(ap.add((x + 1) * 4));
+            let p2 = _mm_loadu_ps(ap.add((x + 2) * 4));
+            let p3 = _mm_loadu_ps(ap.add((x + 3) * 4));
+
+            let a01 = _mm_shuffle_ps::<0xFF>(p0, p1);
+            let a23 = _mm_shuffle_ps::<0xFF>(p2, p3);
+            let alphas = _mm_shuffle_ps::<0x88>(a01, a23);
+
+            let opaque_cmp = _mm_cmpge_ps(alphas, v254_5);
+            let opaque_mask = _mm_movemask_ps(opaque_cmp);
+            if opaque_mask == 0xF {
+                let i0 = _mm_cvttps_epi32(_mm_add_ps(_mm_min_ps(_mm_max_ps(p0, zero), v255), half));
+                let i1 = _mm_cvttps_epi32(_mm_add_ps(_mm_min_ps(_mm_max_ps(p1, zero), v255), half));
+                let i2 = _mm_cvttps_epi32(_mm_add_ps(_mm_min_ps(_mm_max_ps(p2, zero), v255), half));
+                let i3 = _mm_cvttps_epi32(_mm_add_ps(_mm_min_ps(_mm_max_ps(p3, zero), v255), half));
+                let p01 = _mm_packs_epi32(i0, i1);
+                let p23 = _mm_packs_epi32(i2, i3);
+                let u8s = _mm_or_si128(_mm_packus_epi16(p01, p23), opaque_a);
+                _mm_storeu_si128(dp.add(x * 4) as *mut __m128i, u8s);
+                x += 4;
+                continue;
+            }
+            let zero_cmp = _mm_cmplt_ps(alphas, half);
+            if _mm_movemask_ps(zero_cmp) == 0xF {
+                _mm_storeu_si128(dp.add(x * 4) as *mut __m128i, zero_i);
+                x += 4;
+                continue;
+            }
+
+            // Mixed/anti-aliased quad: compute all 4 reciprocals in one vector division and
+            // blend exact opaque (scale=1, a=255) / transparent (scale=0, a=0) lanes.
+            let mid_mask = _mm_andnot_ps(_mm_or_ps(opaque_cmp, zero_cmp), _mm_cmpeq_ps(zero, zero));
+            let safe_a = _mm_max_ps(alphas, half);
+            let inv_a = _mm_div_ps(v255, safe_a);
+            let scales = _mm_or_ps(_mm_and_ps(opaque_cmp, one), _mm_and_ps(mid_mask, inv_a));
+            let out_a = _mm_or_ps(_mm_and_ps(opaque_cmp, v255), _mm_and_ps(mid_mask, alphas));
+
+            let s0 = _mm_shuffle_ps::<0x00>(scales, scales);
+            let s1 = _mm_shuffle_ps::<0x55>(scales, scales);
+            let s2 = _mm_shuffle_ps::<0xAA>(scales, scales);
+            let s3 = _mm_shuffle_ps::<0xFF>(scales, scales);
+
+            let oa0 = _mm_shuffle_ps::<0x00>(out_a, out_a);
+            let oa1 = _mm_shuffle_ps::<0x55>(out_a, out_a);
+            let oa2 = _mm_shuffle_ps::<0xAA>(out_a, out_a);
+            let oa3 = _mm_shuffle_ps::<0xFF>(out_a, out_a);
+
+            let c0 = _mm_or_ps(
+                _mm_andnot_ps(alpha_lane_mask, _mm_mul_ps(p0, s0)),
+                _mm_and_ps(alpha_lane_mask, oa0),
+            );
+            let c1 = _mm_or_ps(
+                _mm_andnot_ps(alpha_lane_mask, _mm_mul_ps(p1, s1)),
+                _mm_and_ps(alpha_lane_mask, oa1),
+            );
+            let c2 = _mm_or_ps(
+                _mm_andnot_ps(alpha_lane_mask, _mm_mul_ps(p2, s2)),
+                _mm_and_ps(alpha_lane_mask, oa2),
+            );
+            let c3 = _mm_or_ps(
+                _mm_andnot_ps(alpha_lane_mask, _mm_mul_ps(p3, s3)),
+                _mm_and_ps(alpha_lane_mask, oa3),
+            );
+
+            let i0 = _mm_cvttps_epi32(_mm_add_ps(_mm_min_ps(_mm_max_ps(c0, zero), v255), half));
+            let i1 = _mm_cvttps_epi32(_mm_add_ps(_mm_min_ps(_mm_max_ps(c1, zero), v255), half));
+            let i2 = _mm_cvttps_epi32(_mm_add_ps(_mm_min_ps(_mm_max_ps(c2, zero), v255), half));
+            let i3 = _mm_cvttps_epi32(_mm_add_ps(_mm_min_ps(_mm_max_ps(c3, zero), v255), half));
+            let p01 = _mm_packs_epi32(i0, i1);
+            let p23 = _mm_packs_epi32(i2, i3);
+            let u8s = _mm_packus_epi16(p01, p23);
+            _mm_storeu_si128(dp.add(x * 4) as *mut __m128i, u8s);
+            x += 4;
+        }
+
+        while x < n {
+            let acc = &acc_row[x];
             let a = acc[3];
             if a >= 254.5 {
                 let v = _mm_loadu_ps(acc.as_ptr());
@@ -573,9 +670,9 @@ fn unpremul_row(acc_row: &[[f32; 4]], dst_bytes: &mut [u8], all_opaque: bool) {
                 let i16s = _mm_packs_epi32(i32s, i32s);
                 let u8s = _mm_packus_epi16(i16s, i16s);
                 let packed = (_mm_cvtsi128_si32(u8s) as u32) | 0xFF00_0000;
-                *dst_px = packed.to_ne_bytes();
+                dst_pxs[x] = packed.to_ne_bytes();
             } else if a < 0.5 {
-                *dst_px = [0, 0, 0, 0];
+                dst_pxs[x] = [0, 0, 0, 0];
             } else {
                 let inv_a = _mm_set1_ps(255.0 / a);
                 let v = _mm_mul_ps(_mm_loadu_ps(acc.as_ptr()), inv_a);
@@ -586,8 +683,9 @@ fn unpremul_row(acc_row: &[[f32; 4]], dst_bytes: &mut [u8], all_opaque: bool) {
                 let a8 = (a + 0.5) as u8;
                 let packed =
                     ((_mm_cvtsi128_si32(u8s) as u32) & 0x00FF_FFFF) | (u32::from(a8) << 24);
-                *dst_px = packed.to_ne_bytes();
+                dst_pxs[x] = packed.to_ne_bytes();
             }
+            x += 1;
         }
     }
 }
@@ -649,12 +747,37 @@ pub(super) fn resample_premultiplied_raw(
         scratch.get_or_build_taps(src_h, dst_h, filter, Some(h_idx))
     };
 
+    // Compute exact sliding-window ring capacity so horizontal rows stay inside L1d cache
+    // and no source row is overwritten while any current or future destination row needs it.
+    let v_taps_ref = &scratch.tap_slots[v_idx].taps;
+    let mut min_future_start = src_h;
+    let mut max_live_span = 1usize;
+    let mut max_end_prefix = vec![0usize; dst_h];
+    let mut running_end = 0usize;
+    for y in 0..dst_h {
+        running_end = running_end.max(v_taps_ref.starts[y] + v_taps_ref.ranges[y].1);
+        max_end_prefix[y] = running_end;
+    }
+    for y in (0..dst_h).rev() {
+        min_future_start = min_future_start.min(v_taps_ref.starts[y]);
+        max_live_span = max_live_span.max(max_end_prefix[y].saturating_sub(min_future_start));
+    }
+    let pow2_rows = max_live_span.next_power_of_two();
+    let (ring_rows, ring_mask) = if pow2_rows < src_h {
+        (pow2_rows, Some(pow2_rows - 1))
+    } else {
+        (src_h, None)
+    };
+
     if scratch.row_premul.len() < src_w {
         scratch.row_premul.resize(src_w, [0.0; 4]);
     }
-    let horiz_len = dst_w * src_h;
+    let horiz_len = dst_w * ring_rows;
     if scratch.horiz.len() < horiz_len {
         scratch.horiz.resize(horiz_len, [0.0; 4]);
+    }
+    if scratch.row_opaque.len() < ring_rows {
+        scratch.row_opaque.resize(ring_rows, false);
     }
     if scratch.acc_row.len() < dst_w {
         scratch.acc_row.resize(dst_w, [0.0; 4]);
@@ -664,33 +787,53 @@ pub(super) fn resample_premultiplied_raw(
     let v_taps = &scratch.tap_slots[v_idx].taps;
     let row_premul = &mut scratch.row_premul[..src_w];
     let horiz = &mut scratch.horiz[..horiz_len];
+    let row_opaque = &mut scratch.row_opaque[..ring_rows];
     let acc_row = &mut scratch.acc_row[..dst_w];
 
-    // Pass 1: premultiply each source row into f32 and resample horizontally.
+    // Interleaved sliding-window 2-pass filter: horizontally resample each source row once
+    // on demand into the L1d ring buffer, then immediately run vertical MAC + unpremultiply.
     let src_stride = src_w * 4;
-    let mut all_opaque = true;
-    for y in 0..src_h {
-        let row_bytes = &raw[y * src_stride..(y + 1) * src_stride];
-        all_opaque &= premultiply_row(row_bytes, row_premul, bgra);
-        let dst_row = &mut horiz[y * dst_w..(y + 1) * dst_w];
-        horiz_pass_row(row_premul, dst_row, h_taps);
-    }
-
-    // Pass 2: resample vertically row-by-row for cache locality, then unpremultiply to RGBA8.
+    let mut next_src_y = 0usize;
     let mut output = vec![0u8; dst_w * dst_h * 4];
     let dst_stride = dst_w * 4;
     for y in 0..dst_h {
         let start = v_taps.starts[y];
         let (off, len) = v_taps.ranges[y];
+        let need_end = start + len;
+        while next_src_y < need_end {
+            let row_bytes = &raw[next_src_y * src_stride..(next_src_y + 1) * src_stride];
+            let opaque = premultiply_row(row_bytes, row_premul, bgra);
+            let slot = match ring_mask {
+                Some(mask) => next_src_y & mask,
+                None => next_src_y,
+            };
+            let dst_row = &mut horiz[slot * dst_w..(slot + 1) * dst_w];
+            horiz_pass_row(row_premul, dst_row, h_taps);
+            row_opaque[slot] = opaque;
+            next_src_y += 1;
+        }
+        debug_assert!(start >= next_src_y.saturating_sub(ring_rows));
+        let mut dst_all_opaque = true;
+        for k in 0..len {
+            let slot = match ring_mask {
+                Some(mask) => (start + k) & mask,
+                None => start + k,
+            };
+            if !row_opaque[slot] {
+                dst_all_opaque = false;
+                break;
+            }
+        }
         vert_pass_row(
             horiz,
+            ring_mask,
             dst_w,
             start,
             &v_taps.weights[off..off + len],
             acc_row,
         );
         let dst_bytes = &mut output[y * dst_stride..(y + 1) * dst_stride];
-        unpremul_row(acc_row, dst_bytes, all_opaque);
+        unpremul_row(acc_row, dst_bytes, dst_all_opaque);
     }
 
     RgbaBuffer::from_raw(target_width, target_height, output)

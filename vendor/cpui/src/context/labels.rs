@@ -39,6 +39,12 @@ struct Lines {
 }
 
 impl Labels {
+    /// Drops cached wrapped labels and scratch ranges when a window is hidden or occluded.
+    pub(crate) fn clear(&mut self) {
+        self.kept = IdMap::default();
+        self.scratch = Vec::new();
+    }
+
     /// Starts pass `pass` with the fonts at `revision`: labels and lines the last pass did not lay
     /// out are dropped, and all of them once the fonts change.
     pub(crate) fn begin(&mut self, revision: u64, pass: u64) {

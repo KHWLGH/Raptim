@@ -196,6 +196,12 @@ impl StrokeCache {
         }
     }
 
+    /// Drops cached stroke masks and scratch memory when idle/occluded.
+    pub(crate) fn purge(&mut self) {
+        self.masks.clear();
+        self.scratch = Vec::new();
+    }
+
     /// Returns the mask of `shapes` at pen `width` and its canvas position in physical pixels.
     ///
     /// `None` (stroke directly) if `shapes` is empty or too large for `STROKE_CACHE_MAX_PIXELS`.
@@ -240,7 +246,9 @@ impl StrokeCache {
         let cost = |m: &StrokeMask| {
             m.data.len() + m.key.len() * 4 + std::mem::size_of::<(u64, StrokeMask)>()
         };
-        let mask = self.masks.get_or_insert_with(hasher.finish(), cost, || rasterize(key));
+        let mask = self
+            .masks
+            .get_or_insert_with(hasher.finish(), cost, || rasterize(key));
         // Hash collision: replace the mask.
         if *mask.key != **key {
             *mask = rasterize(key);

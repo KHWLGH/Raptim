@@ -210,6 +210,8 @@ pub(super) struct View {
     pub(super) hidden: bool,
     /// Not hidden, nor over a window that is: drawn and shown.
     pub(super) visible: bool,
+    /// Occluded by the OS or explicitly marked occluded via `AppControl::set_window_occluded`.
+    pub(super) occluded: bool,
     /// Showing waits for a frame at the size the first one asked for.
     pub(super) held: bool,
     /// Take the keyboard once shown.
@@ -332,6 +334,7 @@ impl View {
             shown: false,
             hidden,
             visible: !hidden,
+            occluded: hidden,
             held: false,
             focus_on_show: false,
             show_focused_override: None,
@@ -921,11 +924,13 @@ impl View {
     /// Hides the window, which keeps its interface state and draws nothing until shown again.
     pub(super) fn hide(&mut self) {
         self.visible = false;
+        self.occluded = true;
         (self.held, self.focus_on_show, self.show_focused_override) = (false, false, None);
         // Shown again where the pointer then is, with no press carried over.
         self.ctx.input.pointer = None;
         self.edge = None;
         self.ctx.set_window_focused(false);
+        self.ctx.release_idle_buffers();
         let Some(surface) = &mut self.surface else {
             return;
         };
@@ -939,9 +944,29 @@ impl View {
     /// Makes a hidden window draw again, from scratch, to show with its next frame.
     pub(super) fn unhide(&mut self) {
         self.visible = true;
+        self.occluded = false;
         if let Some(surface) = &mut self.surface {
             surface.renderer.set_occluded(false);
             surface.renderer.invalidate();
+        }
+    }
+
+    /// Updates explicit occlusion state (such as native DWM-cloak/offscreen parking).
+    pub(super) fn set_occluded(&mut self, occluded: bool) {
+        let was_occluded = self.occluded;
+        self.occluded = occluded || !self.visible;
+        if self.occluded {
+            self.ctx.release_idle_buffers();
+            if let Some(surface) = &mut self.surface {
+                surface.native.set_animating(false);
+                surface.renderer.set_occluded(true);
+            }
+        } else if was_occluded {
+            if let Some(surface) = &mut self.surface {
+                surface.renderer.set_occluded(false);
+                surface.renderer.invalidate();
+            }
+            self.request_app_frame(false);
         }
     }
 
@@ -1219,7 +1244,8 @@ impl View {
                     self.redraw();
                 }
             }
-            accesskit_winit::WindowEvent::AccessibilityDeactivated => {
+            accesskit_winit::WindowEvent::AccessibilityDeactivated =>
+            {
                 #[cfg(feature = "cpui-trace")]
                 if trace {
                     eprintln!("cpui: access deactivated");
@@ -1563,8 +1589,12 @@ impl View {
                 }
             }
             WindowEvent::Occluded(occluded) => {
+                self.occluded = occluded || !self.visible;
+                if self.occluded {
+                    self.ctx.release_idle_buffers();
+                }
                 if let Some(surface) = &mut self.surface {
-                    surface.renderer.set_occluded(occluded || !self.visible);
+                    surface.renderer.set_occluded(self.occluded);
                 }
                 if !occluded {
                     self.redraw();

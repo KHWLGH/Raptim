@@ -291,32 +291,34 @@ pub(super) fn render_search_overlay(
                     }
                 });
             } else {
-                // Scrollable search results
-                let mut selected_row_resp: Option<cpui::Response> = None;
-                let results_snapshot: Vec<i64> = app.search_results.clone();
-                ui.scroll()
+                // Virtualized scrollable search results (`48px` row + `2px` bottom gap = `50px`).
+                const SEARCH_ROW_H: f32 = 50.0;
+                let list_resp = ui
+                    .list(app.search_results.len())
+                    .row_height(SEARCH_ROW_H)
                     .fill()
-                    .gap(2)
                     .scrollbar(Scrollbar::Auto)
                     .scrollbar_gutter()
-                    .children(|ui| {
-                        for id in results_snapshot {
-                            let Some(entry) = app
-                                .icon_index
-                                .get(&id)
-                                .and_then(|slot| app.entries.get(slot.index))
-                                .cloned()
-                            else {
-                                continue;
-                            };
-                            let selected = app.main_view.selected_id == id;
-                            let checked = app.browsing.selected.contains(&id);
-                            let linked = app.settings.is_linked_category(entry.collection_id);
-                            let col_name = app.collection_name(entry.collection_id).to_string();
-                            let hint = search::match_hint(&entry, &query);
-                            let row_batch_checked = batch_mode && checked;
+                    .show(|ui, row| {
+                        let id = app.search_results[row];
+                        let Some(entry_idx) = app
+                            .icon_index
+                            .get(&id)
+                            .map(|slot| slot.index)
+                            .filter(|&i| i < app.entries.len())
+                        else {
+                            return;
+                        };
+                        let entry = &app.entries[entry_idx];
+                        let selected = app.main_view.selected_id == id;
+                        let checked = app.browsing.selected.contains(&id);
+                        let linked = app.settings.is_linked_category(entry.collection_id);
+                        let col_name = app.collection_name(entry.collection_id);
+                        let hint = search::match_hint(entry, &query);
+                        let row_batch_checked = batch_mode && checked;
 
-                            ui.key(("sr", id), |ui| {
+                        ui.key(("sr", id), |ui| {
+                            ui.row().w_fill().h(SEARCH_ROW_H).pb(2).children(|ui| {
                                 let (_, resp) = ui
                                     .row()
                                     .w_fill()
@@ -350,7 +352,7 @@ pub(super) fn render_search_overlay(
                                         if batch_mode && !linked {
                                             render_small_checkbox(ui, checked, palette);
                                         }
-                                        render_entry_icon(app, ui, &entry, 24.0, edge, palette);
+                                        render_entry_icon(app, ui, entry, 24.0, edge, palette);
                                         ui.column().w(Sizing::FILL).gap(1).children(|ui| {
                                             render_highlighted_name(
                                                 ui,
@@ -358,26 +360,27 @@ pub(super) fn render_search_overlay(
                                                 &query,
                                                 palette,
                                             );
-                                            let detail_line = if let Some(h) = &hint {
-                                                if col_name.is_empty() {
+                                            if let Some(h) = &hint {
+                                                let detail_line = if col_name.is_empty() {
                                                     h.clone()
                                                 } else {
                                                     format!("{h} · {col_name}")
-                                                }
+                                                };
+                                                ui.text(&detail_line)
+                                                    .text_size(12)
+                                                    .text_color(palette.muted)
+                                                    .w_fill()
+                                                    .truncate();
                                             } else {
-                                                col_name.clone()
-                                            };
-                                            ui.text(&detail_line)
-                                                .text_size(12)
-                                                .text_color(palette.muted)
-                                                .w_fill()
-                                                .truncate();
+                                                ui.text(col_name)
+                                                    .text_size(12)
+                                                    .text_color(palette.muted)
+                                                    .w_fill()
+                                                    .truncate();
+                                            }
                                         });
                                     });
-                                if selected {
-                                    selected_row_resp = Some(resp);
-                                }
-                                attach_entry_tooltip(app, ui, &resp, &entry);
+                                attach_entry_tooltip(app, ui, &resp, entry);
                                 if resp.hovered() {
                                     ui.set_cursor(CursorIcon::Pointer);
                                 }
@@ -406,13 +409,29 @@ pub(super) fn render_search_overlay(
                                     pending_menu = Some(id);
                                 }
                             });
-                        }
+                        });
                     });
 
                 if std::mem::take(&mut app.main_view.reveal_selected_search)
-                    && let Some(row_resp) = selected_row_resp
+                    && let Some(selected_idx) = app
+                        .search_results
+                        .iter()
+                        .position(|&id| id == app.main_view.selected_id)
                 {
-                    ui.scroll_into_view(&row_resp);
+                    let row_top = selected_idx as f32 * SEARCH_ROW_H;
+                    let row_bottom = row_top + SEARCH_ROW_H;
+                    if let Some(metrics) = ui.scroll_metrics(&list_resp) {
+                        if row_top < metrics.offset {
+                            ui.set_scroll_offset(&list_resp, row_top.max(0.0));
+                        } else if row_bottom > metrics.offset + metrics.viewport {
+                            ui.set_scroll_offset(
+                                &list_resp,
+                                (row_bottom - metrics.viewport).clamp(0.0, metrics.max_offset()),
+                            );
+                        }
+                    } else {
+                        ui.scroll_to_row(&list_resp, selected_idx);
+                    }
                 }
 
                 // Keyboard navigation hint footer

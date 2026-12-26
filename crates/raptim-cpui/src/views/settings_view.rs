@@ -638,50 +638,13 @@ pub(super) fn settings_card(
     palette: &FluentPalette,
     title: &str,
     meta: Option<&str>,
-    body: impl FnOnce(&mut Ui<'_>),
+    body: &mut dyn FnMut(&mut Ui<'_>),
 ) {
-    let mut body = Some(body);
-    ui_helpers::section_card(ui, palette, title, meta, 0.0, 0.0, &mut |ui| {
-        if let Some(body) = body.take() {
-            body(ui);
-        }
-    });
+    ui_helpers::section_card(ui, palette, title, meta, 0.0, 0.0, body);
 }
 
 pub(super) fn card_divider(ui: &mut Ui<'_>, palette: &FluentPalette) {
     ui_helpers::card_divider(ui, palette);
-}
-
-fn setting_row(
-    ui: &mut Ui<'_>,
-    palette: &FluentPalette,
-    label: &str,
-    description: Option<&str>,
-    divider: bool,
-    control: impl FnOnce(&mut Ui<'_>),
-) {
-    let mut control = Some(control);
-    ui_helpers::setting_row(ui, palette, label, description, divider, &mut |ui| {
-        if let Some(control) = control.take() {
-            control(ui);
-        }
-    });
-}
-
-pub(super) fn setting_row_210(
-    ui: &mut Ui<'_>,
-    palette: &FluentPalette,
-    label: &str,
-    description: Option<&str>,
-    divider: bool,
-    control: impl FnOnce(&mut Ui<'_>),
-) {
-    let mut control = Some(control);
-    ui_helpers::setting_row_210(ui, palette, label, description, divider, &mut |ui| {
-        if let Some(control) = control.take() {
-            control(ui);
-        }
-    });
 }
 
 /// Compact `26x28` Fluent stepper button (`−` / `+`) matching `ui/chrome.slint`'s `StepperButton`.
@@ -978,13 +941,13 @@ pub(super) fn delay_slider_row(
         .clamp(spec.min, spec.max);
     let mut committed = None;
 
-    setting_row_210(
+    ui_helpers::setting_row_210(
         ui,
         palette,
         spec.label,
         spec.description,
         spec.divider,
-        |ui| {
+        &mut |ui| {
             let resp = ui
                 .slider(&mut draft_val, spec.min..=spec.max)
                 .step(spec.step)
@@ -1075,7 +1038,7 @@ pub(super) fn switch_row(
 ) -> Option<bool> {
     let mut val = checked;
     let mut toggled = None;
-    setting_row(ui, palette, label, description, divider, |ui| {
+    ui_helpers::setting_row(ui, palette, label, description, divider, &mut |ui| {
         if ui
             .switch(&mut val, "")
             .aria_label(label)

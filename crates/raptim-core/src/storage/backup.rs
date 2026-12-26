@@ -7,6 +7,8 @@ const MAX_LEGACY_JSON_BYTES: u64 = 32 * 1024 * 1024;
 /// The open read transaction pins the same icon pages from preview through confirmation.
 pub struct PreparedRestore {
     data: Export,
+    base: std::path::PathBuf,
+    keys: Vec<String>,
     source: Option<Connection>,
 }
 
@@ -33,12 +35,19 @@ impl PreparedRestore {
             let mut data: Export = serde_json::from_slice(&bytes)?;
             data.settings.edge_hide = data.settings.effective_edge_hide();
             data.settings.legacy_corner_enabled = false;
-            Store::restore_keys(&base, &data)?;
-            return Ok(Self { data, source: None });
+            let keys = Store::restore_keys(&base, &data)?;
+            return Ok(Self {
+                data,
+                base,
+                keys,
+                source: None,
+            });
         }
-        let (source, data) = database_snapshot(path, &base)?;
+        let (source, data, keys) = database_snapshot(path, &base)?;
         Ok(Self {
             data,
+            base,
+            keys,
             source: Some(source),
         })
     }
@@ -52,11 +61,15 @@ impl PreparedRestore {
     }
 
     pub fn apply(&self, store: &mut Store) -> Result<()> {
-        store.replace_library(&self.data, self.source.as_ref())
+        if self.base == store.base {
+            store.replace_library_with_keys(&self.data, &self.keys, self.source.as_ref())
+        } else {
+            store.replace_library(&self.data, self.source.as_ref())
+        }
     }
 }
 
-fn database_snapshot(path: &Path, base: &Path) -> Result<(Connection, Export)> {
+fn database_snapshot(path: &Path, base: &Path) -> Result<(Connection, Export, Vec<String>)> {
     let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     conn.busy_timeout(Duration::from_secs(2))?;
     conn.execute_batch("PRAGMA trusted_schema=OFF; BEGIN")?;
@@ -98,14 +111,14 @@ fn database_snapshot(path: &Path, base: &Path) -> Result<(Connection, Export)> {
         entries: Store::entry_metadata(&conn, entries)?.0,
         settings: Store::settings_in(&conn)?,
     };
-    Store::restore_keys(base, &data)?;
-    Ok((conn, data))
+    let keys = Store::restore_keys(base, &data)?;
+    Ok((conn, data, keys))
 }
 
 impl Store {
     /// The caller owns a newly created temporary destination and publishes it after success.
     pub(crate) fn write_backup(source_path: &Path, temporary: &Path) -> Result<()> {
-        let (source, _) = database_snapshot(
+        let (source, _, _) = database_snapshot(
             source_path,
             &crate::paths::normal_path(source_path.parent().unwrap_or(Path::new("."))),
         )?;

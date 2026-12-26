@@ -274,7 +274,7 @@ fn marquee_drag_on_workspace_blank_selects_items_without_window_drag() {
 
     let mut ir: Vec<(i64, cpui::Rect)> = h.main_view.marquee_item_rects.clone();
     assert!(ir.len() >= 4, "expected at least 4 rendered item cards");
-    ir.sort_by_key(|(id, _)| *id);
+    ir.sort_unstable_by_key(|(id, _)| *id);
     // Choose a start point strictly inside `marquee_clip_rect` and outside every item rect
     // without assuming a specific inter-card gap width.
     let target_a = ir[0];

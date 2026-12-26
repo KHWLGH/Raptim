@@ -22,6 +22,12 @@ pub(crate) struct Images {
 }
 
 impl Images {
+    /// Drops all cached downscaled image copies when a window is hidden or occluded.
+    pub(crate) fn clear(&mut self) {
+        self.copies = IdMap::default();
+        self.halved = IdMap::default();
+    }
+
     /// The copy of `bitmap` drawn into `rect` at `scale`, if it is drawn smaller.
     pub(crate) fn get(&self, bitmap: &Bitmap, rect: Rect, scale: f32) -> Option<&Bitmap> {
         let size = drawn_size(rect, scale);

@@ -8,7 +8,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use skrifa::{DrawMemory, ScalerFont};
+use skrifa::DrawMemory;
+use skrifa::raw::model::glyph::outline::{DrawOptions, PathContourStart};
 use zeno::{Command, PathData, Point};
 
 use crate::text::font::{
@@ -377,9 +378,10 @@ impl Inner {
                     try_one(self, Wanted::PathIndex(path, *index))
                 }
                 FontSpec::Bytes(bytes) => try_one(self, Wanted::Bytes(bytes)),
-                FontSpec::Generic(family) => {
-                    family.names().iter().find_map(|name| try_one(self, Wanted::Name(name)))
-                }
+                FontSpec::Generic(family) => family
+                    .names()
+                    .iter()
+                    .find_map(|name| try_one(self, Wanted::Name(name))),
             };
             if found.is_some() {
                 return found;
@@ -443,7 +445,8 @@ impl Inner {
             self.faces.push(face);
             self.faces.len() - 1
         });
-        self.lookup.push((wanted.remembered(), weight, italic, found));
+        self.lookup
+            .push((wanted.remembered(), weight, italic, found));
         found
     }
 
@@ -523,10 +526,14 @@ impl Inner {
                 Some(())
             }
             None => {
-                let scaler = ScalerFont::force_unhinted(font.clone(), None);
-                let outline = scaler.outline(id.into());
-                outline
-                    .and_then(|outline| outline.draw(DrawMemory::Scratch, &mut path).ok())
+                let outlines = font.outline_glyphs();
+                let options = DrawOptions {
+                    ppem: None,
+                    contour_start: PathContourStart::ScanBackward,
+                };
+                outlines
+                    .get(id.into())
+                    .and_then(|outline| outline.draw(&options, DrawMemory::Scratch, &mut path).ok())
                     .map(|_| ())
             }
         };
@@ -534,7 +541,9 @@ impl Inner {
             drawn.map(|()| path.data().commands().map(transform).collect());
         let glyph = outline.map(|outline| OutlineGlyph { outline, advance });
         let size = std::mem::size_of::<Option<OutlineGlyph>>()
-            + glyph.as_ref().map_or(0, |g| g.outline.len() * std::mem::size_of::<Command>());
+            + glyph
+                .as_ref()
+                .map_or(0, |g| g.outline.len() * std::mem::size_of::<Command>());
         if self.bytes + size > GLYPH_CACHE_BYTES {
             self.glyphs = HashMap::new();
             self.bytes = 0;

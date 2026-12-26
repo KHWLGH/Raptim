@@ -217,8 +217,8 @@ impl Presenter {
         self.presented.filter(|_| held).map(|at| at + RELEASE_IDLE)
     }
 
-    /// Releases the buffer after [`RELEASE_IDLE`].
-    pub(crate) fn make_idle_purgeable(&mut self) {
+    /// Releases the buffer after [`RELEASE_IDLE`]; returns whether a buffer was released.
+    pub(crate) fn make_idle_purgeable(&mut self) -> bool {
         if self.purgeable_at().is_some_and(|at| Instant::now() >= at) {
             self.surface = None;
             self.presented = None;
@@ -226,7 +226,9 @@ impl Presenter {
             if let Some(wire) = &mut self.wire {
                 wire.forget();
             }
+            return true;
         }
+        false
     }
 
     pub(crate) fn set_foreground(&mut self, _foreground: bool) {}

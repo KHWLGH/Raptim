@@ -745,23 +745,25 @@ impl Target {
                         .into(),
                     ));
                 }
-                let parsed = crate::url_norm::Url::parse(url).map_err(|_| {
-                    Error::Invalid(
-                        crate::i18n::t(
-                            "网址格式无效，可省略协议直接写 example.com",
-                            "Invalid URL (you can omit the scheme, e.g. example.com).",
+                if !crate::url_norm::is_valid_fast_http_url(url) {
+                    let parsed = crate::url_norm::Url::parse(url).map_err(|_| {
+                        Error::Invalid(
+                            crate::i18n::t(
+                                "网址格式无效，可省略协议直接写 example.com",
+                                "Invalid URL (you can omit the scheme, e.g. example.com).",
+                            )
+                            .into(),
                         )
-                        .into(),
-                    )
-                })?;
-                if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
-                    return Err(Error::Invalid(
-                        crate::i18n::t(
-                            "网址只接受 http:// 或 https://",
-                            "URLs only support http:// or https://.",
-                        )
-                        .into(),
-                    ));
+                    })?;
+                    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+                        return Err(Error::Invalid(
+                            crate::i18n::t(
+                                "网址只接受 http:// 或 https://",
+                                "URLs only support http:// or https://.",
+                            )
+                            .into(),
+                        ));
+                    }
                 }
             }
             Self::Program {
@@ -859,18 +861,65 @@ impl Target {
                 | Self::Keystroke { .. }
         )
     }
-    pub fn duplicate_key(&self) -> String {
+    pub(crate) fn write_non_path_duplicate_key_into(&self, out: &mut String) {
         match self {
             // URL path and query can be case-sensitive.
-            Self::Url { url } => crate::url_norm::Url::parse(url)
-                .map(|u| u.to_string())
-                .unwrap_or_else(|_| url.clone()),
-            Self::SystemAction { action } => format!("6|{}", action.code()),
+            Self::Url { url } => {
+                if !crate::url_norm::write_canonical_http_url_into(url, out) {
+                    match crate::url_norm::Url::parse(url) {
+                        Ok(u) => out.push_str(u.as_str()),
+                        Err(_) => out.push_str(url),
+                    }
+                }
+            }
+            Self::App { aumid } => {
+                out.push_str("5|");
+                append_normalized_path(aumid, out);
+            }
+            Self::SystemAction { action } => {
+                out.push_str("6|");
+                out.push_str(action.code());
+            }
             Self::Keystroke { keys } => {
-                let normalized = crate::hotkey::parse_keystroke(keys)
-                    .map(|s| s.label)
-                    .unwrap_or_else(|_| keys.trim().to_string());
-                format!("7|{}", normalized.to_ascii_lowercase())
+                out.push_str("7|");
+                match crate::hotkey::parse_keystroke(keys) {
+                    Ok(spec) => {
+                        for b in spec.label.bytes() {
+                            out.push(char::from(b.to_ascii_lowercase()));
+                        }
+                    }
+                    Err(_) => {
+                        for ch in keys.trim().chars() {
+                            out.push(ch.to_ascii_lowercase());
+                        }
+                    }
+                }
+            }
+            _ => unreachable!("path targets use Store::write_storage_key_into"),
+        }
+    }
+
+    pub fn duplicate_key(&self) -> String {
+        match self {
+            Self::Url { url } => {
+                let mut key = String::with_capacity(url.len() + 1);
+                self.write_non_path_duplicate_key_into(&mut key);
+                key
+            }
+            Self::App { aumid } => {
+                let mut key = String::with_capacity(aumid.len() + 2);
+                self.write_non_path_duplicate_key_into(&mut key);
+                key
+            }
+            Self::SystemAction { action } => {
+                let mut key = String::with_capacity(action.code().len() + 2);
+                self.write_non_path_duplicate_key_into(&mut key);
+                key
+            }
+            Self::Keystroke { keys } => {
+                let mut key = String::with_capacity(keys.len() + 2);
+                self.write_non_path_duplicate_key_into(&mut key);
+                key
             }
             Self::Program {
                 path,
