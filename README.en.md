@@ -16,7 +16,8 @@
   <a href="#performance--lightweight-benchmarks">Benchmarks</a> ·
   <a href="#tech-stack--architecture">Architecture</a> ·
   <a href="#quick-start">Quick Start</a> ·
-  <a href="#documentation">Documentation</a>
+  <a href="#documentation">Documentation</a> ·
+  <a href="#community">Community</a>
 </p>
 
 <p>
@@ -26,6 +27,7 @@
   <a href="https://github.com/KHWLGH/Raptim/stargazers"><img src="https://img.shields.io/github/stars/KHWLGH/Raptim?style=flat-square&labelColor=1E293B&color=0284C7" alt="Stars" /></a>
   <a href="https://github.com/KHWLGH/Raptim/releases"><img src="https://img.shields.io/github/downloads/KHWLGH/Raptim/total?style=flat-square&labelColor=1E293B&color=006EC8" alt="Downloads" /></a>
   <a href="https://github.com/KHWLGH/Raptim/issues"><img src="https://img.shields.io/github/issues/KHWLGH/Raptim?style=flat-square&labelColor=1E293B&color=0284C7" alt="Issues" /></a>
+  <a href="https://linux.do/"><img src="https://img.shields.io/badge/LINUX%20DO-Community-0F172A?style=flat-square&labelColor=1E293B&logo=linux&logoColor=white" alt="LINUX DO Community" /></a>
 </p>
 
 <br />
@@ -297,7 +299,7 @@ flowchart LR
 
 | Layer | Choice | Rationale |
 | --- | --- | --- |
-| Language & workspace | Rust 1.92+ (Edition 2024) multi-crate workspace | Split into thin root `raptim`, zero-UI `raptim-core`, compile-time vector icons `raptim-icons-vec`, and `raptim-cpui` frontend; release builds use `opt-level = "z"`, `lto = true`, and `strip = true` for a 4.98 MiB single `.exe`. |
+| Language & workspace | Rust 1.92+ (Edition 2024) multi-crate workspace | Split into thin root `raptim`, zero-UI `raptim-core`, compile-time vector icons `raptim-icons-vec`, and `raptim-cpui` frontend; release builds use `opt-level = "z"`, `lto = true`, and `strip = true` for a 5.00 MiB single `.exe`. |
 | UI & renderer | Vendored CPUI 0.4.0 & `cpui-render 0.4.0` (`Apache-2.0`, CPU software renderer, `winit` 0.30, `softbuffer`, `AccessKit`, custom Fluent theme) | Pure-Rust immediate-mode CPU rendering with zero WebView/Electron overhead and no resident GPU VRAM/shader cache; `vendor/cpui` and `vendor/cpui-render` carry Windows integration patches, zero-scan font loading, idle DIB release, and `&mut dyn` de-monomorphization. |
 | Icons & imaging | Windows native WIC + pure-Rust resampler + `raptim-icons-vec` | Decodes PNG/JPEG/ICO and encodes 128 px PNGs via Windows WIC without the `image` crate; all 42 Lucide `SystemAction` SVGs compile down to static vector paths (~22.1 KiB `.rodata`, zero `resvg`). |
 | Local storage | `rusqlite` (embedded SQLite, WAL mode) | Single-file database holds all configuration, collections, and icons without external services; `.cargo/config.toml` trims unused FTS/RTree/JSON1 SQLite modules to keep binary size down. |
@@ -310,7 +312,7 @@ For module layout, threading model, and Win32/DWM boundaries, see [Architecture]
 
 ### Download Pre-built Binary
 
-Download `Raptim-0.3.7-windows-x64.zip` and `SHA256SUMS.txt` from the same [GitHub release](https://github.com/KHWLGH/Raptim/releases). Run `Get-FileHash .\Raptim-0.3.7-windows-x64.zip -Algorithm SHA256` in the download folder. Compare the hash with the entry for that filename, ignoring case. If they match, extract the ZIP and run `raptim.exe`. By default, Raptim stores its data in `raptim.db` next to the executable. Starting with 0.3.5, future releases can update in-place directly from **Settings → Data & About** (manual download remains available).
+Download `Raptim-0.3.8-windows-x64.zip` and `SHA256SUMS.txt` from the same [GitHub release](https://github.com/KHWLGH/Raptim/releases). Run `Get-FileHash .\Raptim-0.3.8-windows-x64.zip -Algorithm SHA256` in the download folder. Compare the hash with the entry for that filename, ignoring case. If they match, extract the ZIP and run `raptim.exe`. By default, Raptim stores its data in `raptim.db` next to the executable. Starting with 0.3.5, future releases can update in-place directly from **Settings → Data & About** (manual download remains available).
 
 Before upgrading from 0.1.6, back up your database and exit Raptim before replacing `raptim.exe`. Older builds do not recognize the new item types and settings fields. Use the pre-upgrade backup to roll back.
 
@@ -346,7 +348,7 @@ The compiled executable is placed at `target/release/raptim.exe`. Supported laun
 | [Architecture](docs/en/ARCHITECTURE.md) | Module layout, threading & events, SQLite schema, `dup_key` deduplication, policy state machine, and Win32/DWM boundaries |
 | [Development & Build](docs/en/DEVELOPMENT.md) | Environment setup, Cargo/SQLite build config, headless verification gate, preview generator, tests, and changelog workflow |
 | [Performance & Boundaries](docs/en/PERFORMANCE.md) | Storage and startup benchmarks, icon cache budget, edge frame-write findings, and rejected optimizations |
-| [Changelog](CHANGELOG.md) | Release index (`zh-CN` & `en-US`; latest [0.3.7](changelog/0.3.7/en-US.md)) |
+| [Changelog](CHANGELOG.md) | Release index (`zh-CN` & `en-US`; latest [0.3.8](changelog/0.3.8/en-US.md)) |
 | [License (Apache-2.0)](LICENSE) · [Third-Party Notices](THIRD_PARTY_NOTICES.md) | Full Apache License 2.0 text, direct dependency license review, and asset attribution |
 
 <details>
@@ -362,6 +364,11 @@ powershell -File scripts/verify.ps1 -Release  # runs clippy and unit tests in re
 See [Development & Build](docs/en/DEVELOPMENT.md#quality-checks-and-verification-gate) for custom `-TargetDir` and `-Jobs` options.
 
 </details>
+
+## Community
+
+- **LINUX DO**: Thanks to [**LINUX DO**](https://linux.do/) — discuss, share feedback, and connect with fellow users.
+- **GitHub Issues**: Report bugs or share feature ideas in [GitHub Issues](https://github.com/KHWLGH/Raptim/issues).
 
 ## License & Repository
 

@@ -124,7 +124,7 @@ fn main_window_phase_lifecycle_and_protection_resume_invariants() {
     assert_eq!(phase.persisted_edge(), Some(Edge::Right));
 
     // Active docked window preserves live anchor into protection and restores on release.
-    phase.dock_at(anchor.clone(), false, false);
+    phase.dock_at(anchor.clone(), false);
     assert_eq!(phase.dock_edge(), Some(Edge::Right));
     phase.enter_protection(true, true, false, None);
     assert_eq!(
@@ -132,15 +132,24 @@ fn main_window_phase_lifecycle_and_protection_resume_invariants() {
         Some(anchor.clone())
     );
 
+    // Collapsed (SW_HIDE, visible == false) docked window also preserves its anchor across protection.
+    phase.dock_at(anchor.clone(), true);
+    assert!(phase.is_collapsed());
+    phase.enter_protection(false, true, false, None);
+    assert_eq!(
+        phase.take_protection_resume(true, false),
+        Some(anchor.clone())
+    );
+
     // Pinned docked window does not auto-resume collapsed after protection.
-    phase.dock_at(anchor.clone(), false, false);
+    phase.dock_at(anchor.clone(), false);
     phase.enter_protection(true, true, true, None);
     assert!(phase.take_protection_resume(true, false).is_none());
     assert_eq!(phase.persisted_edge(), Some(Edge::Right));
 
     // Clicking X hides to tray while remembering the last docked edge; clearing dock memory
     // wipes it completely.
-    phase.dock_at(anchor.clone(), false, false);
+    phase.dock_at(anchor.clone(), false);
     phase.hide_to_tray();
     assert_eq!(
         phase,

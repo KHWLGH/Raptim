@@ -29,12 +29,15 @@ use windows::{
     core::{PCWSTR, w},
 };
 
-pub fn cursor() -> (i32, i32) {
+pub fn try_cursor() -> Option<(i32, i32)> {
     unsafe {
         let mut p = POINT::default();
-        let _ = GetCursorPos(&mut p);
-        (p.x, p.y)
+        GetCursorPos(&mut p).is_ok().then_some((p.x, p.y))
     }
+}
+
+pub fn cursor() -> (i32, i32) {
+    try_cursor().unwrap_or((0, 0))
 }
 
 pub fn mouse_down() -> bool {
@@ -228,27 +231,28 @@ unsafe extern "system" fn collect_monitor_rect(
     true.into()
 }
 
-pub(super) fn needs_work_area_clip(
-    destination: crate::windowing::Rect,
-    work: crate::windowing::Rect,
-) -> bool {
+pub fn all_monitor_rects() -> Vec<crate::windowing::Rect> {
     MONITOR_CACHE.with(|cache| {
         let mut cached = cache.borrow_mut();
-        let monitors = cached.get_or_insert_with(|| {
-            let mut list = Vec::new();
-            unsafe {
-                let _ = EnumDisplayMonitors(
-                    None,
-                    None,
-                    Some(collect_monitor_rect),
-                    LPARAM(&mut list as *mut Vec<crate::windowing::Rect> as isize),
-                );
-            }
-            list
-        });
-        monitors.is_empty()
-            || crate::docking::needs_work_clip(destination, work, monitors.iter().copied())
+        cached
+            .get_or_insert_with(|| {
+                let mut list = Vec::new();
+                unsafe {
+                    let _ = EnumDisplayMonitors(
+                        None,
+                        None,
+                        Some(collect_monitor_rect),
+                        LPARAM(&mut list as *mut Vec<crate::windowing::Rect> as isize),
+                    );
+                }
+                list
+            })
+            .clone()
     })
+}
+
+pub fn needs_work_area_clip(window: crate::windowing::Rect, work: crate::windowing::Rect) -> bool {
+    crate::docking::needs_work_clip(window, work, all_monitor_rects())
 }
 
 static ANIMATIONS_CACHE: AtomicU8 = AtomicU8::new(0);
@@ -430,7 +434,15 @@ pub fn geometry_for_dock(
     }
 }
 
-fn monitor_info_from_handle(monitor: HMONITOR) -> Option<(crate::windowing::Rect, f32, String)> {
+#[derive(Clone, Debug, PartialEq)]
+pub struct MonitorInfo {
+    pub work: crate::windowing::Rect,
+    pub bounds: crate::windowing::Rect,
+    pub os_scale: f32,
+    pub name: String,
+}
+
+fn monitor_info_from_handle(monitor: HMONITOR) -> Option<MonitorInfo> {
     use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
     unsafe {
         let mut info = MONITORINFOEXW::default();
@@ -447,25 +459,24 @@ fn monitor_info_from_handle(monitor: HMONITOR) -> Option<(crate::windowing::Rect
         } else {
             1.0
         };
-        let r = info.monitorInfo.rcWork;
+        let cv = |r: RECT| crate::windowing::Rect {
+            x: r.left,
+            y: r.top,
+            width: r.right - r.left,
+            height: r.bottom - r.top,
+        };
         let len = info.szDevice.iter().take_while(|&&c| c != 0).count();
         let name = String::from_utf16_lossy(&info.szDevice[..len]);
-        Some((
-            crate::windowing::Rect {
-                x: r.left,
-                y: r.top,
-                width: r.right - r.left,
-                height: r.bottom - r.top,
-            },
-            scale,
+        Some(MonitorInfo {
+            work: cv(info.monitorInfo.rcWork),
+            bounds: cv(info.monitorInfo.rcMonitor),
+            os_scale: scale,
             name,
-        ))
+        })
     }
 }
 
-pub fn monitor_info_for_rect(
-    rect: crate::windowing::Rect,
-) -> Option<(crate::windowing::Rect, f32, String)> {
+pub fn monitor_info_for_rect(rect: crate::windowing::Rect) -> Option<MonitorInfo> {
     monitor_info_from_handle(monitor_for_rect(rect))
 }
 
@@ -475,10 +486,9 @@ unsafe extern "system" fn find_monitor_by_name(
     _: *mut RECT,
     data: LPARAM,
 ) -> windows::core::BOOL {
-    let ctx =
-        unsafe { &mut *(data.0 as *mut (&str, Option<(crate::windowing::Rect, f32, String)>)) };
+    let ctx = unsafe { &mut *(data.0 as *mut (&str, Option<MonitorInfo>)) };
     if let Some(info) = monitor_info_from_handle(monitor)
-        && info.2 == ctx.0
+        && info.name == ctx.0
     {
         ctx.1 = Some(info);
         return false.into();
@@ -486,11 +496,11 @@ unsafe extern "system" fn find_monitor_by_name(
     true.into()
 }
 
-pub fn monitor_info_for_name(name: &str) -> Option<(crate::windowing::Rect, f32, String)> {
+pub fn monitor_info_for_name(name: &str) -> Option<MonitorInfo> {
     if name.is_empty() {
         return None;
     }
-    let mut ctx: (&str, Option<(crate::windowing::Rect, f32, String)>) = (name, None);
+    let mut ctx: (&str, Option<MonitorInfo>) = (name, None);
     unsafe {
         let _ = EnumDisplayMonitors(
             None,
@@ -504,7 +514,7 @@ pub fn monitor_info_for_name(name: &str) -> Option<(crate::windowing::Rect, f32,
 
 pub fn monitor_name(rect: crate::windowing::Rect) -> String {
     monitor_info_for_rect(rect)
-        .map(|(_, _, name)| name)
+        .map(|info| info.name)
         .unwrap_or_default()
 }
 
@@ -512,6 +522,7 @@ pub fn monitor_name(rect: crate::windowing::Rect) -> String {
 pub struct RestorePlan {
     pub target_rect: crate::windowing::Rect,
     pub work: crate::windowing::Rect,
+    pub monitor_bounds: crate::windowing::Rect,
     pub os_scale: f32,
     pub effective_scale: f32,
     pub min_width: u32,
@@ -526,16 +537,20 @@ pub fn plan_restore_saved(
     if !state.valid_geometry() {
         return None;
     }
-    let (work, os_scale, resolved_monitor) =
-        monitor_info_for_name(&state.monitor).or_else(|| {
-            let probe = crate::windowing::Rect {
-                x: state.x,
-                y: state.y,
-                width: 1,
-                height: 1,
-            };
-            monitor_info_for_rect(probe)
-        })?;
+    let MonitorInfo {
+        work,
+        bounds: monitor_bounds,
+        os_scale,
+        name: resolved_monitor,
+    } = monitor_info_for_name(&state.monitor).or_else(|| {
+        let probe = crate::windowing::Rect {
+            x: state.x,
+            y: state.y,
+            width: 1,
+            height: 1,
+        };
+        monitor_info_for_rect(probe)
+    })?;
     let target_scale = crate::windowing::effective_scale_factor_for_work(
         os_scale,
         crate::windowing::ui_scale_percent(),
@@ -573,6 +588,7 @@ pub fn plan_restore_saved(
             height,
         },
         work,
+        monitor_bounds,
         os_scale,
         effective_scale,
         min_width,

@@ -24,7 +24,7 @@ use windows::{
             Gdi::{
                 CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, GetMonitorInfoW,
                 MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, RDW_ALLCHILDREN,
-                RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, RGN_AND, RedrawWindow, SetWindowRgn,
+                RDW_INVALIDATE, RGN_AND, RedrawWindow, SetWindowRgn,
             },
         },
         UI::{
@@ -42,9 +42,9 @@ use windows::{
                 SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_CANCELMODE, WM_CAPTURECHANGED,
                 WM_DISPLAYCHANGE, WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_LBUTTONUP,
                 WM_MOUSEMOVE, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST,
-                WM_NCLBUTTONDBLCLK, WM_NCPAINT, WM_SIZE, WM_STYLECHANGING, WM_SYSCOMMAND,
-                WS_CAPTION, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-                WS_EX_TOPMOST, WS_MAXIMIZEBOX, WS_THICKFRAME,
+                WM_NCLBUTTONDBLCLK, WM_NCPAINT, WM_SHOWWINDOW, WM_SIZE, WM_STYLECHANGING,
+                WM_SYSCOMMAND, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+                WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MAXIMIZEBOX, WS_THICKFRAME,
             },
         },
     },
@@ -610,6 +610,19 @@ pub(super) unsafe extern "system" fn frame_proc(
                 }
                 DefSubclassProc(hwnd, message, wparam, lparam)
             }
+            WM_CANCELMODE => {
+                // Ensure an aborted modal move/size loop can never leave `sizing` stuck true.
+                if !state_ptr.is_null() {
+                    (*state_ptr).sizing = false;
+                }
+                DefSubclassProc(hwnd, message, wparam, lparam)
+            }
+            WM_SHOWWINDOW if wparam.0 == 0 => {
+                if !state_ptr.is_null() {
+                    (*state_ptr).sizing = false;
+                }
+                DefSubclassProc(hwnd, message, wparam, lparam)
+            }
             WM_SIZE
                 if !state_ptr.is_null()
                     && (*state_ptr).sizing
@@ -1056,24 +1069,24 @@ pub fn set_opacity(window: NativeWindow, opacity: f32, visible: bool) -> bool {
         let want_layered = alpha < 255;
         let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
         let has_layered = style & WS_EX_LAYERED.0 as isize != 0;
-        if state.layered_alpha == Some(alpha) && has_layered == want_layered {
-            return false;
-        }
-        state.layered_alpha = Some(alpha);
         if !want_layered {
+            if !has_layered && state.layered_alpha.is_none() {
+                return false;
+            }
+            state.layered_alpha = None;
             if has_layered {
+                let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
                 SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style & !(WS_EX_LAYERED.0 as isize));
                 if visible {
-                    let _ = RedrawWindow(
-                        Some(hwnd),
-                        None,
-                        None,
-                        RDW_ERASE | RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN,
-                    );
+                    let _ = RedrawWindow(Some(hwnd), None, None, RDW_INVALIDATE | RDW_ALLCHILDREN);
                     return true;
                 }
             }
         } else {
+            if state.layered_alpha == Some(alpha) && has_layered {
+                return false;
+            }
+            state.layered_alpha = Some(alpha);
             if !has_layered {
                 SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | WS_EX_LAYERED.0 as isize);
             }

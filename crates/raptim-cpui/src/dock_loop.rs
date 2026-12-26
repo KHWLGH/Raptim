@@ -16,6 +16,7 @@ use crate::state::{
 };
 use cpui::AppControl;
 use raptim_core::{
+    diagnostics,
     docking::{self, CollapsedAppearance, Edge},
     i18n,
     model::{Collection, Settings, Target},
@@ -30,8 +31,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Cursor distance from the reveal hotzone beyond which the collapsed poll drops to half rate.
-pub(super) const APPROACH_MARGIN_PX: i32 = 96;
 pub(super) const POLL_INTERVAL: Duration = Duration::from_millis(500);
 pub(super) const EVAL_COOLDOWN: Duration = Duration::from_millis(120);
 
@@ -272,13 +271,16 @@ impl CpuiApp {
             }
             let foreground = platform::ForegroundWatch::new(Arc::clone(&notify))?;
             let frame_clock = platform::FrameClock::new(Arc::clone(&notify))?;
+            let edge_watcher = platform::EdgeWatcher::new(Arc::clone(&notify));
             let tray = platform::Tray::new(notify)?;
             self.hotkey = Some(hotkey);
             self.mouse_hook = Some(mouse_hook);
             self._foreground = Some(foreground);
             self.frame_clock = Some(frame_clock);
+            self.edge_watcher = Some(edge_watcher);
             self.tray = Some(tray);
             self.sync_tray_states();
+            self.sync_tray_tooltip();
             Ok(())
         })();
         if let Err(err) = init {
@@ -299,7 +301,7 @@ impl CpuiApp {
             self.events.attach_waker(app.waker());
             let startup_dock = self.settings.effective_edge_hide()
                 && self.saved_window.edge.and_then(Edge::from_id).is_some();
-            if !self.silent_startup || startup_dock {
+            if !self.silent_startup {
                 self.ensure_main_window_open(app);
                 // Wake on the very next pass once `Runner::apply` has created the hidden HWND.
                 self.post_apply(AppEvent::StartupShow);
@@ -307,10 +309,21 @@ impl CpuiApp {
                 self.sync_wake_deadline(app);
                 return;
             }
-            // `--silent` with no docked edge to restore: keep `WINDOW_MAIN` lazily unopened
-            // (`cpui::run_in_background` runs cleanly with 0 windows while `Raptim.TrayHost`
-            // handles tray/hotkey/middle-click/single-instance events).
+            // `--silent`: keep `WINDOW_MAIN` lazily unopened even when restoring a docked edge.
+            // `EdgeWatcher` provides the click-through strip & Raw Input hover sensor directly.
             self.silent_startup = false;
+            if startup_dock {
+                if self.policy.protection() == Protection::Normal {
+                    self.restore_dock_collapsed(None, app);
+                } else if let Some(edge) = self.saved_window.edge.and_then(Edge::from_id)
+                    && let Some(anchor) = self.anchor_from_saved(edge)
+                {
+                    self.phase
+                        .enter_protection(false, true, self.main_view.pinned, Some(anchor));
+                    self.sync_tray_tooltip();
+                    self.sync_edge_watcher(app);
+                }
+            }
             self.start_initial_icon_backfill();
             self.sync_all_linked_categories();
             self.sync_poll_timer(app);
@@ -446,6 +459,9 @@ impl CpuiApp {
                 if hwnd == 0 {
                     return;
                 }
+                if self.pending_edge_reveal {
+                    self.start_pending_edge_reveal(app);
+                }
                 if focus_main && !self.phase.is_collapsed() && !self.file_dialog_open() {
                     if self.should_focus_main_on_post_show()
                         && !platform::app_has_focus()
@@ -477,10 +493,11 @@ impl CpuiApp {
                 if hwnd != 0 && !platform::is_native_visible(hwnd) {
                     shell::set_collapsed_appearance(hwnd, CollapsedAppearance::Normal);
                     shell::set_opacity(hwnd, 1.0, false);
+                    shell::topmost(hwnd, false);
                 }
             }
             AppEvent::HideToTray => {
-                self.hide_all(app);
+                self.collapse_or_hide_main(app);
             }
             AppEvent::UiCommand(cmd) => {
                 self.handle_ui_command(cmd, app);
@@ -489,12 +506,25 @@ impl CpuiApp {
                 if signal.requires_ticket() {
                     self.evaluate(app);
                     if ticket != self.policy.ticket() {
+                        if matches!(signal, NativeSignal::EdgeHoverReveal(_)) {
+                            diagnostics::protection(
+                                "edge-hover-blocked",
+                                "EdgeHover",
+                                &format!("{:?}", self.policy.protection()),
+                                &format!("ticket={ticket} current={}", self.policy.ticket()),
+                            );
+                        }
                         return;
                     }
                 }
                 match signal {
                     NativeSignal::Summon(trigger) => {
                         self.handle_summon(trigger, app);
+                    }
+                    NativeSignal::EdgeHoverReveal(generation) => {
+                        if generation == self.edge_watch_gen {
+                            self.reveal_hovered_edge(app);
+                        }
                     }
                     NativeSignal::StatusMessage(text) => self.status(text),
                     NativeSignal::TrayShow => self.show_main(ShowSource::Tray, app),
@@ -521,6 +551,7 @@ impl CpuiApp {
                     NativeSignal::DisplayChanged => {
                         platform::invalidate_monitors();
                         self.sync_dock_geometry(app);
+                        self.sync_edge_watcher(app);
                         self.evaluate_suggested(app);
                     }
                     NativeSignal::TrayTogglePin => {
@@ -534,9 +565,13 @@ impl CpuiApp {
                         platform::invalidate_system_dark_mode();
                         platform::invalidate_animations_cache();
                         self.apply_theme(app);
+                        self.sync_edge_watcher(app);
                     }
                     NativeSignal::SessionEnding => {
                         self.save_window(true, app);
+                        if let Some(watcher) = &mut self.edge_watcher {
+                            watcher.configure(None);
+                        }
                         self.editor_drop = None;
                         self.external_drop = None;
                         self.phase.hide_to_tray();
@@ -552,8 +587,7 @@ impl CpuiApp {
                 if self.should_poll_tick(app) {
                     self.evaluate(app);
                 }
-                if self.is_main_visible(app)
-                    && self.settings.effective_edge_hide()
+                if self.settings.effective_edge_hide()
                     && self.phase.is_collapsed()
                     && self.edge_motion.is_none()
                     && !self.drag.is_engaged()
@@ -570,9 +604,7 @@ impl CpuiApp {
                 self.sync_poll_timer(app);
             }
             AppEvent::InteractionTick => {
-                if !self.collapsed_probe(app) {
-                    self.tick_window(true, app);
-                }
+                self.tick_window(true, app);
                 self.schedule_interaction(app);
             }
             AppEvent::EvaluateProtection => {
@@ -593,9 +625,8 @@ impl CpuiApp {
             }
             AppEvent::ScaleChanged => {
                 self.sync_zoom_targets(app);
-                self.sync_dock_overhang(app);
                 self.sync_all_min_physical_sizes(app);
-                self.sync_edge_ui(app);
+                self.sync_edge_watcher(app);
                 self.update_visible_icons(app);
             }
             AppEvent::DockMonitorSync => {
@@ -792,7 +823,7 @@ impl CpuiApp {
                                 .allows(ShowSource::Restore, self.policy.ticket())
                         {
                             self.summon_return_anchor = None;
-                            self.restore_dock_collapsed(Some(anchor), false, app);
+                            self.restore_dock_collapsed(Some(anchor), app);
                         }
                         if self.settings.recent_items && self.icon_index.contains_key(&id) {
                             self.recent.retain(|item| *item != id);
@@ -934,7 +965,7 @@ impl CpuiApp {
                 }
             }
             UiCommand::RequestHideMain => {
-                self.hide_all(app);
+                self.collapse_or_hide_main(app);
             }
             UiCommand::OpenEditor(id) => {
                 self.open_editor(id, app);

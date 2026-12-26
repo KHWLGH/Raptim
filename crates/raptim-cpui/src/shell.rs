@@ -605,7 +605,7 @@ mod win32_subclass {
         } else {
             state.dock_visible.and_then(platform::monitor_info_for_rect)
         };
-        info.map(|(_, os_scale, _)| (os_scale * 96.0).round() as u32)
+        info.map(|i| (i.os_scale * 96.0).round() as u32)
     }
 
     unsafe extern "system" fn shell_proc(

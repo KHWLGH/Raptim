@@ -127,14 +127,14 @@
 - **轻量后台线程、零扫描字体与按需初始化**：`system_dark_mode()` 结果缓存在 `AtomicU8` 中并在 `WM_SETTINGCHANGE`（`SystemThemeChanged`）时失效；`ensure_custom_frame` 以窗口属性守卫 `SetWindowSubclass` 避免重复挂载；`classify_foreground` 先比对本进程 PID 再查询类名；启动期直连 `%SystemRoot%\Fonts`（含 `FontSpec::PathIndex` 直读 `msyh.ttc` 索引与常见 Windows 字体粗细快速路径、延迟等宽斜体查找），彻底消除 683 文件字体目录扫描；`--silent` 按需延迟创建 `WINDOW_MAIN`，`WS_EX_TOOLWINDOW` 建窗路径避免 `winit` 同步 `CLSID_TaskbarList` COM IPC，可见启动首帧后再初始化托盘/钩子与 OLE 拖放；`FrameClock` 与 `DirectManipulation` 触控板分别延迟至首次贴边动画与首次 `DM_POINTERHITTEST` 触控板手势时初始化；`Scheduler` 改经 `AppControl::wake_at` 在事件循环内定时唤醒（零独立调度线程），应用唤醒走 `request_app_frame` 路径使空闲 2 秒后 `softbuffer` 自动释放 DIB 缓冲（`set_occluded(true)` 同步释放）；其余纯等待线程（`FrameClock`、热键、单实例监听、鼠标钩子）使用 128 KiB 紧凑栈，前台监听与图标解码线程使用 256 KiB 栈。
 - **按状态自适应唤醒**：
   - 主窗口、设置与编辑窗口均隐藏且保护态正常时，500 ms 常规巡检与交互定时器全部停止（`should_poll_tick` 返回 `false`），`AppControl::wake_at` 不挂起定时且第二实例静默阻塞等待系统唤醒信号，实现隐藏态零轮询。
-  - 贴边收纳态开启「悬停呼出」时，鼠标在揭示带外 96 px 接近区之外时探测间隔为 **32 ms**，靠近边缘后切回 **16 ms**；关闭「悬停呼出」时收纳态停止高频光标轮询，仅静待热键/中键/托盘主动呼出。开启系统动画且 `FrameClock` 可用时，贴边滑入/滑出与未贴边失焦淡出（`100 ms` 等待 + `130 ms` 二次缓出）均由高分辨率 `FrameClock` 对齐 DWM VBlank 节拍推进（无 `FrameClock` 或关闭系统动画时回退 **8 ms** 交互定时器），动画结束即停止调度，且无收起条（`strip == 0`）滑出期间跳过中间帧 CPU 重绘。
+  - 贴边收纳态下 CPUI 事件循环不挂载任何交互定时器（保持 `WINDOW_MAIN` 常驻映射以杜绝圆角跳变）；边缘感应由惰性 `EdgeWatcher`（`edge-dock-watcher`，128 KiB 栈）通过 Raw Input `RIDEV_INPUTSINK`（鼠标静止 0 Hz，移动 12 ms 节流 + 16 ms 尾部补采样；RDP/注册失败自动回退 32 ms `SetTimer`）独立接管。开启系统动画且 `FrameClock` 可用时，贴边滑入/滑出与未贴边失焦淡出（`100 ms` 等待 + `130 ms` 二次缓出）由高分辨率 `FrameClock` 对齐 DWM VBlank 节拍推进（`FrameClock` 启动失败或关闭动画时回退 **8 ms** 交互定时器），动画结束即停止调度。
 
 ## 贴边改框写入与合成器边界
 
 贴边展开瞬间曾出现圆角或阴影跳变，定位并清理了以下应用侧根因（提交 `740ea15`、`9483e39`、`54457f0`、`e486eab`，并在 CPUI `shell.rs` 中严格延续该不变量）：
 
 1. `decorate()` 与 `topmost()` 曾无条件重写 `GWL_EXSTYLE`、经由 winit 重设窗口层级/按钮掩码（导致 `WS_EX_TOOLWINDOW` 被抹掉并在下次显示时触发重新装饰）以及反复调用 `SetWindowRgn(NULL)`，不仅引起滑动期重建非客户区，还导致贴边一轮后窗体重新现身任务栏/Alt+Tab。
-2. 现已将全部样式、区域、DWM 属性与层级改写改为对着 HWND 当前实时状态按需判重，拦截 `WM_STYLECHANGING` 阻止 winit 抹除工具窗口标记，并在贴边窗口外侧引入 `DOCK_OVERHANG_DIP = 10.0` 过伸使贴边侧系统圆角保持在屏幕外。
+2. 现已将全部样式、区域、DWM 属性与层级改写改为对着 HWND 当前实时状态按需判重，拦截 `WM_STYLECHANGING` 阻止 winit 抹除工具窗口标记，并在混合架构中继续保留 `DOCK_OVERHANG_DIP = 10.0`、`move_clipped`、`finish_edge_motion`、`set_collapsed_appearance` 与停靠 `WM_DPICHANGED` 过滤（常态收起/展开不走 `SW_HIDE` / `SW_SHOWNOACTIVATE`），同时由解耦的 `EdgeWatcher` 接管 0 Hz 静止边缘感应。
 
 在真机窗口链路上实测改框计数结果如下（历史真机实测）：
 

@@ -17,10 +17,11 @@ pub fn protection(settings: &Settings) -> Protection {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Foreground {
-    Other,
+    Windowed,
     Maximized,
     Fullscreen,
     Strict,
+    Unclassified,
 }
 
 /// Combines foreground classification with the notification state when fullscreen protection is enabled.
@@ -30,6 +31,7 @@ pub fn collect_signals(settings: &Settings, cache: &mut ProtectionCache) -> Sign
         strict_rule: observed == Foreground::Strict,
         fullscreen_geometry: observed == Foreground::Fullscreen,
         maximized_window: observed == Foreground::Maximized,
+        windowed_foreground: observed == Foreground::Windowed,
         notification: if settings.fullscreen_protection {
             notification_state()
         } else {
@@ -82,12 +84,12 @@ fn classify_foreground(settings: &Settings, cache: &mut ProtectionCache) -> Fore
             || !IsWindowVisible(hwnd).as_bool()
             || IsIconic(hwnd).as_bool()
         {
-            return Foreground::Other;
+            return Foreground::Windowed;
         }
         let mut pid = 0;
         GetWindowThreadProcessId(hwnd, Some(&mut pid));
         if pid == GetCurrentProcessId() {
-            return Foreground::Other;
+            return Foreground::Windowed;
         }
         let mut class = [0u16; 64];
         let len = GetClassNameW(hwnd, &mut class).max(0) as usize;
@@ -104,7 +106,7 @@ fn classify_foreground(settings: &Settings, cache: &mut ProtectionCache) -> Fore
         .iter()
         .any(|name| eq_wide_ascii(class_slice, name))
         {
-            return Foreground::Other;
+            return Foreground::Windowed;
         }
         if !settings.protected_apps.is_empty() {
             // Both keys must match: a recycled pid under a different window must re-query.
@@ -130,19 +132,35 @@ fn classify_foreground(settings: &Settings, cache: &mut ProtectionCache) -> Fore
             }
         }
         if !settings.fullscreen_protection {
-            return Foreground::Other;
+            return Foreground::Windowed;
+        }
+        // Skip wallpaper/desktop overlays marked NonRudeHWND and cloaked UWP/virtual-desktop HWNDs.
+        if !GetPropW(hwnd, w!("NonRudeHWND")).0.is_null() {
+            return Foreground::Windowed;
+        }
+        let mut cloaked = 0u32;
+        if DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED,
+            (&raw mut cloaked).cast(),
+            std::mem::size_of::<u32>() as u32,
+        )
+        .is_ok()
+            && cloaked != 0
+        {
+            return Foreground::Windowed;
         }
         let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
         let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
         if ex_style & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) != 0 {
-            return Foreground::Other;
+            return Foreground::Windowed;
         }
         let maximized = IsZoomed(hwnd).as_bool();
         if style & WS_CAPTION.0 == WS_CAPTION.0 {
             return if maximized {
                 Foreground::Maximized
             } else {
-                Foreground::Other
+                Foreground::Windowed
             };
         }
         let mut rect = RECT::default();
@@ -183,7 +201,7 @@ fn classify_foreground(settings: &Settings, cache: &mut ProtectionCache) -> Fore
             }
             if !measured {
                 if GetWindowRect(hwnd, &mut rect).is_err() {
-                    return Foreground::Other;
+                    return Foreground::Unclassified;
                 }
                 tolerance = 24;
             }
@@ -196,7 +214,7 @@ fn classify_foreground(settings: &Settings, cache: &mut ProtectionCache) -> Fore
         if GetMonitorInfoW(monitor, &mut info).as_bool() {
             return classify_window_bounds(rect, info.rcMonitor, info.rcWork, tolerance, maximized);
         }
-        Foreground::Other
+        Foreground::Unclassified
     }
 }
 
@@ -257,10 +275,14 @@ fn classify_window_bounds(
         && (rect == work || (maximized && !covers_screen && fullscreen_rect(rect, work, tolerance)))
     {
         Foreground::Maximized
+    } else if screen == work && maximized {
+        // Auto-hide taskbar or secondary monitor without taskbar: zoomed borderless apps
+        // (Chrome, Edge, VS Code, Electron) fill rcMonitor while still being maximized windows.
+        Foreground::Maximized
     } else if covers_screen && !maximized {
         Foreground::Fullscreen
     } else {
-        Foreground::Other
+        Foreground::Windowed
     }
 }
 
@@ -438,6 +460,26 @@ mod tests {
         assert_eq!(
             classify_window_bounds(screen, screen, screen, 8, false),
             Foreground::Fullscreen
+        );
+        // Auto-hide taskbar / secondary monitor without taskbar: zoomed borderless app is Maximized.
+        assert_eq!(
+            classify_window_bounds(screen, screen, screen, 8, true),
+            Foreground::Maximized
+        );
+        // Smaller borderless floating window is clearly Windowed (suppresses stale D3D notification).
+        let floating = RECT {
+            left: -1400,
+            top: 200,
+            right: -600,
+            bottom: 800,
+        };
+        assert_eq!(
+            classify_window_bounds(floating, screen, work, 8, false),
+            Foreground::Windowed
+        );
+        assert_eq!(
+            classify_window_bounds(floating, screen, screen, 8, false),
+            Foreground::Windowed
         );
     }
 

@@ -93,6 +93,8 @@ pub mod dialogs;
 mod discovery;
 #[path = "drop_target.rs"]
 pub mod drop_target;
+#[path = "edge_watcher.rs"]
+mod edge_watcher;
 #[path = "executor.rs"]
 mod executor;
 #[path = "fluent_menu.rs"]
@@ -133,18 +135,20 @@ pub use dialogs::{
 pub use discovery::{
     DiscoveredApp, discover_installed_entries, icon_for, installed_apps, shell_icon,
 };
+pub use edge_watcher::{EdgeWatchConfig, EdgeWatcher};
 use executor::show_cmd;
 pub use executor::{launch, launch_with_cursor_screen, reveal_file};
 pub use frame_clock::FrameClock;
 pub use hotkey_worker::Hotkey;
 pub use instance::{Instance, NativeSignal, Notify};
 pub use monitors::{
-    CursorScreenPlacement, RestorePlan, animations_enabled, any_mouse_button_down, app_has_focus,
-    centered_child_position, cursor, geometry, geometry_for_dock, has_mouse_capture,
-    invalidate_animations_cache, invalidate_monitors, invalidate_system_dark_mode, key_modifiers,
-    monitor_info_for_name, monitor_info_for_rect, monitor_name, monitor_work_and_scale_at,
-    mouse_down, os_scale_factor, plan_cursor_screen_placement, plan_restore_saved,
-    resolve_dark_mode, system_locale, window_active,
+    CursorScreenPlacement, MonitorInfo, RestorePlan, all_monitor_rects, animations_enabled,
+    any_mouse_button_down, app_has_focus, centered_child_position, cursor, geometry,
+    geometry_for_dock, has_mouse_capture, invalidate_animations_cache, invalidate_monitors,
+    invalidate_system_dark_mode, key_modifiers, monitor_info_for_name, monitor_info_for_rect,
+    monitor_name, monitor_work_and_scale_at, mouse_down, needs_work_area_clip, os_scale_factor,
+    plan_cursor_screen_placement, plan_restore_saved, resolve_dark_mode, system_locale,
+    window_active,
 };
 pub use mouse_hook::MouseHook;
 pub use protection::{ForegroundWatch, ProtectionCache, collect_signals, protection};

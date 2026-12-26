@@ -19,7 +19,7 @@ fn save_window_phase_guards_hidden_and_protected() {
     let anchor = DockAnchor::new(Edge::Right, rect, work, 1.0, "DISPLAY1".into());
     let mut phase = MainWindowPhase::hidden(Some(Edge::Right));
     assert!(!can_save_window_phase(&phase));
-    phase.dock_at(anchor, false, false);
+    phase.dock_at(anchor, false);
     assert!(can_save_window_phase(&phase));
     phase.enter_protection(true, true, false, None);
     assert!(!can_save_window_phase(&phase));
@@ -423,7 +423,7 @@ fn reconcile_settings_clears_dock_when_switching_to_center_or_cursor() {
         };
         let anchor = DockAnchor::new(Edge::Right, rect, work, 1.0, "DISPLAY1".into());
         app.saved_window.edge = Some(Edge::Right as u8);
-        app.phase.dock_at(anchor, true, false);
+        app.phase.dock_at(anchor, true);
         app.main_view.dock_edge = Some(Edge::Right);
         app.settings.summon_position = Some(Settings::SUMMON_POSITION_REMEMBER);
 
@@ -466,7 +466,7 @@ fn reconcile_settings_keeps_corner_dock_when_keep_dock_on_summon_enabled() {
         app.saved_window.width = anchor.visible.width as f32;
         app.saved_window.height = anchor.visible.height as f32;
         app.saved_window.monitor = "DISPLAY1".into();
-        app.phase.dock_at(anchor.clone(), true, false);
+        app.phase.dock_at(anchor.clone(), true);
         app.main_view.dock_edge = Some(Edge::TopLeft);
         app.settings.keep_dock_on_summon = true;
         app.settings.edge_hide = true;
@@ -675,6 +675,160 @@ fn hide_for_focus_release_hides_window_and_preserves_return_anchor() {
     assert!(matches!(app.phase, MainWindowPhase::Hidden { .. }));
     assert_eq!(app.restore_dock_after_launch, Some(anchor));
     assert!(!app.main_view.search_open);
+}
+
+#[test]
+fn collapse_or_hide_main_on_docked_unpinned_window_collapses_instead_of_hiding_to_tray() {
+    let (mut app, waker, _) = crate::test_harness::new_headless_app_with_waker(false, true);
+    let rect = Rect {
+        x: 1520,
+        y: 200,
+        width: 400,
+        height: 540,
+    };
+    let work = Rect {
+        x: 0,
+        y: 0,
+        width: 1920,
+        height: 1040,
+    };
+    let anchor = DockAnchor::new(Edge::Right, rect, work, 1.0, "DISPLAY1".into());
+    app.settings.edge_hide = true;
+    app.position_restored = true;
+    app.main_view.pinned = false;
+    app.phase.dock_at(anchor.clone(), false);
+
+    let _ = cpui::doctest::update_with(&[WINDOW_MAIN], &[], &waker, |ctrl| {
+        app.collapse_or_hide_main(ctrl);
+    });
+    assert!(app.phase.is_collapsed());
+    assert_eq!(app.phase.dock_anchor(), Some(&anchor));
+
+    // When pinned, OS/titlebar close falls back to hiding to tray without clearing dock memory.
+    app.main_view.pinned = true;
+    app.phase.dock_at(anchor, false);
+    let _ = cpui::doctest::update_with(&[WINDOW_MAIN], &[], &waker, |ctrl| {
+        app.collapse_or_hide_main(ctrl);
+    });
+    assert!(matches!(
+        app.phase,
+        MainWindowPhase::Hidden {
+            last_dock: Some(Edge::Right)
+        }
+    ));
+}
+
+#[test]
+fn restore_dock_collapsed_keeps_main_window_hidden_while_docked() {
+    let (mut app, waker, _) = crate::test_harness::new_headless_app_with_waker(false, true);
+    let rect = Rect {
+        x: 0,
+        y: 120,
+        width: 400,
+        height: 540,
+    };
+    let work = Rect {
+        x: 0,
+        y: 0,
+        width: 1920,
+        height: 1040,
+    };
+    let anchor = DockAnchor::new(Edge::Left, rect, work, 1.0, "DISPLAY1".into());
+    app.settings.edge_hide = true;
+    app.position_restored = true;
+
+    let req = cpui::doctest::update_with(&[WINDOW_MAIN], &[], &waker, |ctrl| {
+        app.restore_dock_collapsed(Some(anchor), ctrl);
+    });
+    assert!(app.phase.is_collapsed());
+    assert_eq!(app.phase.dock_edge(), Some(Edge::Left));
+    assert_eq!(app.main_view.dock_edge, Some(Edge::Left));
+    assert!(req.hidden.contains(&WINDOW_MAIN));
+    assert!(req.shown.is_empty());
+    assert!(req.shown_unfocused.is_empty());
+}
+
+#[test]
+fn protection_suspend_and_resume_preserves_collapsed_dock_anchor() {
+    let (mut app, waker, _) = crate::test_harness::new_headless_app_with_waker(false, true);
+    let rect = Rect {
+        x: 1520,
+        y: 120,
+        width: 400,
+        height: 540,
+    };
+    let work = Rect {
+        x: 0,
+        y: 0,
+        width: 1920,
+        height: 1040,
+    };
+    let anchor = DockAnchor::new(Edge::Right, rect, work, 1.0, "DISPLAY1".into());
+    app.settings.edge_hide = true;
+    app.position_restored = true;
+    app.main_view.pinned = false;
+    app.phase.dock_at(anchor.clone(), true);
+
+    let t0 = Instant::now();
+    let _ = cpui::doctest::update_with(&[WINDOW_MAIN], &[WINDOW_MAIN], &waker, |ctrl| {
+        app.apply_protection(Protection::Fullscreen, t0, false, ctrl);
+    });
+    assert_eq!(app.policy.protection(), Protection::Fullscreen);
+    assert!(app.phase.has_protection_resume());
+
+    let _ = cpui::doctest::update_with(&[WINDOW_MAIN], &[WINDOW_MAIN], &waker, |ctrl| {
+        app.apply_protection(Protection::Normal, t0 + Duration::from_secs(1), false, ctrl);
+    });
+    assert_eq!(app.policy.protection(), Protection::Fullscreen);
+    let _ = cpui::doctest::update_with(&[WINDOW_MAIN], &[WINDOW_MAIN], &waker, |ctrl| {
+        app.apply_protection(Protection::Normal, t0 + Duration::from_secs(2), false, ctrl);
+    });
+    assert_eq!(app.policy.protection(), Protection::Normal);
+    assert!(app.phase.is_collapsed());
+    assert_eq!(app.phase.dock_edge(), Some(Edge::Right));
+    assert_eq!(app.phase.dock_anchor().map(|a| a.edge), Some(anchor.edge));
+}
+
+#[test]
+fn pending_edge_reveal_defers_motion_until_post_show_sync() {
+    let (mut app, waker, _) = crate::test_harness::new_headless_app_with_waker(false, true);
+    let rect = Rect {
+        x: 1520,
+        y: 120,
+        width: 400,
+        height: 540,
+    };
+    let work = Rect {
+        x: 0,
+        y: 0,
+        width: 1920,
+        height: 1040,
+    };
+    let anchor = DockAnchor::new(Edge::Right, rect, work, 1.0, "DISPLAY1".into());
+    app.settings.edge_hide = true;
+    app.position_restored = true;
+    app.phase.dock_at(anchor, true);
+    app.pending_edge_reveal = true;
+    app.edge_progress = 1.0;
+    app.edge_motion = None;
+
+    // Intermediate ticks before `PostShowSync` must leave motion unarmed and window collapsed.
+    let _ = cpui::doctest::update_with(&[WINDOW_MAIN], &[], &waker, |ctrl| {
+        app.tick_window(true, ctrl);
+    });
+    assert!(app.pending_edge_reveal);
+    assert!(app.edge_motion.is_none());
+    assert!(app.phase.is_collapsed());
+
+    // Once `PostShowSync` invokes `start_pending_edge_reveal`, motion starts cleanly from 1.0 -> 0.0.
+    let _ = cpui::doctest::update_with(&[WINDOW_MAIN], &[], &waker, |ctrl| {
+        app.start_pending_edge_reveal(ctrl);
+    });
+    assert!(!app.pending_edge_reveal);
+    assert!(!app.phase.is_collapsed());
+    let motion = app.edge_motion.expect("edge motion should be armed");
+    assert_eq!(motion.from, 1.0);
+    assert_eq!(motion.to, 0.0);
 }
 
 #[test]

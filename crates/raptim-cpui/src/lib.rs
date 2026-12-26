@@ -312,40 +312,46 @@ fn run_at_with_launch(
     // `Raptim.TrayHost` is live immediately even while `WINDOW_MAIN` stays lazily unopened.
     // On visible startup, defer `Tray::new()` (whose `Shell_NotifyIconW(NIM_ADD)` IPC takes
     // ~12–15 ms) and hooks until right after `WINDOW_MAIN` is mapped and painted.
-    let (hotkey, mouse_hook, foreground, frame_clock, tray, native_notify) = if silent_startup {
-        let hotkey = platform::Hotkey::new(
-            Arc::clone(&notify),
-            settings.hotkey_enabled && policy.hotkey_enabled(),
-            &settings.hotkey,
-        )
-        .map_err(Error::Invalid)?;
+    let (hotkey, mouse_hook, foreground, frame_clock, edge_watcher, tray, native_notify) =
+        if silent_startup {
+            let hotkey = platform::Hotkey::new(
+                Arc::clone(&notify),
+                settings.hotkey_enabled && policy.hotkey_enabled(),
+                &settings.hotkey,
+            )
+            .map_err(Error::Invalid)?;
 
-        let mut mouse_hook = platform::MouseHook::new(Arc::clone(&notify));
-        mouse_hook.configure(MouseHookConfig {
-            middle_click: settings.middle_click_summon && policy.hotkey_enabled(),
-            middle_long_press: settings.middle_click_long_press,
-            middle_desktop_taskbar_only: settings.middle_click_scope
-                == Settings::MIDDLE_CLICK_SCOPE_DESKTOP_TASKBAR,
-            double_click_desktop: settings.double_click_desktop_summon && policy.hotkey_enabled(),
-            double_click_taskbar: settings.double_click_taskbar_summon && policy.hotkey_enabled(),
-        });
+            let mut mouse_hook = platform::MouseHook::new(Arc::clone(&notify));
+            mouse_hook.configure(MouseHookConfig {
+                middle_click: settings.middle_click_summon && policy.hotkey_enabled(),
+                middle_long_press: settings.middle_click_long_press,
+                middle_desktop_taskbar_only: settings.middle_click_scope
+                    == Settings::MIDDLE_CLICK_SCOPE_DESKTOP_TASKBAR,
+                double_click_desktop: settings.double_click_desktop_summon
+                    && policy.hotkey_enabled(),
+                double_click_taskbar: settings.double_click_taskbar_summon
+                    && policy.hotkey_enabled(),
+            });
 
-        instance.listen(Arc::clone(&notify));
-        let foreground =
-            platform::ForegroundWatch::new(Arc::clone(&notify)).map_err(Error::Invalid)?;
-        let frame_clock = platform::FrameClock::new(Arc::clone(&notify)).map_err(Error::Invalid)?;
-        let tray = platform::Tray::new(notify).map_err(Error::Invalid)?;
-        (
-            Some(hotkey),
-            Some(mouse_hook),
-            Some(foreground),
-            Some(frame_clock),
-            Some(tray),
-            None,
-        )
-    } else {
-        (None, None, None, None, None, Some(notify))
-    };
+            instance.listen(Arc::clone(&notify));
+            let foreground =
+                platform::ForegroundWatch::new(Arc::clone(&notify)).map_err(Error::Invalid)?;
+            let frame_clock =
+                platform::FrameClock::new(Arc::clone(&notify)).map_err(Error::Invalid)?;
+            let edge_watcher = platform::EdgeWatcher::new(Arc::clone(&notify));
+            let tray = platform::Tray::new(notify).map_err(Error::Invalid)?;
+            (
+                Some(hotkey),
+                Some(mouse_hook),
+                Some(foreground),
+                Some(frame_clock),
+                Some(edge_watcher),
+                Some(tray),
+                None,
+            )
+        } else {
+            (None, None, None, None, None, None, Some(notify))
+        };
 
     let startup_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     let pending_update: Arc<Mutex<Option<platform::StagedUpdate>>> = Arc::new(Mutex::new(None));
@@ -405,6 +411,7 @@ fn run_at_with_launch(
         mouse_hook,
         _foreground: foreground,
         frame_clock,
+        edge_watcher,
         tray,
         _instance: Some(instance),
         external_drop: None,
@@ -432,10 +439,11 @@ fn run_at_with_launch(
         dock_overhang: None,
         restore_dock_after_launch: None,
         summon_return_anchor: None,
-        collapsed_far: false,
         dock_had_focus: false,
         edge_progress: 0.0,
         edge_motion: None,
+        pending_edge_reveal: false,
+        edge_watch_gen: 0,
         focus_hide: Default::default(),
         edge_hold: Default::default(),
         edge_since: Instant::now(),

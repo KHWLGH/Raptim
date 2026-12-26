@@ -1,0 +1,14 @@
+[简体中文](zh-CN.md) | **English**
+
+# 0.3.8 - 2026-12-26
+
+## Changed
+
+- **Split Appearance and View cards in Settings → General**: Separated per-collection view options into a dedicated **View** card (**Default view mode**, **Default icon size**, **Show icon labels**, **Waterfall view**, and the per-category view override note/reset button), keeping **Appearance** focused on **Theme**, **Language**, **UI Scale**, and **Hide workspace border (seamless background)** while leaving the 4 top-level tabs, setting semantics, and storage format unchanged.
+- **Hybrid edge auto-hide and hover-reveal architecture**: Preserved `0.3.7`'s proven mapped single-window slide pipeline (`DOCK_OVERHANG_DIP = 10.0`, `move_clipped`, `finish_edge_motion`, `set_collapsed_appearance`, built-in `MainView` strip cross-fade, and `shell.rs` docked DPI filter) so normal collapse/reveal cycles never call `SW_HIDE`/`SW_SHOWNOACTIVATE`, preventing DWM rounded-corner rebuilds, DIB churn, and cross-window strip flashes. Added lazy native `EdgeWatcher` (`edge-dock-watcher`, `128 KiB` stack) using Win32 Raw Input (`RIDEV_INPUTSINK` + `12 ms` throttle + `16 ms` trailing sample + `try_cursor()`) with 0 Hz idle wakeups and no `WH_MOUSE_LL` dependency, automatically falling back to a `32 ms` `SetTimer` under RDP (`SM_REMOTESESSION`) or registration failure; the standalone click-through `Raptim.EdgeStrip` overlay displays only while `WINDOW_MAIN` is lazily unopened (`--silent`) or hidden after protection, with cold-wake motion deferred until `PostShowSync`.
+- **Unified docked hotzone and collapse semantics**: Preserved the panel's aligned hotzone span (raising side minimum thickness to `6 OS-DIP`) while extending outward across taskbar gaps to physical `rcMonitor` bounds to eliminate bottom-corner and taskbar-adjacent dead zones; clicking `×` or pressing `Alt+F4` on an unpinned docked window now collapses back to the docked edge and keeps edge sensing ready (floating or pinned windows still hide to tray).
+
+## Fixed
+
+- **Fixed slide opacity flashes, bottom-corner premature collapse, and motion/sizing edge cases**: Dropped `RDW_ERASE | RDW_FRAME` from `set_opacity` clear redraws to eliminate flashing; kept expanded panels open while hovering extended taskbar-corner hotzones; added an `8 ms` scheduler fallback when `FrameClock` startup fails; and cleared stuck `sizing` state on `WM_CANCELMODE` / window hide.
+- **Fixed fullscreen / Game DND false positives silently blocking edge hover**: `protection.rs` now skips `NonRudeHWND` and `DWMWA_CLOAKED` surfaces and classifies zoomed borderless windows (`IsZoomed`) as `Maximized` when `screen == work` (auto-hide taskbar or taskbar-less secondary monitors); `policy::decide` adds `windowed_foreground` gating so stale `QUNS_RUNNING_D3D_FULL_SCREEN` cannot block unambiguously windowed/desktop foregrounds; the tray tooltip now surfaces active protection state and diagnostics logs `edge-hover-blocked` reasons.

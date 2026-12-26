@@ -1,7 +1,7 @@
 //! SettingsWindow view shell, header tabs, shared Fluent controls, and `SettingsState`.
 //!
 //! Submodules:
-//! - [`general`]: Tab 0 (Appearance, Launch & System, Search & Mouse)
+//! - [`general`]: Tab 0 (Appearance, View, Launch & System, Search & Mouse)
 //! - [`summon_window`]: Tab 1 (Keyboard Summon, Mouse Summon, Summon Position & Edge Docking, Window & Pin)
 //! - [`dnd`]: Tab 2 (Protection Policy, Strict Protected Apps)
 //! - [`data_about`]: Tab 3 (Data & Backup, About, Update Progress Card, Restore & Legal Modals)

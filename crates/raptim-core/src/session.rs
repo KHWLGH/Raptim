@@ -26,11 +26,11 @@ pub enum MainWindowPhase {
     },
     /// Visible as an undocked floating window.
     Floating,
-    /// Visible and anchored to a monitor edge or corner.
+    /// Visible and anchored to a monitor edge or corner (`collapsed: true` hides `WINDOW_MAIN`
+    /// while `EdgeWatcher` keeps hover reveal and the click-through strip armed).
     Docked {
         anchor: crate::docking::DockAnchor,
         collapsed: bool,
-        waiting_hover_after_protection: bool,
     },
     /// Suspended because fullscreen / strict Game DND protection became active.
     /// Holds the live `DockAnchor` in memory so release restores without depending on debounced disk saves.
@@ -91,16 +91,6 @@ impl MainWindowPhase {
         )
     }
 
-    pub fn is_waiting_hover_after_protection(&self) -> bool {
-        matches!(
-            self,
-            Self::Docked {
-                waiting_hover_after_protection: true,
-                ..
-            }
-        )
-    }
-
     pub fn has_protection_resume(&self) -> bool {
         matches!(
             self,
@@ -111,17 +101,8 @@ impl MainWindowPhase {
         )
     }
 
-    pub fn dock_at(
-        &mut self,
-        anchor: crate::docking::DockAnchor,
-        collapsed: bool,
-        waiting_hover_after_protection: bool,
-    ) {
-        *self = Self::Docked {
-            anchor,
-            collapsed,
-            waiting_hover_after_protection,
-        };
+    pub fn dock_at(&mut self, anchor: crate::docking::DockAnchor, collapsed: bool) {
+        *self = Self::Docked { anchor, collapsed };
     }
 
     pub fn float_window(&mut self) {
@@ -130,25 +111,10 @@ impl MainWindowPhase {
 
     pub fn set_collapsed(&mut self, collapsed: bool) {
         if let Self::Docked {
-            collapsed: state,
-            waiting_hover_after_protection,
-            ..
+            collapsed: state, ..
         } = self
         {
             *state = collapsed;
-            if !collapsed {
-                *waiting_hover_after_protection = false;
-            }
-        }
-    }
-
-    pub fn clear_waiting_hover(&mut self) {
-        if let Self::Docked {
-            waiting_hover_after_protection,
-            ..
-        } = self
-        {
-            *waiting_hover_after_protection = false;
         }
     }
 
@@ -189,7 +155,9 @@ impl MainWindowPhase {
             .or_else(|| fallback_anchor.as_ref().map(|a| a.edge));
         let resume_anchor = if edge_hide && !pinned {
             match self {
-                Self::Docked { anchor, .. } if visible => Some(anchor.clone()),
+                // Collapsed docked windows are natively hidden (SW_HIDE), so preserve the
+                // anchor regardless of `visible` whenever `MainWindowPhase::Docked` is active.
+                Self::Docked { anchor, .. } => Some(anchor.clone()),
                 Self::Hidden { .. } if !visible => fallback_anchor,
                 _ => None,
             }

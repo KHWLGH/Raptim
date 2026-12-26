@@ -28,6 +28,7 @@ pub enum NativeSignal {
     TrayQuit,
     TrayRestorePosition,
     SecondaryInstanceSummon,
+    EdgeHoverReveal(u64),
     FrameClockTick(u64),
     ForegroundChanged,
     TrayTogglePin,
@@ -42,6 +43,7 @@ impl NativeSignal {
         matches!(
             self,
             Self::Summon(_)
+                | Self::EdgeHoverReveal(_)
                 | Self::TrayShow
                 | Self::TraySettings
                 | Self::TrayRestorePosition

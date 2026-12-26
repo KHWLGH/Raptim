@@ -169,9 +169,9 @@ impl FrameClock {
         Ok(())
     }
 
-    pub fn set_active(&self, active: bool) {
+    pub fn set_active(&self, active: bool) -> bool {
         if active && self.ensure_started().is_err() {
-            return;
+            return false;
         }
         let changed_handle = self.changed.lock().unwrap().as_ref().map(|handle| handle.0);
         let (lock, wake) = &*self.state;
@@ -190,6 +190,7 @@ impl FrameClock {
             }
             wake.notify_all();
         }
+        active
     }
     pub fn acknowledge(&self, generation: u64) -> bool {
         let (lock, wake) = &*self.state;

@@ -1,7 +1,7 @@
 use crate::windowing::Rect;
 pub const CORNER_TIP_PX: i32 = 12;
 pub const DRAG_THRESHOLD_DIP: f32 = 6.0;
-const SIDE_HOTZONE_MIN_DIP: f32 = 4.0;
+const SIDE_HOTZONE_MIN_DIP: f32 = 6.0;
 const CORNER_HOTZONE_MIN_DIP: f32 = 14.0;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -9,6 +9,7 @@ pub struct DockAnchor {
     pub edge: Edge,
     pub visible: Rect,
     pub work: Rect,
+    pub monitor_bounds: Rect,
     pub os_scale: f32,
     pub monitor: String,
 }
@@ -23,20 +24,43 @@ fn normalized_scale(os_scale: f32) -> f32 {
 
 impl DockAnchor {
     pub fn new(edge: Edge, rect: Rect, work: Rect, os_scale: f32, monitor: String) -> Self {
+        Self::with_monitor_bounds(edge, rect, work, work, os_scale, monitor)
+    }
+
+    pub fn with_monitor_bounds(
+        edge: Edge,
+        rect: Rect,
+        work: Rect,
+        monitor_bounds: Rect,
+        os_scale: f32,
+        monitor: String,
+    ) -> Self {
         Self {
             edge,
             visible: align_to_edge(edge, rect, work),
             work,
+            monitor_bounds,
             os_scale: normalized_scale(os_scale),
             monitor,
         }
     }
 
     pub fn realigned(&self, work: Rect, os_scale: f32, monitor: Option<String>) -> Self {
+        self.realigned_with_bounds(work, self.monitor_bounds, os_scale, monitor)
+    }
+
+    pub fn realigned_with_bounds(
+        &self,
+        work: Rect,
+        monitor_bounds: Rect,
+        os_scale: f32,
+        monitor: Option<String>,
+    ) -> Self {
         Self {
             edge: self.edge,
             visible: align_to_edge(self.edge, self.visible, work),
             work,
+            monitor_bounds,
             os_scale: normalized_scale(os_scale),
             monitor: monitor
                 .filter(|name| !name.is_empty())
@@ -51,10 +75,22 @@ impl DockAnchor {
         os_scale: f32,
         monitor: Option<String>,
     ) -> Self {
+        self.with_visible_and_bounds(visible, work, self.monitor_bounds, os_scale, monitor)
+    }
+
+    pub fn with_visible_and_bounds(
+        &self,
+        visible: Rect,
+        work: Rect,
+        monitor_bounds: Rect,
+        os_scale: f32,
+        monitor: Option<String>,
+    ) -> Self {
         Self {
             edge: self.edge,
             visible: align_to_edge(self.edge, visible, work),
             work,
+            monitor_bounds,
             os_scale: normalized_scale(os_scale),
             monitor: monitor
                 .filter(|name| !name.is_empty())
@@ -75,16 +111,18 @@ impl DockAnchor {
     }
 
     pub fn reveal_hotzone(&self, strip: i32) -> Rect {
-        reveal_hotzone(self.edge, self.visible, self.work, strip, self.os_scale)
+        reveal_hotzone_for_monitor(
+            self.edge,
+            self.visible,
+            self.work,
+            self.monitor_bounds,
+            strip,
+            self.os_scale,
+        )
     }
 
-    pub fn approach_zone(&self, strip: i32, margin: i32) -> Rect {
-        approach_band(
-            self.edge,
-            self.work,
-            hotzone_thickness_px(self.edge, strip, self.os_scale),
-            margin,
-        )
+    pub fn strip_rect(&self, strip: i32) -> Option<Rect> {
+        strip_rect(self.edge, self.visible, self.work, strip)
     }
 }
 
@@ -284,6 +322,50 @@ pub fn hidden_hwnd_position(edge: Edge, visible: Rect, strip: i32, overhang: i32
         hwnd.y + vertical * (visible.height - strip),
     )
 }
+
+/// Screen-space rectangle for the click-through collapsed edge/corner indicator window.
+pub fn strip_rect(edge: Edge, visible: Rect, work: Rect, strip: i32) -> Option<Rect> {
+    if strip <= 0 {
+        return None;
+    }
+    let aligned = align_to_edge(edge, visible, work);
+    match edge {
+        Edge::Left => Some(Rect {
+            x: aligned.x,
+            y: aligned.y,
+            width: strip.min(aligned.width).max(1),
+            height: aligned.height.max(1),
+        }),
+        Edge::Right => {
+            let w = strip.min(aligned.width).max(1);
+            Some(Rect {
+                x: aligned.x + aligned.width - w,
+                y: aligned.y,
+                width: w,
+                height: aligned.height.max(1),
+            })
+        }
+        Edge::Top => Some(Rect {
+            x: aligned.x,
+            y: aligned.y,
+            width: aligned.width.max(1),
+            height: strip.min(aligned.height).max(1),
+        }),
+        Edge::TopLeft | Edge::TopRight | Edge::BottomLeft | Edge::BottomRight => {
+            let side = strip.min(aligned.width).min(aligned.height).max(1);
+            Some(place_at_edge(
+                edge,
+                Rect {
+                    x: aligned.x,
+                    y: aligned.y,
+                    width: side,
+                    height: side,
+                },
+                aligned,
+            ))
+        }
+    }
+}
 pub fn contains(r: Rect, p: (i32, i32)) -> bool {
     p.0 >= r.x && p.0 < r.x + r.width && p.1 >= r.y && p.1 < r.y + r.height
 }
@@ -448,12 +530,6 @@ pub fn should_reveal_edge(
         && elapsed_ms >= u64::from(delay_ms)
 }
 
-/// Returns whether the high-rate interaction timer needs to poll for edge state transitions.
-/// A collapsed docked window with hover reveal disabled waits passively for manual summon.
-pub fn needs_edge_watch(docked: bool, edge_hidden: bool, hover_reveal_enabled: bool) -> bool {
-    docked && (!edge_hidden || hover_reveal_enabled)
-}
-
 /// Clip only pixels that would actually be visible outside the chosen work area.
 /// Off-desktop pixels need no HRGN, so DWM can keep anti-aliased corners while sliding.
 pub fn needs_work_clip(window: Rect, work: Rect, monitors: impl IntoIterator<Item = Rect>) -> bool {
@@ -530,12 +606,45 @@ pub fn reveal_hotzone(edge: Edge, visible: Rect, work: Rect, strip: i32, os_scal
     place_at_edge(edge, band, aligned)
 }
 
-/// The reveal band grown by `margin` and stretched across the whole work area. A collapsed
-/// launcher polls at half rate while the pointer is outside this, so it has to span the edge and
-/// not just the window: someone sliding along the screen edge from outside the window's reach
-/// must be back on the fine rate before the reveal dwell can elapse.
-pub fn approach_band(edge: Edge, work: Rect, width: i32, margin: i32) -> Rect {
-    reveal_band(edge, work, width + margin)
+/// Hover trigger zone spanning the panel's aligned footprint inside `work`, extended outward
+/// along the docked edge axis/axes to the physical `monitor_bounds` so bottom corners and edges
+/// behind a taskbar remain effortless to reach.
+pub fn reveal_hotzone_for_monitor(
+    edge: Edge,
+    visible: Rect,
+    work: Rect,
+    monitor_bounds: Rect,
+    strip: i32,
+    os_scale: f32,
+) -> Rect {
+    let base = reveal_hotzone(edge, visible, work, strip, os_scale);
+    let (hx, hy) = edge.axes();
+    let left = if hx == -1 {
+        base.x.min(monitor_bounds.x)
+    } else {
+        base.x
+    };
+    let right = if hx == 1 {
+        (base.x + base.width).max(monitor_bounds.x + monitor_bounds.width)
+    } else {
+        base.x + base.width
+    };
+    let top = if hy == -1 {
+        base.y.min(monitor_bounds.y)
+    } else {
+        base.y
+    };
+    let bottom = if hy == 1 {
+        (base.y + base.height).max(monitor_bounds.y + monitor_bounds.height)
+    } else {
+        base.y + base.height
+    };
+    Rect {
+        x: left,
+        y: top,
+        width: (right - left).max(1),
+        height: (bottom - top).max(1),
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -664,9 +773,8 @@ impl EdgeHold {
     }
 }
 
-/// Visual frame state for a docked window so resting collapsed strips never cast
-/// a DWM drop shadow onto the desktop edge, while keeping rounded corners intact
-/// throughout both sliding and expanded rest.
+/// Controls DWM chrome/shadow presentation when resting at a docked edge while keeping
+/// rounded corners and shadow enabled throughout both sliding and expanded rest.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CollapsedAppearance {
     /// Expanded, sliding, or undocked: DWM rounded corners and shadow enabled, uncloaked.
@@ -801,15 +909,18 @@ mod tests {
             assert_eq!((rect.x, rect.y), position);
             assert_eq!(Edge::from_id(edge as u8), Some(edge));
             assert_eq!(allowed_resize_edges(Some(edge), false, false), free);
-            let native = docked_hwnd_rect(edge, rect, 15);
-            assert_eq!(visible_rect_from_hwnd(edge, native, 15), rect);
             for strip in [0, 1, 12] {
-                let (left, top) = hidden_hwnd_position(edge, rect, strip, 15);
-                let visible_width =
-                    (left + native.width).min(work.x + work.width) - left.max(work.x);
-                let visible_height =
-                    (top + native.height).min(work.y + work.height) - top.max(work.y);
-                assert_eq!((visible_width, visible_height), (strip, strip));
+                let pad = overhang_px(1.0);
+                let hwnd = docked_hwnd_rect(edge, rect, pad);
+                assert_eq!(visible_rect_from_hwnd(edge, hwnd, pad), rect);
+                let hidden_pos = hidden_hwnd_position(edge, rect, strip, pad);
+                assert_eq!(
+                    (hidden_pos.0 - hwnd.x, hidden_pos.1 - hwnd.y),
+                    (
+                        horizontal * (rect.width - strip),
+                        vertical * (rect.height - strip)
+                    )
+                );
                 let band = reveal_band(edge, rect, strip);
                 let tip = (
                     if horizontal < 0 { work.x } else { -1 },
@@ -818,7 +929,13 @@ mod tests {
                 assert!(contains(band, tip));
                 assert!(!contains(band, (tip.0 + horizontal, tip.1)));
                 assert!(!contains(band, (tip.0, rect.y + rect.height / 2)));
-                assert!(contains(approach_band(edge, work, strip, 96), tip));
+                if strip == 0 {
+                    assert_eq!(strip_rect(edge, rect, work, strip), None);
+                } else {
+                    let sr = strip_rect(edge, rect, work, strip).unwrap();
+                    assert_eq!((sr.width, sr.height), (strip, strip));
+                    assert!(contains(sr, tip));
+                }
             }
         }
         assert_eq!(Edge::from_id(7), None);
@@ -850,29 +967,104 @@ mod tests {
     }
 
     #[test]
-    fn dock_and_overhang_geometry() {
-        let work = Rect {
+    fn strip_rect_and_slide_mode_selection() {
+        let primary_bounds = Rect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        };
+        let primary_work = Rect {
             x: 0,
             y: 0,
             width: 1920,
             height: 1040,
         };
-        let rect = Rect {
-            x: 4,
-            y: 100,
-            width: 440,
-            height: 640,
+        let right_monitor = Rect {
+            x: 1920,
+            y: 0,
+            width: 1920,
+            height: 1080,
         };
-        let (edge, docked) = dock(rect, work, 12).unwrap();
-        assert_eq!(edge, Edge::Left);
-        assert_eq!(docked.x, 0);
+        let left_panel = Rect {
+            x: 0,
+            y: 120,
+            width: 400,
+            height: 540,
+        };
+        let right_panel = Rect {
+            x: 1520,
+            y: 120,
+            width: 400,
+            height: 540,
+        };
+        let top_panel = Rect {
+            x: 600,
+            y: 0,
+            width: 400,
+            height: 540,
+        };
+        let br_panel = Rect {
+            x: 1520,
+            y: 500,
+            width: 400,
+            height: 540,
+        };
 
-        let pad = overhang_px(1.5);
-        let hwnd = docked_hwnd_rect(edge, docked, pad);
-        assert_eq!(visible_rect_from_hwnd(edge, hwnd, pad), docked);
-        let hidden = hidden_hwnd_position(edge, docked, 6, pad);
-        assert_eq!(hidden.0 + hwnd.width - docked.x, 6);
-        assert_eq!(reveal_band(edge, docked, 6).width, 6);
+        assert_eq!(strip_rect(Edge::Left, left_panel, primary_work, 0), None);
+        assert_eq!(
+            strip_rect(Edge::Left, left_panel, primary_work, 4),
+            Some(Rect {
+                x: 0,
+                y: 120,
+                width: 4,
+                height: 540,
+            })
+        );
+        assert_eq!(
+            strip_rect(Edge::Right, right_panel, primary_work, 3),
+            Some(Rect {
+                x: 1917,
+                y: 120,
+                width: 3,
+                height: 540,
+            })
+        );
+        assert_eq!(
+            strip_rect(Edge::Top, top_panel, primary_work, 2),
+            Some(Rect {
+                x: 600,
+                y: 0,
+                width: 400,
+                height: 2,
+            })
+        );
+        assert_eq!(
+            strip_rect(Edge::BottomRight, br_panel, primary_work, 4),
+            Some(Rect {
+                x: 1916,
+                y: 1036,
+                width: 4,
+                height: 4,
+            })
+        );
+        assert_eq!(
+            collapsed_appearance(true, true, 1.0, false, 0),
+            CollapsedAppearance::Cloaked
+        );
+        assert_eq!(
+            collapsed_appearance(true, true, 1.0, false, 4),
+            CollapsedAppearance::StripOnly
+        );
+        assert_eq!(
+            collapsed_appearance(true, true, 0.5, true, 4),
+            CollapsedAppearance::Normal
+        );
+        assert_eq!(
+            collapsed_appearance(false, true, 1.0, false, 4),
+            CollapsedAppearance::Normal
+        );
+        let _ = (primary_bounds, right_monitor, br_panel);
     }
 
     #[test]
@@ -1031,16 +1223,6 @@ mod tests {
     }
 
     #[test]
-    fn needs_edge_watch_stops_polling_when_collapsed_without_hover_reveal() {
-        assert!(!needs_edge_watch(false, false, true));
-        assert!(!needs_edge_watch(false, true, true));
-        assert!(needs_edge_watch(true, false, true));
-        assert!(needs_edge_watch(true, false, false));
-        assert!(needs_edge_watch(true, true, true));
-        assert!(!needs_edge_watch(true, true, false));
-    }
-
-    #[test]
     fn tall_and_overshooting_side_drags_do_not_hijack_corners() {
         let work = Rect {
             x: 0,
@@ -1092,6 +1274,12 @@ mod tests {
 
     #[test]
     fn reveal_hotzone_decouples_from_strip_width_and_scales_with_dpi() {
+        let bounds = Rect {
+            x: 0,
+            y: 0,
+            width: 2560,
+            height: 1440,
+        };
         let work = Rect {
             x: 0,
             y: 0,
@@ -1104,36 +1292,88 @@ mod tests {
             width: 400,
             height: 600,
         };
-        for (scale, min_side, min_corner) in [(1.0_f32, 4, 14), (1.5, 6, 21), (2.0, 8, 28)] {
+        for (scale, min_side, min_corner) in [(1.0_f32, 6, 14), (1.5, 9, 21), (2.0, 12, 28)] {
             for strip in [0, 1, 12] {
-                let side_zone = reveal_hotzone(Edge::Right, right, work, strip, scale);
+                let side_zone =
+                    reveal_hotzone_for_monitor(Edge::Right, right, work, bounds, strip, scale);
                 assert_eq!(side_zone.width, strip.max(min_side));
-                assert_eq!(side_zone.x + side_zone.width, work.x + work.width);
-                assert!(contains(side_zone, (work.x + work.width - 1, 400)));
+                assert_eq!(side_zone.x + side_zone.width, bounds.x + bounds.width);
+                // Side hotzone stays limited to the panel's aligned vertical span.
+                assert_eq!(side_zone.y, right.y);
+                assert_eq!(side_zone.height, right.height);
+                assert!(contains(side_zone, (bounds.x + bounds.width - 1, 400)));
+                assert!(!contains(side_zone, (bounds.x + bounds.width - 1, 100)));
 
-                let corner_zone = reveal_hotzone(Edge::BottomRight, right, work, strip, scale);
+                let corner_zone = reveal_hotzone_for_monitor(
+                    Edge::BottomRight,
+                    right,
+                    work,
+                    bounds,
+                    strip,
+                    scale,
+                );
                 assert_eq!(corner_zone.width, strip.max(min_corner));
-                assert_eq!(corner_zone.height, strip.max(min_corner));
-                assert_eq!(corner_zone.x + corner_zone.width, work.x + work.width);
-                assert_eq!(corner_zone.y + corner_zone.height, work.y + work.height);
+                assert_eq!(corner_zone.x + corner_zone.width, bounds.x + bounds.width);
+                // Reaches past the bottom taskbar gap all the way to physical rcMonitor.
+                assert_eq!(corner_zone.y + corner_zone.height, bounds.y + bounds.height);
                 assert!(contains(
                     corner_zone,
-                    (work.x + work.width - 1, work.y + work.height - 1)
+                    (bounds.x + bounds.width - 1, bounds.y + bounds.height - 1)
                 ));
             }
         }
 
+        // Negative multi-monitor left taskbar edge extends outward to rcMonitor.left.
+        let neg_bounds = Rect {
+            x: -1920,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        };
+        let neg_work = Rect {
+            x: -1872,
+            y: 40,
+            width: 1872,
+            height: 1040,
+        };
+        let neg_tl = Rect {
+            x: -1872,
+            y: 40,
+            width: 400,
+            height: 500,
+        };
+        let neg_zone =
+            reveal_hotzone_for_monitor(Edge::TopLeft, neg_tl, neg_work, neg_bounds, 1, 1.0);
+        assert_eq!(neg_zone.x, -1920);
+        assert_eq!(neg_zone.y, 0);
+        assert!(contains(neg_zone, (-1920, 0)));
+        assert!(contains(neg_zone, (-1872, 40)));
+
         // DockAnchor preserves its edge and realigns cleanly when work area or DPI shifts.
-        let anchor = DockAnchor::new(Edge::Right, right, work, 1.5, r"\\.\DISPLAY1".into());
+        let anchor = DockAnchor::with_monitor_bounds(
+            Edge::Right,
+            right,
+            work,
+            bounds,
+            1.5,
+            r"\\.\DISPLAY1".into(),
+        );
+        let smaller_bounds = Rect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        };
         let smaller_work = Rect {
             x: 0,
             y: 0,
             width: 1920,
             height: 1040,
         };
-        let realigned = anchor.realigned(smaller_work, 1.0, None);
+        let realigned = anchor.realigned_with_bounds(smaller_work, smaller_bounds, 1.0, None);
         assert_eq!(realigned.edge, Edge::Right);
         assert_eq!(realigned.visible.x + realigned.visible.width, 1920);
+        assert_eq!(realigned.monitor_bounds, smaller_bounds);
         assert_eq!(realigned.monitor, r"\\.\DISPLAY1");
         assert_eq!(realigned.os_scale, 1.0);
     }

@@ -1664,7 +1664,7 @@ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 
 [[package]]
 name = "raptim"
-version = "0.3.7"
+version = "0.3.8"
 dependencies = [
  "raptim-core",
  "raptim-cpui",
@@ -1676,7 +1676,7 @@ dependencies = [
 
 [[package]]
 name = "raptim-core"
-version = "0.3.7"
+version = "0.3.8"
 dependencies = [
  "base64",
  "rusqlite",
@@ -1690,7 +1690,7 @@ dependencies = [
 
 [[package]]
 name = "raptim-cpui"
-version = "0.3.7"
+version = "0.3.8"
 dependencies = [
  "cpui",
  "raptim-core",
@@ -1702,7 +1702,7 @@ dependencies = [
 
 [[package]]
 name = "raptim-icons-vec"
-version = "0.3.7"
+version = "0.3.8"
 dependencies = [
  "cpui-render",
  "raptim-core",

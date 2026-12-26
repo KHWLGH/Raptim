@@ -27,6 +27,9 @@ pub struct Signals {
     pub strict_rule: bool,
     pub fullscreen_geometry: bool,
     pub maximized_window: bool,
+    /// True when the foreground HWND is unambiguously a desktop/shell surface, cloaked/NonRude
+    /// window, or non-fullscreen windowed app, suppressing stale `QUNS_RUNNING_D3D_FULL_SCREEN`.
+    pub windowed_foreground: bool,
     pub notification: Notification,
     pub auxiliary_open: bool,
     pub bypass: bool,
@@ -51,7 +54,9 @@ pub fn decide(signals: Signals) -> Protection {
         Protection::Normal
     } else if signals.fullscreen_geometry
         || signals.notification == Notification::PresentationMode
-        || (signals.notification == Notification::RunningD3dFullScreen && !signals.maximized_window)
+        || (signals.notification == Notification::RunningD3dFullScreen
+            && !signals.maximized_window
+            && !signals.windowed_foreground)
     {
         Protection::Fullscreen
     } else {
@@ -307,6 +312,30 @@ mod tests {
         assert_eq!(decide(signals), Protection::Fullscreen);
         signals.strict_rule = true;
         assert_eq!(decide(signals), Protection::Strict);
+
+        // Stale D3D notification must not block an unambiguously windowed foreground app,
+        // while fullscreen geometry or unclassified foreground still triggers protection.
+        let stale_d3d_windowed = Signals {
+            notification: Notification::RunningD3dFullScreen,
+            windowed_foreground: true,
+            ..Default::default()
+        };
+        assert_eq!(decide(stale_d3d_windowed), Protection::Normal);
+        assert_eq!(
+            decide(Signals {
+                fullscreen_geometry: true,
+                windowed_foreground: true,
+                ..Default::default()
+            }),
+            Protection::Fullscreen
+        );
+        assert_eq!(
+            decide(Signals {
+                notification: Notification::RunningD3dFullScreen,
+                ..Default::default()
+            }),
+            Protection::Fullscreen
+        );
     }
 
     #[test]

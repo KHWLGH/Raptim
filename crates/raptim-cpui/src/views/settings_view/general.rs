@@ -1,4 +1,4 @@
-//! SettingsWindow Tab 0 — General (Appearance, Launch & System, Search & Mouse).
+//! SettingsWindow Tab 0 — General (Appearance, View, Launch & System, Search & Mouse).
 
 use super::{
     DelaySliderSpec, commit, delay_slider_row, logic::SettingErrorTarget, scale_percent_box,
@@ -147,6 +147,27 @@ pub(super) fn render_general_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &F
             },
         );
 
+        // Seamless borderless workspace (`hide_workspace_frame`)
+        if let Some(v) = switch_row(
+            ui,
+            palette,
+            i18n::t(
+                "隐藏内容区边框（一体背景）",
+                "Hide workspace border (seamless background)",
+            ),
+            None,
+            app.settings.hide_workspace_frame,
+            true,
+            false,
+        ) {
+            let mut draft = app.settings.clone();
+            draft.hide_workspace_frame = v;
+            commit(app, draft, SettingErrorTarget::Status, false);
+        }
+    });
+
+    // Card 2: View
+    settings_card(ui, palette, i18n::t("视图", "View"), None, |ui| {
         // Global default view mode (used by collections without an independent override)
         let mut default_mode = app.settings.default_layout_mode();
         setting_row_210(
@@ -235,24 +256,6 @@ pub(super) fn render_general_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &F
             commit(app, draft, SettingErrorTarget::Status, false);
         }
 
-        // Seamless borderless workspace (`hide_workspace_frame`)
-        if let Some(v) = switch_row(
-            ui,
-            palette,
-            i18n::t(
-                "隐藏内容区边框（一体背景）",
-                "Hide workspace border (seamless background)",
-            ),
-            None,
-            app.settings.hide_workspace_frame,
-            true,
-            false,
-        ) {
-            let mut draft = app.settings.clone();
-            draft.hide_workspace_frame = v;
-            commit(app, draft, SettingErrorTarget::Status, false);
-        }
-
         // Per-collection view overrides note & reset
         ui.column().w_fill().gap(8).px(14).pt(8).pb(10).children(|ui| {
             ui_helpers::text_styled(
@@ -278,7 +281,7 @@ pub(super) fn render_general_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &F
         });
     });
 
-    // Card 2: Launch & System
+    // Card 3: Launch & System
     settings_card(
         ui,
         palette,
@@ -386,7 +389,7 @@ pub(super) fn render_general_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &F
         },
     );
 
-    // Card 3: Search & Mouse
+    // Card 4: Search & Mouse
     settings_card(
         ui,
         palette,
