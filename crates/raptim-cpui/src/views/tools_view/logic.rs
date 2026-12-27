@@ -195,8 +195,9 @@ pub fn import_selected_discovered(app: &mut CpuiApp) {
         return;
     }
 
-    match app.store.add_entries(&new_entries) {
-        Ok((added, skipped)) => {
+    match app.store.add_entries_with_ids(&new_entries) {
+        Ok((ids, skipped)) => {
+            let added = ids.len();
             close_discover(app);
             let msg = if i18n::is_en() {
                 if skipped > 0 {
@@ -210,21 +211,15 @@ pub fn import_selected_discovered(app: &mut CpuiApp) {
                 format!("已导入 {added} 项软件")
             };
             app.status(msg);
+            if ids.is_empty() {
+                return;
+            }
             app.defer_control(move |app, ctrl| {
                 app.report_refresh(ctrl);
-                let wanted: Vec<(i64, Target, Option<PathBuf>)> = app
-                    .entries
-                    .iter()
-                    .filter(|e| {
-                        e.collection_id == target_collection
-                            && !app.has_icon.contains(&e.id)
-                            && !matches!(
-                                e.target,
-                                Target::Url { .. }
-                                    | Target::SystemAction { .. }
-                                    | Target::Keystroke { .. }
-                            )
-                    })
+                let wanted = ids
+                    .into_iter()
+                    .filter_map(|id| app.entry_by_id(id))
+                    .filter(|e| !app.has_icon.contains(&e.id) && e.target.supports_local_icon())
                     .map(|e| {
                         let key =
                             paths::resolve_for_shell(&e.target, &app.data_dir).duplicate_key();
@@ -374,13 +369,7 @@ pub fn apply_external_import_completion(app: &mut CpuiApp, payload: ImportApplyP
     // background icon thread (explicit local `icon_source` paths are still honored).
     let local_jobs: Vec<(i64, Target, Option<PathBuf>)> = icon_jobs
         .into_iter()
-        .filter(|(_, target, source)| {
-            source.is_some()
-                || !matches!(
-                    target,
-                    Target::Url { .. } | Target::SystemAction { .. } | Target::Keystroke { .. }
-                )
-        })
+        .filter(|(_, target, source)| source.is_some() || target.supports_local_icon())
         .collect();
     let loading_icons = !local_jobs.is_empty();
     app.fill_icons_with_sources(local_jobs);

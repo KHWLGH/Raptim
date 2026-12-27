@@ -63,6 +63,34 @@ Collected on the same AC-powered machine via `scripts/perf-baseline.ps1`: Slint 
 > [!NOTE]
 > **Real-machine acceptance boundary**: Same-machine 300-item fixture `--silent` and `perf_bench` probes were re-collected on `0.3.9`; **`0.3.9` `-Visible` desktop probes, flicker-free re-expand after >2 s edge-dock idle, real personal large-DB long-runs, live browser OLE drag-and-drop, mixed-DPI monitor hot-plug, Precision Touchpad pinch zoom, Narrator/high-contrast, and fullscreen game DND** still require manual real-machine verification.
 
+### Unreleased Search and Waterfall Changes
+
+The before and after measurements used synthetic data on the same Windows machine with `rustc 1.100.1`, `x86_64-pc-windows-gnu` and the Release profile.
+
+| Scenario | Before | After |
+| --- | ---: | ---: |
+| 300 items, time per all-group query | 8.63 µs | 5.50–5.67 µs |
+| 1,000 items, time per all-group query | 29.80 µs | 20.03–22.63 µs |
+| 10,000 items in 50 populated categories, time per offscreen waterfall frame | 1.25–1.32 ms | 0.098–0.102 ms |
+| Release EXE from `scripts/verify.ps1` | 5,157,888 B | 5,166,592 B |
+
+- `cargo run --release --locked --example perf_bench` warms up three times, times 15 sets of six queries and divides the median set time by six. The table shows one baseline run and the range of four consecutive runs on the final code. All-group searches scan the compact index first. Single-word searches keep the first matcher on the stack and can immediately rank a complete name or alias hit.
+- A temporary `ViewHarness` measurement used a fixed 396 × 540 DIP viewport at 100% scale and synthetic URL entries interleaved across categories. Each run warmed up for 24 frames and timed 31 batches of 10 frames. The table shows the range of median frame times across two runs. These timings cover repeated offscreen rendering. Desktop composition, cold startup and live scrolling require separate measurements.
+- Each snapshot builds ordered ID lists per category at a cost of one `i64` per item plus container overhead. Repaints reuse the row layout and navigation order. Snapshot refreshes, scope changes, new column counts or row heights, folding and batch mode changes rebuild the layout. Initial icon prefetch stops iterating once it reaches the viewport budget.
+
+### Unreleased Link Handling Changes
+
+On the same Windows machine, `rustc 1.100.1` and `x86_64-pc-windows-gnu` ran `cargo run --release --locked --example perf_bench` three times per build. Each run used three warmups and 15 timed samples. The table shows the range of the three medians. System load affects these short measurements.
+
+| Scenario | Before | After |
+| --- | ---: | ---: |
+| Parse 500 HTTPS links with queries and fragments | 1.523–1.794 ms | 0.652–0.675 ms |
+| Add one existing link to a 300-item library | 80.6–102.9 µs | 8.0–14.2 µs |
+| Add one existing link to a 1,000-item library | 282.0–305.6 µs | 8.2–9.7 µs |
+| Release EXE from `scripts/verify.ps1` (including shortcut drops) | 5,166,592 B | 5,174,272 B |
+
+`url_drop_parse_500` measures text parsing and entry construction. `duplicate_link_300` and `duplicate_link_1000` measure `Store::add_entries` transactions on an open local SQLite library. A single drop probes the category and target key. Duplicate-only drops skip position calculation and UI refresh. Icon extraction, OLE interaction, client launches and desktop drawing require separate checks.
+
 ## Storage & Startup Benchmarks (Historical Baseline)
 
 Raptim stores item icons in a dedicated `icon BLOB` column outside `entries.payload` JSON text, retains raw icon BLOBs in SQLite backups, reads Base64 icons from legacy JSON, and materializes `dup_key` on write so duplicate validation never scans and deserializes the entire table. This storage layout is preserved unchanged across the CPUI migration and locked down by `tests/compat_v023.rs`.

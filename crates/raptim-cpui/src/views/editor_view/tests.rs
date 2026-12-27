@@ -280,6 +280,28 @@ fn keystroke_validation_rejects_reserved_and_global_hotkey_and_autofills_name() 
 
 #[test]
 fn url_auto_switch_only_in_add_mode_for_path_kinds() {
+    for link in [
+        "steam://rungameid/730",
+        "MS-SETTINGS:display",
+        "mailto:me@example.com",
+        "vscode://file/C:/Main.rs",
+    ] {
+        let mut kind = 0;
+        assert!(maybe_auto_switch_url(false, &mut kind, link));
+        assert_eq!(kind, 3);
+    }
+    for path in [
+        "C:/Apps/game.exe",
+        "C://Apps/game.exe",
+        "host.example:8080",
+        "program.exe",
+        "file:///C:/bad.exe",
+        "steam://run/7 30",
+    ] {
+        let mut kind = 0;
+        assert!(!maybe_auto_switch_url(false, &mut kind, path));
+        assert_eq!(kind, 0);
+    }
     let mut kind = 0;
     assert!(maybe_auto_switch_url(
         false,
@@ -616,6 +638,30 @@ fn favicon_and_local_icon_triggers_respect_offline_first_boundary() {
         false,
     ));
 
+    let steam = Entry {
+        target: Target::Url {
+            url: "steam://open/library".into(),
+        },
+        ..existing_iconless.clone()
+    };
+    assert!(!should_fetch_url_favicon(&steam, None, true));
+    assert!(should_extract_local_icon(&steam));
+
+    for (link, expected) in [
+        ("steam://open/library", IconName::ExternalLink),
+        ("MS-SETTINGS:display", IconName::Settings),
+        ("localhost:8080", IconName::Globe),
+        ("HTTPS://example.com/?next=steam://run/730", IconName::Globe),
+    ] {
+        let draft = EditorState {
+            kind: 3,
+            target: link.into(),
+            ..Default::default()
+        };
+        assert_eq!(draft_fallback_icon(&draft), expected);
+        assert_eq!(crate::icons::fallback_icon(&build_target(&draft)), expected);
+    }
+
     // Local file with empty icon extracts locally; SystemAction & Keystroke never do
     let local = Entry {
         target: Target::File {
@@ -663,6 +709,197 @@ fn icon_reset_button_hides_only_for_builtin_kinds_without_custom_icon() {
 }
 
 #[test]
+fn ui_flow_first_field_accepts_a_pasted_link_and_keeps_the_name_editable() {
+    use crate::test_harness::{ViewHarness, new_headless_app};
+    use cpui::Shortcut;
+
+    let mut app = new_headless_app(false, true);
+    app.editor_state.open = true;
+    app.editor_state.generation = 1;
+    app.editor_state.collection_id = app.collection;
+    let mut h = ViewHarness::editor(app, 472.0, 492.0);
+    h.frames(2);
+    let link = "steam://open/library";
+    // Simulate CPUI's already-delivered paste event, without the system clipboard.
+    h.ctx.input.text = link.into();
+    h.press_shortcut(Shortcut::command('v'));
+    h.ctx.input.text.clear();
+    h.frame();
+    assert_eq!(h.editor_state.kind, 3);
+    assert_eq!(h.editor_state.target, link);
+    assert!(h.editor_state.name.is_empty());
+    h.type_text("My games");
+    h.press_shortcut(Shortcut::command(Key::Enter));
+    h.pump_updates(4);
+    let saved = h.store.entries().unwrap().pop().unwrap();
+    assert_eq!(saved.name, "My games");
+    assert_eq!(saved.target.value(), link);
+}
+
+#[test]
+fn ui_flow_drop_shortcut_fills_only_an_empty_draft_and_waits_for_save() {
+    use crate::state::AppEvent;
+    use crate::test_harness::{ViewHarness, new_headless_app};
+    use cpui::Shortcut;
+
+    let dir = tempfile::tempdir().unwrap();
+    let link = "steam://rungameid/730";
+    let path = dir.path().join("游戏 730.url");
+    std::fs::write(&path, format!("[InternetShortcut]\r\nURL={link}\r\n")).unwrap();
+    let mut app = new_headless_app(false, true);
+    app.editor_state.open = true;
+    app.editor_state.generation = 1;
+    app.editor_state.collection_id = app.collection;
+    let mut h = ViewHarness::editor(app, 472.0, 492.0);
+    h.frames(2);
+    h.events
+        .send(AppEvent::EditorDrop(ExternalDrop::Files(vec![path])));
+    h.pump_until(|app| !app.editor_state.icon_pending);
+    h.frame();
+    assert_eq!(h.editor_state.kind, 3);
+    assert_eq!(h.editor_state.name, "游戏 730");
+    assert_eq!(h.editor_state.target, link);
+    assert!(h.editor_state.dirty);
+    assert!(h.store.entries().unwrap().is_empty());
+    h.events.send(AppEvent::EditorDrop(ExternalDrop::Text(
+        "ms-settings:display".into(),
+    )));
+    h.pump_update();
+    assert_eq!(h.editor_state.target, link);
+    assert!(!h.editor_state.icon_pending);
+    h.press_shortcut(Shortcut::command(Key::Enter));
+    h.pump_updates(4);
+    let saved = h.store.entries().unwrap().pop().unwrap();
+    assert_eq!(saved.target.value(), link);
+    assert!(h.test_desktop.as_ref().unwrap().launches.is_empty());
+}
+
+#[test]
+fn ui_flow_late_shortcut_results_preserve_newer_draft_edits() {
+    use crate::test_harness::{ViewHarness, new_headless_app};
+
+    let mut app = new_headless_app(false, true);
+    app.editor_state.open = true;
+    app.editor_state.generation = 1;
+    app.editor_state.collection_id = app.collection;
+    let mut h = ViewHarness::editor(app, 472.0, 492.0);
+    h.frames(2);
+    let shortcut = || ExternalDrop::BrowserUrl {
+        url: "steam://run/730".into(),
+        title: "Game".into(),
+    };
+    apply_editor_drop(&mut h, shortcut());
+    h.editor_state.target = r"C:\Tools\App.exe".into();
+    h.pump_until(|app| !app.editor_state.icon_pending);
+    assert_eq!(h.editor_state.kind, 0);
+    assert_eq!(h.editor_state.target, r"C:\Tools\App.exe");
+    h.editor_state.target.clear();
+    h.editor_state.name = "My game".into();
+    h.editor_state.icon_bytes = vec![1, 2, 3];
+    apply_editor_drop(&mut h, shortcut());
+    h.pump_until(|app| !app.editor_state.icon_pending);
+    assert_eq!(h.editor_state.target, "steam://run/730");
+    assert_eq!(h.editor_state.name, "My game");
+    assert_eq!(h.editor_state.icon_bytes, [1, 2, 3]);
+}
+
+#[test]
+fn ui_flow_pasted_steam_link_switches_type_saves_and_reopens() {
+    use crate::test_harness::{ViewHarness, new_headless_app};
+    use cpui::{Shortcut, accesskit::Role};
+
+    let mut app = new_headless_app(false, true);
+    app.editor_state = EditorState {
+        open: true,
+        generation: 1,
+        collection_id: app.collection,
+        target: "target-seed".into(),
+        ..Default::default()
+    };
+    let mut h = ViewHarness::editor(app, 472.0, 640.0);
+    h.frames(2);
+    let (field, _) = h
+        .a11y_nodes_by_role(Role::TextInput)
+        .into_iter()
+        .find(|(_, node)| node.value() == Some("target-seed"))
+        .unwrap();
+    let link = "steam://rungameid/730";
+    assert!(h.a11y_set_value(field, link));
+    assert_eq!(h.editor_state.kind, 3);
+    assert!(h.editor_state.dirty);
+    h.press_shortcut(Shortcut::command(Key::Enter));
+    h.pump_updates(4);
+    assert!(!h.editor_state.open);
+    let saved = h.store.entries().unwrap().pop().unwrap();
+    assert_eq!(saved.target.value(), link);
+    assert!(saved.name.contains("730"));
+    h.editor_state = EditorState {
+        open: true,
+        generation: 2,
+        editing_id: saved.id,
+        collection_id: saved.collection_id,
+        kind: saved.target.kind_index(),
+        name: saved.name.clone(),
+        ..Default::default()
+    };
+    h.frame();
+    assert!(!h.editor_state.dirty);
+    assert_eq!(build_entry_draft_unchecked(&h.editor_state), saved);
+    h.editor_state.target = "steam://open/library".into();
+    h.frame();
+    assert!(h.editor_state.dirty);
+}
+
+#[test]
+fn ui_flow_ctrl_enter_records_then_saves_and_reloads_a_keystroke() {
+    use crate::test_harness::{ViewHarness, new_headless_app};
+    use cpui::Shortcut;
+
+    let mut app = new_headless_app(false, true);
+    app.editor_state.open = true;
+    app.editor_state.generation = 1;
+    app.editor_state.collection_id = app.collection;
+    app.editor_state.kind = 7;
+    let mut h = ViewHarness::editor(app, 472.0, 492.0);
+    h.frames(2);
+    h.editor_state.recording_keystroke = true;
+    h.press_shortcut(Shortcut::command(Key::Enter));
+    h.pump_updates(4);
+    assert!(!h.editor_state.recording_keystroke);
+    assert!(h.editor_state.open);
+    assert!(h.store.entries().unwrap().is_empty());
+
+    h.editor_state.recording_keystroke = true;
+    h.press_shortcut(Shortcut::new(Key::Escape));
+    assert!(!h.editor_state.recording_keystroke);
+    assert!(!h.editor_state.discard_confirm);
+    h.press_shortcut(Shortcut::command(Key::Enter));
+    h.pump_updates(4);
+    assert!(!h.editor_state.open);
+    let entries = h.store.entries().unwrap();
+    assert_eq!(entries.len(), 1);
+    let saved = &entries[0];
+    assert_eq!(
+        saved.target,
+        Target::Keystroke {
+            keys: "Ctrl+Enter".into()
+        }
+    );
+
+    h.editor_state = EditorState {
+        open: true,
+        generation: 1,
+        editing_id: saved.id,
+        collection_id: saved.collection_id,
+        kind: saved.target.kind_index(),
+        name: saved.name.clone(),
+        ..Default::default()
+    };
+    h.frame();
+    assert_eq!(build_entry_draft_unchecked(&h.editor_state), *saved);
+}
+
+#[test]
 fn web_icon_reset_sets_force_favicon_refetch_and_ime_commit_blocks_submit() {
     use crate::test_harness::{ViewHarness, new_headless_app};
 
@@ -674,7 +911,7 @@ fn web_icon_reset_sets_force_favicon_refetch_and_ime_commit_blocks_submit() {
         .unwrap()
         .id;
 
-    // Clicking "Web" on a URL item sets `force_favicon_refetch`; non-URL clears it.
+    // Resetting a web icon requests a fresh favicon when saving.
     app.editor_state.open = true;
     app.editor_state.generation = 1;
     app.editor_state.hydrated_generation = 1;
@@ -709,16 +946,16 @@ fn web_icon_reset_sets_force_favicon_refetch_and_ime_commit_blocks_submit() {
         "IME commit Enter must not prematurely save Editor"
     );
 
-    // `apply_dropped_icon_paths` must ignore unsupported files and blocked editor states.
+    // Dropped icons must ignore unsupported files and blocked editor states.
     let epoch_before = h.editor_state.icon_epoch;
-    apply_dropped_icon_paths(&mut h, &[PathBuf::from(r"C:\notes.txt")]);
+    apply_editor_drop(&mut h, ExternalDrop::Files(vec![r"C:\notes.txt".into()]));
     assert_eq!(h.editor_state.icon_epoch, epoch_before);
     h.editor_state.discard_confirm = true;
-    apply_dropped_icon_paths(&mut h, &[PathBuf::from(r"C:\icon.png")]);
+    apply_editor_drop(&mut h, ExternalDrop::Files(vec![r"C:\icon.png".into()]));
     assert_eq!(h.editor_state.icon_epoch, epoch_before);
     h.editor_state.discard_confirm = false;
     h.editor_state.open = false;
-    apply_dropped_icon_paths(&mut h, &[PathBuf::from(r"C:\icon.png")]);
+    apply_editor_drop(&mut h, ExternalDrop::Files(vec![r"C:\icon.png".into()]));
     assert_eq!(h.editor_state.icon_epoch, epoch_before);
 }
 

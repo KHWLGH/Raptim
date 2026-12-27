@@ -185,6 +185,20 @@ pub(super) fn render_search_overlay(
     let overlay_w = (ui.available_width() - 2.0 * palette.hairline).max(0.0);
     let wide_card_w = super::chrome::wide_search_bar_layout(overlay_w)
         .map(|(bar_w, _, _)| bar_w.max(440.0).min((overlay_w - 24.0).max(280.0)));
+    const SEARCH_ROW_H: f32 = 50.0;
+    const RESULT_KEYS: [&str; 9] = [
+        "Alt+1", "Alt+2", "Alt+3", "Alt+4", "Alt+5", "Alt+6", "Alt+7", "Alt+8", "Alt+9",
+    ];
+    let recent = app.main_view.search_query.trim().is_empty()
+        && app.settings.recent_items
+        && !app.search_results.is_empty();
+    // Leave room for vertical padding, footer, row gaps and the optional recent-items header.
+    let card_height = if app.search_results.is_empty() {
+        184.0
+    } else {
+        app.search_results.len() as f32 * SEARCH_ROW_H + 42.0 + if recent { 34.0 } else { 0.0 }
+    };
+    let mut search_menu_anchor = None;
 
     // Scrim covering body area below the inline-search titlebar
     let mut scrim = ui
@@ -218,11 +232,10 @@ pub(super) fn render_search_overlay(
         } else {
             card.fill()
         };
-        let (_, card_resp) = card.children_with_response(|ui| {
-            let query = app.main_view.search_query.trim().to_string();
-
+        let (_, card_resp) = card.max_h(card_height).children_with_response(|ui| {
+            let query = app.main_view.search_query.trim();
             // Recent header when query is empty and recent items are present
-            if query.is_empty() && app.settings.recent_items && !app.search_results.is_empty() {
+            if recent {
                 ui.row()
                     .w_fill()
                     .px(4)
@@ -292,7 +305,6 @@ pub(super) fn render_search_overlay(
                 });
             } else {
                 // Virtualized scrollable search results (`48px` row + `2px` bottom gap = `50px`).
-                const SEARCH_ROW_H: f32 = 50.0;
                 let list_resp = ui
                     .list(app.search_results.len())
                     .row_height(SEARCH_ROW_H)
@@ -314,7 +326,7 @@ pub(super) fn render_search_overlay(
                         let checked = app.browsing.selected.contains(&id);
                         let linked = app.settings.is_linked_category(entry.collection_id);
                         let col_name = app.collection_name(entry.collection_id);
-                        let hint = search::match_hint(entry, &query);
+                        let hint = search::match_hint(entry, query);
                         let row_batch_checked = batch_mode && checked;
 
                         ui.key(("sr", id), |ui| {
@@ -357,7 +369,7 @@ pub(super) fn render_search_overlay(
                                             render_highlighted_name(
                                                 ui,
                                                 &entry.name,
-                                                &query,
+                                                query,
                                                 palette,
                                             );
                                             if let Some(h) = &hint {
@@ -379,7 +391,15 @@ pub(super) fn render_search_overlay(
                                                     .truncate();
                                             }
                                         });
+                                        if !batch_mode && let Some(key) = RESULT_KEYS.get(row) {
+                                            ui.text(key).text_size(11).text_color(palette.muted);
+                                        }
                                     });
+                                if selected {
+                                    let rect = resp.rect();
+                                    search_menu_anchor =
+                                        Some((id, (rect.x + rect.w * 0.5, rect.y + rect.h * 0.5)));
+                                }
                                 attach_entry_tooltip(app, ui, &resp, entry);
                                 if resp.hovered() {
                                     ui.set_cursor(CursorIcon::Pointer);
@@ -439,8 +459,8 @@ pub(super) fn render_search_overlay(
                     i18n::t("↑↓ 选择   Enter 勾选", "↑↓ Navigate   Enter Select")
                 } else {
                     i18n::t(
-                        "↑↓ 选择   Enter 打开   Alt+Enter 编辑",
-                        "↑↓ Navigate   Enter Open   Alt+Enter Edit",
+                        "↑↓ 选择   Enter 打开   Ctrl+K 更多操作",
+                        "↑↓ Navigate   Enter Open   Ctrl+K Actions",
                     )
                 };
                 ui.text(hint_footer)
@@ -453,6 +473,7 @@ pub(super) fn render_search_overlay(
         });
         let _ = card_resp;
     });
+    app.main_view.search_menu_anchor = search_menu_anchor;
 
     if scrim_resp.clicked() {
         dismiss_clicked = true;
@@ -468,7 +489,7 @@ pub(super) fn render_search_overlay(
     }
     if let Some(scope) = next_scope {
         app.main_view.search_scope = scope;
-        app.refresh_search_results();
+        super::restart_search(app);
         app.main_view.focus_search_next = true;
         emit(app, UiCommand::SetSearchScope(scope));
     }
@@ -2189,19 +2210,26 @@ pub(super) fn render_drag_preview(app: &CpuiApp, ui: &mut Ui<'_>, palette: &Flue
 }
 
 pub(super) fn render_external_drop_frame(app: &CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
+    let program = super::external_program(app);
     let dest_cat = if app.main_view.external_category != 0 {
         app.category_for(app.main_view.external_category)
     } else {
         app.collection
     };
-    let linked = app.settings.is_linked_category(dest_cat);
+    let linked = program.is_none() && app.settings.is_linked_category(dest_cat);
     let dest_name = app.collection_name(dest_cat);
     let border_color = if linked {
         palette.danger
     } else {
         palette.accent
     };
-    let label = if linked {
+    let label = if let Some(entry) = program {
+        if i18n::is_en() {
+            format!("Open with {}", entry.name)
+        } else {
+            format!("使用 {} 打开", entry.name)
+        }
+    } else if linked {
         i18n::t(
             "关联文件夹为只读镜像，请直接放入对应文件夹",
             "Linked folder is read-only; drop files directly into the folder",
@@ -2236,6 +2264,8 @@ pub(super) fn render_external_drop_frame(app: &CpuiApp, ui: &mut Ui<'_>, palette
                 .children(|ui| {
                     ui.icon(if linked {
                         IconName::Alert
+                    } else if program.is_some() {
+                        IconName::ExternalLink
                     } else {
                         IconName::PlusCircle
                     })

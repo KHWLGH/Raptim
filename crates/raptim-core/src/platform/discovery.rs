@@ -202,6 +202,53 @@ fn extract_direct_resource_icon(path: &Path, icon_index: i32) -> Option<crate::i
     img.pixels().any(|p| p[3] > 0).then_some(img)
 }
 
+/// Resolve IconFile relative to the shortcut, never to Raptim's working directory.
+/// Only read local resources. Windows may otherwise resolve a remote icon on drag.
+fn shortcut_icon(path: &Path, shortcut: &shell_actions::InternetShortcut) -> Option<Vec<u8>> {
+    if shortcut.icon_file.is_empty() {
+        return None;
+    }
+    let expanded = expand_env_vars(&shortcut.icon_file);
+    let source = crate::paths::absolute(&expanded, path.parent()?);
+    if !crate::paths::is_clean_drive_absolute(source.to_str()?) {
+        return None;
+    }
+    let image = extract_direct_resource_icon(&source, shortcut.icon_index)?;
+    crate::icons::encode(image).ok()
+}
+
+fn load_url_shortcut(path: &Path) -> Option<(Target, Vec<u8>)> {
+    let shortcut = shell_actions::read_url_shortcut(path)?;
+    let icon = shortcut_icon(path, &shortcut).unwrap_or_else(|| {
+        if shortcut.icon_file.is_empty() && crate::url_norm::is_web_url(&shortcut.url) {
+            shell_icon(path)
+        } else {
+            // Missing game icons are backfilled per protocol after deduplication.
+            Vec::new()
+        }
+    });
+    Some((Target::Url { url: shortcut.url }, icon))
+}
+
+/// Follow a single plain .lnk pointing at a local .url. Other Shell links
+/// retain their program arguments, elevation and window settings.
+pub(crate) fn load_shortcut(path: &Path) -> Option<(Target, Vec<u8>)> {
+    if path.extension()?.eq_ignore_ascii_case("url") {
+        return load_url_shortcut(path);
+    }
+    let target = resolve_lnk_file(path)?;
+    if let Target::File { path: inner } = &target
+        && crate::paths::is_clean_drive_absolute(inner)
+        && Path::new(inner)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("url"))
+        && let Some(link) = load_url_shortcut(Path::new(inner))
+    {
+        return Some(link);
+    }
+    Some((target, shell_icon(path)))
+}
+
 struct OwnedBitmap(HBITMAP);
 impl Drop for OwnedBitmap {
     fn drop(&mut self) {
@@ -453,11 +500,44 @@ fn app_icon(aumid: &str) -> Vec<u8> {
     }
 }
 
-/// Single dispatch used by every icon call site: a web page is asked for its own icon, a packaged
-/// app is resolved through the Shell namespace, and everything else is a path on disk.
+/// Query only the scheme. The link payload is never interpreted as a path or sent to WinHTTP.
+fn protocol_icon(url: &str) -> Option<Vec<u8>> {
+    let scheme = wide(&crate::url_norm::app_scheme(url)?);
+    let _com = ComGuard::new().ok()?;
+    let flags =
+        ASSOCF_IS_PROTOCOL | ASSOCF_INIT_IGNOREUNKNOWN | ASSOCF_NOFIXUPS | ASSOCF_NOTRUNCATE;
+    let query = |out, len: &mut u32| unsafe {
+        AssocQueryStringW(
+            flags,
+            ASSOCSTR_EXECUTABLE,
+            PCWSTR(scheme.as_ptr()),
+            w!("open"),
+            out,
+            len,
+        )
+    };
+    let mut len = 0;
+    if query(None, &mut len).is_err() || !(2..=32768).contains(&len) {
+        return None;
+    }
+    let mut path = vec![0; len as usize];
+    if query(Some(PWSTR(path.as_mut_ptr())), &mut len) != S_OK {
+        return None;
+    }
+    let end = path.iter().position(|&c| c == 0)?;
+    let path = String::from_utf16(&path[..end]).ok()?;
+    if !crate::paths::is_clean_drive_absolute(&path) {
+        return None;
+    }
+    let image = extract_direct_resource_icon(Path::new(&path), 0)?;
+    crate::icons::encode(image).ok()
+}
+
+/// Only web pages request a favicon. App protocols use the local Windows association.
 pub fn icon_for(target: &Target, base: &Path) -> Vec<u8> {
     match target {
-        Target::Url { url } => web_icon::fetch(url),
+        Target::Url { url } if target.is_web_url() => web_icon::fetch(url),
+        Target::Url { url } => protocol_icon(url).unwrap_or_default(),
         Target::App { aumid } => app_icon(aumid),
         Target::SystemAction { .. } | Target::Keystroke { .. } => Vec::new(),
         other => shell_icon(&crate::paths::absolute(other.value(), base)),

@@ -43,12 +43,9 @@ impl Drop for Handle {
 }
 
 pub fn fetch(url: &str) -> Vec<u8> {
-    let Ok(page) = Url::parse(url) else {
+    let Some(page) = crate::url_norm::parse_web_url(url) else {
         return Vec::new();
     };
-    if !matches!(page.scheme(), "http" | "https") {
-        return Vec::new();
-    }
     let deadline = std::time::Instant::now() + ATTEMPT_BUDGET;
     let mut base = page.clone();
     let mut sessions = HttpSession::default();

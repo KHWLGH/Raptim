@@ -548,6 +548,7 @@ pub fn show(
     scale: f32,
     os_scale: f32,
     dark: bool,
+    position: Option<(i32, i32)>,
 ) -> Option<u32> {
     if ACTIVE_PAINT.with(|p| !p.get().is_null()) {
         return None;
@@ -567,7 +568,7 @@ pub fn show(
             let _ = DestroyMenu(menu);
             return None;
         }
-        let (x, y) = cursor();
+        let (x, y) = position.unwrap_or_else(cursor);
         ACTIVE_PAINT.with(|p| p.set(&paint));
         let hook = SetWindowsHookExW(
             WH_CALLWNDPROC,

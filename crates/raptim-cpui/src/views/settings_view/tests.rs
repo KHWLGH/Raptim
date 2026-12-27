@@ -304,6 +304,43 @@ fn delay_ms_value_box_supports_keyboard_reset_only_when_enabled_and_non_default(
 }
 
 #[test]
+fn ui_flow_shortcut_recording_rejects_conflicts_cancels_and_persists() {
+    use crate::test_harness::{ViewHarness, new_headless_app};
+
+    let mut app = new_headless_app(false, true);
+    app.settings_state.open = true;
+    app.settings_state.page = 1;
+    let mut h = ViewHarness::settings(app, 472.0, 492.0);
+    h.frames(2);
+    let original_pin = h.settings.pin_shortcut.clone();
+    let summon = Shortcut::command('k').alt();
+    logic::begin_recording(&mut h, false);
+    h.pump_update();
+    h.press_shortcut(summon);
+    h.pump_updates(4);
+    assert!(!h.settings_state.recording_hotkey);
+    assert_eq!(h.store.settings().unwrap().hotkey, "Ctrl+Alt+K");
+
+    logic::begin_recording(&mut h, true);
+    h.pump_update();
+    h.press_shortcut(summon);
+    assert!(h.settings_state.recording_pin_shortcut);
+    assert!(!h.settings_state.pin_shortcut_error.is_empty());
+    h.press_shortcut(Shortcut::new(Key::Escape));
+    h.pump_updates(4);
+    assert!(!h.settings_state.recording_pin_shortcut);
+    assert!(h.settings_state.open);
+    assert_eq!(h.store.settings().unwrap().pin_shortcut, original_pin);
+
+    logic::begin_recording(&mut h, true);
+    h.pump_update();
+    h.press_shortcut(Shortcut::command('p'));
+    h.pump_updates(4);
+    assert!(h.settings_state.pin_shortcut_error.is_empty());
+    assert_eq!(h.store.settings().unwrap().pin_shortcut, "Ctrl+P");
+}
+
+#[test]
 fn unregistered_hotkey_warning_suppressed_while_recording_or_paused() {
     // Genuine failure while enabled, allowed, and not recording -> show warning.
     assert!(should_show_unregistered_hotkey_warning(

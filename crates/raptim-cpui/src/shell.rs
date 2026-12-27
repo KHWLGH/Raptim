@@ -276,20 +276,28 @@ pub fn show_fluent_menu(
     items: &[MenuItem],
     effective_scale: f32,
     dark: bool,
+    anchor: Option<(f32, f32)>,
 ) -> Option<u32> {
     if hwnd == 0 {
         return None;
     }
     let os_scale = os_scale_factor(hwnd);
     let menu_scale = windowing::menu_scale_factor_for(effective_scale, os_scale);
-    platform::show_menu(hwnd, items, menu_scale, os_scale, dark)
+    let position = anchor.and_then(|(x, y)| {
+        let (bounds, _) = platform::geometry(hwnd)?;
+        Some((
+            bounds.x + (x * effective_scale).round() as i32,
+            bounds.y + (y * effective_scale).round() as i32,
+        ))
+    });
+    platform::show_menu_at(hwnd, items, menu_scale, os_scale, dark, position)
 }
 
 pub fn register_drop_target(
     hwnd: NativeWindow,
-    listener: impl Fn(DropEvent) + 'static,
+    listener: impl Fn(DropEvent, bool) + 'static,
 ) -> Result<Registration, String> {
-    Registration::new(hwnd, listener).map_err(|e| e.to_string())
+    Registration::with_file_hint(hwnd, listener).map_err(|e| e.to_string())
 }
 
 pub fn restore_saved(hwnd: NativeWindow, state: &WindowState) -> Option<RestorePlan> {

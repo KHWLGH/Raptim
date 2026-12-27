@@ -12,7 +12,7 @@ use raptim_core::{
     policy::{Protection, ShowSource},
     windowing,
 };
-use std::{path::PathBuf, sync::atomic::Ordering, time::Instant};
+use std::{sync::atomic::Ordering, time::Instant};
 
 struct ChildDecorateCtx {
     main_hwnd: NativeWindow,
@@ -527,7 +527,7 @@ impl CpuiApp {
         self.editor_state.error.clear();
         self.editor_state.discard_confirm = false;
         self.editor_state.dirty = false;
-        if let Some(existing) = self.entries.iter().find(|e| e.id == entry_id).cloned() {
+        if let Some(existing) = self.entry_by_id(entry_id).cloned() {
             self.editor_state.editing_id = existing.id;
             self.editor_state.name = existing.name;
             self.editor_state.aliases = existing.aliases;
@@ -620,25 +620,21 @@ impl CpuiApp {
             return;
         }
         let sink = self.events.clone();
-        if let Ok(registration) = shell::register_drop_target(hwnd, move |event| {
-            if let DropEvent::Data(ExternalDrop::Files(paths), _, _) = event
-                && !paths.is_empty()
-            {
-                sink.send(AppEvent::EditorDrop(paths));
+        if let Ok(registration) = shell::register_drop_target(hwnd, move |event, _| {
+            if let DropEvent::Data(data, _, _) = event {
+                sink.send(AppEvent::EditorDrop(data));
             }
         }) {
             self.editor_drop = Some(registration);
         }
     }
 
-    /// Handles file paths dropped onto `WINDOW_EDITOR` via Raptim's Win32 OLE drop target,
-    /// delegating to `editor_view::apply_dropped_icon_paths` for both image files and PE icon
-    /// containers and requesting an immediate EditorWindow redraw.
-    pub fn handle_editor_drop(&mut self, paths: Vec<PathBuf>, app: &AppControl<'_>) {
-        if !self.editor_state.open || self.file_dialog_open() || paths.is_empty() {
+    /// New drafts accept a shortcut or link. Image and PE drops still set the icon.
+    pub fn handle_editor_drop(&mut self, data: ExternalDrop, app: &AppControl<'_>) {
+        if !self.editor_state.open || self.file_dialog_open() {
             return;
         }
-        crate::views::editor_view::apply_dropped_icon_paths(self, &paths);
+        crate::views::editor_view::apply_editor_drop(self, data);
         let hwnd = self.editor_hwnd(app);
         if hwnd != 0 {
             shell::request_redraw_hwnd(hwnd);

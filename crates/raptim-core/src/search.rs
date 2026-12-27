@@ -439,13 +439,20 @@ fn word_rank(arena: &str, document: &Document, needle: &WordNeedle<'_>) -> Optio
     let rel = needle.find_in(&arena.as_bytes()[start..end])? as u32;
     let pos = document.text_start + rel;
     if pos < document.names_end {
-        let word = unsafe { std::str::from_utf8_unchecked(needle.bytes) };
-        let mut best = 2;
-        for name in arena[start..document.names_end as usize].split('\0') {
-            if name == word {
+        // The first hit can be an exact name or alias anywhere in the NUL-separated block.
+        let names = &arena.as_bytes()[start..document.names_end as usize];
+        let hit = rel as usize;
+        let prefix = hit == 0 || names[hit - 1] == 0;
+        if prefix && names[hit + needle.bytes.len()] == 0 {
+            return Some(0);
+        }
+        let mut best = if prefix { 1 } else { 2 };
+        // An alias after this hit may rank higher (e.g. "GitHub" with alias "git").
+        for alias in names[hit..].split(|&b| b == 0).skip(1) {
+            if alias == needle.bytes {
                 return Some(0);
             }
-            if best > 1 && name.starts_with(word) {
+            if best > 1 && alias.starts_with(needle.bytes) {
                 best = 1;
             }
         }
@@ -456,6 +463,51 @@ fn word_rank(arena: &str, document: &Document, needle: &WordNeedle<'_>) -> Optio
         Some(4)
     } else {
         Some(5)
+    }
+}
+
+fn normalize_query(query: &str) -> Cow<'_, str> {
+    let trimmed = query.trim();
+    if trimmed.is_ascii() && !trimmed.bytes().any(|b| b.is_ascii_uppercase()) {
+        Cow::Borrowed(trimmed)
+    } else {
+        Cow::Owned(trimmed.to_lowercase())
+    }
+}
+
+/// Keep the common single-word query on the stack, with no limit on extra words.
+struct Query<'a> {
+    text: &'a str,
+    first: WordNeedle<'a>,
+    rest: Vec<WordNeedle<'a>>,
+}
+
+impl<'a> Query<'a> {
+    fn new(text: &'a str) -> Option<Self> {
+        if text.as_bytes().contains(&0) {
+            return None;
+        }
+        let mut words = text.split_whitespace();
+        Some(Self {
+            text,
+            first: WordNeedle::new(words.next()?),
+            rest: words.map(WordNeedle::new).collect(),
+        })
+    }
+
+    #[inline]
+    fn rank(&self, arena: &str, doc: &Document) -> Option<(bool, i32)> {
+        let mut score = word_rank(arena, doc, &self.first)?;
+        if self.rest.is_empty() {
+            return Some((score != 0, score));
+        }
+        for needle in &self.rest {
+            score += word_rank(arena, doc, needle)?;
+        }
+        let exact = arena[doc.text_start as usize..doc.names_end as usize]
+            .split('\0')
+            .any(|name| name == self.text);
+        Some((!exact, score))
     }
 }
 
@@ -529,57 +581,19 @@ impl SearchIndex {
     }
 
     pub fn query(&self, query: &str, entries: &[Entry]) -> Vec<i64> {
-        let trimmed = query.trim();
-        let query = if trimmed.is_ascii() && !trimmed.bytes().any(|byte| byte.is_ascii_uppercase())
-        {
-            Cow::Borrowed(trimmed)
-        } else {
-            Cow::Owned(trimmed.to_lowercase())
-        };
-        if query.is_empty() || query.as_bytes().contains(&0) {
+        let normalized = normalize_query(query);
+        let Some(query) = Query::new(&normalized) else {
             return Vec::new();
-        }
-        let mut small_words = [""; 8];
-        let mut small_count = 0;
-        let mut large_words = Vec::new();
-        for word in query.split_whitespace() {
-            if large_words.is_empty() && small_count < small_words.len() {
-                small_words[small_count] = word;
-                small_count += 1;
-            } else {
-                if large_words.is_empty() {
-                    large_words.extend(small_words[..small_count].iter().copied());
-                }
-                large_words.push(word);
-            }
-        }
-        let words = if large_words.is_empty() {
-            &small_words[..small_count]
-        } else {
-            large_words.as_slice()
         };
-        let needles: Vec<WordNeedle<'_>> = words.iter().map(|&w| WordNeedle::new(w)).collect();
-        let single_word = needles.len() == 1;
-        let arena = self.arena.as_str();
         let mut found = Vec::new();
         let mut entry_positions: Option<HashMap<i64, i64>> = None;
 
         // Scan compact `Document`s and contiguous `arena` first, touching the 200-byte `Entry`
         // array only for matching rows.
         for (index, document) in self.documents.iter().enumerate() {
-            let mut score = 0;
-            let mut matched = true;
-            for needle in &needles {
-                if let Some(rank) = word_rank(arena, document, needle) {
-                    score += rank;
-                } else {
-                    matched = false;
-                    break;
-                }
-            }
-            if !matched {
+            let Some(rank) = query.rank(&self.arena, document) else {
                 continue;
-            }
+            };
             let position = match entries.get(index) {
                 Some(entry) if entry.id == document.id => entry.position,
                 _ => {
@@ -592,17 +606,10 @@ impl SearchIndex {
                     pos
                 }
             };
-            let exact = if single_word {
-                score == 0
-            } else {
-                arena[document.text_start as usize..document.names_end as usize]
-                    .split('\0')
-                    .any(|name| name == query.as_ref())
-            };
-            found.push((!exact, score, position, document.id));
+            found.push((rank, position, document.id));
         }
         found.sort_unstable();
-        found.into_iter().map(|(_, _, _, id)| id).collect()
+        found.into_iter().map(|(_, _, id)| id).collect()
     }
 
     pub fn query_filtered(
@@ -611,38 +618,10 @@ impl SearchIndex {
         entries: &[Entry],
         mut include: impl FnMut(&Entry) -> bool,
     ) -> Vec<i64> {
-        let trimmed = query.trim();
-        let query = if trimmed.is_ascii() && !trimmed.bytes().any(|byte| byte.is_ascii_uppercase())
-        {
-            Cow::Borrowed(trimmed)
-        } else {
-            Cow::Owned(trimmed.to_lowercase())
-        };
-        if query.is_empty() || query.as_bytes().contains(&0) {
+        let normalized = normalize_query(query);
+        let Some(query) = Query::new(&normalized) else {
             return Vec::new();
-        }
-        let mut small_words = [""; 8];
-        let mut small_count = 0;
-        let mut large_words = Vec::new();
-        for word in query.split_whitespace() {
-            if large_words.is_empty() && small_count < small_words.len() {
-                small_words[small_count] = word;
-                small_count += 1;
-            } else {
-                if large_words.is_empty() {
-                    large_words.extend(small_words[..small_count].iter().copied());
-                }
-                large_words.push(word);
-            }
-        }
-        let words = if large_words.is_empty() {
-            &small_words[..small_count]
-        } else {
-            large_words.as_slice()
         };
-        let needles: Vec<WordNeedle<'_>> = words.iter().map(|&w| WordNeedle::new(w)).collect();
-        let single_word = needles.len() == 1;
-        let arena = self.arena.as_str();
         let mut found = Vec::new();
         for (index, entry) in entries.iter().enumerate() {
             if !include(entry) {
@@ -664,29 +643,12 @@ impl SearchIndex {
                     &self.documents[doc_index]
                 }
             };
-            let mut score = 0;
-            let mut matched = true;
-            for needle in &needles {
-                if let Some(rank) = word_rank(arena, document, needle) {
-                    score += rank;
-                } else {
-                    matched = false;
-                    break;
-                }
-            }
-            if matched {
-                let exact = if single_word {
-                    score == 0
-                } else {
-                    arena[document.text_start as usize..document.names_end as usize]
-                        .split('\0')
-                        .any(|name| name == query.as_ref())
-                };
-                found.push((!exact, score, entry.position, entry.id));
+            if let Some(rank) = query.rank(&self.arena, document) {
+                found.push((rank, entry.position, entry.id));
             }
         }
         found.sort_unstable();
-        found.into_iter().map(|(_, _, _, id)| id).collect()
+        found.into_iter().map(|(_, _, id)| id).collect()
     }
 }
 
@@ -814,6 +776,44 @@ mod tests {
         assert_eq!(index.query("ide", &entries), [1]);
         assert_eq!(index.query("gd", &entries), [2]);
         assert_eq!(index.query("ghd", &entries), [2]);
+    }
+
+    #[test]
+    fn full_and_filtered_queries_agree_on_later_aliases_and_reordered_entries() {
+        let mut entries: Vec<_> = [
+            ("GitHub Desktop", "version git"),
+            ("MyGit", "gitlab"),
+            ("MyGit", "vcs"),
+            ("Git", ""),
+        ]
+        .iter()
+        .enumerate()
+        .map(|(i, &(name, aliases))| Entry {
+            id: i as i64 + 1,
+            collection_id: 1,
+            name: name.into(),
+            aliases: aliases.into(),
+            notes: "one two three four five six seven eight nine".into(),
+            target: Target::Url {
+                url: "https://example.invalid".into(),
+            },
+            icon: Vec::new(),
+            position: i as i64,
+        })
+        .collect();
+        let mut index = SearchIndex::default();
+        index.sync(&entries);
+        entries.reverse();
+        for query in [" GIT ", "git one two three four five six seven eight nine"] {
+            assert_eq!(index.query(query, &entries), [1, 4, 2, 3]);
+            assert_eq!(
+                index.query_filtered(query, &entries, |_| true),
+                [1, 4, 2, 3]
+            );
+        }
+        assert_eq!(index.query("GitHub Desktop", &entries), [1]);
+        assert!(index.query("git\0", &entries).is_empty());
+        assert!(index.query_filtered(" \t", &entries, |_| true).is_empty());
     }
 
     #[test]

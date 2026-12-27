@@ -481,13 +481,17 @@ mod tests {
                     6,
                     r#"{"o":5,"ar":false,"n":"RemoteIcon","u":"%mp%\\r.exe","p":"","d":"","pc":"0","t":"","ico":"https://example.com/a.png","key":""}"#,
                 ),
+                (
+                    7,
+                    r#"{"o":6,"ar":false,"n":"Unsupported","u":"javascript:alert(1)","p":"","d":"","pc":"0","t":"","ico":"","key":""}"#,
+                ),
             ],
         )]);
         std::fs::write(&jdb_path, body).unwrap();
 
         let data = parse_maye_jdb(&jdb_path).unwrap();
         let entries = &data.categories[0].entries;
-        assert_eq!(entries.len(), 4, "{:?}", data.warnings);
+        assert_eq!(entries.len(), 5, "{:?}", data.warnings);
         assert_eq!(data.warnings.len(), 2, "{:?}", data.warnings);
         assert!(matches!(
             &entries[0].target,
@@ -504,9 +508,13 @@ mod tests {
         assert!(
             matches!(&entries[2].target, Target::App { aumid } if aumid == "Example.App_1!Entry")
         );
+        assert!(matches!(
+            &entries[3].target,
+            Target::Url { url } if url == "myapp://open?id=1"
+        ));
         // Remote icon URLs are ignored so backfill stays offline.
-        assert_eq!(entries[3].name, "RemoteIcon");
-        assert!(entries[3].icon_source.is_none());
+        assert_eq!(entries[4].name, "RemoteIcon");
+        assert!(entries[4].icon_source.is_none());
     }
 
     #[test]

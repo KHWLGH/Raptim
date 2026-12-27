@@ -8,7 +8,10 @@ use cpui::{Bitmap, Color, IconName, Key, KeyCode, Shortcut};
 use raptim_core::{
     hotkey::{self, KeystrokeInput},
     i18n, icons,
-    model::{Collection, Entry, Settings, ShowMode, SystemAction, Target, normalize_url},
+    model::{
+        Collection, Entry, Settings, ShowMode, SystemAction, Target, normalize_url,
+        normalize_url_input,
+    },
     paths, platform,
 };
 use std::{
@@ -29,7 +32,7 @@ pub(super) fn kind_options() -> [(i32, &'static str); 8] {
         (0, i18n::t("程序", "Program")),
         (1, i18n::t("文件", "File")),
         (2, i18n::t("文件夹", "Folder")),
-        (3, i18n::t("网址", "URL")),
+        (3, i18n::t("链接", "Link")),
         (4, i18n::t("快捷方式", "Shortcut")),
         (5, i18n::t("应用 AUMID", "App AUMID")),
         (6, i18n::t("系统功能", "System Action")),
@@ -49,7 +52,7 @@ pub(super) fn show_mode_options() -> [(i32, &'static str); 3] {
 /// Conditional 3rd icon action button label.
 ///
 /// Hidden (`None`) for `SystemAction`/`Keystroke` (`kind >= 6`) when no custom icon is set;
-/// otherwise shows target-appropriate label (`Auto`/`Web`/`App`/`Reset`).
+/// otherwise shows a target-appropriate label.
 pub(super) fn icon_reset_button_label(kind: i32, has_custom_icon: bool) -> Option<&'static str> {
     if kind >= 6 && !has_custom_icon {
         return None;
@@ -57,7 +60,7 @@ pub(super) fn icon_reset_button_label(kind: i32, has_custom_icon: bool) -> Optio
     Some(if kind >= 6 {
         i18n::t("默认图标", "Reset")
     } else if kind == 3 {
-        i18n::t("网页图标", "Web")
+        i18n::t("自动图标", "Auto")
     } else if kind == 5 {
         i18n::t("应用图标", "App")
     } else {
@@ -65,21 +68,16 @@ pub(super) fn icon_reset_button_label(kind: i32, has_custom_icon: bool) -> Optio
     })
 }
 
-/// Fallback vector icon matching each `Target` kind when no custom/native bitmap is present.
-pub(super) fn kind_fallback_icon(kind: i32) -> IconName {
-    match kind {
-        0 => IconName::Terminal,
-        1 => IconName::File,
-        2 => IconName::Folder,
-        3 => IconName::Globe,
-        4 => IconName::ExternalLink,
-        5 => IconName::Sparkle,
-        6 => IconName::Settings,
-        _ => IconName::Keyboard,
-    }
+pub(super) fn draft_fallback_icon(state: &EditorState) -> IconName {
+    let protocol = if state.kind == 3 {
+        raptim_core::model::app_scheme(state.target.trim().trim_matches('"'))
+    } else {
+        None
+    };
+    crate::icons::kind_fallback_icon(state.kind, protocol.as_deref())
 }
 
-/// Semantic accent tint for fallback vector icons matching `ui/app.slint`.
+/// Semantic accent tint for fallback vector icons.
 pub(super) fn kind_accent_color(kind: i32, palette: &FluentPalette) -> Color {
     match kind {
         2 => Color::hex(0xb68422),
@@ -91,16 +89,9 @@ pub(super) fn kind_accent_color(kind: i32, palette: &FluentPalette) -> Color {
     }
 }
 
-/// In add mode, automatically switches `Program`/`File`/`Folder` to `Url` (`kind = 3`) when
-/// the user pastes or types a valid `http://` or `https://` URL.
+/// Switch only for explicit links. Bare names can also be executable filenames.
 pub(super) fn maybe_auto_switch_url(editing: bool, kind: &mut i32, raw_target: &str) -> bool {
-    if editing || !matches!(*kind, 0..=2) {
-        return false;
-    }
-    let value = raw_target.trim().to_ascii_lowercase();
-    if (value.starts_with("https://") || value.starts_with("http://"))
-        && normalize_url(&value).is_some()
-    {
+    if !editing && matches!(*kind, 0..=2) && raptim_core::model::is_explicit_url(raw_target) {
         *kind = 3;
         return true;
     }
@@ -538,29 +529,26 @@ pub(super) fn filter_installed_apps<'a>(
 
 /// Constructs a typed `Target` from the current `EditorState` form fields.
 pub(super) fn build_target(state: &EditorState) -> Target {
-    let raw_target = state.target.as_str();
-    let value = raw_target.trim().trim_matches('"').to_string();
+    let raw_target = state.target.trim();
+    let value = || raw_target.trim_matches('"').to_string();
     match state.kind {
         0 => Target::Program {
-            path: value,
+            path: value(),
             arguments: state.arguments.clone(),
             working_dir: state.working_dir.trim().trim_matches('"').to_string(),
             elevated: state.elevated,
             show: ShowMode::from_index(state.show_mode),
         },
-        1 => Target::File { path: value },
-        2 => Target::Folder { path: value },
-        3 => {
-            let raw_url = raw_target.trim();
-            Target::Url {
-                url: normalize_url(raw_url).unwrap_or_else(|| raw_url.to_string()),
-            }
-        }
+        1 => Target::File { path: value() },
+        2 => Target::Folder { path: value() },
+        3 => Target::Url {
+            url: normalize_url(raw_target).unwrap_or_else(|| raw_target.to_string()),
+        },
         4 => Target::Shortcut {
-            path: value,
+            path: value(),
             show: ShowMode::from_index(state.show_mode),
         },
-        5 => Target::App { aumid: value },
+        5 => Target::App { aumid: value() },
         6 => Target::SystemAction {
             action: SystemAction::from_index(state.system_action_index),
         },
@@ -597,7 +585,24 @@ pub(super) fn is_editor_dirty(state: &EditorState) -> bool {
     let Some(original) = state.original.as_ref() else {
         return false;
     };
-    build_entry_draft_unchecked(state) != *original
+    // Compare large buffers in place. An unchanged link needs no re-parsing.
+    if state.editing_id != original.id
+        || state.collection_id != original.collection_id
+        || state.position != original.position
+        || state.name.trim() != original.name
+        || state.aliases != original.aliases
+        || state.notes != original.notes
+        || state.icon_bytes != original.icon
+    {
+        return true;
+    }
+    if state.kind == 3
+        && let Target::Url { url } = &original.target
+    {
+        let raw = state.target.trim();
+        return raw != url && normalize_url_input(raw).as_deref() != Some(url.as_str());
+    }
+    build_target(state) != original.target
 }
 
 /// Builds, normalizes, and validates an `Entry` for persistence via `Store::save_entry`.
@@ -642,6 +647,13 @@ pub(super) fn prepare_entry_for_save(
 
     let mut entry = build_entry_draft_unchecked(state);
 
+    if let Target::Url { url } = &entry.target
+        && entry.name.is_empty()
+    {
+        entry.target.validate().map_err(|e| e.to_string())?;
+        entry.name = raptim_core::importing::link_name(url);
+    }
+
     if matches!(&entry.target, Target::Keystroke { .. }) {
         entry.target.validate().map_err(|e| e.to_string())?;
     }
@@ -685,13 +697,13 @@ pub(super) fn prepare_entry_for_save(
 
 /// Whether explicit save should trigger an online favicon fetch in the background.
 /// Respects offline-first policy: only after saving a new URL, a changed URL, a URL whose
-/// custom icon was cleared to default, or when the user explicitly clicked "Web" (`force_refetch`).
+/// custom icon was cleared to default, or when the user explicitly requested a reset.
 pub(super) fn should_fetch_url_favicon(
     saved: &Entry,
     original: Option<&Entry>,
     force_refetch: bool,
 ) -> bool {
-    if !matches!(saved.target, Target::Url { .. }) || !saved.icon.is_empty() {
+    if !saved.target.is_web_url() || !saved.icon.is_empty() {
         return false;
     }
     if force_refetch {
@@ -706,11 +718,7 @@ pub(super) fn should_fetch_url_favicon(
 
 /// Whether explicit save should trigger background local native icon extraction.
 pub(super) fn should_extract_local_icon(saved: &Entry) -> bool {
-    saved.icon.is_empty()
-        && !matches!(
-            saved.target,
-            Target::Url { .. } | Target::SystemAction { .. } | Target::Keystroke { .. }
-        )
+    saved.icon.is_empty() && saved.target.supports_local_icon()
 }
 
 /// Resolves the current target (or `.lnk` target) to an existing PE icon container if available.

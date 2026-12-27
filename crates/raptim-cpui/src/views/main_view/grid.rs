@@ -19,7 +19,7 @@ use raptim_core::{
     icons::{IconKey, target_physical_edge},
     menus::MenuKind,
     model::{Entry, LayoutMode, Target},
-    paths, platform,
+    paths,
     session::{GridLayout, nav_collection_drop_mode},
 };
 use std::collections::{HashMap, HashSet};
@@ -318,6 +318,33 @@ pub(crate) fn grid_area_width(surface_w: f32, waterfall: bool, hide_frame: bool)
     (surface_w - chrome_w).max(0.0)
 }
 
+fn build_grid_layout(app: &CpuiApp, columns: usize, row_height: i32) -> GridLayout {
+    let sections: Vec<_> = app
+        .grid_categories()
+        .map(|c| (c.id, c.name.as_str(), app.category_entry_ids(c.id).len()))
+        .collect();
+    GridLayout::build_folded(
+        &sections,
+        columns,
+        row_height,
+        HEADER_HEIGHT_PX,
+        app.settings.hide_category_rail && sections.len() > 1,
+        app.main_view.batch_mode,
+        &app.browsing.collapsed,
+    )
+}
+
+fn linked_display_path(app: &CpuiApp, category: i64) -> String {
+    app.settings
+        .linked_folder(category)
+        .map(|path| {
+            paths::absolute(path, &app.data_dir)
+                .to_string_lossy()
+                .into_owned()
+        })
+        .unwrap_or_default()
+}
+
 /// Renders the main item browsing area (Grid / Regular List / Compact List, standard or waterfall).
 #[inline(never)]
 pub(super) fn render_entry_area(
@@ -342,11 +369,8 @@ pub(super) fn render_entry_area(
     let waterfall = app.settings.hide_category_rail;
     let hide_frame = app.settings.hide_workspace_frame;
     let grid_scope = (app.group, app.collection, waterfall);
-    if app
-        .main_view
-        .last_grid_scope
-        .is_some_and(|prev| prev != grid_scope)
-    {
+    let scope_changed = app.main_view.last_grid_scope != Some(grid_scope);
+    if scope_changed && app.main_view.last_grid_scope.is_some() {
         app.main_view.pending_grid_scroll = Some(0.0);
         app.main_view.last_grid_scroll_offset = 0.0;
     }
@@ -356,64 +380,6 @@ pub(super) fn render_entry_area(
         || app.main_view.inline_edit.is_some()
         || app.tools_state.any_open();
     let sortable = !app.main_view.busy && !batch_mode && !interacting;
-
-    // Build sections & ordered flat `grid_ids` matching `GridLayout`
-    let categories: Vec<(i64, String, bool, String)> = if waterfall {
-        app.collections
-            .iter()
-            .filter(|c| c.parent_id == Some(app.group))
-            .map(|c| {
-                let linked_path = app
-                    .settings
-                    .linked_folder(c.id)
-                    .map(|p| {
-                        paths::absolute(p, &app.data_dir)
-                            .to_string_lossy()
-                            .into_owned()
-                    })
-                    .unwrap_or_default();
-                (c.id, c.name.clone(), !linked_path.is_empty(), linked_path)
-            })
-            .collect()
-    } else {
-        app.collections
-            .iter()
-            .filter(|c| c.id == app.collection)
-            .map(|c| {
-                let linked_path = app
-                    .settings
-                    .linked_folder(c.id)
-                    .map(|p| {
-                        paths::absolute(p, &app.data_dir)
-                            .to_string_lossy()
-                            .into_owned()
-                    })
-                    .unwrap_or_default();
-                (c.id, c.name.clone(), !linked_path.is_empty(), linked_path)
-            })
-            .collect()
-    };
-
-    let show_headers = waterfall && categories.len() > 1;
-    let mut section_entries: Vec<(i64, String, bool, String, Vec<i64>)> =
-        Vec::with_capacity(categories.len());
-    let mut grid_ids: Vec<i64> = Vec::new();
-    let mut linked_by_cat: HashMap<i64, (bool, String)> = HashMap::new();
-
-    for (cat_id, name, linked, linked_path) in categories {
-        linked_by_cat.insert(cat_id, (linked, linked_path.clone()));
-        let ids: Vec<i64> = app
-            .entries
-            .iter()
-            .filter(|e| e.collection_id == cat_id)
-            .map(|e| e.id)
-            .collect();
-        let is_collapsed = show_headers && app.browsing.collapsed.contains(&cat_id);
-        if !is_collapsed {
-            grid_ids.extend(&ids);
-        }
-        section_entries.push((cat_id, name, linked, linked_path, ids));
-    }
 
     // Determine viewport width and adaptive column count deterministically from the current
     // surface width so horizontal drag-resizing and post-collapse remounts never lag by a frame.
@@ -432,19 +398,29 @@ pub(super) fn render_entry_area(
         show_icon_labels,
     );
 
-    let layout_input: Vec<(i64, &str, usize)> = section_entries
-        .iter()
-        .map(|(id, name, _, _, ids)| (*id, name.as_str(), ids.len()))
-        .collect();
-    let layout = GridLayout::build_folded(
-        &layout_input,
-        columns,
-        row_height,
-        HEADER_HEIGHT_PX,
-        show_headers,
-        batch_mode,
-        &app.browsing.collapsed,
-    );
+    // Reuse the same row map for paint, scrolling and navigation until its inputs change.
+    // Snapshot refresh invalidates the metrics even when counts and IDs stay the same.
+    let metrics = (columns, row_height, batch_mode);
+    let mut layout = std::mem::take(&mut app.main_view.last_grid_layout);
+    let mut grid_ids = std::mem::take(&mut app.main_view.last_grid_ids);
+    if scope_changed
+        || app.main_view.last_grid_metrics != Some(metrics)
+        || layout
+            .sections
+            .iter()
+            .any(|s| s.collapsed != app.browsing.collapsed.contains(&s.category_id))
+    {
+        layout = build_grid_layout(app, columns, row_height);
+        grid_ids.clear();
+        grid_ids.reserve(layout.total_items);
+        for c in app.grid_categories() {
+            if !layout.has_headers || !app.browsing.collapsed.contains(&c.id) {
+                grid_ids.extend_from_slice(app.category_entry_ids(c.id));
+            }
+        }
+        app.main_view.last_grid_metrics = Some(metrics);
+    }
+    let show_headers = layout.has_headers;
 
     // Sync viewport icons (bounded <= 224)
     let viewport_h = app.main_view.last_grid_viewport_h.max(360.0);
@@ -559,10 +535,8 @@ pub(super) fn render_entry_area(
                 app.main_view.pending_grid_scroll = None;
                 app.main_view.last_grid_scroll_offset = 0.0;
                 let target_cat = app.collection;
-                let (linked, linked_path) = linked_by_cat
-                    .get(&target_cat)
-                    .cloned()
-                    .unwrap_or((false, String::new()));
+                let linked = app.settings.is_linked_category(target_cat);
+                let linked_path = linked_display_path(app, target_cat);
 
                 let (_, empty_resp) = ui
                     .column()
@@ -612,8 +586,8 @@ pub(super) fn render_entry_area(
                                 .text_color(palette.muted)
                                 .text_align(Align::Center);
                             ui.text(i18n::t(
-                                "也可以直接拖入文件、快捷方式或网址",
-                                "You can also drop files, shortcuts, or URLs here",
+                                "也可以直接拖入文件、快捷方式或链接",
+                                "You can also drop files, shortcuts, or links here",
                             ))
                             .text_size(12)
                             .text_color(palette.muted)
@@ -726,10 +700,7 @@ pub(super) fn render_entry_area(
                     for (row_idx, row) in layout.rows[row_start..row_end].iter().enumerate() {
                         let abs_row_idx = row_start + row_idx;
                         let row_h = (row.y_end - row.y_start).max(1) as f32;
-                        let (cat_linked, cat_linked_path) = linked_by_cat
-                            .get(&row.category_id)
-                            .cloned()
-                            .unwrap_or((false, String::new()));
+                        let cat_linked = app.settings.is_linked_category(row.category_id);
 
                         if row.spacer {
                             ui.row().w_fill().h(row_h);
@@ -737,6 +708,7 @@ pub(super) fn render_entry_area(
                         }
 
                         if row.is_header {
+                            let cat_linked_path = linked_display_path(app, row.category_id);
                             let selected_count =
                                 selected_counts.get(&row.category_id).copied().unwrap_or(0);
                             ui.key(("whdr", row.category_id), |ui| {
@@ -1244,10 +1216,8 @@ pub(super) fn render_entry_area(
                     if y0 < scroll_offset && y1 > scroll_offset {
                         let sticky_top = (y1 - HEADER_HEIGHT_PX as f32 - scroll_offset).min(0.0);
                         sticky_bottom = (sticky_top + HEADER_HEIGHT_PX as f32).max(0.0);
-                        let (cat_linked, cat_linked_path) = linked_by_cat
-                            .get(&sec.category_id)
-                            .cloned()
-                            .unwrap_or((false, String::new()));
+                        let cat_linked = app.settings.is_linked_category(sec.category_id);
+                        let cat_linked_path = linked_display_path(app, sec.category_id);
                         let selected_count =
                             selected_counts.get(&sec.category_id).copied().unwrap_or(0);
                         ui.column()
@@ -1572,18 +1542,7 @@ pub(super) fn render_entry_area(
             app.browsing.collapsed.insert(cat_id);
         }
         // Anchor scroll smoothly using `GridLayout::anchored_scroll_y`
-        let next_layout = GridLayout::build_folded(
-            &section_entries
-                .iter()
-                .map(|(id, name, _, _, ids)| (*id, name.as_str(), ids.len()))
-                .collect::<Vec<_>>(),
-            columns,
-            row_height,
-            HEADER_HEIGHT_PX,
-            show_headers,
-            batch_mode,
-            &app.browsing.collapsed,
-        );
+        let next_layout = build_grid_layout(app, columns, row_height);
         let anchored_neg = next_layout.anchored_scroll_y(
             &app.main_view.last_grid_layout,
             cat_id,
@@ -1657,7 +1616,7 @@ pub(super) fn handle_entry_pointer_click(
         .and_then(|slot| app.entries.get(slot.index))
         .is_some_and(|e| app.settings.is_linked_category(e.collection_id));
 
-    let native_mods = platform::key_modifiers();
+    let native_mods = app.native_key_modifiers();
     let multi = ctrl || shift || (native_mods & 6 != 0);
     if multi && !app.main_view.batch_mode {
         if linked {
@@ -1716,6 +1675,45 @@ pub(super) fn handle_entry_pointer_click(
             },
         );
     }
+}
+
+/// Narrow a short, unbroken name only if the normal wrap would strand its last character.
+/// CPUI still wraps the original text, preserving accessibility and Unicode boundaries.
+fn grid_label_width(ui: &mut Ui<'_>, name: &str, cell: Sizing) -> Sizing {
+    let Sizing::Fixed(cell_width) = cell else {
+        return Sizing::FILL;
+    };
+    if name.len() < 4 || name.len() > 96 || name.contains(' ') {
+        return Sizing::FILL;
+    }
+    let fonts = ui.font_system().clone();
+    let widths = ui.local(("grid_label", name, fonts.revision()), || {
+        if !name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || ('\u{3400}'..='\u{9fff}').contains(&c))
+        {
+            return None;
+        }
+        let count = name.chars().count();
+        if !(4..=32).contains(&count) {
+            return None;
+        }
+        let mid = name.char_indices().nth(count / 2)?.0;
+        let last = name.char_indices().next_back()?.0;
+        let measure = |s| fonts.measure(cpui::Font::ui(12.0), s);
+        let balanced = measure(&name[..mid]).max(measure(&name[mid..])).ceil();
+        Some((measure(name), measure(&name[..last]), balanced))
+    });
+    // The grid card has 4 DIP of padding on each side. CPUI wraps with 0.5 DIP tolerance.
+    let available = cell_width - 8.0 + 0.5;
+    if let Some((full, prefix, balanced)) = widths
+        && full > available
+        && prefix <= available
+        && balanced + 0.5 < prefix
+    {
+        return Sizing::Fixed(balanced);
+    }
+    Sizing::FILL
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1781,12 +1779,13 @@ fn render_grid_item(
                             .justify_start()
                             .overflow_hidden()
                             .children(|ui| {
+                                let width = grid_label_width(ui, &entry.name, cell_w);
                                 ui.text(&entry.name)
                                     .text_size(12)
                                     .text_color(palette.foreground)
                                     .text_align(Align::Center)
                                     .line_clamp(2)
-                                    .w_fill();
+                                    .w(width);
                             });
                     }
                 });

@@ -69,7 +69,12 @@ fn run_benchmarks() -> Result<(), Box<dyn Error>> {
     fs::create_dir_all(&root)?;
 
     println!("ENV\trustc\t{}", env!("RAPTIM_RUST_VERSION"));
-    println!("ENV\ttarget\tx86_64-pc-windows-msvc");
+    let abi = if cfg!(target_env = "gnu") {
+        "gnu"
+    } else {
+        "msvc"
+    };
+    println!("ENV\ttarget\t{}-pc-windows-{abi}", std::env::consts::ARCH);
     if let Ok(cpu) = std::env::var("PROCESSOR_IDENTIFIER") {
         println!("ENV\tcpu\t{cpu}");
     }
@@ -77,11 +82,24 @@ fn run_benchmarks() -> Result<(), Box<dyn Error>> {
     println!("ENV\truns\t{RUNS}");
     println!("ENV\tp95\tlinear interpolation, (n-1)*0.95");
 
+    let mut links = String::new();
+    for i in 0..500 {
+        links.push_str(&format!(
+            "https://example.com/docs/{i}?q=Raptim#section\r\n"
+        ));
+    }
+    measure("url_drop_parse_500", || {
+        let start = Instant::now();
+        let entries = raptim::importing::url_entries(black_box(&links), 1).expect("parse links");
+        assert_eq!(black_box(entries).len(), 500);
+        start.elapsed()
+    });
+
     for count in [300, 1000] {
         let dataset = make_dataset(count)?;
         println!("ENV\ticon_png_bytes_{count}\t{}", dataset.icon.len());
         let db_path = root.join(format!("dataset-{count}.db"));
-        let store = create_store(&db_path, &dataset.entries)?;
+        let mut store = create_store(&db_path, &dataset.entries)?;
         bench_open(count, &db_path)?;
         bench_meta(count, &db_path)?;
         bench_search(count, &dataset.entries)?;
@@ -89,6 +107,12 @@ fn run_benchmarks() -> Result<(), Box<dyn Error>> {
         bench_icons(count, &store, &dataset.entries)?;
         bench_projection(count, &dataset.entries, &db_path)?;
         bench_export_validate(count, &store)?;
+        let existing_link = &dataset.entries[3..4];
+        measure(&format!("duplicate_link_{count}"), || {
+            let start = Instant::now();
+            assert_eq!(store.add_entries(existing_link).unwrap(), (0, 1));
+            start.elapsed()
+        });
 
         if count == 300 {
             bench_add_entries(&root, &dataset.entries)?;

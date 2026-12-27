@@ -403,11 +403,14 @@ fn run_at_with_launch(
             icon_sink.send(AppEvent::IconsDecoded);
         }),
         icon_index: HashMap::new(),
+        category_entries: HashMap::new(),
         has_icon: HashSet::new(),
         icon_revs: HashMap::new(),
         icon_rev_counter: 1,
         visible_icons: HashSet::new(),
         collection_names: HashMap::new(),
+        #[cfg(test)]
+        test_desktop: None,
         policy,
         protection_cache,
         native_epoch,

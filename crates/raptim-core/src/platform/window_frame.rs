@@ -1111,19 +1111,28 @@ pub fn topmost(window: NativeWindow, enabled: bool) {
         if (ex & WS_EX_TOPMOST.0 as isize != 0) == enabled {
             return;
         }
-        let _ = SetWindowPos(
-            hwnd,
-            Some(if enabled {
-                HWND_TOPMOST
-            } else {
-                HWND_NOTOPMOST
-            }),
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-        );
+        let order = if enabled {
+            HWND_TOPMOST
+        } else {
+            HWND_NOTOPMOST
+        };
+        // A newly created hidden HWND can report success before its topmost bit changes.
+        // Check the actual style before retrying once, without activating the window.
+        let apply = |order| {
+            SetWindowPos(
+                hwnd,
+                Some(order),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            )
+        };
+        if apply(order).is_ok() && enabled && !is_topmost(window) && !is_native_visible(window) {
+            let _ = apply(HWND_NOTOPMOST);
+            let _ = apply(HWND_TOPMOST);
+        }
         if let Some(state) = ensure_frame_state(hwnd) {
             enable_custom_frame_with(hwnd, state);
         }

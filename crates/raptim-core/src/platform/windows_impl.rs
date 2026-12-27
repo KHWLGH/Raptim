@@ -83,6 +83,34 @@ pub(super) fn hwnd_from_native(window: NativeWindow) -> Option<HWND> {
     (window != 0).then_some(HWND(window as *mut core::ffi::c_void))
 }
 
+fn quote_win_arg(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 4);
+    out.push('"');
+    let mut backslashes = 0usize;
+    for ch in text.chars() {
+        if ch == '\\' {
+            backslashes += 1;
+        } else if ch == '"' {
+            for _ in 0..(backslashes * 2 + 1) {
+                out.push('\\');
+            }
+            out.push('"');
+            backslashes = 0;
+        } else {
+            for _ in 0..backslashes {
+                out.push('\\');
+            }
+            out.push(ch);
+            backslashes = 0;
+        }
+    }
+    for _ in 0..(backslashes * 2) {
+        out.push('\\');
+    }
+    out.push('"');
+    out
+}
+
 #[path = "autostart.rs"]
 mod autostart;
 #[path = "clipboard.rs"]
@@ -132,6 +160,7 @@ pub use clipboard::set_clipboard_text;
 pub use dialogs::{
     error_message_box, pick_file, pick_file_with_filters, pick_files, pick_folder, save_file,
 };
+pub(crate) use discovery::load_shortcut;
 pub use discovery::{
     DiscoveredApp, discover_installed_entries, icon_for, installed_apps, shell_icon,
 };
@@ -180,8 +209,10 @@ pub fn show_menu(
     os_scale: f32,
     dark: bool,
 ) -> Option<u32> {
-    fluent_menu::show(window, items, scale, os_scale, dark)
+    show_menu_at(window, items, scale, os_scale, dark, None)
 }
+
+pub use fluent_menu::show as show_menu_at;
 
 #[cfg(test)]
 mod tests {
@@ -250,7 +281,48 @@ mod tests {
     }
 
     #[test]
+    fn missing_protocol_handler_reports_only_the_scheme_and_never_offers_relocation() {
+        let target = Target::Url {
+            url: "steam://run/730?token=private".into(),
+        };
+        for code in [2, 3, 1155] {
+            let error = executor::shell_launch_error(&target, code);
+            assert!(!error.relocatable());
+            assert!(error.message().contains("steam"));
+            assert!(!error.message().contains("private"));
+        }
+        assert_eq!(
+            executor::shell_launch_error(&target, 5),
+            LaunchError::Denied
+        );
+        let file = Target::File {
+            path: r"C:\test.txt".into(),
+        };
+        assert_eq!(
+            executor::shell_launch_error(&file, 1155),
+            LaunchError::NoAssociation
+        );
+    }
+
+    #[test]
     fn sanitizes_urls_before_shell_execute() {
+        for link in [
+            "STEAM://run/730//+Map%20Test/",
+            "vscode://file/C:/Work/App.rs:42",
+            "custom://Open/A/../B//?id=ABC%2Fxyz#Part",
+            "ms-settings:display",
+            "mailto:me@example.com?subject=Hello%20World",
+        ] {
+            assert_eq!(sanitized_url_for_shell(link).unwrap(), link);
+        }
+        for link in [
+            "steam://run/7 30",
+            "steam://run/1\r\nIconFile=test",
+            "data://html",
+            "C://tool.exe",
+        ] {
+            assert!(sanitized_url_for_shell(link).is_err());
+        }
         assert_eq!(
             sanitized_url_for_shell("https://example.com/a?b=1").unwrap(),
             "https://example.com/a?b=1"
@@ -323,6 +395,91 @@ mod tests {
             assert!(!take_sized(native));
 
             let _ = DestroyWindow(hwnd);
+        }
+    }
+
+    #[test]
+    fn ui_flow_docking_and_topmost_keep_owner_and_child_hidden_and_inactive() {
+        use crate::{docking::CollapsedAppearance, windowing::Rect};
+
+        struct HiddenWindow(HWND);
+        impl Drop for HiddenWindow {
+            fn drop(&mut self) {
+                unsafe {
+                    let _ = DestroyWindow(self.0);
+                }
+            }
+        }
+
+        // Exercise real HWNDs without WS_VISIBLE, activation or desktop input.
+        let size = (396, 540);
+        let create_hidden = || {
+            HiddenWindow(unsafe {
+                CreateWindowExW(
+                    WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+                    w!("STATIC"),
+                    PCWSTR::null(),
+                    WS_POPUP,
+                    0,
+                    0,
+                    size.0 as i32,
+                    size.1 as i32,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .expect("create hidden launcher test window")
+            })
+        };
+        let owner = create_hidden();
+        let child = create_hidden();
+        let (hwnd, child_hwnd) = (owner.0, child.0);
+        let native = hwnd.0 as NativeWindow;
+        let child_native = child_hwnd.0 as NativeWindow;
+        let work = Rect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1040,
+        };
+        launcher_window(native, size, 1.0);
+        // Simulate a host rewriting its cached extended styles after decoration.
+        unsafe {
+            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+            let rewritten = (ex & !WS_EX_TOOLWINDOW.0) | WS_EX_APPWINDOW.0;
+            assert_ne!(SetWindowLongPtrW(hwnd, GWL_EXSTYLE, rewritten as isize), 0);
+        }
+        for (pinned, x, appearance) in [
+            (true, 0, CollapsedAppearance::Normal),
+            (false, 1 - size.0 as i32, CollapsedAppearance::StripOnly),
+        ] {
+            topmost(native, pinned);
+            assert_eq!(is_topmost(native), pinned, "launcher before setting owner");
+            topmost(child_native, pinned);
+            set_owner(child_native, native);
+            move_clipped(native, (x, work.y), work, size, 1.0);
+            finish_edge_motion(native);
+            set_collapsed_appearance(native, appearance);
+            assert_eq!(
+                unsafe { GetWindowLongPtrW(child_hwnd, GWLP_HWNDPARENT) },
+                native
+            );
+            for handle in [hwnd, child_hwnd] {
+                let window = handle.0 as NativeWindow;
+                let ex = unsafe { GetWindowLongPtrW(handle, GWL_EXSTYLE) } as u32;
+                assert_ne!(ex & WS_EX_TOOLWINDOW.0, 0);
+                assert_ne!(ex & WS_EX_NOACTIVATE.0, 0);
+                assert_eq!(ex & WS_EX_APPWINDOW.0, 0);
+                assert_eq!(
+                    is_topmost(window),
+                    pinned,
+                    "owner={} ex={ex:x}",
+                    handle == hwnd
+                );
+                assert!(!is_native_visible(window));
+                assert_ne!(unsafe { GetForegroundWindow() }, handle);
+            }
         }
     }
 

@@ -16,7 +16,7 @@ use raptim_core::{
     i18n,
     model::{Settings, step_ui_scale_percent},
     platform::{self, EdgeWatchConfig, MonitorInfo, MouseHookConfig, NativeWindow, SummonTrigger},
-    policy::{AutoHideGuard, Protection, ShowSource, decide},
+    policy::{AutoHideGuard, Protection, ShowSource, Signals, decide},
     session::{self, DragState, MainWindowPhase, WindowState},
     windowing::{self, Rect, ScaleMode},
 };
@@ -711,6 +711,10 @@ impl CpuiApp {
     }
 
     fn resolve_monitor_for_anchor(&self, anchor: &DockAnchor) -> Option<MonitorInfo> {
+        #[cfg(test)]
+        if let Some(desktop) = &self.test_desktop {
+            return desktop.monitor.clone();
+        }
         platform::monitor_info_for_name(&anchor.monitor)
             .or_else(|| platform::monitor_info_for_rect(anchor.visible))
     }
@@ -1105,6 +1109,13 @@ impl CpuiApp {
         }
         if self.pending_edge_reveal {
             return false;
+        }
+        // The raw mouse watcher deliberately ignores held buttons. Only a negotiated OLE
+        // drag over the visible launcher strip can request a reveal while a button is held.
+        if self.drop_reveal_deadline().is_some_and(|at| now >= at) {
+            self.main_view.drop_reveal = None;
+            self.reveal_hovered_edge(app);
+            return true;
         }
         let sizing = platform::is_sizing(hwnd);
         if sizing {
@@ -1530,6 +1541,17 @@ impl CpuiApp {
             && !self.auto_hide_guard(app).blocks_focus_loss_hide()
     }
 
+    fn drop_reveal_deadline(&self) -> Option<Instant> {
+        let (deadline, generation) = self.main_view.drop_reveal?;
+        (self.main_view.drop_hover
+            && self.phase.is_collapsed()
+            && self.settings.edge_hover_reveal
+            && !self.pending_edge_reveal
+            && generation == self.edge_watch_gen
+            && self.policy.protection() == Protection::Normal)
+            .then_some(deadline)
+    }
+
     pub fn schedule_interaction(&mut self, app: &AppControl<'_>) {
         let visible = self.is_main_visible(app);
         let docked = self.phase.dock_anchor().is_some();
@@ -1567,7 +1589,13 @@ impl CpuiApp {
             }
             return;
         }
-        // Collapsed dock is watched exclusively by `EdgeWatcher` (Raw Input 0 Hz at rest).
+        if let Some(deadline) = self.drop_reveal_deadline() {
+            if let Some(sched) = &mut self.scheduler {
+                sched.set_interaction_once(deadline);
+            }
+            return;
+        }
+        // At rest the collapsed dock is watched by `EdgeWatcher` (Raw Input 0 Hz).
         // Expanded dock avoids 62.5 Hz polling: parks at 0 Hz when auto-collapse is blocked
         // (pinned / search / modal / child), uses a gentle 250 ms fallback while the pointer
         // rests inside (paired with instant `WM_MOUSELEAVE` wakeup), and schedules a single
@@ -1651,11 +1679,19 @@ impl CpuiApp {
         }
     }
 
+    fn foreground_signals(&mut self) -> Signals {
+        #[cfg(test)]
+        if let Some(desktop) = &self.test_desktop {
+            return desktop.signals;
+        }
+        platform::collect_signals(&self.settings, &mut self.protection_cache)
+    }
+
     pub fn evaluate(&mut self, app: &mut AppControl<'_>) {
         if let Some(sched) = &mut self.scheduler {
             sched.cancel_eval_debounce();
         }
-        let mut signals = platform::collect_signals(&self.settings, &mut self.protection_cache);
+        let mut signals = self.foreground_signals();
         signals.auxiliary_open = self.auto_hide_guard(app).auxiliary_open();
         signals.bypass = self.policy.bypass();
         let hold = signals.hold_release();
@@ -1868,6 +1904,8 @@ impl CpuiApp {
     }
 
     pub fn hide_windows(&mut self, app: &mut AppControl<'_>) {
+        self.main_view.drop_hover = false;
+        self.main_view.drop_reveal = None;
         self.clear_grid_focus();
         self.settings_state.recording_hotkey = false;
         self.settings_state.recording_pin_shortcut = false;

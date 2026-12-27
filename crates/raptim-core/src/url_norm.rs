@@ -277,7 +277,7 @@ fn preprocess(input: &str) -> Cow<'_, str> {
     )
 }
 
-fn split_scheme(input: &str) -> Option<(Cow<'_, str>, &str)> {
+pub(crate) fn split_scheme(input: &str) -> Option<(Cow<'_, str>, &str)> {
     let bytes = input.as_bytes();
     if bytes.is_empty() || !bytes[0].is_ascii_alphabetic() {
         return None;
@@ -301,6 +301,40 @@ fn split_scheme(input: &str) -> Option<(Cow<'_, str>, &str)> {
         }
     }
     None
+}
+
+pub(crate) fn is_web_url(input: &str) -> bool {
+    input.split_once(':').is_some_and(|(scheme, _)| {
+        scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
+    })
+}
+
+pub(crate) fn parse_web_url(input: &str) -> Option<Url> {
+    let url = Url::parse(input).ok()?;
+    (matches!(url.scheme(), "http" | "https") && url.has_host()).then_some(url)
+}
+
+/// The part after the colon belongs to the application. In particular, Steam's
+/// double slashes, opaque IDs, percent escapes and query strings must round trip.
+/// Single-letter schemes conflict with Windows drives. Without "//" accept only
+/// known forms, so titles and host:port pairs don't turn into application links.
+pub fn app_scheme(input: &str) -> Option<Cow<'_, str>> {
+    let (scheme, rest) = split_scheme(input)?;
+    if scheme.len() == 1 {
+        return None;
+    }
+    let valid = match scheme.as_ref() {
+        "http" | "https" | "file" | "shell" | "javascript" | "vbscript" | "data" | "about"
+        | "blob" | "res" | "ms-msdt" | "ms-appinstaller" | "search" | "search-ms"
+        | "powershell" | "cmd" => false,
+        "ms-settings" | "mailto" if !rest.starts_with('/') => true,
+        "tel" | "sms" | "magnet" | "spotify" | "sip" if !rest.starts_with('/') => !rest.is_empty(),
+        "ftp" => rest.starts_with("//") && Url::parse(input).is_ok_and(|url| url.has_host()),
+        _ => rest
+            .strip_prefix("//")
+            .is_some_and(|body| !body.trim_start_matches(['/', '?', '#']).is_empty()),
+    };
+    valid.then_some(scheme)
 }
 
 /// Validates and classifies an already-canonical ASCII `http://` or `https://` URL without any

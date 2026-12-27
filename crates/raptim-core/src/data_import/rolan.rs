@@ -510,10 +510,11 @@ mod tests {
     fn absolute_and_scheme_targets_are_left_alone() {
         let dir = tempfile::tempdir().unwrap();
         let cfg_path = dir.path().join("Rolan.cfg");
-        let payloads: [&[u8]; 3] = [
+        let payloads: [&[u8]; 4] = [
             br#"Title:"Abs",Path:"C:\Tools\app.exe",IcoPath:"C:\Tools\app.exe",Parm:"",Count:"0","#,
             br#"Title:"App",Path:"shell:AppsFolder\Example.App_1!Entry",IcoPath:"",Parm:"",Count:"0","#,
             br#"Title:"Site",Path:"https://example.com/a?b=1",IcoPath:"",Parm:"",Count:"0","#,
+            br#"Title:"Game",Path:"steam://run/730//%20%2F/",IcoPath:"",Parm:"",Count:"0","#,
         ];
         let chunks: Vec<String> = payloads
             .iter()
@@ -527,7 +528,7 @@ mod tests {
 
         let data = parse_rolan_cfg(&cfg_path).unwrap();
         let entries = &data.categories[0].entries;
-        assert_eq!(entries.len(), 3, "{:?}", data.warnings);
+        assert_eq!(entries.len(), 4, "{:?}", data.warnings);
         assert!(
             matches!(&entries[0].target, Target::Program { path, .. } if path == r"C:\Tools\app.exe")
         );
@@ -541,6 +542,9 @@ mod tests {
         assert!(
             matches!(&entries[2].target, Target::Url { url } if url == "https://example.com/a?b=1")
         );
+        assert!(
+            matches!(&entries[3].target, Target::Url { url } if url == "steam://run/730//%20%2F/")
+        );
     }
 
     #[test]
@@ -548,7 +552,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let cfg_path = dir.path().join("Rolan.cfg");
         let payloads: [&[u8]; 2] = [
-            br#"Title:"Custom",Path:"myapp://open?id=1",IcoPath:"",Parm:"",Count:"0","#,
+            br#"Title:"Blocked",Path:"file:///C:/game.exe",IcoPath:"",Parm:"",Count:"0","#,
             br#"Title:"Folder",Path:"%rp%\docs",IcoPath:"",Parm:"",Count:"0","#,
         ];
         let chunks: Vec<String> = payloads

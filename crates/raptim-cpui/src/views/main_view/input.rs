@@ -3,14 +3,16 @@
 
 use super::{
     MainModal, MainModalKind, MainViewState, NavFocus, close_search_and_restore, emit,
-    enter_batch_mode, exit_batch_mode, open_inline_rename, open_search_with_text,
-    remove_entries_with_undo, selectable_ids_for_view,
+    enter_batch_mode, exit_batch_mode, open_inline_rename, open_search, remove_entries_with_undo,
+    selectable_ids_for_view,
 };
-use crate::state::{CpuiApp, UiCommand};
+use crate::state::{CpuiApp, EntryAction, UiCommand};
 use crate::ui_helpers::{TreeKeyStep, step_category_tree};
 use cpui::{Key, KeyCode, Shortcut, Ui};
 use raptim_core::{
-    hotkey, i18n, platform,
+    hotkey, i18n,
+    menus::MenuKind,
+    model::Target,
     session::{GridLayout, GridNav, SearchScope},
 };
 
@@ -212,7 +214,7 @@ pub(super) fn handle_keyboard(app: &mut CpuiApp, ui: &mut Ui<'_>, composing_bloc
         if !committed.is_empty() && !committed.chars().any(char::is_control) {
             let owned = committed.to_string();
             ui.clear_text();
-            open_search_with_text(app, owned);
+            open_search(app, Some(owned));
             return;
         }
     }
@@ -228,7 +230,7 @@ pub(super) fn handle_keyboard(app: &mut CpuiApp, ui: &mut Ui<'_>, composing_bloc
 
     let shortcuts: Vec<Shortcut> = ui.input().shortcuts.clone();
     let any_alt = shortcuts.iter().any(|s| s.mods.alt);
-    let win_held = platform::key_modifiers() & 8 != 0;
+    let win_held = app.native_key_modifiers() & 8 != 0;
 
     // 1. Active modal arrow navigation (blocks all background launcher shortcuts; Enter/Space
     //    confirmation is handled after modal buttons render).
@@ -244,17 +246,7 @@ pub(super) fn handle_keyboard(app: &mut CpuiApp, ui: &mut Ui<'_>, composing_bloc
 
     // 4. Global Ctrl shortcuts
     if ui.shortcut_pressed(Shortcut::command('f')) {
-        app.main_view.search_from_typing = false;
-        if !app.main_view.search_open {
-            app.main_view.search_saved_selection = app.main_view.selected_id;
-            app.main_view.search_open = true;
-            app.main_view.focus_search_next = true;
-            app.main_view.search_select_all_next = true;
-            app.refresh_search_results();
-        } else {
-            app.main_view.focus_search_next = true;
-            app.main_view.search_select_all_next = true;
-        }
+        open_search(app, None);
         return;
     }
 
@@ -485,7 +477,7 @@ pub(super) fn handle_keyboard(app: &mut CpuiApp, ui: &mut Ui<'_>, composing_bloc
     {
         let owned = seed.to_string();
         ui.clear_text();
-        open_search_with_text(app, owned);
+        open_search(app, Some(owned));
     }
 }
 
@@ -681,6 +673,9 @@ pub(super) fn handle_post_render_keys(
 }
 
 fn handle_search_keys(app: &mut CpuiApp, ui: &mut Ui<'_>, shortcuts: &[Shortcut]) {
+    if shortcuts.is_empty() && ui.input().keys.is_empty() {
+        return;
+    }
     if !app.search_results.is_empty() {
         let down_ok = app.main_view.search_input_focused || ui.key_pressed(Key::Down);
         if down_ok && ui.take_key(Key::Down) {
@@ -704,6 +699,37 @@ fn handle_search_keys(app: &mut CpuiApp, ui: &mut Ui<'_>, shortcuts: &[Shortcut]
         }
     }
 
+    if !app.main_view.batch_mode
+        && let Some(index) = shortcuts.iter().find_map(|shortcut| {
+            if let KeyCode::Char(digit @ '1'..='9') = shortcut.key
+                && *shortcut == Shortcut::new(digit).alt()
+            {
+                return Some(digit as usize - '1' as usize);
+            }
+            None
+        })
+    {
+        ui.clear_text();
+        if let Some(&id) = app.search_results.get(index) {
+            app.main_view.selected_id = id;
+            app.main_view.reveal_selected_search = true;
+            emit(
+                app,
+                UiCommand::LaunchEntry {
+                    id,
+                    elevated: false,
+                    confirmed: false,
+                },
+            );
+        }
+        return;
+    }
+
+    let reveal = shortcuts.contains(&Shortcut::command(Key::Enter));
+    if reveal {
+        // A named shortcut also queues Enter for the focused text input.
+        ui.take_key(Key::Enter);
+    }
     let id = app.main_view.selected_id;
     if id == 0 || !app.search_results.contains(&id) {
         return;
@@ -722,12 +748,46 @@ fn handle_search_keys(app: &mut CpuiApp, ui: &mut Ui<'_>, shortcuts: &[Shortcut]
         return;
     }
 
-    let alt_enter = shortcuts.iter().any(|s| {
-        s.key == KeyCode::Named(Key::Enter) && s.mods.alt && !s.mods.ctrl && !s.mods.shift
-    });
-    let shift_enter = shortcuts.iter().any(|s| {
-        s.key == KeyCode::Named(Key::Enter) && s.mods.shift && !s.mods.ctrl && !s.mods.alt
-    });
+    if shortcuts.contains(&Shortcut::command('k')) {
+        let anchor = app
+            .main_view
+            .search_menu_anchor
+            .filter(|(entry, _)| *entry == id)
+            .map(|(_, pos)| pos)
+            .unwrap_or((ui.window_size().0 * 0.5, super::chrome::TITLEBAR_H));
+        super::chrome::open_context_menu_at(app, MenuKind::Entry, id, Some(anchor));
+        return;
+    }
+    if reveal || shortcuts.contains(&Shortcut::command('c').shift()) {
+        let Some(entry) = app.entry_by_id(id) else {
+            return;
+        };
+        let action = if reveal {
+            if !matches!(
+                entry.target,
+                Target::Program { .. }
+                    | Target::File { .. }
+                    | Target::Folder { .. }
+                    | Target::Shortcut { .. }
+            ) {
+                return;
+            }
+            EntryAction::RevealInExplorer
+        } else {
+            if matches!(
+                entry.target,
+                Target::Keystroke { .. } | Target::SystemAction { .. }
+            ) {
+                return;
+            }
+            EntryAction::CopyTarget
+        };
+        emit(app, UiCommand::EntryAction { id, action });
+        return;
+    }
+
+    let alt_enter = shortcuts.contains(&Shortcut::new(Key::Enter).alt());
+    let shift_enter = shortcuts.contains(&Shortcut::new(Key::Enter).shift());
 
     if alt_enter {
         let _ = ui.take_key(Key::Enter);

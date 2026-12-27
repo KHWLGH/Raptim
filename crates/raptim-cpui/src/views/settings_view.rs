@@ -286,7 +286,7 @@ fn handle_pre_render_keyboard(app: &mut CpuiApp, ui: &mut Ui<'_>, composing_bloc
         ui.clear_focus();
         let is_pin = app.settings_state.recording_pin_shortcut;
         if let Some(&sc) = ui.input().shortcuts.first() {
-            let native_mods = platform::key_modifiers();
+            let native_mods = app.native_key_modifiers();
             match logic::capture_shortcut(sc, native_mods) {
                 CaptureAction::Cancel => {
                     logic::stop_recording(app);

@@ -50,7 +50,7 @@ The main window uses a unified Fluent navigation shell (`palette.navigation`), a
 | Top group bar | Horizontally scrollable top-level groups, plus a trailing **+** button to create a group (no background context menu); overflowing tabs reveal an auto-hiding slim scrollbar in the outer `6 DIP` gutter without overlapping labels or indicators. |
 | Left category sidebar | Subcategories under the selected group with wrapping labels, vertical scrolling, and a bottom **+** button (no background context menu); overflowing lists reveal an auto-hiding slim scrollbar in the outer `6 DIP` gutter; can be toggled via **Hide category sidebar (waterfall)** so single-category groups render as a flat grid and multi-category groups display as titled waterfall sections. |
 | Item view | Grid view (Small 26 px / Medium 34 px / Large 44 px, adapting columns freely to the window width with at least 2 cols on narrow windows), multi-column Tile Cards (24 px icon left + single-line label right), and two single-column list layouts: Standard shows name plus trimmed notes (falling back to target when notes are empty), and Compact shows icon and name on a single tight row. Waterfall mode supports titled category sections and cross-category drag reordering. Clicking shows focus outlines during keyboard navigation without sticky highlight boxes. |
-| Hover tooltip & status bar | Hovering reveals name, full target path/URL, and up to 6 lines of notes. Bottom status messages auto-dismiss after 4.2 seconds (pausing while hovered) and coalesce identical messages. |
+| Hover tooltip & status bar | Hovering reveals name, full path or link, and up to 6 lines of notes. Bottom status messages auto-dismiss after 4.2 seconds (pausing while hovered) and coalesce identical messages. |
 
 Empty categories offer direct **Add item** and **Scan & import** buttons plus drag-and-drop hints.
 
@@ -65,8 +65,8 @@ Click **+** or press `Ctrl+N` to open the editor window (`472 × 492` default, m
 | `Program` | Local executable with optional arguments, working directory, **Run as administrator**, and Run mode (`Normal` / `Maximized` / `Minimized`) |
 | `File` | Any local or UNC file path |
 | `Folder` | Local or network folder |
-| `URL` | Scheme-less domains (e.g. `example.com`) auto-complete to `https://example.com`; only `http://` and `https://` allowed; raw whitespace, quotes, backslashes, and control characters are rejected |
-| `Shortcut` | `.lnk` shortcut path with Run mode (`Normal` / `Maximized` / `Minimized`) |
+| `Link` | Accepts websites and app links. Raptim adds HTTPS to `example.com` and `localhost:8080`. Windows opens links like `steam://run/730`, `vscode://file/C:/Work/Main.rs:42`, `ms-settings:display` and `mailto:me@example.com` with the associated app. |
+| `Shortcut` | A `.lnk` or `.url` file path with Run mode (`Normal` / `Maximized` / `Minimized`). Dropping a resolvable shortcut selects the underlying target type automatically. |
 | `App AUMID` | Opens the in-window `shell:AppsFolder` app picker to select installed Store/UWP apps and extract their icons |
 | `System Action` | 42 Windows actions including Show Desktop, screenshots, locking the screen, volume and media controls, settings and administration tools. Each has a distinct built-in icon. Sign out, restart and shut down require confirmation. |
 | `Keystroke` | Click the keycap box to record, or compose with **Keys** and `Win/Ctrl/Alt/Shift` toggles. Raptim hides before sending keys to the previous window. UIPI can prevent input to elevated windows. |
@@ -76,14 +76,25 @@ Click **+** or press `Ctrl+N` to open the editor window (`472 × 492` default, m
 - **Reserved combinations**: Keystroke items cannot simulate `Win+L` or `Ctrl+Alt+Delete`. To lock the screen, choose **System Action → Lock Screen**.
 
 - **Category picker**: Keyboard-friendly group/category tree (`Enter` to select, `Esc` closes the tree overlay without losing form edits).
-- **Adding and editing items**: Choose the type and category under **Basics**. The target fields change with the type. For programs, **Target & launch** shows arguments, working directory, run mode, and the administrator switch; **Keystroke** uses a streamlined two-row layout with a keycap recorder, searchable full-key picker, and bi-directional modifier toggles (while core parsing continues to accept Chinese and short key aliases). When adding an item, entering a URL starting with `http://` or `https://` automatically switches the type to URL.
+- **Adding and editing items**: Choose the type and category under **Basics**. The target fields change with the type. For programs, **Target & launch** shows arguments, working directory, run mode, and the administrator switch; **Keystroke** uses a streamlined two-row layout with a keycap recorder, searchable full-key picker, and bi-directional modifier toggles (while core parsing continues to accept Chinese and short key aliases). When adding a program, file or folder, paste a complete link into **Target path** to switch to **Link** automatically. To enter a bare domain, choose **Link** first.
+- **Add a Steam game**  Press `Ctrl+N` and paste `steam://rungameid/730` into the empty **Name** field. Raptim fills in the link and keeps focus on the name. Type a game name or press `Ctrl+Enter` to save immediately. Leave the name blank to generate `Steam · 730` for either `steam://run/730` or `steam://rungameid/730`. Dropping a Steam `.url` shortcut keeps the file name. Other links can also use a generated name.
+- **App protocols**  Use links in the form `scheme://content` or common forms such as `ms-settings:`, `mailto:`, `tel:`, `sms:`, `sip:`, `spotify:` and `magnet:`. Raptim preserves app paths, parameters and percent escapes. Encode spaces as `%20`. Links reject raw whitespace, quotes, angle brackets, backslashes, control characters and schemes such as `file:`, `javascript:`, `data:` and `shell:`. If a link fails to open, check the installed app and its protocol association under Windows **Default apps**.
+- **Link icons**  After saving an app link, Raptim reads the associated app’s local icon in the background. When an icon is unavailable, websites show a globe, Windows Settings shows sliders and other app links show an external link arrow.
 - **Search & notes**: Scroll down to enter aliases and notes without expanding a section. **Cancel** and **Add** or **Save** stay at the bottom of the window while you scroll.
-- **Icons, EXE/DLL picker & file drop**: Extracts high-resolution icons from PE resources (including Windows 10/11 `SystemResources\*.mun`) and Shell providers, downscales to 128 px PNG, and automatically strips Explorer's 256 px thumbnail box around legacy 48 px icons (such as `.vbs`). Web URL favicons are fetched on save, external drop (only for newly added URLs), or manual **Refresh icon** (startup icon backfill never connects to the internet). **Browse** and drag-drop onto the editor accept PNG, JPEG, ICO images (up to 16 MB, 4096×4096) as well as `.exe`, `.dll`, `.icl`, `.cpl`, `.scr`, `.ocx`, and `.mun` icon libraries; **EXE/DLL** opens the in-window Fluent icon grid with quick switches for the current target, `shell32.dll`, `imageres.dll`, or any custom PE binary; the third button (**Auto** / **Web** / **App** / **Reset**) re-extracts or resets the icon for the current target type.
+- **Icons, EXE/DLL picker & file drop**: Extracts high-resolution icons from PE resources (including Windows 10/11 `SystemResources\*.mun`) and Shell providers, downscales to 128 px PNG, and automatically strips Explorer's 256 px thumbnail box around legacy 48 px icons (such as `.vbs`). App links can use imported shortcut icons or the local handler's icon via **Auto**. Website favicons are fetched on save, external drop (only for newly added URLs), or manual **Refresh icon** (startup icon backfill never connects to the internet). **Browse** and drag-drop onto the editor accept PNG, JPEG, ICO images (up to 16 MB, 4096×4096) as well as `.exe`, `.dll`, `.icl`, `.cpl`, `.scr`, `.ocx`, and `.mun` icon libraries; **EXE/DLL** opens the in-window Fluent icon grid with quick switches for the current target, `shell32.dll`, `imageres.dll`, or any custom PE binary; the third button (**Auto** / **App** / **Reset**) re-extracts or resets the icon for the current target type.
 - **Unsaved changes guard**: Prompts before discarding modified fields; `Ctrl+Enter` saves immediately.
 
 ### Drag-and-Drop & Bulk Import
 
-- **Explorer / Browser drop**: Drop up to 500 local files/folders/shortcuts or browser URLs at once (supports link-only OLE drag sources and preserves browser tab titles from `text/x-moz-url`, including `#`-prefixed and dotted names such as `Node.js`). Dropping onto a sidebar category imports directly into that category; duplicates within the destination category are skipped automatically.
+Drop one or more Steam or other desktop shortcuts on blank space in the main window or on a sidebar category. For a `.url` or a plain `.lnk` pointing directly to a local `.url`, Raptim saves the actual link, uses the dropped filename as the name and prefers the shortcut's local game icon. Repeated drops of the same link in one category add it only once.
+
+To edit before saving, press `Ctrl+N` and drop one `.url`, `.lnk` or app link into **Add Item** while the target is empty. Raptim preserves a name or custom icon you already chose. Press `Ctrl+Enter` to save. Sources that supply virtual files can send one `.url` at a time.
+
+Drag files or folders from Explorer onto an `.exe` program in a writable category. Release when the hint says “Open with …”. Raptim appends the paths for this launch only, preserving the program's arguments and working directory. To add items to the library, drop them on a category or blank space and look for the “Drop to add” hint. Batch files, shortcuts and common command interpreters act as import areas.
+
+With hover reveal and the edge strip enabled, hold the files over the visible strip of an existing main window for the configured delay, then move to a program. After a silent start, summon the main window once before using this gesture.
+
+- **Explorer / Browser drop**: Drop up to 500 local files/folders/shortcuts or web and app links at once (supports link-only OLE drag sources and preserves browser tab titles from `text/x-moz-url`, including `#`-prefixed and dotted names such as `Node.js`). Dropping onto a sidebar category imports directly into that category; duplicates within the destination category are skipped automatically.
 - **Scan & import apps**: Open from **More → Scan Installed Apps…**, blank-space context menu, or the empty-category card. Scans Start Menu shortcuts (up to 4 levels deep, filtering uninstallers/readme/help entries) and `AppsFolder` packaged apps, lets you filter by keyword, and imports checked items excluding existing duplicates.
 
 ### Reordering, Collections & Batch Mode
@@ -99,14 +110,16 @@ Click **+** or press `Ctrl+N` to open the editor window (`472 × 492` default, m
 ### Path Conversion & Broken Item Audit
 
 - **Batch path conversion**: **More → Convert paths** converts program paths and working directories relative to `raptim.db` (or back to absolute) with a tri-state scope tree and preview (`.\...` under the data dir, `..\...` up to 2 ancestor levels, and clean Windows drive-root-relative `\...` when climbing deeper or to the drive root). Cross-drive targets are skipped cleanly.
-- **Check broken items**: **More → Data → Check broken items…** audits local paths, `PATH` executables, and installed AUMIDs (skipping URLs), offering **Relocate**, **Edit**, and **Remove** actions per broken entry.
+- **Check broken items**: **More → Data → Check broken items…** audits local paths, `PATH` executables, and installed AUMIDs (skipping links), offering **Relocate**, **Edit**, and **Remove** actions per broken entry.
 
 ## Search & Keyboard Shortcuts
 
 Click the title-bar search box (or search icon on narrow windows) or press `Ctrl+F` to open the live search overlay. When **Type to search when focused** is enabled in General settings, typing printable characters or composing with a Chinese IME while the main window has focus opens search seamlessly (keeping the resting titlebar unchanged, preserving `Space` pin and arrow navigation, showing subtle preedit text while composing, and collapsing back to the grid when cleared).
 
 - Filter by **All**, **Group**, or **Category**. Hiding the sidebar switches **Category** to **Group** and leaves only the first two scopes available. The overlay highlights matching text in names or shows a match source such as an alias, note or Pinyin. Empty results offer a wider search, adding an item or scanning apps.
-- An empty search can show recently opened items in the current scope. Use an arrow key to select one before pressing `Enter`. **Clear** removes all recent history.
+- With a nonempty query, changing the text or scope selects the top match. Use `↑` / `↓` to choose another result and `Enter` to open the selection. Pressing `Esc` closes search and restores the previous grid selection if the item still exists.
+- The results card grows with the list and scrolls when it runs out of room. The first nine results and recent items show their shortcuts outside batch mode.
+- An empty search shows recently opened items in the current scope. Opening or clearing the search box leaves the recent list unselected. Use an arrow key to select an item before pressing `Enter`. **Clear** removes all recent history.
 - **Matching**: Matches item names, aliases (split by spaces, commas, semicolons, `、`, or `|`), and notes (**target paths excluded**) with multi-keyword, Pinyin, initials, and camelCase scoring. Pressing `Enter` during IME composition commits composition text instead of launching an item.
 
 | Shortcut | Scope | Action |
@@ -124,6 +137,10 @@ Click the title-bar search box (or search icon on narrow windows) or press `Ctrl
 | `Enter` | Item / Search result | Launch item (or toggle checkbox in batch mode; focused nav items or buttons take precedence) |
 | `Shift+Enter` | Item / Search result | Run as administrator |
 | `Alt+Enter` | Item / Search result | Open Editor for selected item |
+| `Alt+1` through `Alt+9` | Search results / Recent items | Open the numbered item. Destructive system actions still require confirmation |
+| `Ctrl+Enter` | Search results | Reveal the selected program, file, folder or shortcut in Explorer |
+| `Ctrl+Shift+C` | Search results | Copy the stored path, link or app ID |
+| `Ctrl+K` | Search results | Open the action menu beside the selected item |
 | `F2` | Nav / Item | Inline-rename focused group/category, or open Editor for focused item |
 | `Delete` | Item grid | Prompt to delete selected item (ignored on read-only linked-folder items) |
 | `Space` | Batch mode | Toggle selection on focused item |
@@ -137,7 +154,7 @@ Click the title-bar search box (or search icon on narrow windows) or press `Ctrl
 All context menus are owner-drawn in Light/Dark theme with icons and semantic separators (skipped automatically during keyboard navigation):
 
 - The title-bar **More** menu is grouped cleanly into **Add** (Add Item / Add Files / Scan Installed Apps / New Category in waterfall mode), **Select Multiple**, **Sort by Name**, and **View** (Small / Medium / Large icons · Show Icon Labels · Tile Cards · Standard / Compact list · Hide Sidebar) → **Data & Tools** (backups, import data, broken-item check, path conversion, data folder), **Restore Window Position**, and **Settings…** → **Quit**. The blank-area context menu puts Add actions directly at the top (and in waterfall mode targets the subcategory whose blank space or empty drop zone you right-clicked).
-- **Item context menu**: Open / (programs & shortcuts) Run as Administrator / (file targets) Open File Location / Copy Path, URL, or App ID → Edit… / Move to / Copy to / Reorder → **More Actions** (Windows Context Menu, Relocate…, Create Desktop Shortcut (supports both `.lnk` and `.url`), Refresh Icon, path conversion; omitted for System Actions and Keystrokes) → Delete…. Inapplicable items are omitted automatically per target type.
+- **Item context menu**: Open / (programs & shortcuts) Run as Administrator / (file targets) Open File Location / Copy Path, Link, or App ID → Edit… / Move to / Copy to / Reorder → **More Actions** (Windows Context Menu, Relocate…, Create Desktop Shortcut (supports both `.lnk` and `.url`), Refresh Icon, path conversion; omitted for System Actions and Keystrokes) → Delete…. Inapplicable items are omitted automatically per target type.
 - **Group & category context menu**: New Group / New Category → Rename… / Reorder / (categories) Move to Group → (categories) Link Folder… (or Refresh / Open / Change / Unlink Linked Folder when linked) → Delete… (disabled on the last remaining group).
 - **System tray menu**: Right-click exposes **Show Raptim** / **Restore Window Position**, session toggles (**Pause Auto-Hide**, **Pause Game DND** synced bi-directionally with pin & settings), **Settings**, and **Quit**. Left-clicking the tray icon shows the window. The tray tooltip shows the active global hotkey when enabled, falling back to **Middle-click**, **Double-click shell** / **desktop** / **taskbar**, or `Raptim`, and also reflects active fullscreen / Game DND protection state.
 
@@ -228,7 +245,7 @@ Settings uses a compact single-header, grouped-card layout (`472 × 492` default
 }
 ```
 
-- `target.kind` supports `program` (`path`, `arguments`, `working_dir`, `elevated`, `show`), `file` (`path`), `folder` (`path`), `url` (`url`), `shortcut` (`path`, `show`), `app` (`aumid`), `system_action` (`action`) and `keystroke` (`keys`). The `show` field accepts `normal`, `maximized` or `minimized`.
+- `target.kind` supports `program` (`path`, `arguments`, `working_dir`, `elevated`, `show`), `file` (`path`), `folder` (`path`), `url` (`url` for both websites and app links), `shortcut` (`path`, `show`), `app` (`aumid`), `system_action` (`action`) and `keystroke` (`keys`). The `show` field accepts `normal`, `maximized` or `minimized`.
 - Optional `settings` fields (`hotkey_enabled`, `summon_position`, `middle_click_summon`, `middle_click_long_press`, `middle_click_scope`, `double_click_desktop_summon`, `double_click_taskbar_summon`, `show_icon_labels`, `tile_view`, `hide_workspace_frame`, `keep_dock_on_summon`, `edge_hover_reveal`, `edge_reveal_delay_ms`, `launch_on_cursor_screen`, `linked_folders`, `collection_views`) preserve `format_version = 2`, and legacy `summon_at_cursor` exports map seamlessly.
 
 ### Diagnostic Logs
@@ -243,4 +260,4 @@ Settings uses a compact single-header, grouped-card layout (`472 × 492` default
 - **Why does the Settings window scale slightly less aggressively than the Main window?** Main and Editor windows scale directly by **UI size** (`80%–150%`), whereas the Settings window uses a `0.80` damped curve (`0.84×–1.40×`) anchored to OS DPI alongside damped dropdowns (`0.92×–1.35×`) and menus/tooltips (`0.92×–1.24×`) so text and controls stay crisp and well-proportioned across high scales without exceeding the work area.
 - **Window lost after unplugging an external monitor?** Click **Restore Window Position** in Tray / More, or **Reset window position** under **Settings → Window → Window & pin**.
 - **Startup red warning in Settings?** Your `.exe` moved, `--data-dir` changed, or startup was disabled in Windows Task Manager. Toggle **Launch at startup** off and on again (or re-enable in Task Manager).
-- **Web URL added without an icon on restart?** To keep startup offline-first, startup backfill skips URLs; right-click the item and choose **Refresh icon**.
+- **Web URL added without an icon on restart?** To keep startup offline-first, startup backfill skips website icons; right-click the item and choose **Refresh icon**.

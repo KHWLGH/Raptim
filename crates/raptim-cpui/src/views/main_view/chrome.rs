@@ -5,7 +5,7 @@ use super::{
     ConfirmLinkModal, DragPayload, DropAction, MainModal, MainModalKind, NavFocus,
     begin_relocate_dialog, close_search_and_restore, emit, exit_batch_mode,
     input::try_enter_batch_mode, open_delete_collection_modal, open_inline_new, open_inline_rename,
-    preview_entry_drop, selectable_ids_for_view,
+    open_search, preview_entry_drop, restart_search, selectable_ids_for_view,
 };
 use crate::shell;
 use crate::state::{CpuiApp, EntryAction, LinkedFolderOp, UiCommand, ViewChange};
@@ -478,12 +478,7 @@ pub(super) fn render_titlebar(
         return;
     }
     if open_search_clicked {
-        app.main_view.search_saved_selection = app.main_view.selected_id;
-        app.main_view.search_open = true;
-        app.main_view.search_from_typing = false;
-        app.main_view.focus_search_next = true;
-        app.main_view.search_select_all_next = true;
-        app.refresh_search_results();
+        open_search(app, None);
     }
     if clear_or_close_search {
         if app.main_view.search_query.is_empty() || app.main_view.search_from_typing {
@@ -491,14 +486,14 @@ pub(super) fn render_titlebar(
             ui.clear_focus();
         } else {
             app.main_view.search_query.clear();
-            app.refresh_search_results();
+            restart_search(app);
             app.main_view.focus_search_next = true;
         }
     }
     if let Some(scope) = next_scope {
         app.main_view.search_from_typing = false;
         app.main_view.search_scope = scope;
-        app.refresh_search_results();
+        restart_search(app);
         app.main_view.focus_search_next = true;
         emit(app, UiCommand::SetSearchScope(scope));
     } else if query_changed {
@@ -510,33 +505,25 @@ pub(super) fn render_titlebar(
             close_search_and_restore(app);
             ui.clear_focus();
         } else {
-            app.refresh_search_results();
+            restart_search(app);
         }
     }
-    if submitted {
-        let launch_id = if app.main_view.selected_id != 0
-            && app.search_results.contains(&app.main_view.selected_id)
-        {
-            app.main_view.selected_id
-        } else {
-            app.search_results.first().copied().unwrap_or(0)
-        };
-        if launch_id != 0 {
-            if batch_mode {
-                let selectable = selectable_ids_for_view(app);
-                if selectable.contains(&launch_id) {
-                    app.browsing.toggle(launch_id, false, &selectable);
-                }
-            } else {
-                emit(
-                    app,
-                    UiCommand::LaunchEntry {
-                        id: launch_id,
-                        elevated: ui.input().shift,
-                        confirmed: false,
-                    },
-                );
+    let launch_id = app.main_view.selected_id;
+    if submitted && launch_id != 0 && app.search_results.contains(&launch_id) {
+        if batch_mode {
+            let selectable = selectable_ids_for_view(app);
+            if selectable.contains(&launch_id) {
+                app.browsing.toggle(launch_id, false, &selectable);
             }
+        } else {
+            emit(
+                app,
+                UiCommand::LaunchEntry {
+                    id: launch_id,
+                    elevated: ui.input().shift,
+                    confirmed: false,
+                },
+            );
         }
     }
     if open_add_clicked {
@@ -1940,13 +1927,7 @@ fn build_menu_context(app: &CpuiApp, kind: MenuKind, id: i64) -> MenuContext {
     let (target, can_move_up, can_move_down) = match kind {
         MenuKind::Entry => match selected {
             Some(entry) => {
-                let ids: Vec<i64> = app
-                    .entries
-                    .iter()
-                    .filter(|s| s.collection_id == entry.collection_id)
-                    .map(|s| s.id)
-                    .collect();
-                let (up, down) = movement(&ids, id);
+                let (up, down) = movement(app.category_entry_ids(entry.collection_id), id);
                 (
                     Some(MenuEntry {
                         kind: entry.target.kind_index(),
@@ -1999,6 +1980,15 @@ fn build_menu_context(app: &CpuiApp, kind: MenuKind, id: i64) -> MenuContext {
 /// Opens the native Win32 Fluent popup menu via `app.defer_control` and dispatches the selected
 /// strongly typed [`MenuCommand`].
 pub(super) fn open_context_menu(app: &mut CpuiApp, kind: MenuKind, id: i64) {
+    open_context_menu_at(app, kind, id, None);
+}
+
+pub(super) fn open_context_menu_at(
+    app: &mut CpuiApp,
+    kind: MenuKind,
+    id: i64,
+    anchor: Option<(f32, f32)>,
+) {
     if kind == MenuKind::Entry && app.main_view.batch_mode {
         return;
     }
@@ -2016,15 +2006,18 @@ pub(super) fn open_context_menu(app: &mut CpuiApp, kind: MenuKind, id: i64) {
             return;
         }
         let entry_name = app
-            .entries
-            .iter()
-            .find(|e| e.id == id)
+            .entry_by_id(id)
             .map(|e| e.name.clone())
             .unwrap_or_default();
 
         app.main_view.more_open = true;
-        let selected =
-            shell::show_fluent_menu(hwnd, &menu.items, app.main_effective_scale, app.is_dark());
+        let selected = shell::show_fluent_menu(
+            hwnd,
+            &menu.items,
+            app.main_effective_scale,
+            app.is_dark(),
+            anchor,
+        );
         app.main_view.more_open = false;
         let Some(cmd) = selected.and_then(|raw| menu.resolve(raw)) else {
             return;

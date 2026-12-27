@@ -550,6 +550,11 @@ impl CpuiApp {
                 }
                 let hwnd = self.main_hwnd(app);
                 if hwnd == 0 {
+                    // Offscreen windows have completed their paint without a native handle.
+                    #[cfg(test)]
+                    if self.test_desktop.is_some() && self.pending_edge_reveal {
+                        self.start_pending_edge_reveal(app);
+                    }
                     return;
                 }
                 if self.pending_edge_reveal {
@@ -768,29 +773,52 @@ impl CpuiApp {
                     self.mark_redraw();
                 }
             }
-            AppEvent::ExternalDropHover(screen_x, screen_y) => {
+            AppEvent::ExternalDropHover { x, y, files } => {
                 self.mark_redraw();
+                let entering = !self.main_view.drop_hover;
                 let hwnd = self.main_hwnd(app);
-                if let Some((r, _)) = platform::geometry(hwnd) {
+                let origin = platform::geometry(hwnd).map(|(r, _)| (r.x, r.y));
+                #[cfg(test)]
+                let origin = origin.or_else(|| self.test_desktop.as_ref().map(|_| (0, 0)));
+                if let Some((left, top)) = origin {
                     let scale = self.main_effective_scale.max(0.5);
-                    self.main_view.external_pos = (
-                        (screen_x - r.x) as f32 / scale,
-                        (screen_y - r.y) as f32 / scale,
+                    self.main_view.external_hover(
+                        (x - left) as f32 / scale,
+                        (y - top) as f32 / scale,
+                        files,
                     );
+                    if entering
+                        && self.phase.is_collapsed()
+                        && self.settings.edge_hover_reveal
+                        && self.edge_strip_px() > 0
+                    {
+                        let delay =
+                            Duration::from_millis(u64::from(self.settings.edge_reveal_delay_ms));
+                        self.main_view.drop_reveal =
+                            Some((Instant::now() + delay, self.edge_watch_gen));
+                        self.schedule_interaction(app);
+                    }
+                } else {
+                    self.main_view.drop_hover = false;
+                    self.main_view.drop_reveal = None;
+                    self.main_view.external_category = 0;
                 }
-                self.main_view.drop_hover = true;
             }
             AppEvent::ExternalDropLeave => {
                 self.mark_redraw();
                 self.main_view.drop_hover = false;
+                self.main_view.drop_reveal = None;
+                self.schedule_interaction(app);
             }
             AppEvent::ExternalDrop(drop_data) => {
                 self.mark_redraw();
+                self.main_view.drop_reveal = None;
                 self.handle_external_drop(drop_data, app);
+                self.schedule_interaction(app);
             }
-            AppEvent::EditorDrop(paths) => {
+            AppEvent::EditorDrop(data) => {
                 self.mark_redraw();
-                self.handle_editor_drop(paths, app);
+                self.handle_editor_drop(data, app);
             }
             AppEvent::BatchIconsReady { epoch, icons } => {
                 if epoch != self.data_epoch {
@@ -866,18 +894,12 @@ impl CpuiApp {
                             }
                         }
                     }
-                    self.store.add_entries(&entries).map_err(|e| e.to_string())
+                    self.store
+                        .add_entries_with_ids(&entries)
+                        .map_err(|e| e.to_string())
                 });
                 match outcome {
-                    Ok((added, duplicates)) => {
-                        self.library_mutation_seq = self.library_mutation_seq.wrapping_add(1);
-                        self.status(if i18n::is_en() {
-                            format!("Added {added} item(s), skipped {duplicates} duplicate(s)")
-                        } else {
-                            format!("已添加 {added} 项，跳过 {duplicates} 项重复目标")
-                        });
-                        self.report_refresh(app);
-                    }
+                    Ok((ids, duplicates)) => self.finish_drop(ids, duplicates, false, app),
                     Err(e) => self.status(format!("{}: {e}", i18n::t("未添加", "Not added"))),
                 }
             }
@@ -1342,3 +1364,5 @@ impl CpuiApp {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod ui_flow;

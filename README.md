@@ -44,11 +44,11 @@
 
 ## 项目简介
 
-Raptim 可以集中管理常用的程序、文件、文件夹、网址和系统应用，也能把 42 项 Windows 系统功能和自定义按键组合添加为项目。窗口可停靠在屏幕边缘或四角自动隐藏，按快捷键或悬停停靠处即可呼出，输入名称或拼音就能打开目标。
+Raptim 可以集中管理常用的程序、文件、文件夹、网页、Steam 等应用链接和系统应用，也能把 42 项 Windows 系统功能和自定义按键组合添加为项目。窗口可停靠在屏幕边缘或四角自动隐藏，按快捷键或悬停停靠处即可呼出，输入名称或拼音就能打开目标。
 
 每项系统功能都有独立的内置图标，可以为单个项目自定义图标或恢复默认。设置快捷键项目时，可点击键帽录制框一键捕获，或通过「选择按键」与 `Win/Ctrl/Alt/Shift` 开关自由组合（只选单个修饰键可不选主键，如单独 `Win`），无需实际触发系统热键。
 
-程序使用 **Rust**、随仓 vendored 的 **CPUI 0.4.0（纯 CPU 软件渲染）** 和内置 **SQLite** 原生构建，不依赖 WebView 或外部运行库，也不做后台全盘扫描。配置、分组和图标都保存在本地。添加或刷新网址图标以及手动检查或一键原地更新时会联网。
+程序使用 **Rust**、随仓 vendored 的 **CPUI 0.4.0（纯 CPU 软件渲染）** 和内置 **SQLite** 原生构建，不依赖 WebView 或外部运行库，也不做后台全盘扫描。配置、分组和图标都保存在本地。添加或刷新网页图标以及手动检查或一键原地更新时会联网。
 
 > [!NOTE]
 > 支持 **简体中文** 与 **English** 双语界面及文档（首次启动自动匹配系统语言，可在「设置 → 常规」中实时切换），并提供 `80%–150%` 精细**界面大小缩放**（`5%` 步进，主窗口与设置窗口均支持 `Ctrl+=` / `Ctrl+-` / `Ctrl+0` 快捷调节）。
@@ -65,14 +65,14 @@ Raptim 可以集中管理常用的程序、文件、文件夹、网址和系统�
     <td width="50%" valign="top">
       <strong>🔍 即时检索与全键盘流</strong><br />
       <sub><code>PINYIN · KEYBOARD</code></sub><br /><br />
-      按名称、别名和备注搜索，支持中文全拼、首字母和多关键词匹配。结果高亮匹配的名称，并提示命中的别名和备注。空搜索可查看本次运行最近打开的项目。
+      按名称、别名和备注搜索，支持中文全拼、首字母和多关键词匹配。结果高亮匹配的名称，并提示命中的别名和备注。输入关键词后按 Enter 打开首项，留空时用方向键选择最近打开的项目。按 Alt+1 至 Alt+9 直接打开对应结果，Ctrl+K 查看更多操作。
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
       <strong>📥 批量导入与维护整理</strong><br />
       <sub><code>DRAG-DROP · BATCH</code></sub><br /><br />
-      拖入文件和网址、扫描导入应用，或从外部启动器（<strong>Rolan 1.x</strong> / <strong>Maye / Maye Lite</strong>）一键导入分组与项目。用 Ctrl 或 Shift 配合单击跨分类多选，查看隐藏的已选项目，移除后 8 秒内可撤销。支持失效检查、重定位和路径转换。
+      把文件拖到程序图标上打开，拖到分类或空白处添加。可直接拖入 Steam 游戏快捷方式，或按 Ctrl+N 后拖入单个快捷方式、粘贴 <code>steam://run/730</code> 等链接，编辑后按 Ctrl+Enter 保存。支持扫描应用和从其他启动器（<strong>Rolan 1.x</strong> / <strong>Maye / Maye Lite</strong>）一键导入分组与项目。用 Ctrl 或 Shift 配合单击跨分类多选，查看隐藏的已选项目，移除后 8 秒内可撤销。支持失效检查、重定位和路径转换。
     </td>
     <td width="50%" valign="top">
       <strong>📌 贴边自动收纳与随时呼出</strong><br />
@@ -353,9 +353,10 @@ cargo run --release --locked
 <details>
 <summary>开发与本地无头验证命令</summary>
 
-仓库提供无需弹出窗口的本地验证脚本，可一键执行格式化检查、Clippy、单元测试与 Release 构建：
+日常可单独运行 `ui_flow`，用离屏界面和隐藏窗口检查常用操作。完整验证脚本和 CI 也会自动运行这组测试。
 
 ```powershell
+cargo test --workspace --locked --lib ui_flow # 快速检查搜索、快捷键、拖入、贴边和勿扰
 powershell -File scripts/verify.ps1           # 运行 fmt、clippy(-D warnings)、单元测试与 release 构建
 powershell -File scripts/verify.ps1 -Release  # 在 release 模式下执行完整验证
 ```

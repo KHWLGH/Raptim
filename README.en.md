@@ -44,7 +44,7 @@
 
 ## Overview
 
-Raptim brings programs, files, folders, URLs and Windows Store apps together with 42 Windows actions and custom keystrokes. Dock the launcher at an edge or corner, bring it back with a hotkey or a hover, and find items by name, alias or Pinyin.
+Raptim brings programs, files, folders, websites, app links and Windows Store apps together with 42 Windows actions and custom keystrokes. Dock the launcher at an edge or corner, bring it back with a hotkey or a hover, and find items by name, alias or Pinyin.
 
 Each system action has its own built-in icon. Choose a custom icon per item or reset it to the default. To configure a keystroke, click the keycap box to record, or compose with **Keys** and the `Win/Ctrl/Alt/Shift` toggles (a lone modifier creates standalone `Win`/`Ctrl`/`Alt`/`Shift`) without triggering live system shortcuts.
 
@@ -65,14 +65,14 @@ Built natively with **Rust**, vendored **CPUI 0.4.0** (CPU software renderer), a
     <td width="50%" valign="top">
       <strong>🔍 Instant Search &amp; Full Keyboard Flow</strong><br />
       <sub><code>PINYIN · KEYBOARD</code></sub><br /><br />
-      Search names, aliases and notes using multiple keywords, Chinese Pinyin or initials. Results highlight name matches and show matching aliases and notes. An empty search shows recent items from this session.
+      Search names, aliases and notes using multiple keywords, Chinese Pinyin or initials. Results highlight name matches and show matching aliases and notes. Press Enter to open the top match. In an empty search, use the arrow keys to select a recent item. Use Alt+1 through Alt+9 to open a result directly and Ctrl+K to see its actions.
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
       <strong>📥 Easy Import &amp; Batch Maintenance</strong><br />
       <sub><code>DRAG-DROP · BATCH</code></sub><br /><br />
-      Drop files and URLs, scan installed apps, or import groups and entries from external launchers (<strong>Rolan 1.x</strong> / <strong>Maye / Maye Lite</strong>). Ctrl-click or Shift-click to select across categories, review hidden selections and undo removals within 8 seconds. Audit broken targets, relocate items and convert paths in bulk.
+      Drop files on a program to open them, or on a category or blank space to add them. Drop Steam game shortcuts directly, or press Ctrl+N to edit a single dropped shortcut or pasted link such as <code>steam://run/730</code> before saving with Ctrl+Enter. Scan installed apps or import groups and entries from <strong>Rolan 1.x</strong> or <strong>Maye / Maye Lite</strong>. Ctrl-click or Shift-click to select across categories, review hidden selections and undo removals within 8 seconds. Audit broken targets, relocate items and convert paths in bulk.
     </td>
     <td width="50%" valign="top">
       <strong>📌 Edge Auto-Hide &amp; Flexible Summon</strong><br />
@@ -353,9 +353,10 @@ The compiled executable is placed at `target/release/raptim.exe`. Supported laun
 <details>
 <summary>Development &amp; Headless Verification Gate</summary>
 
-Run the headless verification gate to check formatting, Clippy, unit tests, and the release build without popping up any windows:
+Run `ui_flow` for quick interaction checks using offscreen views and hidden windows. The full verification script and CI also run these tests automatically.
 
 ```powershell
+cargo test --workspace --locked --lib ui_flow # search, shortcuts, drops, docking and Game DND
 powershell -File scripts/verify.ps1           # fmt + clippy (-D warnings) + debug unit tests + release build
 powershell -File scripts/verify.ps1 -Release  # runs clippy and unit tests in release profile
 ```

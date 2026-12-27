@@ -14,16 +14,18 @@ use cpui::{Bitmap, CursorIcon, IconName, Key, KeyCode, Scrollbar, Ui};
 use logic::{
     KeystrokeCapture, PeIconItem, build_category_tree_nodes, build_entry_draft_unchecked,
     builtin_system_action_hint, capture_keystroke, detect_target_kind_for_path,
-    first_regular_category, icon_reset_button_label, is_default_system_action_name,
-    is_editor_dirty, is_supported_drop_icon_file, is_valid_editable_category, keystroke_tokens,
-    keystroke_value, kind_accent_color, kind_fallback_icon, kind_options, maybe_auto_switch_url,
-    prepare_entry_for_save, resolve_icon_initial_dir, resolve_target_pe_path,
-    should_extract_local_icon, should_fetch_url_favicon, show_mode_options, system_icon_dll,
+    draft_fallback_icon, first_regular_category, icon_reset_button_label,
+    is_default_system_action_name, is_editor_dirty, is_supported_drop_icon_file,
+    is_valid_editable_category, keystroke_tokens, keystroke_value, kind_accent_color, kind_options,
+    maybe_auto_switch_url, prepare_entry_for_save, resolve_icon_initial_dir,
+    resolve_target_pe_path, should_extract_local_icon, should_fetch_url_favicon, show_mode_options,
+    system_icon_dll,
 };
 use raptim_core::{
     hotkey::{self, KeystrokeInput},
     i18n, icons,
-    model::{Entry, ShowMode, SystemAction, Target, normalize_url, validate_name},
+    importing::ExternalDrop,
+    model::{Entry, ShowMode, SystemAction, Target, normalize_url_input, validate_name},
     paths, platform,
 };
 use std::{collections::HashSet, path::PathBuf};
@@ -110,6 +112,45 @@ pub struct EditorState {
 }
 
 impl EditorState {
+    fn load_target(&mut self, target: Target) {
+        self.kind = target.kind_index();
+        match target {
+            Target::Program {
+                path,
+                arguments,
+                working_dir,
+                elevated,
+                show,
+            } => {
+                self.target = path;
+                self.arguments = arguments;
+                self.working_dir = working_dir;
+                self.elevated = elevated;
+                self.show_mode = show.index();
+            }
+            Target::File { path } | Target::Folder { path } => self.target = path,
+            Target::Url { url } => self.target = url,
+            Target::Shortcut { path, show } => {
+                self.target = path;
+                self.show_mode = show.index();
+            }
+            Target::App { aumid } => self.target = aumid,
+            Target::SystemAction { action } => {
+                self.target.clear();
+                self.system_action_index = action.index() as i32;
+            }
+            Target::Keystroke { keys } => {
+                let parsed = KeystrokeInput::from_keys(&keys);
+                self.key_ctrl = parsed.ctrl;
+                self.key_alt = parsed.alt;
+                self.key_shift = parsed.shift;
+                self.key_win = parsed.win;
+                self.key_input = parsed.primary;
+                self.target.clear();
+            }
+        }
+    }
+
     /// Marks editor state hydrated for headless offscreen previews so `editor_view::render`
     /// renders the populated fields directly without spawning async icon extraction threads.
     #[inline(never)]
@@ -268,7 +309,7 @@ fn hydrate_if_needed(app: &mut CpuiApp) {
 
     let editing_id = app.editor_state.editing_id;
     let existing = if editing_id != 0 {
-        app.entries.iter().find(|e| e.id == editing_id).cloned()
+        app.entry_by_id(editing_id).cloned()
     } else {
         None
     };
@@ -286,47 +327,7 @@ fn hydrate_if_needed(app: &mut CpuiApp) {
         app.editor_state.key_win = false;
         app.editor_state.key_input.clear();
 
-        match &entry.target {
-            Target::Program {
-                path,
-                arguments,
-                working_dir,
-                elevated,
-                show,
-            } => {
-                app.editor_state.target = path.clone();
-                app.editor_state.arguments = arguments.clone();
-                app.editor_state.working_dir = working_dir.clone();
-                app.editor_state.elevated = *elevated;
-                app.editor_state.show_mode = show.index();
-            }
-            Target::File { path } | Target::Folder { path } => {
-                app.editor_state.target = path.clone();
-            }
-            Target::Url { url } => {
-                app.editor_state.target = url.clone();
-            }
-            Target::Shortcut { path, show } => {
-                app.editor_state.target = path.clone();
-                app.editor_state.show_mode = show.index();
-            }
-            Target::App { aumid } => {
-                app.editor_state.target = aumid.clone();
-            }
-            Target::SystemAction { action } => {
-                app.editor_state.target.clear();
-                app.editor_state.system_action_index = action.index() as i32;
-            }
-            Target::Keystroke { keys } => {
-                let parsed = KeystrokeInput::from_keys(keys);
-                app.editor_state.key_ctrl = parsed.ctrl;
-                app.editor_state.key_alt = parsed.alt;
-                app.editor_state.key_shift = parsed.shift;
-                app.editor_state.key_win = parsed.win;
-                app.editor_state.key_input = parsed.primary;
-                app.editor_state.target.clear();
-            }
-        }
+        app.editor_state.load_target(entry.target);
         // Only keep custom icon bitmap when real custom icon bytes exist; SystemAction falls back
         // to live `icon_store.get_system_action_bitmap` during render so switching action updates it.
         app.editor_state.icon_bitmap = crate::icons::display_bitmap(&app.editor_state.icon_bytes);
@@ -398,8 +399,6 @@ pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
     };
     ui.set_title(title);
 
-    app.editor_state.dirty = is_editor_dirty(&app.editor_state);
-
     // Track IME composition across frames so Enter on the exact commit frame never saves or
     // triggers shortcuts prematurely.
     let composing = !ui.input().preedit.is_empty();
@@ -413,10 +412,8 @@ pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
     let was_recording = app.editor_state.recording_keystroke;
     app.editor_state.last_scale_factor = ui.scale_factor();
 
-    // Handle drag-and-drop of an image or PE icon container onto the editor window.
     if !ui.dropped_files().is_empty() {
-        let dropped = ui.dropped_files().to_vec();
-        apply_dropped_icon_paths(app, &dropped);
+        apply_editor_drop(app, ExternalDrop::Files(ui.dropped_files().to_vec()));
     }
 
     // Handle Keystroke recording before Ctrl+Enter save so Ctrl+Enter itself can be captured.
@@ -429,7 +426,7 @@ pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
                 app.editor_state.recording_keystroke = false;
                 app.defer_control(|app, _| app.sync_summon_inputs());
             } else if let Some(&sc) = ui.input().shortcuts.first() {
-                let native_mods = platform::key_modifiers();
+                let native_mods = app.native_key_modifiers();
                 match capture_keystroke(sc, native_mods) {
                     KeystrokeCapture::Cancel => {
                         app.editor_state.recording_keystroke = false;
@@ -540,17 +537,28 @@ pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
     );
 
     // Apply form reactions collected during render
-    if let Some(new_kind) = actions.kind_changed_to {
+    if actions.target_edited && !composing_blocked {
+        maybe_auto_switch_url(
+            editing,
+            &mut app.editor_state.kind,
+            &app.editor_state.target,
+        );
+    }
+    let new_kind = app.editor_state.kind;
+    if actions.target_edited || new_kind != prev_kind {
         app.editor_state.error.clear();
         app.editor_state.icon_attempted = false;
-        if prev_kind == 6 && new_kind != 6 && is_default_system_action_name(&app.editor_state.name)
+        if app.editor_state.icon_auto_extracted && (prev_kind == 3 || matches!(new_kind, 3 | 6 | 7))
         {
-            app.editor_state.name.clear();
-        }
-        if matches!(new_kind, 3 | 6 | 7) && app.editor_state.icon_auto_extracted {
             app.editor_state.icon_bytes.clear();
             app.editor_state.icon_bitmap = None;
             app.editor_state.icon_auto_extracted = false;
+        }
+    }
+    if new_kind != prev_kind {
+        if prev_kind == 6 && new_kind != 6 && is_default_system_action_name(&app.editor_state.name)
+        {
+            app.editor_state.name.clear();
         }
         if new_kind != 3 {
             app.editor_state.force_favicon_refetch = false;
@@ -566,17 +574,6 @@ pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
     }
     if actions.recording_changed {
         app.defer_control(|app, _| app.sync_summon_inputs());
-    }
-    if actions.target_edited {
-        app.editor_state.error.clear();
-        app.editor_state.icon_attempted = false;
-        if !composing_blocked {
-            let _ = maybe_auto_switch_url(
-                editing,
-                &mut app.editor_state.kind,
-                &app.editor_state.target,
-            );
-        }
     }
     if let Some(relative) = actions.convert_path {
         convert_editor_path(app, relative);
@@ -612,9 +609,6 @@ pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
     } else if actions.cancel {
         request_cancel(app);
     }
-
-    // Recompute dirty state after mutations so overlays see exact dirty status.
-    app.editor_state.dirty = is_editor_dirty(&app.editor_state);
 
     // Render active modal overlay on top of full-window scrim.
     let modal_t = ui.animate_enter(
@@ -668,7 +662,6 @@ struct FormActions {
     browse_working_dir: bool,
     open_app_picker: bool,
     convert_path: Option<bool>,
-    kind_changed_to: Option<i32>,
     target_edited: bool,
     ime_active: bool,
 }
@@ -756,9 +749,18 @@ fn render_form_shell(
                                     label_width,
                                     i18n::t("名称", "Name"),
                                     &mut |ui| {
+                                let can_paste_link = !editing && matches!(state.kind, 0..=3)
+                                    && state.target.is_empty() && state.name.is_empty();
+                                let name_hint = if can_paste_link {
+                                    i18n::t("输入名称或粘贴链接", "Enter a name or paste a link")
+                                } else if state.kind == 3 {
+                                    i18n::t("留空自动命名", "Leave blank for an automatic name")
+                                } else {
+                                    i18n::t("项目名称", "Item name")
+                                };
                                 let resp = ui
                                     .text_input(&mut state.name)
-                                    .placeholder(i18n::t("项目名称", "Item name"))
+                                    .placeholder(name_hint)
                                     .disabled(saving)
                                     .w_fill()
                                     .response();
@@ -771,6 +773,12 @@ fn render_form_shell(
                                 }
                                 if resp.changed() {
                                     state.error.clear();
+                                    if can_paste_link && resp.pasted() && !composing && !field_ime
+                                        && raptim_core::model::is_explicit_url(&state.name)
+                                    {
+                                        state.target = std::mem::take(&mut state.name);
+                                        state.kind = 3;
+                                    }
                                 }
                                 if resp.submitted()
                                     && !composing
@@ -805,7 +813,7 @@ fn render_form_shell(
                                             } else if let Some(bmp) = system_action_preview_bmp {
                                                 ui.image(bmp).size(22, 22);
                                             } else {
-                                                ui.icon(kind_fallback_icon(state.kind))
+                                                ui.icon(draft_fallback_icon(state))
                                                     .size(20)
                                                     .text_color(kind_accent_color(
                                                         state.kind, palette,
@@ -853,16 +861,11 @@ fn render_form_shell(
                                 label_width,
                                 i18n::t("类型", "Type"),
                                 &mut |ui| {
-                                let options = kind_options();
-                                if ui
-                                    .select(&mut state.kind, &options)
-                                    .w_fill()
-                                    .disabled(saving)
-                                    .changed()
-                                {
-                                    actions.kind_changed_to = Some(state.kind);
-                                }
-                            });
+                                    ui.select(&mut state.kind, &kind_options())
+                                        .w_fill()
+                                        .disabled(saving);
+                                },
+                            );
 
                             // Expandable Category Tree selector button
                             ui_helpers::field_row(
@@ -1202,14 +1205,14 @@ fn render_form_shell(
                                     _ => {
                                         // Program (0), File (1), Folder (2), Url (3), Shortcut (4), App (5)
                                         let target_label = match kind {
-                                            3 => i18n::t("网址", "URL"),
+                                            3 => i18n::t("链接地址", "Link"),
                                             5 => i18n::t("应用标识", "App ID"),
                                             _ => i18n::t("目标路径", "Target path"),
                                         };
                                         let placeholder = match kind {
                                             3 => i18n::t(
-                                                "https://example.com 或 example.com",
-                                                "https://example.com or example.com",
+                                                "example.com 或 steam://run/730",
+                                                "example.com or steam://run/730",
                                             ),
                                             4 => i18n::t(
                                                 "选择或输入 .lnk 快捷方式路径",
@@ -1300,7 +1303,7 @@ fn render_form_shell(
                                             let raw = state.target.trim();
                                             ui.row().w_fill().pl(label_width + 10.0).children(
                                                 |ui| {
-                                                    if let Some(norm) = normalize_url(raw) {
+                                                    if let Some(norm) = normalize_url_input(raw) {
                                                         if norm != raw {
                                                             ui.text(format!("-> {norm}"))
                                                                 .text_size(11)
@@ -1310,8 +1313,8 @@ fn render_form_shell(
                                                         }
                                                     } else {
                                                         ui.text(i18n::t(
-                                                            "网址仅支持 http:// 或 https://（可省略协议）",
-                                                            "URLs support http:// or https:// (scheme optional)",
+                                                            "请检查链接格式和协议",
+                                                            "Check the link format and scheme.",
                                                         ))
                                                         .text_size(11)
                                                         .text_color(palette.danger);
@@ -1973,11 +1976,22 @@ pub(super) fn start_browse_pe_source(app: &mut CpuiApp, preview_edge: u32) {
     );
 }
 
-/// Applies the first supported image or PE icon container dropped onto `EditorWindow`.
-///
-/// Called both from native Win32 OLE `DropTarget` events on `WINDOW_EDITOR` and from
-/// `ui.dropped_files()` when CPUI's built-in drop target is enabled.
-pub(crate) fn apply_dropped_icon_paths(app: &mut CpuiApp, paths: &[std::path::PathBuf]) {
+fn accepts_dropped_target(state: &EditorState) -> bool {
+    state.open
+        && state.editing_id == 0
+        && matches!(state.kind, 0..=4)
+        && state.target.is_empty()
+        && state.arguments.is_empty()
+        && state.working_dir.is_empty()
+        && !state.elevated
+        && state.show_mode == 0
+        && !state.was_composing
+        && !state.saving
+        && !state.any_overlay_open()
+}
+
+/// Import into the draft only. File reads and native icon extraction stay off the UI thread.
+pub(crate) fn apply_editor_drop(app: &mut CpuiApp, data: ExternalDrop) {
     if !app.editor_state.open
         || app.editor_state.any_overlay_open()
         || app.editor_state.saving
@@ -1986,6 +2000,78 @@ pub(crate) fn apply_dropped_icon_paths(app: &mut CpuiApp, paths: &[std::path::Pa
         return;
     }
     hydrate_if_needed(app);
+    let single_item_hint = i18n::t(
+        "批量添加请拖到主窗口的分类或空白处",
+        "Drop multiple items on a category or blank space in the main window.",
+    );
+    if let ExternalDrop::Files(paths) = &data {
+        let shortcut = |path: &PathBuf| {
+            path.extension().is_some_and(|ext| {
+                ext.eq_ignore_ascii_case("url") || ext.eq_ignore_ascii_case("lnk")
+            })
+        };
+        if paths.is_empty() || !paths.iter().all(shortcut) {
+            apply_dropped_icon_paths(app, paths);
+            return;
+        }
+        if paths.len() > 1 {
+            app.editor_state.error = single_item_hint.into();
+            return;
+        }
+    }
+    let state = &mut app.editor_state;
+    if !accepts_dropped_target(state) {
+        return;
+    }
+    let collection = state.collection_id;
+    let generation = state.generation;
+    let kind = state.kind;
+    state.icon_epoch = state.icon_epoch.wrapping_add(1);
+    let epoch = state.icon_epoch;
+    state.icon_pending = true;
+    if !app.spawn_callback(
+        "raptim-editor-drop",
+        move || data.into_entries(collection),
+        move |app, result| {
+            let dialog_open = app.file_dialog_open();
+            let state = &mut app.editor_state;
+            if state.generation != generation || state.icon_epoch != epoch {
+                return;
+            }
+            state.icon_pending = false;
+            if dialog_open || state.kind != kind || !accepts_dropped_target(state) {
+                return;
+            }
+            let entry = match result {
+                Ok(mut entries) if entries.len() == 1 => entries.pop().unwrap(),
+                Ok(_) => {
+                    state.error = single_item_hint.into();
+                    return;
+                }
+                Err(error) => {
+                    state.error = error.to_string();
+                    return;
+                }
+            };
+            state.load_target(entry.target);
+            if state.name.trim().is_empty() {
+                state.name = entry.name;
+            }
+            if state.icon_bytes.is_empty() || state.icon_auto_extracted {
+                state.icon_bitmap = crate::icons::display_bitmap(&entry.icon);
+                state.icon_bytes = entry.icon;
+                state.icon_auto_extracted = !state.icon_bytes.is_empty();
+            }
+            state.error.clear();
+            state.dirty = is_editor_dirty(state);
+        },
+    ) {
+        app.editor_state.icon_pending = false;
+    }
+}
+
+/// Applies the first supported image or PE icon container dropped onto `EditorWindow`.
+fn apply_dropped_icon_paths(app: &mut CpuiApp, paths: &[PathBuf]) {
     let Some(path) = paths
         .iter()
         .find(|p| is_supported_drop_icon_file(p))
@@ -2254,7 +2340,9 @@ fn save_editor(app: &mut CpuiApp) {
     ) {
         Ok(entry) => entry,
         Err(err) => {
-            if validate_name(&app.editor_state.name).is_err() && app.editor_state.kind != 7 {
+            if validate_name(&app.editor_state.name).is_err()
+                && !matches!(app.editor_state.kind, 3 | 7)
+            {
                 app.editor_state.focus_name_next = true;
             }
             app.editor_state.error = err;
@@ -2305,6 +2393,10 @@ fn save_editor(app: &mut CpuiApp) {
 /// Fetches a URL favicon (only after explicit save!) or extracts a missing native local/app icon
 /// on a background thread and applies it to the DB & UI via `AppEvent::Callback`.
 fn spawn_post_save_icon_fill(app: &CpuiApp, saved_id: i64, target: Target) {
+    #[cfg(test)]
+    if app.test_desktop.is_some() {
+        return;
+    }
     let base = app.data_dir.clone();
     let epoch = app.data_epoch;
     let expected_key = target.duplicate_key();

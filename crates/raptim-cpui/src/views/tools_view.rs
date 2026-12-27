@@ -679,17 +679,17 @@ fn render_broken_overlay(
             .to_string()
         } else if count == 0 {
             i18n::t(
-                "所有本地路径与应用目标均有效（已跳过网址）。",
-                "All local paths and app targets are valid (URLs skipped).",
+                "所有本地路径与应用目标均有效（已跳过链接）。",
+                "All local paths and app targets are valid (links skipped).",
             )
             .to_string()
         } else if i18n::is_en() {
             format!(
-                "Found {count} broken {} (URLs skipped):",
+                "Found {count} broken {} (links skipped):",
                 if count == 1 { "target" } else { "targets" }
             )
         } else {
-            format!("发现 {count} 个失效目标（未检查网页地址）：")
+            format!("发现 {count} 个失效目标（已跳过链接）")
         };
         ui.text(&summary).text_size(12).text_color(palette.muted);
 

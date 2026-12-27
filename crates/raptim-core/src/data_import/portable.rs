@@ -101,14 +101,7 @@ pub(super) fn drive_root(path: &Path) -> Option<PathBuf> {
 /// `steam://…`) and must not be treated as a filesystem path. A Windows drive prefix such as
 /// `C:\` is not a scheme.
 fn has_uri_scheme(value: &str) -> bool {
-    let Some((scheme, _rest)) = value.split_once(':') else {
-        return false;
-    };
-    scheme.len() > 1
-        && scheme.starts_with(|c: char| c.is_ascii_alphabetic())
-        && scheme
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    crate::url_norm::split_scheme(value).is_some_and(|(scheme, _)| scheme.len() > 1)
 }
 
 /// Strips one pair of surrounding double quotes, leaving inner quotes untouched so that
@@ -221,12 +214,7 @@ fn expand_portable_path(
     root_names: &[&str],
 ) -> String {
     let trimmed = unquote_matched(raw);
-    let lower = trimmed.to_ascii_lowercase();
-    if trimmed.is_empty()
-        || lower.starts_with("http://")
-        || lower.starts_with("https://")
-        || has_uri_scheme(trimmed)
-    {
+    if trimmed.is_empty() || has_uri_scheme(trimmed) {
         return trimmed.to_string();
     }
     let (expanded, unresolved) =
@@ -374,6 +362,9 @@ pub(super) fn entry_name(raw: &str, target: &Target) -> String {
         .collect();
     let trimmed = cleaned.trim();
     let picked = if trimmed.is_empty() {
+        if let Target::Url { url } = target {
+            return crate::importing::link_name(url);
+        }
         let value = target.value().trim();
         let path = Path::new(value);
         path.file_stem()
@@ -417,25 +408,23 @@ pub(super) fn portable_target(
             i18n::t("项目缺少路径", "Item has no path").into(),
         ));
     }
-    let lower = raw.to_ascii_lowercase();
-    if lower.starts_with("http://") || lower.starts_with("https://") {
-        let url = normalize_url(raw)
-            .ok_or_else(|| Error::Invalid(i18n::t("网址格式无效", "Invalid URL").into()))?;
-        return Ok(Target::Url { url });
-    }
     if let Some(aumid) = app_aumid(raw) {
         return Ok(Target::App {
             aumid: aumid.to_string(),
         });
     }
     if has_uri_scheme(raw) {
-        return Err(Error::Invalid(
-            i18n::t(
-                "不支持的链接协议，已跳过",
-                "Unsupported link scheme; item skipped",
-            )
-            .into(),
-        ));
+        return normalize_url(raw)
+            .map(|url| Target::Url { url })
+            .ok_or_else(|| {
+                Error::Invalid(
+                    i18n::t(
+                        "链接无效或协议不受支持，已跳过",
+                        "Invalid or unsupported link, item skipped",
+                    )
+                    .into(),
+                )
+            });
     }
     let path_buf = Path::new(raw);
     let explicit_dir = raw.ends_with('\\') || raw.ends_with('/');
@@ -608,13 +597,22 @@ mod tests {
             portable_target("https://example.com/a?b=1", "", "", false),
             Ok(Target::Url { url }) if url == "https://example.com/a?b=1"
         ));
-        assert!(portable_target("myapp://open?id=1", "", "", false).is_err());
+        for link in [
+            "myapp://open?id=1",
+            "steam://run/game.exe",
+            "ms-settings:display",
+            "mailto:user@example.com",
+        ] {
+            assert!(matches!(
+                portable_target(link, "", "", false),
+                Ok(Target::Url { url }) if url == link
+            ));
+        }
         assert!(portable_target("", "", "", false).is_err());
         // Non-ASCII shell URI must not panic on byte index 10.
         assert_eq!(app_aumid("shell:My文档夹a"), None);
         assert_eq!(app_aumid("shell:aaaaaaaaaéx"), None);
-        // Custom URI ending in executable extension must still be rejected as unsupported scheme.
-        assert!(portable_target("steam://run/game.exe", "", "", false).is_err());
+        assert!(portable_target("file:///C:/game.exe", "", "", false).is_err());
         // Trailing slash marks offline dotted directory as Folder and normalizes stored path.
         assert!(matches!(
             portable_target(r"E:\Archive\v1.2\", "", "", false),

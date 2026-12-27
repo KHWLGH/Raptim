@@ -262,6 +262,200 @@ fn multi_selected_drop_to_category_moves_batch_and_preserves_on_clash() {
 }
 
 #[test]
+fn ui_flow_drop_targets_the_program_under_release_and_preserves_saved_arguments() {
+    use crate::test_harness::{ViewHarness, make_url_entry, new_headless_app};
+    use raptim_core::importing::ExternalDrop;
+
+    let mut app = new_headless_app(false, true);
+    let mut program = make_url_entry(app.collection, "Editor", "", 0);
+    let mut ids = Vec::new();
+    for name in ["First", "Second"] {
+        program.name = name.into();
+        program.target = Target::Program {
+            path: format!(r".\{name}.exe"),
+            arguments: "--new-window".into(),
+            working_dir: r".\work".into(),
+            elevated: false,
+            show: Default::default(),
+        };
+        ids.push(app.store.save_entry(&program).unwrap());
+    }
+    app.refresh().unwrap();
+    let original = app.store.entries().unwrap();
+    let mut h = ViewHarness::main(app, 396.0, 540.0);
+    h.frames(4);
+    let hover = |rect: Rect, files| AppEvent::ExternalDropHover {
+        x: (rect.x + rect.w * 0.5).round() as i32,
+        y: (rect.y + rect.h * 0.5).round() as i32,
+        files,
+    };
+    let item = |id| {
+        h.main_view
+            .marquee_item_rects
+            .iter()
+            .find(|(key, _)| *key == id)
+            .unwrap()
+            .1
+    };
+    let (first, second) = (item(ids[0]), item(ids[1]));
+    h.events.send(hover(first, false));
+    h.pump_update();
+    assert!(external_program(&h).is_none());
+    h.events.send(hover(first, true));
+    h.pump_update();
+    h.frame();
+    assert_eq!(external_program(&h).unwrap().id, ids[0]);
+    let files = || {
+        AppEvent::ExternalDrop(ExternalDrop::Files(vec![
+            r"C:\中文 文件\A&B.txt".into(),
+            r"D:\folder\".into(),
+        ]))
+    };
+    // Move to the other item and release without an intervening paint.
+    h.events.send(hover(second, true));
+    h.events.send(files());
+    h.pump_updates(4);
+    let desktop = h.test_desktop.as_ref().unwrap();
+    assert_eq!(desktop.launches, [ids[1]]);
+    let Some(Target::Program {
+        path,
+        arguments,
+        working_dir,
+        ..
+    }) = &desktop.last_target
+    else {
+        panic!("expected a program launch")
+    };
+    assert!(path.ends_with(r"\Second.exe"));
+    assert!(working_dir.ends_with(r"\work"));
+    assert_eq!(
+        arguments,
+        r#"--new-window "C:\中文 文件\A&B.txt" "D:\folder\\""#
+    );
+    assert!(h.pending_files.is_empty());
+    assert_eq!(h.store.entries().unwrap(), original);
+    assert_eq!(h.recent, [ids[1]]);
+
+    h.test_desktop.as_mut().unwrap().signals.strict_rule = true;
+    h.last_evaluated -= Duration::from_secs(1);
+    h.events.send(hover(second, true));
+    h.events.send(files());
+    h.pump_updates(3);
+    assert_eq!(h.test_desktop.as_ref().unwrap().launches, [ids[1]]);
+    assert!(h.pending_files.is_empty());
+}
+
+#[test]
+fn ui_flow_file_drop_on_category_or_blank_space_queues_import() {
+    use crate::test_harness::{ViewHarness, new_headless_app};
+    use raptim_core::importing::ExternalDrop;
+    let mut app = new_headless_app(false, true);
+    let current = app.collection;
+    let other = app
+        .store
+        .save_collection(None, Some(app.group), "Other")
+        .unwrap();
+    app.refresh().unwrap();
+    let mut h = ViewHarness::main(app, 396.0, 540.0);
+    h.frames(4);
+    for (rect, expected) in [
+        (h.main_view.cat_rects[&other], other),
+        (h.main_view.grid_area_rect, current),
+    ] {
+        h.events.send(AppEvent::ExternalDropHover {
+            x: (rect.x + rect.w * 0.5).round() as i32,
+            y: (rect.y + rect.h * 0.5).round() as i32,
+            files: true,
+        });
+        h.events
+            .send(AppEvent::ExternalDrop(ExternalDrop::Files(vec![
+                r"C:\note.txt".into(),
+            ])));
+        h.pump_update();
+        assert_eq!(
+            h.pending_files.pop(),
+            Some((r"C:\note.txt".into(), expected))
+        );
+        assert!(h.test_desktop.as_ref().unwrap().launches.is_empty());
+    }
+}
+
+#[test]
+fn ui_flow_steam_shortcuts_import_once_with_their_local_game_icon() {
+    use crate::test_harness::{ViewHarness, new_headless_app};
+    use raptim_core::{icons, importing::ExternalDrop, platform};
+    let dir = tempfile::tempdir().unwrap();
+    let game = dir.path().join("游戏 730.URL");
+    let icon = dir.path().join("game icon.ico");
+    std::fs::copy(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ui/icons/raptim.ico"),
+        &icon,
+    )
+    .unwrap();
+    let link = "steam://run/730//+Map%20Dust/?mode=ABC#Part";
+    std::fs::write(&game, format!(
+        "\u{feff}[InternetShortcut]\r\nURL={link}\r\nIconIndex=0\r\nIconFile=\"game icon.ico\"\r\n"
+    )).unwrap();
+    let wrapper = platform::create_shortcut_in(
+        dir.path(),
+        "Game",
+        &Target::File {
+            path: game.to_string_lossy().into_owned(),
+        },
+    )
+    .unwrap();
+    let settings = dir.path().join("显示.url");
+    std::fs::write(&settings, "[InternetShortcut]\nURL=ms-settings:display").unwrap();
+    let mut app = new_headless_app(false, true);
+    let other = app
+        .store
+        .save_collection(None, Some(app.group), "Other")
+        .unwrap();
+    app.refresh().unwrap();
+    let mut h = ViewHarness::main(app, 396.0, 540.0);
+    h.frames(3);
+    let category = h.main_view.cat_rects[&other];
+    h.events.send(AppEvent::ExternalDropHover {
+        x: (category.x + category.w * 0.5) as i32,
+        y: (category.y + category.h * 0.5) as i32,
+        files: true,
+    });
+    h.events
+        .send(AppEvent::ExternalDrop(ExternalDrop::Files(vec![
+            game.clone(),
+            wrapper,
+            settings,
+        ])));
+    h.pump_update();
+    assert_eq!(h.pending_files.len(), 3);
+    h.last_drop -= Duration::from_secs(1);
+    h.events.send(AppEvent::PollTick);
+    h.pump_until(|app| !app.importing);
+    let entries = h.store.entries().unwrap();
+    assert_eq!(entries.len(), 2);
+    assert!(entries.iter().all(|e| e.collection_id == other));
+    let imported = entries.iter().find(|e| e.target.value() == link).unwrap();
+    assert_eq!(imported.name, "游戏 730");
+    assert_eq!(
+        h.store.icon_bytes(imported.id).unwrap(),
+        icons::from_file(&icon).unwrap()
+    );
+    assert!(
+        entries
+            .iter()
+            .any(|e| e.target.value() == "ms-settings:display")
+    );
+    assert!(game.is_file());
+    let seq = h.library_mutation_seq;
+    h.main_view.external_category = other;
+    h.events
+        .send(AppEvent::ExternalDrop(ExternalDrop::Text(link.into())));
+    h.pump_update();
+    assert_eq!(h.library_mutation_seq, seq);
+    assert!(h.test_desktop.as_ref().unwrap().launches.is_empty());
+}
+
+#[test]
 fn marquee_drag_on_workspace_blank_selects_items_without_window_drag() {
     use crate::test_harness::{ViewHarness, new_headless_app, seed_url_entries};
 

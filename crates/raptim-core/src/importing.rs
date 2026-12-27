@@ -177,31 +177,33 @@ pub fn file_entries(paths: Vec<(PathBuf, i64)>) -> Result<Vec<Entry>> {
                 .and_then(|x| x.to_str())
                 .unwrap_or_default()
                 .to_ascii_lowercase();
-            let target = if metadata.is_dir() {
-                Target::Folder { path: value }
-            } else {
-                match extension.as_str() {
-                    "exe" | "bat" | "cmd" | "msi" | "com" => Target::Program {
-                        path: value,
-                        arguments: String::new(),
-                        working_dir: String::new(),
-                        elevated: false,
-                        show: ShowMode::default(),
-                    },
-                    "url" => match crate::platform::resolve_url_file(&path) {
-                        Some(url) => Target::Url { url },
-                        None => Target::Shortcut {
+            let (target, icon) =
+                if !metadata.is_dir() && matches!(extension.as_str(), "url" | "lnk") {
+                    crate::platform::load_shortcut(&path).unwrap_or_else(|| {
+                        (
+                            Target::Shortcut {
+                                path: value,
+                                show: ShowMode::default(),
+                            },
+                            crate::platform::shell_icon(&path),
+                        )
+                    })
+                } else {
+                    let target = if metadata.is_dir() {
+                        Target::Folder { path: value }
+                    } else if matches!(extension.as_str(), "exe" | "bat" | "cmd" | "msi" | "com") {
+                        Target::Program {
                             path: value,
+                            arguments: String::new(),
+                            working_dir: String::new(),
+                            elevated: false,
                             show: ShowMode::default(),
-                        },
-                    },
-                    "lnk" => crate::platform::resolve_lnk_file(&path).unwrap_or(Target::Shortcut {
-                        path: value,
-                        show: ShowMode::default(),
-                    }),
-                    _ => Target::File { path: value },
-                }
-            };
+                        }
+                    } else {
+                        Target::File { path: value }
+                    };
+                    (target, crate::platform::shell_icon(&path))
+                };
             let name = if metadata.is_dir() {
                 path.file_name()
             } else {
@@ -213,7 +215,7 @@ pub fn file_entries(paths: Vec<(PathBuf, i64)>) -> Result<Vec<Entry>> {
             .take(200)
             .collect();
             let entry = Entry {
-                icon: crate::platform::shell_icon(&path),
+                icon,
                 id: 0,
                 collection_id,
                 name,
@@ -338,34 +340,78 @@ pub enum ExternalDrop {
     BrowserUrl { url: String, title: String },
 }
 
-pub fn browser_url_entry(url: &str, title: &str, collection_id: i64) -> Result<Entry> {
-    if url.len() > 1024 * 1024 || title.len() > 1024 * 1024 {
-        return Err(Error::Invalid(
-            crate::i18n::t("拖入文本过长", "Dropped text is too large.").into(),
-        ));
+impl ExternalDrop {
+    /// Call off the UI thread for disk files, which can contain Shell links and icons.
+    pub fn into_entries(self, collection_id: i64) -> Result<Vec<Entry>> {
+        match self {
+            Self::Files(paths) => file_entries(
+                paths
+                    .into_iter()
+                    .map(|path| (path, collection_id))
+                    .collect(),
+            ),
+            Self::Text(text) => url_entries(&text, collection_id),
+            Self::BrowserUrl { url, title } => {
+                browser_url_entry(&url, &title, collection_id).map(|entry| vec![entry])
+            }
+        }
     }
-    let Some(normalized) = normalize_url(url) else {
-        return Err(Error::Invalid(
-            crate::i18n::t(
-                "请拖入网址，可省略 https:// 直接写 example.com",
-                "Drop a URL (you can omit https://, e.g. example.com).",
-            )
-            .into(),
-        ));
-    };
-    let target = Target::Url { url: normalized };
-    target.validate()?;
-    let cleaned_title: String = title.chars().filter(|c| !c.is_control()).collect();
-    let trimmed_title = cleaned_title.trim();
-    let name: String = if trimmed_title.is_empty() {
-        target.value().chars().take(200).collect()
+}
+
+fn invalid_link_drop() -> Error {
+    Error::Invalid(
+        crate::i18n::t(
+            "请拖入网址或应用链接，例如 example.com 或 steam://run/730",
+            "Drop a website or app link, e.g. example.com or steam://run/730.",
+        )
+        .into(),
+    )
+}
+
+/// Use a game ID when Steam supplied no title. Keep private query strings out of
+/// generated app names and preserve the full original link in the target.
+pub fn link_name(url: &str) -> String {
+    let mut label = url;
+    if !crate::url_norm::is_web_url(url) {
+        label = url.split(['?', '#']).next().unwrap_or(url);
+        if let Some((scheme, body)) = label.split_once("://")
+            && scheme.eq_ignore_ascii_case("steam")
+            && let Some((action, args)) = body.split_once('/')
+            && (action.eq_ignore_ascii_case("run") || action.eq_ignore_ascii_case("rungameid"))
+            && let Some(id) = args.split('/').next()
+            && !id.is_empty()
+            && id.len() <= 20
+            && id.bytes().all(|b| b.is_ascii_digit())
+        {
+            return format!("Steam · {id}");
+        }
+    }
+    label.chars().take(200).collect()
+}
+
+fn link_entry(
+    url: String,
+    title: &str,
+    fallback: Option<&str>,
+    collection_id: i64,
+) -> Result<Entry> {
+    let title: String = title
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(200)
+        .collect();
+    let name = if !title.trim().is_empty() {
+        title
+    } else if let Some(raw) = fallback {
+        raw.chars().take(200).collect()
     } else {
-        trimmed_title.chars().take(200).collect()
+        link_name(&url)
     };
     let entry = Entry {
         id: 0,
         collection_id,
-        target,
+        target: Target::Url { url },
         name,
         aliases: String::new(),
         notes: String::new(),
@@ -376,64 +422,51 @@ pub fn browser_url_entry(url: &str, title: &str, collection_id: i64) -> Result<E
     Ok(entry)
 }
 
+pub fn browser_url_entry(url: &str, title: &str, collection_id: i64) -> Result<Entry> {
+    if url.len() > 1024 * 1024 || title.len() > 1024 * 1024 {
+        return Err(Error::Invalid(
+            crate::i18n::t("拖入文本过长", "Dropped text is too large.").into(),
+        ));
+    }
+    let url = normalize_url(url).ok_or_else(invalid_link_drop)?;
+    link_entry(url, title, None, collection_id)
+}
+
 pub fn url_entries(text: &str, collection_id: i64) -> Result<Vec<Entry>> {
     if text.len() > 1024 * 1024 {
         return Err(Error::Invalid(
             crate::i18n::t("拖入文本过长", "Dropped text is too large.").into(),
         ));
     }
-    let lines: Vec<_> = text
+    let mut lines = text
         .lines()
         .map(str::trim)
         .filter(|s| !s.is_empty() && !s.starts_with('#'))
-        .collect();
+        .map(|line| (line, crate::model::normalize_url_input(line)))
+        .peekable();
     let mut entries = Vec::new();
-    for (i, line) in lines.iter().enumerate() {
-        // A dragged selection is "address\npage title", and the address may leave the scheme out.
-        let Some(url) = normalize_url(line) else {
+    while let Some((line, url)) = lines.next() {
+        let Some(url) = url else {
             continue;
         };
-        let target = Target::Url { url };
-        target.validate()?;
-        let title = lines.get(i + 1).filter(|s| normalize_url(s).is_none());
-        let cleaned_title: String = title
-            .map(|t| t.chars().filter(|c| !c.is_control()).take(200).collect())
-            .unwrap_or_default();
-        let name: String = if cleaned_title.trim().is_empty() {
-            line.chars().take(200).collect()
-        } else {
-            cleaned_title
-        };
-        let entry = Entry {
-            id: 0,
-            collection_id,
-            target,
-            name,
-            aliases: String::new(),
-            notes: String::new(),
-            icon: vec![],
-            position: 0,
-        };
-        entry.validate()?;
-        entries.push(entry);
+        if entries.len() == 500 {
+            return Err(Error::Invalid(
+                crate::i18n::t(
+                    "每次最多添加 500 项",
+                    "You can add at most 500 items at once.",
+                )
+                .into(),
+            ));
+        }
+        // Look ahead once to distinguish an optional title from the next link.
+        let title = lines
+            .next_if(|(_, next)| next.is_none())
+            .map_or("", |(s, _)| s);
+        let bare = matches!(url, std::borrow::Cow::Owned(_)).then_some(line);
+        entries.push(link_entry(url.into_owned(), title, bare, collection_id)?);
     }
     if entries.is_empty() {
-        return Err(Error::Invalid(
-            crate::i18n::t(
-                "请拖入网址，可省略 https:// 直接写 example.com",
-                "Drop a URL (you can omit https://, e.g. example.com).",
-            )
-            .into(),
-        ));
-    }
-    if entries.len() > 500 {
-        return Err(Error::Invalid(
-            crate::i18n::t(
-                "每次最多添加 500 项",
-                "You can add at most 500 items at once.",
-            )
-            .into(),
-        ));
+        return Err(invalid_link_drop());
     }
     Ok(entries)
 }
@@ -441,6 +474,20 @@ pub fn url_entries(text: &str, collection_id: i64) -> Result<Vec<Entry>> {
 #[cfg(test)]
 mod url_tests {
     use super::*;
+
+    #[test]
+    fn mixed_links_keep_titles_and_stop_at_the_batch_limit() {
+        let entries = url_entries("steam://run/730//-test/\r\nmyapp://Open/ABC?token=secret\r\nMy App\r\n#ignored\r\nexample.org:8080", 2).unwrap();
+        assert_eq!(entries.len(), 3);
+        assert!(entries[0].name.contains("730"));
+        assert_eq!(entries[1].name, "My App");
+        assert_eq!(entries[2].target.value(), "https://example.org:8080");
+        assert!(!link_name(entries[1].target.value()).contains("secret"));
+        let batch = "steam://open/library\n".repeat(500);
+        assert_eq!(url_entries(&batch, 2).unwrap().len(), 500);
+        assert!(url_entries(&format!("{batch}ms-settings:display"), 2).is_err());
+    }
+
     #[test]
     fn browser_url_title_uri_lists_and_invalid_text() {
         let items = url_entries("https://example.com/路径\n网页标题", 2).unwrap();

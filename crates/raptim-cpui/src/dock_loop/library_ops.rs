@@ -92,11 +92,11 @@ impl CpuiApp {
             return;
         }
         let sink = self.events.clone();
-        match shell::register_drop_target(hwnd, move |event| match event {
-            DropEvent::Hover(x, y) => sink.send(AppEvent::ExternalDropHover(x, y)),
+        match shell::register_drop_target(hwnd, move |event, files| match event {
+            DropEvent::Hover(x, y) => sink.send(AppEvent::ExternalDropHover { x, y, files }),
             DropEvent::Leave => sink.send(AppEvent::ExternalDropLeave),
             DropEvent::Data(value, x, y) => {
-                sink.send(AppEvent::ExternalDropHover(x, y));
+                sink.send(AppEvent::ExternalDropHover { x, y, files });
                 sink.send(AppEvent::ExternalDrop(value));
             }
         }) {
@@ -111,6 +111,14 @@ impl CpuiApp {
     pub fn handle_external_drop(&mut self, drop_data: ExternalDrop, app: &mut AppControl<'_>) {
         if !self.allowed(ShowSource::Editor, app) {
             self.main_view.drop_hover = false;
+            return;
+        }
+        if let ExternalDrop::Files(paths) = &drop_data
+            && !paths.is_empty()
+            && let Some(id) = crate::views::main_view::external_program(self).map(|e| e.id)
+        {
+            self.main_view.drop_hover = false;
+            self.launch_with_files(id, false, false, paths, app);
             return;
         }
         let destination = if self.main_view.external_category != 0 {
@@ -137,40 +145,46 @@ impl CpuiApp {
                     self.status(e);
                 }
             }
-            ExternalDrop::Text(text) => {
-                self.add_dropped_url_entries(importing::url_entries(&text, destination), app);
-            }
-            ExternalDrop::BrowserUrl { url, title } => {
-                self.add_dropped_url_entries(
-                    importing::browser_url_entry(&url, &title, destination)
-                        .map(|entry| vec![entry]),
-                    app,
-                );
+            links => {
+                let result = links
+                    .into_entries(destination)
+                    .and_then(|entries| self.store.add_entries_with_ids(&entries));
+                match result {
+                    Ok((ids, duplicates)) => self.finish_drop(ids, duplicates, true, app),
+                    Err(e) => self.status(e),
+                }
             }
         }
     }
 
-    fn add_dropped_url_entries(&mut self, parsed: Result<Vec<Entry>>, app: &AppControl<'_>) {
-        match parsed.and_then(|entries| self.store.add_entries_with_ids(&entries)) {
-            Ok((ids, duplicates)) => {
-                let added = ids.len();
-                self.status(if i18n::is_en() {
-                    format!("Added {added} item(s), skipped {duplicates} duplicate(s)")
-                } else {
-                    format!("已添加 {added} 项，跳过 {duplicates} 项重复目标")
-                });
-                self.report_refresh(app);
-                let wanted = ids
-                    .into_iter()
-                    .filter_map(|id| {
-                        let entry = self.entries.get(self.icon_index.get(&id)?.index)?;
-                        Some((id, entry.target.clone()))
-                    })
-                    .collect();
-                self.fill_icons(wanted);
-            }
-            Err(e) => self.status(e),
+    pub(super) fn finish_drop(
+        &mut self,
+        ids: Vec<i64>,
+        duplicates: usize,
+        fetch_favicons: bool,
+        app: &AppControl<'_>,
+    ) {
+        let added = ids.len();
+        self.status(if i18n::is_en() {
+            format!("Added {added} item(s), skipped {duplicates} duplicate(s)")
+        } else {
+            format!("已添加 {added} 项，跳过 {duplicates} 项重复目标")
+        });
+        if ids.is_empty() {
+            return;
         }
+        self.report_refresh(app);
+        let wanted = ids
+            .into_iter()
+            .filter(|id| !self.has_icon.contains(id))
+            .filter_map(|id| self.entry_by_id(id))
+            .filter(|entry| {
+                matches!(entry.target, Target::Url { .. })
+                    && (fetch_favicons || !entry.target.is_web_url())
+            })
+            .map(|entry| (entry.id, entry.target.clone()))
+            .collect();
+        self.fill_icons(wanted);
     }
 
     pub fn launch_entry(
@@ -180,13 +194,24 @@ impl CpuiApp {
         confirmed_destructive: bool,
         app: &mut AppControl<'_>,
     ) {
+        self.launch_with_files(id, elevated, confirmed_destructive, &[], app);
+    }
+
+    fn launch_with_files(
+        &mut self,
+        id: i64,
+        elevated: bool,
+        confirmed_destructive: bool,
+        files: &[PathBuf],
+        app: &mut AppControl<'_>,
+    ) {
         if self.main_view.busy
             || self.main_view.modal_open()
             || !self.allowed(ShowSource::Hotkey, app)
         {
             return;
         }
-        let Some(entry) = self.entries.iter().find(|e| e.id == id).cloned() else {
+        let Some(entry) = self.entry_by_id(id) else {
             return;
         };
         if !confirmed_destructive
@@ -200,6 +225,15 @@ impl CpuiApp {
             return;
         }
         let mut target = paths::resolve_for_shell(&entry.target, &self.data_dir);
+        if !files.is_empty() {
+            target = match platform::drop_target::with_files(target, files) {
+                Ok(target) => target,
+                Err(error) => {
+                    self.status(error);
+                    return;
+                }
+            };
+        }
         if elevated {
             target = match target {
                 Target::Program {
@@ -241,6 +275,14 @@ impl CpuiApp {
         }
         self.main_view.busy = true;
         self.main_view.status.clear();
+        // Exercise policy, hide and completion across separate turns without launching a target.
+        #[cfg(test)]
+        if let Some(desktop) = &mut self.test_desktop {
+            desktop.launches.push(id);
+            desktop.last_target = Some(target);
+            self.post_apply(AppEvent::LaunchFinished(id, None));
+            return;
+        }
         let sink = self.events.clone();
         let settings = self.settings.clone();
         let bypass = self.policy.bypass();
@@ -330,19 +372,19 @@ impl CpuiApp {
         self.library_mutation_seq = self.library_mutation_seq.wrapping_add(1);
     }
 
-    fn rebuild_derived_library_state(&mut self) {
-        self.search_dirty = true;
-        let ids: HashSet<_> = self.entries.iter().map(|e| e.id).collect();
-        self.icon_store.retain(&ids);
-        self.icon_index = self
-            .entries
-            .iter()
-            .enumerate()
-            .map(|(index, e)| {
-                let fingerprint = self.icon_revs.get(&e.id).copied().unwrap_or(0);
-                (e.id, IconKey { fingerprint, index })
-            })
-            .collect();
+    pub(crate) fn rebuild_library_lookups(&mut self) {
+        self.main_view.last_grid_metrics = None;
+        self.category_entries = HashMap::with_capacity(self.collections.len());
+        self.icon_index = HashMap::with_capacity(self.entries.len());
+        for (index, entry) in self.entries.iter().enumerate() {
+            let fingerprint = self.icon_revs.get(&entry.id).copied().unwrap_or(0);
+            self.icon_index
+                .insert(entry.id, IconKey { fingerprint, index });
+            self.category_entries
+                .entry(entry.collection_id)
+                .or_default()
+                .push(entry.id);
+        }
         let parents: HashMap<i64, &str> = self
             .collections
             .iter()
@@ -360,6 +402,26 @@ impl CpuiApp {
                 (c.id, name)
             })
             .collect();
+    }
+
+    pub(crate) fn entry_by_id(&self, id: i64) -> Option<&Entry> {
+        self.entries
+            .get(self.icon_index.get(&id)?.index)
+            .filter(|e| e.id == id)
+    }
+
+    pub(crate) fn category_entry_ids(&self, category: i64) -> &[i64] {
+        self.category_entries
+            .get(&category)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
+    fn rebuild_derived_library_state(&mut self) {
+        self.search_dirty = true;
+        let ids: HashSet<_> = self.entries.iter().map(|e| e.id).collect();
+        self.icon_store.retain(&ids);
+        self.rebuild_library_lookups();
         self.browsing.selected.retain(|id| ids.contains(id));
         self.recent.retain(|id| ids.contains(id));
         let categories: HashSet<_> = self
@@ -409,7 +471,7 @@ impl CpuiApp {
             self.search_results.clear();
             return;
         }
-        let query = self.main_view.search_query.trim().to_string();
+        let query = self.main_view.search_query.trim();
         let scope = if self.settings.hide_category_rail
             && self.main_view.search_scope == SearchScope::Category
         {
@@ -435,9 +497,12 @@ impl CpuiApp {
                 self.search_index.sync(&self.entries);
                 self.search_dirty = false;
             }
-            self.search_results =
+            self.search_results = if scope == SearchScope::All {
+                self.search_index.query(query, &self.entries)
+            } else {
                 self.search_index
-                    .query_filtered(&query, &self.entries, |entry| includes(entry.collection_id));
+                    .query_filtered(query, &self.entries, |entry| includes(entry.collection_id))
+            };
         }
         if !self.search_results.contains(&self.main_view.selected_id) {
             self.main_view.selected_id = if query.is_empty() {
@@ -448,35 +513,26 @@ impl CpuiApp {
         }
     }
 
-    pub fn visible_entry_ids(&self) -> Vec<i64> {
-        if self.settings.hide_category_rail {
-            let group_cats: Vec<i64> = self
-                .collections
-                .iter()
-                .filter(|c| c.parent_id == Some(self.group))
-                .map(|c| c.id)
-                .collect();
-            let headers = group_cats.len() > 1;
-            let mut out = Vec::new();
-            for cat_id in group_cats {
-                if headers && self.browsing.collapsed.contains(&cat_id) {
-                    continue;
-                }
-                out.extend(
-                    self.entries
-                        .iter()
-                        .filter(|e| e.collection_id == cat_id)
-                        .map(|e| e.id),
-                );
+    pub(crate) fn grid_categories(&self) -> impl Iterator<Item = &Collection> + Clone {
+        self.collections.iter().filter(|c| {
+            if self.settings.hide_category_rail {
+                c.parent_id == Some(self.group)
+            } else {
+                c.id == self.collection
             }
-            out
-        } else {
-            self.entries
-                .iter()
-                .filter(|e| e.collection_id == self.collection)
-                .map(|e| e.id)
-                .collect()
-        }
+        })
+    }
+
+    fn visible_entries(&self) -> impl Iterator<Item = i64> {
+        let categories = self.grid_categories();
+        let headers = self.settings.hide_category_rail && categories.clone().nth(1).is_some();
+        categories
+            .filter(move |c| !headers || !self.browsing.collapsed.contains(&c.id))
+            .flat_map(|c| self.category_entry_ids(c.id).iter().copied())
+    }
+
+    pub fn visible_entry_ids(&self) -> Vec<i64> {
+        self.visible_entries().collect()
     }
 
     /// Estimates first-screen item capacity plus 2 overscan rows (clamped to 48..=64) so cold
@@ -528,7 +584,7 @@ impl CpuiApp {
         let search_edge = icons::target_physical_edge(24, scale);
         let grid_limit = self.initial_icon_prefetch_limit();
         let mut visible_pairs = HashSet::with_capacity(grid_limit);
-        for id in self.visible_entry_ids().into_iter().take(grid_limit) {
+        for id in self.visible_entries().take(grid_limit) {
             visible_pairs.insert((id, grid_edge));
         }
         if self.main_view.search_open {
@@ -617,18 +673,12 @@ impl CpuiApp {
         true
     }
 
-    /// Startup icon backfill: strictly offline-first (NEVER fetches `Target::Url` favicons).
+    /// Startup icon backfill only uses local files and application associations.
     pub fn start_initial_icon_backfill(&self) {
         let wanted: Vec<_> = self
             .entries
             .iter()
-            .filter(|e| {
-                !self.has_icon.contains(&e.id)
-                    && !matches!(
-                        e.target,
-                        Target::Url { .. } | Target::SystemAction { .. } | Target::Keystroke { .. }
-                    )
-            })
+            .filter(|e| !self.has_icon.contains(&e.id) && e.target.supports_local_icon())
             .map(|e| (e.id, e.target.clone()))
             .collect();
         self.fill_icons(wanted);
@@ -645,6 +695,11 @@ impl CpuiApp {
     /// Extracts icons on a background thread and commits batches through a dedicated writer
     /// connection guarded by `data_epoch_atomic` and `(id, dup_key, length(icon) = 0)`.
     pub fn fill_icons_with_sources(&self, wanted: Vec<(i64, Target, Option<PathBuf>)>) {
+        // A simulated drop must not fetch a favicon or open a disk writer for the in-memory DB.
+        #[cfg(test)]
+        if self.test_desktop.is_some() {
+            return;
+        }
         if wanted.is_empty() {
             return;
         }
@@ -656,15 +711,28 @@ impl CpuiApp {
         spawn_bg("raptim-icon-backfill", move || {
             let mut writer: Option<Store> = None;
             let mut batch = Vec::new();
+            let mut protocol_icons = HashMap::new();
             for (id, target, source) in wanted {
                 if epoch_atomic.load(Ordering::Acquire) != epoch {
                     return;
                 }
-                let icon = source
+                let mut icon = source
                     .as_deref()
                     .map(platform::shell_icon)
-                    .filter(|bytes| !bytes.is_empty())
-                    .unwrap_or_else(|| platform::icon_for(&target, &base));
+                    .unwrap_or_default();
+                if icon.is_empty() {
+                    if let Some(scheme) = target.app_protocol() {
+                        // Steam shortcuts may have distinct game icons. Only share the
+                        // handler fallback, including misses, within this batch.
+                        icon = protocol_icons
+                            .entry(scheme.into_owned())
+                            .or_insert_with(|| platform::icon_for(&target, &base))
+                            .clone();
+                    } else if source.is_none() || target.supports_local_icon() {
+                        // A missing source from bulk import must never trigger a web fetch.
+                        icon = platform::icon_for(&target, &base);
+                    }
+                }
                 if !icon.is_empty() {
                     batch.push((id, target, icon));
                 }
@@ -745,7 +813,7 @@ impl CpuiApp {
         action: EntryAction,
         app: &mut AppControl<'_>,
     ) {
-        let Some(entry) = self.entries.iter().find(|e| e.id == id).cloned() else {
+        let Some(entry) = self.entry_by_id(id) else {
             return;
         };
         match action {

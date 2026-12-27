@@ -504,7 +504,7 @@ fn item_menu(
     let virtual_action = matches!(kind, 6 | 7);
     let run_as_admin = matches!(kind, 0 | 4);
     let copy_label = match kind {
-        3 => s("复制网址", "Copy URL"),
+        3 => s("复制链接", "Copy link"),
         5 => s("复制应用标识", "Copy App ID"),
         _ => s("复制路径", "Copy Path"),
     };

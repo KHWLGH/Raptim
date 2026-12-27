@@ -591,23 +591,35 @@ impl Store {
     fn dup_key(&self, entry: &Entry) -> String {
         Self::storage_key(&self.base, &entry.target)
     }
+
+    fn slot_taken(conn: &Connection, collection_id: i64, key: &str, except: i64) -> Result<bool> {
+        let mut statement = conn.prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM entries WHERE collection_id=?1 AND dup_key=?2 AND id<>?3)",
+        )?;
+        Ok(statement.query_row(params![collection_id, key, except], |row| row.get(0))?)
+    }
+
+    fn indexed_slots(conn: &Connection, category: Option<i64>) -> Result<HashSet<(i64, String)>> {
+        let sql = if category.is_some() {
+            "SELECT collection_id,dup_key FROM entries INDEXED BY entries_collection WHERE collection_id=?1"
+        } else {
+            "SELECT collection_id,dup_key FROM entries INDEXED BY entries_collection"
+        };
+        let mut statement = conn.prepare_cached(sql)?;
+        let rows = statement.query_map(rusqlite::params_from_iter(category), |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// The slots the committed table already holds, as `(collection_id, dup_key)`, minus the rows in
     /// `except`: a rewrite must not be refused by the slot it is itself vacating. Only the dedup
     /// columns are read — a batch check must not re-parse every payload.
     fn slots_of(conn: &Connection, except: &[i64]) -> Result<HashSet<(i64, String)>> {
-        let mut out = HashSet::new();
         if except.is_empty() {
-            let mut statement = conn.prepare_cached(
-                "SELECT collection_id,dup_key FROM entries INDEXED BY entries_collection",
-            )?;
-            let rows = statement.query_map([], |row| {
-                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
-            })?;
-            for row in rows {
-                out.insert(row?);
-            }
-            return Ok(out);
+            return Self::indexed_slots(conn, None);
         }
+        let mut out = HashSet::new();
         let skip: HashSet<i64> = except.iter().copied().collect();
         let mut statement = conn.prepare_cached(
             "SELECT collection_id,dup_key,id FROM entries INDEXED BY entries_collection",
@@ -1513,12 +1525,7 @@ impl Store {
                 return Err(Self::linked_readonly_error());
             }
         }
-        let clash: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM entries WHERE collection_id=?1 AND dup_key=?2 AND id<>?3)",
-            params![entry.collection_id, dup_key, entry.id],
-            |r| r.get(0),
-        )?;
-        if clash {
+        if Self::slot_taken(&tx, entry.collection_id, &dup_key, entry.id)? {
             return Err(Error::Invalid(
                 crate::i18n::t(
                     "当前分类已收录同一目标",
@@ -1819,52 +1826,7 @@ impl Store {
             .map(|(ids, skipped)| (ids.len(), skipped))
     }
     pub fn add_entries_with_ids(&mut self, entries: &[Entry]) -> Result<(Vec<i64>, usize)> {
-        // Only the dedup columns are read. The previous shape re-parsed every payload, icon bytes
-        // included, to answer "is this target already here".
-        let tx = rusqlite::Transaction::new_unchecked(
-            &self.conn,
-            rusqlite::TransactionBehavior::Immediate,
-        )?;
-        let linked = Self::linked_set_in(&tx)?;
-        if entries.iter().any(|e| linked.contains(&e.collection_id)) {
-            return Err(Self::linked_readonly_error());
-        }
-        let mut keys = Self::slots_of(&tx, &[])?;
-        keys.reserve(entries.len());
-        let mut rows = Vec::with_capacity(entries.len());
-        for entry in entries {
-            entry.validate()?;
-            let dup_key = self.dup_key(entry);
-            if keys.insert((entry.collection_id, dup_key.clone())) {
-                rows.push((entry, Self::payload_of(entry)?, dup_key));
-            }
-        }
-        let ids = allocate_ids(&tx, "entries", rows.len())?;
-        let mut next_position: i64 = tx.query_row(
-            "SELECT coalesce(max(position),-1)+1 FROM entries",
-            [],
-            |row| row.get(0),
-        )?;
-        {
-            let mut statement = tx.prepare_cached(
-                "INSERT INTO entries(id,collection_id,payload,position,icon,dup_key) VALUES(?6,?1,?2,?3,?4,?5)",
-            )?;
-            for ((entry, payload, dup_key), id) in rows.iter().zip(&ids) {
-                statement.execute(params![
-                    entry.collection_id,
-                    payload,
-                    next_position,
-                    entry.icon.as_slice(),
-                    dup_key,
-                    id
-                ])?;
-                next_position += 1;
-            }
-        }
-        tx.commit()?;
-        let accepted = rows.len();
-        self.last_entry_count += accepted;
-        Ok((ids, entries.len() - accepted))
+        self.in_import_transaction(|tx| tx.add_entries_with_ids(entries))
     }
     pub fn move_at(&mut self, id: i64, before: i64, after: bool) -> Result<()> {
         let linked = Self::linked_set_in(&self.conn)?;
@@ -2263,12 +2225,7 @@ impl Store {
                 crate::i18n::t("目标分类已不存在", "Destination category no longer exists.").into(),
             ));
         }
-        let clash: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM entries WHERE collection_id=?1 AND dup_key=?2 AND id<>?3)",
-            params![destination, dup_key, id],
-            |r| r.get(0),
-        )?;
-        if clash {
+        if Self::slot_taken(&tx, destination, &dup_key, id)? {
             return Err(Error::Invalid(match crate::i18n::locale() {
                 crate::i18n::Locale::ZhCn => format!("目标分类已有重复项目：{}", entry.name),
                 crate::i18n::Locale::EnUs => {
@@ -2997,15 +2954,33 @@ impl ImportTx<'_> {
         if entries.iter().any(|e| linked.contains(&e.collection_id)) {
             return Err(Store::linked_readonly_error());
         }
-        let mut keys = Store::slots_of(&self.tx, &[])?;
-        keys.reserve(entries.len());
+        // A single drop needs one covering-index probe. A category import only
+        // needs that category's slots, including earlier inserts in this transaction.
+        let category = entries[0].collection_id;
+        let mut keys = if entries.len() == 1 {
+            None
+        } else if entries.iter().all(|e| e.collection_id == category) {
+            Some(Store::indexed_slots(&self.tx, Some(category))?)
+        } else {
+            Some(Store::slots_of(&self.tx, &[])?)
+        };
+        if let Some(keys) = &mut keys {
+            keys.reserve(entries.len());
+        }
         let mut rows = Vec::with_capacity(entries.len());
         for entry in entries {
             entry.validate()?;
             let dup_key = Store::storage_key(&self.base, &entry.target);
-            if keys.insert((entry.collection_id, dup_key.clone())) {
+            let vacant = match &mut keys {
+                Some(keys) => keys.insert((entry.collection_id, dup_key.clone())),
+                None => !Store::slot_taken(&self.tx, entry.collection_id, &dup_key, 0)?,
+            };
+            if vacant {
                 rows.push((entry, Store::payload_of(entry)?, dup_key));
             }
+        }
+        if rows.is_empty() {
+            return Ok((Vec::new(), entries.len()));
         }
         let ids = allocate_ids(&self.tx, "entries", rows.len())?;
         let mut next_position: i64 = self.tx.query_row(

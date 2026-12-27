@@ -143,6 +143,9 @@ foreach ($lang in 'zh', 'en') {
 日常仅改动单个工作区 crate 或业务模块时，可先运行定向测试加速反馈，交付前再运行 `scripts/verify.ps1`：
 
 ```powershell
+# 日常交互回归。verify.ps1 和 CI 已包含这组测试
+cargo test --workspace --locked --lib ui_flow
+
 # 仅运行核心库或指定模块测试
 cargo test -p raptim-core --locked
 cargo test -p raptim-core --locked storage::
@@ -220,6 +223,11 @@ cargo run --release --locked --example ui_preview -- --help
 当前自动化测试聚焦于**核心纯逻辑与关键数据不变量**，不在 CI/常规提交中维护脆弱的界面坐标、像素色值或静态文案断言；`raptim-core`、`raptim-cpui` 的大型测试模块已外置为同级 `tests.rs` / `cache_tests.rs` / `scheduling_tests.rs` 文件，`raptim-cpui` 通过仅测试期编译的统一无头 harness（`crates/raptim-cpui/src/test_harness.rs`，支持 `cpui::Offscreen`、AccessKit 语义查询/动作、布局几何不变量校验以及 `on_update` 跨窗口闭环驱动）复用测试脚手架：
 
 - **自动化单元测试覆盖范围**：
+  - 快捷方式拖入覆盖临时 Steam `.url`、指向它的 `.lnk`、本地图标、跨格式查重、分类落点，以及编辑器中延迟到达的读取结果与手动修改。虚拟快捷方式通过内存描述符和内容流验证。
+  - `ui_flow` 通过 CPUI 离屏输入、应用事件队列和内存 SQLite 检查搜索选中、结果快捷操作、输入法确认、最近使用、快捷键录制、分类切换与折叠、链接去重和只读分类。按键只送到测试视图，复制和定位操作检查命令队列，启动请求记录项目 ID 和实际目标，再于下一轮返回完成事件。
+  - `ui_flow` 向空白名称框注入粘贴事件，并通过 AccessKit 向目标框写入 Steam 链接，检查自动命名、保存回填和从搜索启动的目标。内存 `IDataObject` 覆盖三种 Unicode 拖入格式。核心层还验证 `.url` 文件往返、协议关联错误、Rolan / Maye 导入、v2 恢复和跨分类去重。Windows 向外部客户端实际分发链接的结果需在安装对应应用的桌面验收。
+  - 测试用内存 `IDataObject` 驱动原生 OLE 文件拖入，另用离屏布局返回的项目和分类边界模拟松手位置。覆盖拖入露边延迟与取消、程序间快速移位、中文及带空格的路径、目录尾部反斜杠、原启动参数和添加分支。
+  - `ui_flow` 模拟屏幕、任务栏、全屏和游戏勿扰信号，检查贴边位置、收纳恢复、延迟到达的呼出请求及启动中途进入保护。另用两个始终隐藏的 `WS_EX_NOACTIVATE` 窗口验证 Win32 置顶切换、主子窗口层级、`WS_EX_TOOLWINDOW` 和前台状态。
   - `model` / `paths` / `storage`：目标校验、网址补全与非法字符拦截、界面缩放档位步进与 `ui_scale_percent` 校验、相对路径往返、`dup_key` 统一查重、已含撞车库兼容打开、权威 `linked_folders` 过滤与升格分组清理、`FolderSyncReport::updated` 元数据同步、超过 32 MiB 的 SQLite 在线备份、事务恢复与旧 JSON 兼容（含 `hot_corner_enabled` 折叠）及设置校验。
   - `search` / `importing`：排除文件路径、全拼/首字母/驼峰/多词匹配与增量更新；拖拽文件分类及 `BrowserUrl` 保留含点号/`#` 前缀标题。
   - `docking` / `windowing` / `policy` / `session`：停靠过伸几何、阻尼动画与失焦淡出曲线、物理更新矩形转换与界面缩放尺寸限幅/居中计算、保护决策优先级、轮询间隔与 `NoticeQueue` 合并规则。
@@ -233,7 +241,7 @@ cargo run --release --locked --example ui_preview -- --help
   - 网格框选多选、整批拖拽与独立视图：卡片缝隙/空白处左键框选（`Ctrl` 叠加、`Esc` 取消、`Delete` 批量确认、瀑布流吸顶标题不穿透）、跨分组/跨分类整批原子移动（`Ctrl` 复制及重名冲突回滚）、非网格空白区左键拖窗与窗口缩放边互不冲突，以及各分类独立视图记忆与「重置各分类独立视图」。
   - 直连原地更新 GUI 端到端闭环（需高于当前版本且支持 `--self-check` 的测试 Release）：点击「立即更新」验证进度条、取消/重试、退出同卷换包、重启提示及 Windows Defender / SmartScreen 对落盘新 EXE 的拦截或延迟表现，并人工复核 `0.3.5` 新 Fluent 导航外壳、滑移动效（含关闭系统动画即时切换）与外置自动隐藏滚动条观感。
   - 真实桌面运行期冷启动首帧、静默/可见空闲 Private 内存与句柄/对象计数（新 CPUI 二进制可于真机运行 `scripts/perf-baseline.ps1` 采集对照）。
-  - 快捷键项目与聚焦释放类系统动作：点击键帽框测试录制与 `Esc` 取消（含长按 `Alt+Space` 与 `Ctrl+Alt+*` 组合键），再通过「选择按键」面板与 `Win/Ctrl/Alt/Shift` 开关组合（含仅选 `Win` 留空主键、设置 `Win+D`、取消已选修饰键），确认配置时不触发系统动作、保存重开回填正确；在贴边未固定状态下启动快捷键/截图/剪贴板历史等项目，验证 Win32 前台焦点正确交还、动作完成后无焦点恢复贴边收纳条，以及 UAC/UIPI 提权目标拦截表现。另在设置页验证呼出热键与临时固定快捷键的录制和取消。
+  - 在编辑窗和设置页实测长按 `Alt+Space`、`Ctrl+Alt+*`、系统菜单抑制和全局热键注册。通过「选择按键」面板与修饰键开关组合单独的 `Win` 和 `Win+D`，检查配置时系统动作是否被误触发。贴边启动快捷键、截图或剪贴板历史时，核对前台应用实际收到的按键、焦点交还、收纳条恢复和 UAC/UIPI 拦截。
   - 置顶状态下的原生文件/文件夹选择框：开启「始终置顶」或图钉固定后，从设置/编辑/主界面打开备份、恢复、浏览等原生选择器，验证对话框稳定位于 Raptim 窗口前方且关闭后正确恢复置顶层级。
   - 真实浏览器（Edge / Chrome / Firefox 等）OLE 拖入交互、仅允许 `DROPEFFECT_LINK` 的拖源以及含点号/`#` 标题的 `text/x-moz-url` 标签页拖入。
   - 多显示器共享边贴边 `HRGN` 裁切、收起态混合 DPI 显示器热插拔、任务栏自动隐藏/改高/移边后的工作区重对齐，以及隐藏到托盘/进入保护/退出重启后的停靠态持久化。

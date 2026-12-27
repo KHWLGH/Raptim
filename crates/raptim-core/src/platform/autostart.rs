@@ -14,34 +14,6 @@ impl Drop for OwnedRegKey {
     }
 }
 
-fn quote_win_arg(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() + 4);
-    out.push('"');
-    let mut backslashes = 0usize;
-    for ch in text.chars() {
-        if ch == '\\' {
-            backslashes += 1;
-        } else if ch == '"' {
-            for _ in 0..(backslashes * 2 + 1) {
-                out.push('\\');
-            }
-            out.push('"');
-            backslashes = 0;
-        } else {
-            for _ in 0..backslashes {
-                out.push('\\');
-            }
-            out.push(ch);
-            backslashes = 0;
-        }
-    }
-    for _ in 0..(backslashes * 2) {
-        out.push('\\');
-    }
-    out.push('"');
-    out
-}
-
 fn autostart_command(exe: &Path, data_dir: &Path) -> String {
     let clean_dir = crate::paths::normal_path(data_dir);
     format!(

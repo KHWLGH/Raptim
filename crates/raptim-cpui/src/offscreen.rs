@@ -11,7 +11,6 @@ use crate::state::{ChildWindowSlot, CpuiApp, EventSink};
 use crate::theme;
 use cpui::{App, Context, Locale, Offscreen, Theme, Ui};
 use raptim_core::{
-    icons::IconKey,
     model::Settings,
     platform::ProtectionCache,
     policy::DisplayPolicy,
@@ -205,11 +204,14 @@ impl CpuiApp {
             search_results: Vec::new(),
             icon_store: IconStore::new(|| {}),
             icon_index: HashMap::new(),
+            category_entries: HashMap::new(),
             has_icon: HashSet::new(),
             icon_revs: HashMap::new(),
             icon_rev_counter: 1,
             visible_icons: HashSet::new(),
             collection_names: HashMap::new(),
+            #[cfg(test)]
+            test_desktop: Some(Default::default()),
             policy: DisplayPolicy::default(),
             protection_cache: ProtectionCache::default(),
             native_epoch: Arc::new(AtomicU64::new(0)),
@@ -294,37 +296,7 @@ impl CpuiApp {
     #[inline(never)]
     pub fn sync_preview_indices(&mut self) {
         self.data_epoch = self.data_epoch.wrapping_add(1).max(1);
-        self.icon_index = self
-            .entries
-            .iter()
-            .enumerate()
-            .map(|(index, e)| {
-                (
-                    e.id,
-                    IconKey {
-                        fingerprint: 0,
-                        index,
-                    },
-                )
-            })
-            .collect();
-        let parents: HashMap<i64, &str> = self
-            .collections
-            .iter()
-            .filter(|c| c.parent_id.is_none())
-            .map(|c| (c.id, c.name.as_str()))
-            .collect();
-        self.collection_names = self
-            .collections
-            .iter()
-            .map(|c| {
-                let name = match c.parent_id.and_then(|pid| parents.get(&pid)) {
-                    Some(parent) => format!("{parent} / {}", c.name),
-                    None => c.name.clone(),
-                };
-                (c.id, name)
-            })
-            .collect();
+        self.rebuild_library_lookups();
         self.search_index.sync(&self.entries);
         self.search_dirty = false;
     }

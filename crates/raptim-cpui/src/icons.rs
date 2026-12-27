@@ -350,15 +350,31 @@ impl IconStore {
 
 /// Built-in vector fallback icon when an entry has no cached bitmap yet (or is a virtual action).
 pub fn fallback_icon(target: &Target) -> IconName {
-    match target {
-        Target::Program { .. } => IconName::Terminal,
-        Target::File { .. } => IconName::File,
-        Target::Folder { .. } => IconName::Folder,
-        Target::Url { .. } => IconName::Globe,
-        Target::Shortcut { .. } => IconName::ExternalLink,
-        Target::App { .. } => IconName::Sparkle,
-        Target::SystemAction { .. } => IconName::Settings,
-        Target::Keystroke { .. } => IconName::Keyboard,
+    // Saved targets are validated. Avoid parsing or lowercasing them on every grid frame.
+    let protocol = match target {
+        Target::Url { url } if !target.is_web_url() => {
+            url.split_once(':').map(|(scheme, _)| scheme)
+        }
+        _ => None,
+    };
+    kind_fallback_icon(target.kind_index(), protocol)
+}
+
+/// The editor can show the same fallback before its draft is a valid target.
+pub(crate) fn kind_fallback_icon(kind: i32, app_protocol: Option<&str>) -> IconName {
+    match kind {
+        0 => IconName::Terminal,
+        1 => IconName::File,
+        2 => IconName::Folder,
+        3 => match app_protocol {
+            Some(scheme) if scheme.eq_ignore_ascii_case("ms-settings") => IconName::Settings,
+            Some(_) => IconName::ExternalLink,
+            None => IconName::Globe,
+        },
+        4 => IconName::ExternalLink,
+        5 => IconName::Sparkle,
+        6 => IconName::Settings,
+        _ => IconName::Keyboard,
     }
 }
 

@@ -22,7 +22,7 @@ use raptim_core::{
     docking::Edge,
     gestures::DragGuard,
     i18n,
-    model::{Error, Target},
+    model::{Entry, Error, Target},
     paths, platform,
     session::{GridLayout, SearchScope},
     storage::Store,
@@ -370,7 +370,9 @@ pub struct MainViewState {
     pub(crate) busy: bool,
     pub(crate) more_open: bool,
     pub(crate) drop_hover: bool,
+    pub(crate) drop_reveal: Option<(Instant, u64)>,
     pub(crate) external_pos: (f32, f32),
+    pub(crate) external_files: bool,
     pub(crate) external_category: i64,
     pub(crate) status: String,
     pub(crate) dock_edge: Option<Edge>,
@@ -412,6 +414,7 @@ pub struct MainViewState {
     pub(super) cat_scroll_drag: Option<f32>,
     pub(super) was_fully_collapsed: bool,
     pub(super) last_grid_scope: Option<(i64, i64, bool)>,
+    pub(crate) last_grid_metrics: Option<(usize, i32, bool)>,
     pub(super) last_grid_layout: GridLayout,
     pub(super) last_grid_ids: Vec<i64>,
     pub(crate) last_grid_columns: usize,
@@ -420,6 +423,7 @@ pub struct MainViewState {
     pub(super) pending_grid_scroll: Option<f32>,
     pub(super) reveal_selected_entry: bool,
     pub(super) reveal_selected_search: bool,
+    pub(super) search_menu_anchor: Option<(i64, (f32, f32))>,
     pub(super) last_icon_band_sig: IconBandSig,
     pub(super) drag: InternalDragState,
     pub(super) batch_popover_open: bool,
@@ -456,6 +460,34 @@ pub struct MainViewState {
 }
 
 impl MainViewState {
+    /// A final OLE DragOver and Drop can arrive in the same event-loop turn.
+    /// Resolve a changed point against the last painted frame even without another repaint.
+    pub(crate) fn external_hover(&mut self, x: f32, y: f32, files: bool) {
+        if !self.drop_hover || self.external_pos != (x, y) {
+            self.external_category =
+                if self.last_grid_layout.has_headers && self.grid_area_rect.contains(x, y) {
+                    let local_y = (y - self.grid_area_rect.y - 8.0).max(0.0);
+                    self.last_grid_layout
+                        .category_at_y(self.last_grid_scroll_offset + local_y)
+                        .unwrap_or(0)
+                } else if self
+                    .last_grid_scope
+                    .is_some_and(|(_, _, waterfall)| !waterfall)
+                    && self.cat_rail_rect.contains(x, y)
+                {
+                    self.cat_rects
+                        .iter()
+                        .find_map(|(&id, r)| r.contains(x, y).then_some(id))
+                        .unwrap_or(0)
+                } else {
+                    0
+                };
+        }
+        self.drop_hover = true;
+        self.external_pos = (x, y);
+        self.external_files = files;
+    }
+
     pub fn modal_open(&self) -> bool {
         self.modal.is_some()
     }
@@ -527,6 +559,7 @@ impl MainViewState {
         self.batch_mode = false;
         self.batch_popover_open = false;
         self.drop_hover = false;
+        self.drop_reveal = None;
         self.external_category = 0;
         self.clear_single_focus();
         self.non_grid_focused = false;
@@ -601,6 +634,35 @@ impl MainViewState {
         self.undo_toast.elapsed_before_pause = Duration::ZERO;
         self.undo_toast.hovered = false;
     }
+}
+
+pub(crate) fn external_program(app: &CpuiApp) -> Option<&Entry> {
+    let view = &app.main_view;
+    let (x, y) = view.external_pos;
+    if !view.drop_hover
+        || !view.external_files
+        || view.search_open
+        || view.batch_mode
+        || app.phase.is_collapsed()
+        || view.blocks_background()
+        || view.more_open
+        || app.tools_state.any_open()
+        || view.last_grid_metrics.is_none()
+        || view.last_grid_scope
+            != Some((app.group, app.collection, app.settings.hide_category_rail))
+        || !view.marquee_clip_rect.contains(x, y)
+        || view.marquee_header_rects.iter().any(|r| r.contains(x, y))
+    {
+        return None;
+    }
+    let &(id, _) = view
+        .marquee_item_rects
+        .iter()
+        .find(|(_, r)| r.contains(x, y))?;
+    let entry = app.entry_by_id(id)?;
+    (!app.settings.is_linked_category(entry.collection_id)
+        && platform::drop_target::can_open_files(&entry.target))
+    .then_some(entry)
 }
 
 pub(super) fn emit(app: &CpuiApp, cmd: UiCommand) {
@@ -1019,7 +1081,7 @@ fn handle_marquee_selection(app: &mut CpuiApp, ui: &mut Ui<'_>) {
                         .any(|r| point_in_rect(r, px, py))
             });
         if let (true, Some(pt)) = (hit_grid_blank, pointer) {
-            let additive = ui.input().command || (platform::key_modifiers() & 2 != 0);
+            let additive = ui.input().command || (app.native_key_modifiers() & 2 != 0);
             app.main_view.marquee_origin = Some(pt);
             app.main_view.marquee_active = false;
             app.main_view.marquee_additive = additive;
@@ -1204,7 +1266,7 @@ fn render_collapsed_edge_overlay(app: &CpuiApp, ui: &mut Ui<'_>, palette: &Fluen
 
 /// Advances `InternalDragState` before rendering widgets and executes completed drops.
 fn tick_drag_before_render(app: &mut CpuiApp, ui: &mut Ui<'_>, now: Instant) {
-    let copy_mode = ui.input().command || (platform::key_modifiers() & 2 != 0);
+    let copy_mode = ui.input().command || (app.native_key_modifiers() & 2 != 0);
     let pointer = ui.input().pointer;
     let down = ui.input().down;
     let released = ui.input().released;
@@ -1536,30 +1598,10 @@ pub(super) fn selectable_ids_for_view(app: &CpuiApp) -> Vec<i64> {
             .filter(|&id| !input::is_entry_linked(app, id))
             .collect();
     }
-    if app.settings.hide_category_rail {
-        let mut out = Vec::new();
-        for cat in app
-            .collections
-            .iter()
-            .filter(|c| c.parent_id == Some(app.group))
-        {
-            if app.settings.is_linked_category(cat.id) {
-                continue;
-            }
-            for e in app.entries.iter().filter(|e| e.collection_id == cat.id) {
-                out.push(e.id);
-            }
-        }
-        out
-    } else if app.settings.is_linked_category(app.collection) {
-        Vec::new()
-    } else {
-        app.entries
-            .iter()
-            .filter(|e| e.collection_id == app.collection)
-            .map(|e| e.id)
-            .collect()
-    }
+    app.grid_categories()
+        .filter(|c| !app.settings.is_linked_category(c.id))
+        .flat_map(|c| app.category_entry_ids(c.id).iter().copied())
+        .collect()
 }
 
 /// Opens the inline name prompt to create a new group (`is_group == true`) or subcategory.
@@ -1671,22 +1713,33 @@ pub(super) fn open_delete_collection_modal(app: &mut CpuiApp, id: i64) {
     }));
 }
 
-/// Opens the in-window search overlay seeded with `initial` text (used by `type_to_search`).
-pub(super) fn open_search_with_text(app: &mut CpuiApp, initial: String) {
-    if !app.main_view.search_open {
-        app.main_view.search_saved_selection = app.main_view.selected_id;
-    }
-    app.clear_non_batch_selection();
-    app.main_view.nav_focus = None;
-    app.main_view.non_grid_focused = false;
-    app.main_view.search_open = true;
-    app.main_view.search_from_typing = true;
-    app.main_view.search_query = initial;
+/// Ctrl+F and the titlebar refocus an existing search. Type-to-search seeds a new one.
+fn open_search(app: &mut CpuiApp, initial: Option<String>) {
     app.main_view.focus_search_next = true;
-    app.main_view.search_select_all_next = false;
-    app.main_view.search_caret_end_next = true;
+    app.main_view.search_from_typing = initial.is_some();
+    app.main_view.search_select_all_next = initial.is_none();
+    app.main_view.search_caret_end_next = initial.is_some();
+    if app.main_view.search_open {
+        return;
+    }
+    app.main_view.search_saved_selection = app.main_view.selected_id;
+    app.main_view.search_open = true;
+    if let Some(text) = initial {
+        app.clear_non_batch_selection();
+        app.main_view.nav_focus = None;
+        app.main_view.non_grid_focused = false;
+        app.main_view.search_query = text;
+    }
     input::normalize_search_scope(app);
+    restart_search(app);
+}
+
+/// A new query or scope starts at the best match (no selection for recent items).
+/// Background refreshes use `refresh_search_results` directly to keep manual selections.
+fn restart_search(app: &mut CpuiApp) {
+    app.main_view.selected_id = 0;
     app.refresh_search_results();
+    app.main_view.reveal_selected_search = app.main_view.selected_id != 0;
 }
 
 /// Closes the search overlay and restores the pre-search grid selection when still valid.

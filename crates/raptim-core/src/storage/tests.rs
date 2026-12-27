@@ -229,6 +229,50 @@ fn legacy_json_restore_accepts_v2_and_keeps_its_size_limit() {
 }
 
 #[test]
+fn app_links_deduplicate_per_category_and_round_trip_through_v2() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("links.db");
+    let mut store = Store::open(&path).unwrap();
+    let other = store.save_collection(None, Some(1), "Other").unwrap();
+    let app_link = |url: &str, collection_id| Entry {
+        target: Target::Url { url: url.into() },
+        collection_id,
+        ..entry()
+    };
+    let first = app_link("steam://run/730//+map%20A/", 2);
+    let duplicate = app_link("STEAM://run/730//+map%20A/", 2);
+    let distinct = app_link("steam://run/730//+map%20a/", 2);
+    let elsewhere = app_link(first.target.value(), other);
+    let (ids, skipped) = store
+        .add_entries_with_ids(&[first.clone(), duplicate.clone(), distinct])
+        .unwrap();
+    assert_eq!((ids.len(), skipped), (2, 1));
+    assert!(store.save_entry(&duplicate).is_err());
+    assert_eq!(
+        store.add_entries(std::slice::from_ref(&duplicate)).unwrap(),
+        (0, 1)
+    );
+    assert_eq!(store.add_entries(&[first, elsewhere]).unwrap(), (1, 1));
+    let before = store.entries().unwrap();
+    let invalid = app_link("file:///C:/bad.exe", 2);
+    assert!(
+        store
+            .add_entries(&[app_link("ms-settings:display", 2), invalid])
+            .is_err()
+    );
+    assert_eq!(store.entries().unwrap(), before);
+    drop(store);
+    let store = Store::open(&path).unwrap();
+    assert_eq!(store.entries().unwrap(), before);
+    let json = serde_json::to_string(&store.export().unwrap()).unwrap();
+    let mut restored = Store::open(&dir.path().join("restore.db")).unwrap();
+    restored
+        .restore(&serde_json::from_str(&json).unwrap())
+        .unwrap();
+    assert_eq!(restored.entries().unwrap(), before);
+}
+
+#[test]
 fn legacy_duplicates_open_but_cannot_be_added_or_restored() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("db");

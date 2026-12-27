@@ -1,5 +1,6 @@
+pub use crate::url_norm::app_scheme;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::{borrow::Cow, collections::HashMap};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -649,49 +650,79 @@ impl<'de> Deserialize<'de> for Target {
         deserializer.deserialize_map(TargetVisitor)
     }
 }
-fn has_unsafe_url_char(text: &str) -> bool {
+pub(crate) fn has_unsafe_url_char(text: &str) -> bool {
     text.chars()
         .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '"' | '<' | '>' | '\\'))
 }
 
-/// Accept the shapes a person actually types or drags in: "example.com", "www.example.com/a?b=1"
-/// and "localhost:8080" are all web addresses, and https is the scheme a browser tries first. Text
-/// that cannot name a host stays None so the caller reports a format error instead of launching a
-/// nonsense scheme. The typed text is kept as written after the scheme is filled in: running the
-/// value through `Url::to_string` would add a trailing slash and punycode non-ASCII hosts.
-pub fn normalize_url(input: &str) -> Option<String> {
-    let text = input.trim().trim_matches('"').trim();
-    if text.is_empty() || text.len() > 2040 || has_unsafe_url_char(text) {
-        return None;
-    }
-    let scheme_pos = text.find("://");
-    let delim_pos = text.find(['/', '?', '#']);
-    let has_scheme = scheme_pos.is_some_and(|s| delim_pos.is_none_or(|d| s < d));
-    let candidate = if has_scheme {
-        text.to_string()
-    } else {
-        // A bare address is host[:port] and nothing else: no userinfo, and a colon that does not
-        // start a numeric port means this is a scheme written without its slashes.
-        let authority = text.split(['/', '?', '#']).next().unwrap_or(text);
-        let (host, port) = match authority.split_once(':') {
-            Some((host, port)) => (host, port),
-            None => (authority, ""),
-        };
-        if authority.contains('@')
-            || (!port.is_empty() && !port.bytes().all(|b| b.is_ascii_digit()))
-            || (!host.eq_ignore_ascii_case("localhost") && !host.contains('.'))
-        {
-            return None;
-        }
-        format!("https://{text}")
-    };
-    let parsed = crate::url_norm::Url::parse(&candidate).ok()?;
-    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
-        return None;
-    }
-    Some(candidate)
+fn valid_web_url(url: &str) -> bool {
+    crate::url_norm::is_valid_fast_http_url(url) || crate::url_norm::parse_web_url(url).is_some()
 }
+
+/// Borrow explicit links exactly as entered. Only bare web addresses need an owned
+/// value with an added HTTPS scheme. This also lets the editor distinguish the two.
+pub fn normalize_url_input(input: &str) -> Option<Cow<'_, str>> {
+    let text = input.trim();
+    let text = text
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .unwrap_or(text)
+        .trim();
+    if text.is_empty() || text.len() > 32760 || has_unsafe_url_char(text) {
+        return None;
+    }
+    if crate::url_norm::is_web_url(text) {
+        return (text.len() <= 2040
+            && text.split_once(':')?.1.starts_with("//")
+            && valid_web_url(text))
+        .then_some(Cow::Borrowed(text));
+    }
+    if app_scheme(text).is_some() {
+        return Some(Cow::Borrowed(text));
+    }
+
+    // Keep host:port and nested links such as example.org/?next=steam://... on the web path.
+    let authority = text.split(['/', '?', '#']).next()?;
+    let (host, port) = authority.split_once(':').unwrap_or((authority, ""));
+    if text.len() > 2040
+        || authority.contains('@')
+        || (authority.ends_with(':') && text[authority.len()..].starts_with("//"))
+        || matches!(host, "." | "..")
+        || !port.bytes().all(|b| b.is_ascii_digit())
+        || (!host.eq_ignore_ascii_case("localhost") && !host.contains('.'))
+    {
+        return None;
+    }
+    let candidate = format!("https://{text}");
+    valid_web_url(&candidate).then_some(Cow::Owned(candidate))
+}
+
+pub fn normalize_url(input: &str) -> Option<String> {
+    normalize_url_input(input).map(Cow::into_owned)
+}
+
+/// Auto-detection must leave bare filenames and host:port pairs alone.
+pub fn is_explicit_url(input: &str) -> bool {
+    input.contains(':') && matches!(normalize_url_input(input), Some(Cow::Borrowed(_)))
+}
+
 impl Target {
+    /// Only web links can request a favicon. Other protocols use the local handler's icon.
+    pub fn is_web_url(&self) -> bool {
+        matches!(self, Self::Url { url } if crate::url_norm::is_web_url(url))
+    }
+
+    pub fn app_protocol(&self) -> Option<Cow<'_, str>> {
+        match self {
+            Self::Url { url } => app_scheme(url),
+            _ => None,
+        }
+    }
+
+    pub fn supports_local_icon(&self) -> bool {
+        !self.is_web_url() && !matches!(self, Self::SystemAction { .. } | Self::Keystroke { .. })
+    }
+
     pub fn value(&self) -> &str {
         match self {
             Self::Program { path, .. }
@@ -739,31 +770,25 @@ impl Target {
                 if has_unsafe_url_char(url) {
                     return Err(Error::Invalid(
                         crate::i18n::t(
-                            "网址不能包含空白、控制字符、引号、尖括号或反斜杠",
-                            "URLs cannot contain whitespace, control characters, quotes, angle brackets, or backslashes.",
+                            "链接不能包含空白、控制字符、引号、尖括号或反斜杠",
+                            "Links cannot contain whitespace, control characters, quotes, angle brackets, or backslashes.",
                         )
                         .into(),
                     ));
                 }
-                if !crate::url_norm::is_valid_fast_http_url(url) {
-                    let parsed = crate::url_norm::Url::parse(url).map_err(|_| {
-                        Error::Invalid(
-                            crate::i18n::t(
-                                "网址格式无效，可省略协议直接写 example.com",
-                                "Invalid URL (you can omit the scheme, e.g. example.com).",
-                            )
-                            .into(),
+                let valid = if self.is_web_url() {
+                    valid_web_url(url)
+                } else {
+                    app_scheme(url).is_some()
+                };
+                if !valid {
+                    return Err(Error::Invalid(
+                        crate::i18n::t(
+                            "请输入有效的网址或应用链接，例如 example.com 或 steam://run/730",
+                            "Enter a website or app link, e.g. example.com or steam://run/730.",
                         )
-                    })?;
-                    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
-                        return Err(Error::Invalid(
-                            crate::i18n::t(
-                                "网址只接受 http:// 或 https://",
-                                "URLs only support http:// or https://.",
-                            )
-                            .into(),
-                        ));
-                    }
+                        .into(),
+                    ));
                 }
             }
             Self::Program {
@@ -865,7 +890,13 @@ impl Target {
         match self {
             // URL path and query can be case-sensitive.
             Self::Url { url } => {
-                if !crate::url_norm::write_canonical_http_url_into(url, out) {
+                if crate::url_norm::write_canonical_http_url_into(url, out) {
+                    return;
+                }
+                if let Some(scheme) = self.app_protocol() {
+                    out.push_str(&scheme);
+                    out.push_str(&url[scheme.len()..]);
+                } else {
                     match crate::url_norm::Url::parse(url) {
                         Ok(u) => out.push_str(u.as_str()),
                         Err(_) => out.push_str(url),
@@ -1826,8 +1857,8 @@ mod tests {
             "notaurl",
             "C:\\Apps\\app.exe",
             "带 空格",
-            "mailto:a@b.com",
-            "ftp://example.com",
+            "mailto:a b@c.com",
+            "ftp://",
             "example.com:port",
             "javascript:alert(1)",
             "https://example.com/my file.html",
@@ -1844,6 +1875,83 @@ mod tests {
                 normalize_url(rejected),
                 None,
                 "{rejected} is not an address"
+            );
+        }
+    }
+
+    #[test]
+    fn application_links_preserve_payload_and_only_fold_the_scheme() {
+        for raw in [
+            "steam://rungameid/570",
+            "steam://run/730//+map%20Dust/",
+            "steam://open/library",
+            "vscode://file/C:/Work/Main.rs:42:3",
+            "com.epicgames.launcher://apps/Foo%3ABar?action=launch&silent=true",
+            "obsidian://open?vault=Work&file=文档%2FNote#Part",
+            "my+app.win-2://Open/../A//b?mode=Light#Tab",
+            "mailto:a@b.com?subject=Hello%20World",
+            "tel:+12345",
+            "ms-settings:",
+            "ms-settings:display",
+            "spotify:track:AbC",
+            "magnet:?xt=urn:btih:ABC",
+            "ftp://example.com",
+        ] {
+            assert_eq!(normalize_url(raw).as_deref(), Some(raw));
+            let link = Target::Url { url: raw.into() };
+            link.validate().unwrap();
+            assert!(!link.is_web_url() && link.supports_local_icon());
+            let (scheme, rest) = raw.split_once(':').unwrap();
+            let upper = Target::Url {
+                url: format!("{}:{rest}", scheme.to_ascii_uppercase()),
+            };
+            assert_eq!(link.duplicate_key(), upper.duplicate_key(), "{raw}");
+            assert_eq!(link.duplicate_key(), raw);
+            let json = serde_json::to_string(&link).unwrap();
+            assert_eq!(serde_json::from_str::<Target>(&json).unwrap(), link);
+        }
+        assert_eq!(
+            normalize_url("example.org/?next=steam://open/library").as_deref(),
+            Some("https://example.org/?next=steam://open/library")
+        );
+        let site = Target::Url {
+            url: "HTTPS://Site.Example:443/Path".into(),
+        };
+        assert!(site.is_web_url() && !site.supports_local_icon());
+        assert_eq!(site.duplicate_key(), "https://site.example/Path");
+    }
+
+    #[test]
+    fn malformed_unsafe_and_local_paths_are_not_application_links() {
+        for raw in [
+            "steam://",
+            "steam:run/730",
+            "steam://run/7 30",
+            "steam://run/7\n30",
+            "steam://run/1\"--test",
+            "steam://run/<id>",
+            "steam://run/1\0",
+            "1scheme://open",
+            "a_b://open",
+            "C://Tools/x.exe",
+            "D:/a.txt",
+            r"\\server\file",
+            r"steam://run\file",
+            "file:///C:/app.exe",
+            "JAVASCRIPT://example.com",
+            "javascript:alert(1)",
+            "data://text/html",
+            "vbscript://test",
+            "shell://AppsFolder",
+            "ms-msdt://test",
+            "Title:Chapter",
+            "example.com:port",
+            "./app.exe",
+        ] {
+            assert_eq!(normalize_url(raw), None, "{raw:?}");
+            assert!(
+                Target::Url { url: raw.into() }.validate().is_err(),
+                "{raw:?}"
             );
         }
     }

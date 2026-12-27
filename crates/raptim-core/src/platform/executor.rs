@@ -6,7 +6,7 @@ use crate::{
     launch::LaunchError,
     model::{ShowMode, Target},
 };
-use std::{path::Path, thread};
+use std::{borrow::Cow, path::Path, thread};
 use windows::{
     Win32::{
         Foundation::{HANDLE, LPARAM, POINT, WPARAM},
@@ -87,27 +87,32 @@ pub(super) fn effective_working_dir(path: &str, working_dir: &str) -> String {
         .unwrap_or_default()
 }
 
-pub(super) fn sanitized_url_for_shell(raw: &str) -> Result<String, LaunchError> {
-    if raw
-        .chars()
-        .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '"' | '<' | '>' | '\\'))
+/// Shell execution and Internet Shortcut export must pass the same value to Windows.
+pub(super) fn sanitized_url_for_shell(raw: &str) -> Result<Cow<'_, str>, LaunchError> {
+    let invalid = || LaunchError::Invalid(crate::i18n::t("链接格式无效", "Invalid link.").into());
+    if raw.len() > 32760 || crate::model::has_unsafe_url_char(raw) {
+        return Err(invalid());
+    }
+    if crate::url_norm::app_scheme(raw).is_some() {
+        return Ok(Cow::Borrowed(raw));
+    }
+    crate::url_norm::parse_web_url(raw)
+        .map(|url| Cow::Owned(url.into()))
+        .ok_or_else(invalid)
+}
+
+pub(super) fn shell_launch_error(target: &Target, code: u32) -> LaunchError {
+    if matches!(code, 2 | 3 | 1155)
+        && let Target::Url { url } = target
+        && let Some((scheme, _)) = url.split_once(':')
     {
-        return Err(LaunchError::Invalid(
-            crate::i18n::t("网址格式无效", "Invalid URL.").into(),
-        ));
+        return LaunchError::Other(if crate::i18n::is_en() {
+            format!("Install an app for {scheme}: links or select one in Windows Default apps.")
+        } else {
+            format!("请安装可打开 {scheme}: 链接的应用，或在 Windows 默认应用中设置关联")
+        });
     }
-    let parsed = crate::url_norm::Url::parse(raw)
-        .map_err(|_| LaunchError::Invalid(crate::i18n::t("网址格式无效", "Invalid URL.").into()))?;
-    if !matches!(parsed.scheme(), "http" | "https") || !parsed.has_host() {
-        return Err(LaunchError::Invalid(
-            crate::i18n::t(
-                "网址仅支持 http:// 或 https://",
-                "URL must use http:// or https://.",
-            )
-            .into(),
-        ));
-    }
-    Ok(parsed.into())
+    LaunchError::from_os_error(code)
 }
 
 /// Run on a worker thread: Shell extensions and unavailable network paths must not block UI.
@@ -552,7 +557,7 @@ pub fn launch_with_cursor_screen(
             ..Default::default()
         };
         ShellExecuteExW(&mut info)
-            .map_err(|e| LaunchError::from_os_error(e.code().0 as u32 & 0xffff))?;
+            .map_err(|e| shell_launch_error(target, e.code().0 as u32 & 0xffff))?;
         let process = (!info.hProcess.is_invalid()).then(|| OwnedHandle(info.hProcess));
         if let Some((snapshot, hint)) = snapshot_hint {
             let pid = process

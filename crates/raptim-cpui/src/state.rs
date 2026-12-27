@@ -206,10 +206,14 @@ pub(crate) enum AppEvent {
     ScaleChanged,
     DockMonitorSync,
     IconsDecoded,
-    ExternalDropHover(i32, i32),
+    ExternalDropHover {
+        x: i32,
+        y: i32,
+        files: bool,
+    },
     ExternalDropLeave,
     ExternalDrop(ExternalDrop),
-    EditorDrop(Vec<PathBuf>),
+    EditorDrop(ExternalDrop),
     BatchIconsReady {
         epoch: u64,
         icons: Vec<(i64, String, Vec<u8>)>,
@@ -524,6 +528,7 @@ pub struct CpuiApp {
     // Icon cache
     pub icon_store: IconStore,
     pub(crate) icon_index: HashMap<i64, IconKey>,
+    pub(crate) category_entries: HashMap<i64, Vec<i64>>,
     pub(crate) has_icon: HashSet<i64>,
     pub(crate) icon_revs: HashMap<i64, u64>,
     pub(crate) icon_rev_counter: u64,
@@ -531,6 +536,8 @@ pub struct CpuiApp {
     pub(crate) collection_names: HashMap<i64, String>,
 
     // Native shell & background workers
+    #[cfg(test)]
+    pub(crate) test_desktop: Option<crate::test_harness::TestDesktop>,
     pub(crate) policy: DisplayPolicy,
     pub(crate) protection_cache: ProtectionCache,
     pub(crate) native_epoch: Arc<AtomicU64>,
@@ -635,6 +642,14 @@ pub(crate) struct ImportApplyPayload {
 }
 
 impl CpuiApp {
+    pub(crate) fn native_key_modifiers(&self) -> u32 {
+        #[cfg(test)]
+        if self.test_desktop.is_some() {
+            return 0;
+        }
+        platform::key_modifiers()
+    }
+
     pub fn file_dialog_open(&self) -> bool {
         self.file_dialog_active
     }

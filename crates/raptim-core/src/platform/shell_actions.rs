@@ -68,26 +68,39 @@ fn is_url_shortcut_target(target: &Target) -> Option<&Path> {
     None
 }
 
-/// Read an `.url` Internet Shortcut file without executing anything.
-pub fn resolve_url_file(path: &Path) -> Option<String> {
-    let meta = std::fs::metadata(path).ok()?;
-    if !meta.is_file() || meta.len() > 64 * 1024 {
+pub(super) const MAX_URL_SHORTCUT_BYTES: usize = 64 * 1024;
+
+pub(super) struct InternetShortcut {
+    pub url: String,
+    pub icon_file: String,
+    pub icon_index: i32,
+}
+
+/// Disk shortcuts and OLE file contents use the same INI format. Only the
+/// InternetShortcut section describes the target, including Steam game icons.
+pub(super) fn parse_url_shortcut(bytes: &[u8]) -> Option<InternetShortcut> {
+    if bytes.is_empty() || bytes.len() > MAX_URL_SHORTCUT_BYTES {
         return None;
     }
-    let bytes = std::fs::read(path).ok()?;
-    let text = if bytes.starts_with(&[0xff, 0xfe]) {
-        let words: Vec<u16> = bytes[2..]
+    let text = if bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(b"[\0") {
+        let words = bytes
             .as_chunks::<2>()
             .0
             .iter()
-            .map(|c| u16::from_le_bytes(*c))
-            .collect();
-        String::from_utf16_lossy(&words)
+            .map(|c| u16::from_le_bytes(*c));
+        std::borrow::Cow::Owned(
+            char::decode_utf16(words)
+                .collect::<Result<String, _>>()
+                .ok()?,
+        )
     } else {
-        String::from_utf8_lossy(&bytes).into_owned()
+        String::from_utf8_lossy(bytes)
     };
     let mut in_section = false;
-    for raw in text.lines() {
+    let mut url = None;
+    let mut icon_file = "";
+    let mut icon_index = 0;
+    for raw in text.trim_end_matches('\0').lines() {
         let line = raw.trim().trim_start_matches('\u{feff}');
         if line.is_empty() || line.starts_with(';') || line.starts_with('#') {
             continue;
@@ -96,14 +109,41 @@ pub fn resolve_url_file(path: &Path) -> Option<String> {
             in_section = line.eq_ignore_ascii_case("[InternetShortcut]");
             continue;
         }
-        if in_section
-            && let Some((key, value)) = line.split_once('=')
-            && key.trim().eq_ignore_ascii_case("URL")
-        {
-            return crate::model::normalize_url(value);
+        if in_section && let Some((key, value)) = line.split_once('=') {
+            let key = key.trim();
+            if key.eq_ignore_ascii_case("URL") && url.is_none() {
+                url = Some(crate::model::normalize_url(value)?);
+            } else if key.eq_ignore_ascii_case("IconFile") {
+                icon_file = value.trim().trim_matches('"');
+            } else if key.eq_ignore_ascii_case("IconIndex") {
+                icon_index = value.trim().parse().unwrap_or(0);
+            }
         }
     }
-    None
+    Some(InternetShortcut {
+        url: url?,
+        icon_file: icon_file.to_owned(),
+        icon_index,
+    })
+}
+
+pub(super) fn read_url_shortcut(path: &Path) -> Option<InternetShortcut> {
+    use std::io::Read;
+    let file = std::fs::File::open(path).ok()?;
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() || metadata.len() > MAX_URL_SHORTCUT_BYTES as u64 {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(metadata.len() as usize + 1);
+    file.take(MAX_URL_SHORTCUT_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    parse_url_shortcut(&bytes)
+}
+
+/// Read an `.url` Internet Shortcut file without executing anything.
+pub fn resolve_url_file(path: &Path) -> Option<String> {
+    read_url_shortcut(path).map(|shortcut| shortcut.url)
 }
 
 pub(super) unsafe fn fill_wide_growing(
@@ -320,9 +360,20 @@ pub fn create_shortcut_in(
     let result: Result<(), String> = (|| {
         if let Target::Url { url } = target {
             use std::io::Write;
-            let url = crate::url_norm::Url::parse(url).map_err(|e| e.to_string())?;
+            let url = super::executor::sanitized_url_for_shell(url).map_err(|e| e.message())?;
             let mut file = file;
-            write!(file, "[InternetShortcut]\r\nURL={url}\r\n").map_err(|e| e.to_string())?;
+            let content = format!("[InternetShortcut]\r\nURL={url}\r\n");
+            if content.is_ascii() {
+                file.write_all(content.as_bytes())
+            } else {
+                // Windows INI readers recognize Unicode shortcuts by their UTF-16LE BOM.
+                let bytes: Vec<u8> = std::iter::once(0xfeff)
+                    .chain(content.encode_utf16())
+                    .flat_map(u16::to_le_bytes)
+                    .collect();
+                file.write_all(&bytes)
+            }
+            .map_err(|e| e.to_string())?;
             file.sync_all().map_err(|e| e.to_string())?;
         } else if let Some(src) = url_shortcut_src {
             use std::io::Write;
@@ -594,6 +645,10 @@ mod tests {
         let src = dir.path().join("SteamGame.url");
         let content = "[InternetShortcut]\r\nURL=steam://rungameid/730\r\nIconIndex=0\r\n";
         std::fs::write(&src, content).unwrap();
+        assert_eq!(
+            resolve_url_file(&src).as_deref(),
+            Some("steam://rungameid/730")
+        );
         let out_dir = dir.path().join("desktop");
         std::fs::create_dir(&out_dir).unwrap();
 
@@ -604,5 +659,22 @@ mod tests {
         let exported = create_shortcut_in(&out_dir, "Steam Game", &target).unwrap();
         assert_eq!(exported.extension().and_then(|e| e.to_str()), Some("url"));
         assert_eq!(std::fs::read_to_string(&exported).unwrap(), content);
+    }
+
+    #[test]
+    fn app_link_shortcuts_round_trip_through_the_file_importer() {
+        let dir = tempfile::tempdir().unwrap();
+        for url in [
+            "steam://run/730//+Map%20Dust/",
+            "myapp://Open/../A?K=Ab%2F#Part",
+            "obsidian://open?vault=资料&file=笔记%2F工作",
+            "ms-settings:display",
+        ] {
+            let target = Target::Url { url: url.into() };
+            let path = create_shortcut_in(dir.path(), "Game", &target).unwrap();
+            assert_eq!(resolve_url_file(&path).as_deref(), Some(url));
+            let imported = crate::importing::file_entries(vec![(path, 2)]).unwrap();
+            assert_eq!(imported[0].target, target);
+        }
     }
 }

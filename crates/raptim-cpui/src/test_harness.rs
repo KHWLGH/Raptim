@@ -10,7 +10,7 @@ use crate::state::{AppEvent, CpuiApp};
 use crate::theme;
 use crate::views::{editor_view, main_view, settings_view};
 use cpui::{
-    App, Context, FrameOutput, Key, Offscreen, Ui, Waker, Window,
+    App, Context, FrameOutput, Key, Offscreen, Shortcut, Ui, Waker, Window,
     accesskit::{Action, ActionData, ActionRequest, Node, NodeId, Role, TreeId, TreeUpdate},
     doctest::{UpdateReport, update_with},
 };
@@ -27,6 +27,15 @@ use std::{
 
 pub(crate) const DEFAULT_TEST_DATA_DIR: &str = r"D:\Tools\Raptim";
 const FRAME_STEP: Duration = Duration::from_millis(16);
+
+/// Per-app inputs and captured Shell requests. Parallel tests never share desktop state.
+#[derive(Default)]
+pub(crate) struct TestDesktop {
+    pub signals: raptim_core::policy::Signals,
+    pub monitor: Option<raptim_core::platform::MonitorInfo>,
+    pub launches: Vec<i64>,
+    pub last_target: Option<Target>,
+}
 
 struct OwnedView {
     app: CpuiApp,
@@ -482,6 +491,21 @@ impl ViewHarness {
         events
     }
 
+    /// Let real file workers finish without sleeping or racing the event queue.
+    pub(crate) fn pump_until(&mut self, done: impl Fn(&CpuiApp) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        self.pump_update();
+        while !done(self) {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let event = self
+                .events_rx
+                .recv_timeout(remaining)
+                .expect("worker event");
+            self.next_turn_events.push(event);
+            self.pump_update();
+        }
+    }
+
     /// Synthesizes hover → press → release at `(x, y)` in logical pixels.
     pub(crate) fn click_at(&mut self, x: f32, y: f32) {
         self.ctx.input.pointer = Some((x, y));
@@ -536,6 +560,15 @@ impl ViewHarness {
         let out = self.frame();
         self.ctx.input.keys.clear();
         out
+    }
+
+    pub(crate) fn press_shortcut(&mut self, shortcut: Shortcut) {
+        self.ctx.input.command = shortcut.mods.ctrl;
+        self.ctx.input.shift = shortcut.mods.shift;
+        self.ctx.input.push_shortcut(shortcut);
+        self.frame();
+        self.ctx.input.command = false;
+        self.ctx.input.shift = false;
     }
 
     pub(crate) fn type_text(&mut self, text: &str) -> FrameOutput {
