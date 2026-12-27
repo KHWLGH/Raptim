@@ -300,11 +300,15 @@ fn ui_flow_drop_targets_the_program_under_release_and_preserves_saved_arguments(
     let (first, second) = (item(ids[0]), item(ids[1]));
     h.events.send(hover(first, false));
     h.pump_update();
+    h.frame();
     assert!(external_program(&h).is_none());
+    assert_eq!(external_drop_category(&h), h.collection);
     h.events.send(hover(first, true));
     h.pump_update();
     h.frame();
-    assert_eq!(external_program(&h).unwrap().id, ids[0]);
+    let (target, marker) = external_program(&h).unwrap();
+    assert_eq!(target.id, ids[0]);
+    assert_eq!(marker, first.intersect(h.main_view.marquee_clip_rect));
     let files = || {
         AppEvent::ExternalDrop(ExternalDrop::Files(vec![
             r"C:\中文 文件\A&B.txt".into(),
@@ -367,6 +371,13 @@ fn ui_flow_file_drop_on_category_or_blank_space_queues_import() {
             y: (rect.y + rect.h * 0.5).round() as i32,
             files: true,
         });
+        h.pump_update();
+        h.frame();
+        assert_eq!(external_drop_category(&h), expected);
+        assert_eq!(
+            h.main_view.drop_category_rect(expected),
+            Some(h.main_view.cat_rects[&expected])
+        );
         h.events
             .send(AppEvent::ExternalDrop(ExternalDrop::Files(vec![
                 r"C:\note.txt".into(),
@@ -378,6 +389,50 @@ fn ui_flow_file_drop_on_category_or_blank_space_queues_import() {
         );
         assert!(h.test_desktop.as_ref().unwrap().launches.is_empty());
     }
+}
+
+#[test]
+fn ui_flow_waterfall_drop_marker_follows_the_sticky_header_during_scroll() {
+    use crate::test_harness::{ViewHarness, new_headless_app, seed_url_entries};
+    use raptim_core::importing::ExternalDrop;
+
+    let mut app = new_headless_app(false, false);
+    let first = app.collection;
+    let second = app
+        .store
+        .save_collection(None, Some(app.group), "Games")
+        .unwrap();
+    seed_url_entries(&mut app, first, 12, "First");
+    seed_url_entries(&mut app, second, 30, "Second");
+    app.settings.hide_category_rail = true;
+    let mut h = ViewHarness::main(app, 396.0, 420.0);
+    h.frames(4);
+
+    let (_, item) = h.main_view.marquee_item_rects[0];
+    let (x, y) = (item.x + item.w * 0.5, item.y + item.h * 0.5);
+    h.main_view.external_hover(x, y, true);
+    h.frame();
+    assert_eq!(external_drop_category(&h), first);
+
+    // The pointer stays still while the second section scrolls underneath it.
+    let start = h.main_view.last_grid_layout.section_y(second).unwrap() as f32;
+    h.main_view.pending_grid_scroll = Some(start + item.h);
+    h.frames(4);
+    assert_eq!(external_drop_category(&h), second);
+    let marker = h.main_view.drop_category_rect(second).unwrap();
+    assert!(marker.y >= h.main_view.grid_area_rect.y);
+    assert!(marker.bottom() <= h.main_view.marquee_clip_rect.y);
+
+    // Release over the pinned header before another paint.
+    h.main_view
+        .external_hover(marker.x + marker.w * 0.5, marker.y + marker.h * 0.5, true);
+    h.events
+        .send(AppEvent::ExternalDrop(ExternalDrop::Files(vec![
+            r"C:\Game.url".into(),
+        ])));
+    h.pump_update();
+    assert_eq!(h.pending_files.pop(), Some((r"C:\Game.url".into(), second)));
+    assert!(!h.main_view.drop_hover);
 }
 
 #[test]
@@ -2349,7 +2404,7 @@ fn marquee_skips_waterfall_headers_and_adapts_to_borderless_workspace() {
     );
 
     // 1. Press and drag starting on a waterfall header: marquee must not arm or clear selection.
-    let header = h.main_view.marquee_header_rects[0];
+    let (_, header) = h.main_view.marquee_header_rects[0];
     let (hx, hy) = (header.x + header.w * 0.5, header.y + header.h * 0.5);
     h.ctx.input.pointer = Some((hx, hy));
     h.ctx.input.pressed = true;
@@ -2386,7 +2441,7 @@ fn marquee_skips_waterfall_headers_and_adapts_to_borderless_workspace() {
                 .main_view
                 .marquee_header_rects
                 .iter()
-                .any(|r| point_in_rect(r, sx, sy))
+                .any(|(_, r)| point_in_rect(r, sx, sy))
             && !h
                 .main_view
                 .marquee_item_rects

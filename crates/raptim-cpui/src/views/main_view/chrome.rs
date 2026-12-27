@@ -1283,7 +1283,6 @@ pub(super) fn render_category_rail(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: 
     let pointer = ui.pointer();
     let now = Instant::now();
     let ext_hover = app.main_view.drop_hover;
-    let (ext_x, ext_y) = app.main_view.external_pos;
 
     let mut pending_select: Option<i64> = None;
     let mut pending_menu: Option<i64> = None;
@@ -1291,7 +1290,6 @@ pub(super) fn render_category_rail(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: 
     let mut active_cat_resp: Option<cpui::Response> = None;
     let mut hovered_cat_for_switch: Option<i64> = None;
     let mut hovered_spring_cat: Option<i64> = None;
-    let mut ext_hit_cat: Option<i64> = None;
 
     if app.main_view.cat_slider_group != app.group {
         app.main_view.cat_slider_group = app.group;
@@ -1330,6 +1328,8 @@ pub(super) fn render_category_rail(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: 
                                 let list_rect = app.main_view.cat_list_rect;
                                 let active_rect =
                                     app.main_view.cat_rects.get(&app.collection).copied();
+                                // Only the tabs in this frame can receive a drop.
+                                app.main_view.cat_rects.clear();
                                 let has_slider = !dragging_cat
                                     && list_rect.h > 0.0
                                     && active_rect.is_some_and(|r| r.h > 0.0);
@@ -1383,12 +1383,6 @@ pub(super) fn render_category_rail(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: 
                                             ui.local(rect_key, cpui::Rect::default);
                                         let pointer_over = pointer
                                             .is_some_and(|(px, py)| prev_rect.contains(px, py));
-                                        let ext_inside = ext_hover
-                                            && app.main_view.cat_rail_rect.contains(ext_x, ext_y)
-                                            && prev_rect.contains(ext_x, ext_y);
-                                        if ext_inside {
-                                            ext_hit_cat = Some(id);
-                                        }
 
                                         let mut drop_mode = 0i32;
                                         let mut insert_after = false;
@@ -1448,9 +1442,7 @@ pub(super) fn render_category_rail(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: 
                                             }
                                         }
 
-                                        let ext_blocked = ext_inside && linked;
-                                        let drop_highlight =
-                                            (ext_inside && !linked) || drop_mode >= 2;
+                                        let drop_highlight = drop_mode >= 2;
                                         let bg = if drop_highlight {
                                             palette.selection
                                         } else if active && !has_slider {
@@ -1458,9 +1450,7 @@ pub(super) fn render_category_rail(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: 
                                         } else {
                                             transparent()
                                         };
-                                        let border_color = if ext_blocked
-                                            || (entry_clash && pointer_over && dragging_active)
-                                        {
+                                        let border_color = if entry_clash {
                                             palette.danger
                                         } else if drop_highlight {
                                             palette.accent
@@ -1469,10 +1459,7 @@ pub(super) fn render_category_rail(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: 
                                         } else {
                                             transparent()
                                         };
-                                        let border_w = if drop_highlight
-                                            || ext_blocked
-                                            || (entry_clash && pointer_over && dragging_active)
-                                        {
+                                        let border_w = if drop_highlight || entry_clash {
                                             1.0
                                         } else if active && !has_slider {
                                             palette.hairline
@@ -1600,7 +1587,7 @@ pub(super) fn render_category_rail(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: 
                                             active_cat_resp = Some(resp);
                                         }
 
-                                        if linked {
+                                        if linked && !ext_hover {
                                             ui.tooltip(
                                                 &resp,
                                                 format!(
@@ -1611,7 +1598,7 @@ pub(super) fn render_category_rail(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: 
                                                     )
                                                 ),
                                             );
-                                        } else if resp.hovered() {
+                                        } else if resp.hovered() && !ext_hover {
                                             ui.tooltip(&resp, name);
                                         }
 
@@ -1680,11 +1667,6 @@ pub(super) fn render_category_rail(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: 
                                     app.main_view.cat_list_rect = lr;
                                 }
                                 app.main_view.cat_slider_count = categories.len();
-                                if app.main_view.cat_rects.len() > categories.len() * 2 {
-                                    app.main_view.cat_rects.retain(|cid, _| {
-                                        categories.iter().any(|(id, _, _, _)| id == cid)
-                                    });
-                                }
                             });
                     let rail_hovered = pointer
                         .is_some_and(|(px, py)| app.main_view.cat_rail_rect.contains(px, py));
@@ -1726,6 +1708,7 @@ pub(super) fn render_category_rail(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: 
         });
 
     app.main_view.cat_rail_rect = rail_resp.rect();
+    app.main_view.cat_scroll_rect = scroll_resp.rect();
     app.main_view
         .blank_drag_zones_cur
         .extend([rail_resp.id(), scroll_resp.id()]);
@@ -1738,11 +1721,6 @@ pub(super) fn render_category_rail(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: 
             app.main_view.scroll_active_category_into_view = true;
         }
         app.main_view.last_active_category = app.collection;
-    }
-
-    // Update external OLE drop target category when hovering rail
-    if ext_hover && let Some(hit_id) = ext_hit_cat {
-        app.main_view.external_category = hit_id;
     }
 
     let scroll_active_cat = std::mem::take(&mut app.main_view.scroll_active_category_into_view);

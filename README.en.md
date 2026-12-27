@@ -72,7 +72,7 @@ Built natively with **Rust**, vendored **CPUI 0.4.0** (CPU software renderer), a
     <td width="50%" valign="top">
       <strong>📥 Easy Import &amp; Batch Maintenance</strong><br />
       <sub><code>DRAG-DROP · BATCH</code></sub><br /><br />
-      Drop files on a program to open them, or on a category or blank space to add them. Drop Steam game shortcuts directly, or press Ctrl+N to edit a single dropped shortcut or pasted link such as <code>steam://run/730</code> before saving with Ctrl+Enter. Scan installed apps or import groups and entries from <strong>Rolan 1.x</strong> or <strong>Maye / Maye Lite</strong>. Ctrl-click or Shift-click to select across categories, review hidden selections and undo removals within 8 seconds. Audit broken targets, relocate items and convert paths in bulk.
+      Drop files on a program to open them, or on a category or blank space to add them. A green outline marks the program, blue marks the destination category, and red marks a read-only category. Drop Steam game shortcuts directly, or press Ctrl+N to edit a single dropped shortcut or pasted link such as <code>steam://run/730</code> before saving with Ctrl+Enter. Scan installed apps or import groups and entries from <strong>Rolan 1.x</strong> or <strong>Maye / Maye Lite</strong>. Ctrl-click or Shift-click to select across categories, review hidden selections and undo removals within 8 seconds. Audit broken targets, relocate items and convert paths in bulk.
     </td>
     <td width="50%" valign="top">
       <strong>📌 Edge Auto-Hide &amp; Flexible Summon</strong><br />

@@ -472,7 +472,6 @@ pub(super) fn render_entry_area(
     let mut pending_drag_press: Option<(DragPayload, cpui::Rect)> = None;
     let mut pending_entry_click: Option<(i64, bool, bool, bool)> = None; // (id, double, ctrl, shift)
     let mut pending_middle_reveal: Option<i64> = None;
-    let mut pending_ext_cat: Option<i64> = None;
     let mut drag_hit_grid_row = false;
 
     let tail_cat_id = if layout.tail_category_id > 0 {
@@ -728,8 +727,6 @@ pub(super) fn render_entry_area(
                                         sortable,
                                         sticky: false,
                                         pointer,
-                                        ext_hover,
-                                        ext_pos: (ext_x, ext_y),
                                         dragging_entry,
                                         dragging_col,
                                     },
@@ -739,7 +736,6 @@ pub(super) fn render_entry_area(
                                         on_add: &mut pending_add_in_cat,
                                         on_menu: &mut pending_menu,
                                         on_drag_press: &mut pending_drag_press,
-                                        on_ext_hit: &mut pending_ext_cat,
                                         on_drag_hit: &mut drag_hit_grid_row,
                                     },
                                 );
@@ -751,11 +747,10 @@ pub(super) fn render_entry_area(
                             ui.key(("eslot", row.category_id), |ui| {
                                 let rect_key = ("eslot_rect", row.category_id);
                                 let prev_rect: cpui::Rect = ui.local(rect_key, cpui::Rect::default);
-                                let ext_inside =
-                                    ext_hover && !cat_linked && prev_rect.contains(ext_x, ext_y);
-                                if ext_inside {
-                                    pending_ext_cat = Some(row.category_id);
-                                }
+                                let ext_inside = ext_hover
+                                    && !cat_linked
+                                    && app.main_view.marquee_clip_rect.contains(ext_x, ext_y)
+                                    && prev_rect.contains(ext_x, ext_y);
                                 let mut slot_drag_valid = false;
                                 let mut slot_clash = false;
                                 if let Some((src_id, src_cat)) = dragging_entry
@@ -856,17 +851,6 @@ pub(super) fn render_entry_area(
                         ui.key(
                             ("grow", abs_row_idx, row.category_id, row.item_start),
                             |ui| {
-                                let row_rect_key = ("grow_rect", abs_row_idx);
-                                let prev_row_rect: cpui::Rect =
-                                    ui.local(row_rect_key, cpui::Rect::default);
-                                let row_ext_hit = ext_hover
-                                    && show_headers
-                                    && !cat_linked
-                                    && prev_row_rect.contains(ext_x, ext_y);
-                                if row_ext_hit {
-                                    pending_ext_cat = Some(row.category_id);
-                                }
-
                                 let mut trailing_drop_highlight = false;
                                 let (_, row_resp) = ui
                                 .row()
@@ -1027,7 +1011,7 @@ pub(super) fn render_entry_area(
                                                         palette,
                                                     )
                                                 };
-                                                if app.main_view.drag.active.is_none() {
+                                                if !ext_hover && app.main_view.drag.active.is_none() {
                                                     attach_entry_tooltip(app, ui, &resp, entry);
                                                 }
                                                 resp
@@ -1181,9 +1165,6 @@ pub(super) fn render_entry_area(
                                         }
                                     }
                                 });
-                                ui.local_mut(row_rect_key, cpui::Rect::default, |r| {
-                                    *r = row_resp.rect();
-                                });
                                 app.main_view.marquee_blank_ids_cur.push(row_resp.id());
                             },
                         );
@@ -1244,8 +1225,6 @@ pub(super) fn render_entry_area(
                                             sortable,
                                             sticky: true,
                                             pointer,
-                                            ext_hover,
-                                            ext_pos: (ext_x, ext_y),
                                             dragging_entry,
                                             dragging_col,
                                         },
@@ -1255,7 +1234,6 @@ pub(super) fn render_entry_area(
                                             on_add: &mut pending_add_in_cat,
                                             on_menu: &mut pending_menu,
                                             on_drag_press: &mut pending_drag_press,
-                                            on_ext_hit: &mut pending_ext_cat,
                                             on_drag_hit: &mut drag_hit_grid_row,
                                         },
                                     );
@@ -1474,7 +1452,7 @@ pub(super) fn render_entry_area(
         }
     }
 
-    // Blank area right-click / double-click / external drop fallback
+    // Blank area right-click / double-click
     if area_resp.secondary_clicked() && pending_menu.is_none() && !batch_mode {
         pending_menu = Some((MenuKind::Blank, tail_cat_id));
     }
@@ -1487,19 +1465,6 @@ pub(super) fn render_entry_area(
         && !app.settings.is_linked_category(tail_cat_id)
     {
         pending_add_in_cat = Some(tail_cat_id);
-    }
-    if ext_hover {
-        if let Some(cat_id) = pending_ext_cat {
-            app.main_view.external_category = cat_id;
-        } else if area_resp.rect().contains(ext_x, ext_y) {
-            if show_headers {
-                let local_y = (ext_y - area_resp.rect().y - 8.0).max(0.0);
-                let content_y = app.main_view.last_grid_scroll_offset + local_y;
-                app.main_view.external_category = layout.category_at_y(content_y).unwrap_or(0);
-            } else {
-                app.main_view.external_category = 0;
-            }
-        }
     }
 
     // Save live layout & IDs for keyboard nav
@@ -2061,8 +2026,6 @@ struct WaterfallHeaderProps<'a> {
     sortable: bool,
     sticky: bool,
     pointer: Option<(f32, f32)>,
-    ext_hover: bool,
-    ext_pos: (f32, f32),
     dragging_entry: Option<(i64, i64)>,
     dragging_col: Option<i64>,
 }
@@ -2073,7 +2036,6 @@ struct WaterfallHeaderActions<'a> {
     on_add: &'a mut Option<i64>,
     on_menu: &'a mut Option<(MenuKind, i64)>,
     on_drag_press: &'a mut Option<(DragPayload, cpui::Rect)>,
-    on_ext_hit: &'a mut Option<i64>,
     on_drag_hit: &'a mut bool,
 }
 
@@ -2087,11 +2049,6 @@ fn render_waterfall_header_bar(
 ) {
     let rect_key = ("whdr_rect", props.category_id, props.sticky);
     let prev_rect: cpui::Rect = ui.local(rect_key, cpui::Rect::default);
-    let (ext_x, ext_y) = props.ext_pos;
-    let ext_inside = props.ext_hover && prev_rect.contains(ext_x, ext_y);
-    if ext_inside {
-        *actions.on_ext_hit = Some(props.category_id);
-    }
 
     let pointer_over = props
         .pointer
@@ -2145,9 +2102,7 @@ fn render_waterfall_header_bar(
     } else {
         1
     };
-    let ext_blocked = ext_inside && props.linked;
-    let highlight =
-        (ext_inside && !props.linked) || drop_mode >= 2 || (props.batch_mode && select_state == 2);
+    let highlight = drop_mode >= 2 || (props.batch_mode && select_state == 2);
     let mut add_clicked = false;
     let mut add_pressed = false;
 
@@ -2170,12 +2125,12 @@ fn render_waterfall_header_bar(
                     transparent()
                 })
                 .border(
-                    if clash_here || ext_inside || drop_mode >= 2 {
+                    if clash_here || drop_mode >= 2 {
                         1.0
                     } else {
                         0.0
                     },
-                    if clash_here || ext_blocked {
+                    if clash_here {
                         palette.danger
                     } else {
                         palette.accent
@@ -2210,7 +2165,7 @@ fn render_waterfall_header_bar(
                         .font_semibold()
                         .text_color(if empty && props.batch_mode {
                             palette.muted
-                        } else if ext_inside || drop_mode >= 2 {
+                        } else if drop_mode >= 2 {
                             palette.accent
                         } else {
                             palette.foreground
@@ -2304,9 +2259,11 @@ fn render_waterfall_header_bar(
     let secondary_clicked = inner.secondary_clicked() || resp.secondary_clicked();
 
     ui.local_mut(rect_key, cpui::Rect::default, |r| *r = resp.rect());
-    app.main_view.marquee_header_rects.push(resp.rect());
+    app.main_view
+        .marquee_header_rects
+        .push((props.category_id, resp.rect()));
 
-    if props.linked {
+    if props.linked && !app.main_view.drop_hover {
         ui.tooltip(
             &resp,
             format!(

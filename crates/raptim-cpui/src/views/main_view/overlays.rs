@@ -2209,73 +2209,84 @@ pub(super) fn render_drag_preview(app: &CpuiApp, ui: &mut Ui<'_>, palette: &Flue
         });
 }
 
-pub(super) fn render_external_drop_frame(app: &CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
-    let program = super::external_program(app);
-    let dest_cat = if app.main_view.external_category != 0 {
-        app.category_for(app.main_view.external_category)
-    } else {
-        app.collection
-    };
-    let linked = program.is_none() && app.settings.is_linked_category(dest_cat);
-    let dest_name = app.collection_name(dest_cat);
-    let border_color = if linked {
-        palette.danger
-    } else {
-        palette.accent
-    };
-    let label = if let Some(entry) = program {
-        if i18n::is_en() {
-            format!("Open with {}", entry.name)
+pub(super) fn render_external_drop(app: &CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
+    let view = &app.main_view;
+    let (marker, color, icon, action, name) =
+        if let Some((entry, rect)) = super::external_program(app) {
+            (
+                Some(rect),
+                ui.theme().success.mix(palette.foreground, 0.18),
+                IconName::ExternalLink,
+                i18n::t("打开方式", "Open with"),
+                entry.name.as_str(),
+            )
         } else {
-            format!("使用 {} 打开", entry.name)
-        }
-    } else if linked {
-        i18n::t(
-            "关联文件夹为只读镜像，请直接放入对应文件夹",
-            "Linked folder is read-only; drop files directly into the folder",
-        )
-        .to_string()
-    } else if i18n::is_en() {
-        format!("Drop to add into: {dest_name}")
-    } else {
-        format!("松开添加到：{dest_name}")
-    };
+            let id = super::external_drop_category(app);
+            let (color, icon, action) = if app.settings.is_linked_category(id) {
+                (
+                    palette.danger,
+                    IconName::Alert,
+                    i18n::t("只读分类", "Read-only"),
+                )
+            } else {
+                (
+                    palette.accent,
+                    IconName::PlusCircle,
+                    i18n::t("松开添加到", "Add to"),
+                )
+            };
+            (
+                view.drop_category_rect(id),
+                color,
+                icon,
+                action,
+                app.collection_name(id),
+            )
+        };
 
-    // Subtle non-obstructive translucent border around the launcher + bottom target pill
-    ui.column()
-        .absolute()
-        .inset(0)
-        .bg(border_color.alpha(0.08))
-        .border(2.0, border_color)
-        .rounded(palette.radius_lg)
-        .justify_end()
-        .items_center()
-        .pb(14)
-        .children(|ui| {
-            ui.row()
-                .px(12)
-                .py(6)
-                .gap(6)
-                .items_center()
-                .bg(palette.elevated)
-                .border(1.0, border_color)
-                .rounded(palette.radius_md)
-                .shadow_md()
-                .children(|ui| {
-                    ui.icon(if linked {
-                        IconName::Alert
-                    } else if program.is_some() {
-                        IconName::ExternalLink
-                    } else {
-                        IconName::PlusCircle
-                    })
-                    .size(15)
-                    .text_color(border_color);
-                    ui.text(&label)
-                        .text_size(12)
-                        .font_semibold()
-                        .text_color(border_color)
-                        .truncate();
-                });
-        });
+    // Hit rectangles are window-relative. These markers live inside the dock insets.
+    let (left, right, top, bottom) = super::dock_insets(view.dock_edge, view.dock_overhang_dip);
+    if let Some(rect) = marker {
+        ui.row()
+            .absolute()
+            .left(rect.x - left)
+            .top(rect.y - top)
+            .w(rect.w)
+            .h(rect.h)
+            .bg(color.alpha(0.07))
+            .border(2.0, color)
+            .rounded(palette.radius_md);
+    }
+
+    let (width, height) = ui.window_size();
+    let hint_top = height - bottom - 56.0;
+    let near_bottom =
+        view.external_pos.1 > hint_top || marker.is_some_and(|r| r.bottom() > hint_top);
+    let bottom_busy = view.batch_mode || !view.status.is_empty() || view.undo_toast.count > 0;
+    let hint = ui.row().absolute().left(12).right(12).justify_center();
+    let hint = if near_bottom || bottom_busy {
+        hint.top(10)
+    } else {
+        hint.bottom(14)
+    };
+    hint.children(|ui| {
+        ui.row()
+            .max_w(width - left - right - 24.0)
+            .px(12)
+            .py(6)
+            .gap(6)
+            .items_center()
+            .bg(palette.elevated)
+            .border(1.0, color)
+            .rounded(palette.radius_md)
+            .shadow_sm()
+            .children(|ui| {
+                ui.icon(icon).size(15).text_color(color);
+                ui.text(format_args!("{action} {name}"))
+                    .text_size(12)
+                    .font_semibold()
+                    .text_color(palette.foreground)
+                    .truncate();
+            });
+    });
 }

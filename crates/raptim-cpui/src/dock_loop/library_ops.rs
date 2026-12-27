@@ -115,17 +115,14 @@ impl CpuiApp {
         }
         if let ExternalDrop::Files(paths) = &drop_data
             && !paths.is_empty()
-            && let Some(id) = crate::views::main_view::external_program(self).map(|e| e.id)
+            && let Some((entry, _)) = crate::views::main_view::external_program(self)
         {
+            let id = entry.id;
             self.main_view.drop_hover = false;
             self.launch_with_files(id, false, false, paths, app);
             return;
         }
-        let destination = if self.main_view.external_category != 0 {
-            self.category_for(self.main_view.external_category)
-        } else {
-            self.collection
-        };
+        let destination = crate::views::main_view::external_drop_category(self);
         self.main_view.drop_hover = false;
         if self.settings.is_linked_category(destination) {
             self.status(i18n::t(

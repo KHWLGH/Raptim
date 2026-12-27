@@ -72,7 +72,7 @@ Raptim 可以集中管理常用的程序、文件、文件夹、网页、Steam �
     <td width="50%" valign="top">
       <strong>📥 批量导入与维护整理</strong><br />
       <sub><code>DRAG-DROP · BATCH</code></sub><br /><br />
-      把文件拖到程序图标上打开，拖到分类或空白处添加。可直接拖入 Steam 游戏快捷方式，或按 Ctrl+N 后拖入单个快捷方式、粘贴 <code>steam://run/730</code> 等链接，编辑后按 Ctrl+Enter 保存。支持扫描应用和从其他启动器（<strong>Rolan 1.x</strong> / <strong>Maye / Maye Lite</strong>）一键导入分组与项目。用 Ctrl 或 Shift 配合单击跨分类多选，查看隐藏的已选项目，移除后 8 秒内可撤销。支持失效检查、重定位和路径转换。
+      把文件拖到程序图标上打开，拖到分类或空白处添加。绿框标出打开文件的程序，蓝框标出接收项目的分类，红框提示分类只读。可直接拖入 Steam 游戏快捷方式，或按 Ctrl+N 后拖入单个快捷方式、粘贴 <code>steam://run/730</code> 等链接，编辑后按 Ctrl+Enter 保存。支持扫描应用和从其他启动器（<strong>Rolan 1.x</strong> / <strong>Maye / Maye Lite</strong>）一键导入分组与项目。用 Ctrl 或 Shift 配合单击跨分类多选，查看隐藏的已选项目，移除后 8 秒内可撤销。支持失效检查、重定位和路径转换。
     </td>
     <td width="50%" valign="top">
       <strong>📌 贴边自动收纳与随时呼出</strong><br />

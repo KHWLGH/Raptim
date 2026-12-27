@@ -90,7 +90,11 @@ Drop one or more Steam or other desktop shortcuts on blank space in the main win
 
 To edit before saving, press `Ctrl+N` and drop one `.url`, `.lnk` or app link into **Add Item** while the target is empty. Raptim preserves a name or custom icon you already chose. Press `Ctrl+Enter` to save. Sources that supply virtual files can send one `.url` at a time.
 
-Drag files or folders from Explorer onto an `.exe` program in a writable category. Release when the hint says “Open with …”. Raptim appends the paths for this launch only, preserving the program's arguments and working directory. To add items to the library, drop them on a category or blank space and look for the “Drop to add” hint. Batch files, shortcuts and common command interpreters act as import areas.
+When dragging files or folders from Explorer, check the outline and the hint showing the action and target name. The hint moves to the top when the pointer or target is near the bottom of the window.
+
+- **Green “Open with”** marks an `.exe` program that can open the files. Raptim appends the paths for this launch only, preserving the program's arguments and working directory.
+- **Blue “Add to”** marks the destination in the sidebar or on a waterfall section header. Drop on a category or blank space to add items. Batch files, shortcuts and common command interpreters also act as import areas.
+- **Red “Read-only”** marks a linked folder. Choose a writable category or place the files directly in the linked folder.
 
 With hover reveal and the edge strip enabled, hold the files over the visible strip of an existing main window for the configured delay, then move to a program. After a silent start, summon the main window once before using this gesture.
 

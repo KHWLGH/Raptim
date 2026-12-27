@@ -435,6 +435,7 @@ pub struct MainViewState {
     pub(super) group_slider_count: usize,
     pub(super) group_slider_snap: bool,
     pub(super) cat_rail_rect: Rect,
+    pub(super) cat_scroll_rect: Rect,
     pub(super) cat_list_rect: Rect,
     pub(super) cat_rects: std::collections::HashMap<i64, Rect>,
     pub(super) cat_slider_group: i64,
@@ -455,7 +456,7 @@ pub struct MainViewState {
     pub(super) marquee_base: Vec<i64>,
     pub(super) marquee_rect: Option<cpui::Rect>,
     pub(super) marquee_item_rects: Vec<(i64, cpui::Rect)>,
-    pub(super) marquee_header_rects: Vec<cpui::Rect>,
+    pub(super) marquee_header_rects: Vec<(i64, cpui::Rect)>,
     drop_clash_cache: Option<(u64, i64, i64, bool, u64, bool)>,
 }
 
@@ -464,28 +465,57 @@ impl MainViewState {
     /// Resolve a changed point against the last painted frame even without another repaint.
     pub(crate) fn external_hover(&mut self, x: f32, y: f32, files: bool) {
         if !self.drop_hover || self.external_pos != (x, y) {
-            self.external_category =
-                if self.last_grid_layout.has_headers && self.grid_area_rect.contains(x, y) {
-                    let local_y = (y - self.grid_area_rect.y - 8.0).max(0.0);
-                    self.last_grid_layout
-                        .category_at_y(self.last_grid_scroll_offset + local_y)
-                        .unwrap_or(0)
-                } else if self
-                    .last_grid_scope
-                    .is_some_and(|(_, _, waterfall)| !waterfall)
-                    && self.cat_rail_rect.contains(x, y)
-                {
-                    self.cat_rects
-                        .iter()
-                        .find_map(|(&id, r)| r.contains(x, y).then_some(id))
-                        .unwrap_or(0)
-                } else {
-                    0
-                };
+            self.external_category = self.drop_category_at(x, y);
         }
         self.drop_hover = true;
         self.external_pos = (x, y);
         self.external_files = files;
+    }
+
+    fn drop_category_at(&self, x: f32, y: f32) -> i64 {
+        if self.last_grid_layout.has_headers && self.grid_area_rect.contains(x, y) {
+            // Sticky headers are painted last and cover the scrolled rows beneath them.
+            if let Some(&(id, _)) = self
+                .marquee_header_rects
+                .iter()
+                .rfind(|(_, r)| r.contains(x, y))
+            {
+                return id;
+            }
+            let local_y = (y - self.grid_area_rect.y - 8.0).max(0.0);
+            return self
+                .last_grid_layout
+                .category_at_y(self.last_grid_scroll_offset + local_y)
+                .unwrap_or(0);
+        }
+        if self
+            .last_grid_scope
+            .is_some_and(|(_, _, waterfall)| !waterfall)
+            && self.cat_scroll_rect.contains(x, y)
+        {
+            return self
+                .cat_rects
+                .iter()
+                .find_map(|(&id, r)| r.contains(x, y).then_some(id))
+                .unwrap_or(0);
+        }
+        0
+    }
+
+    fn drop_category_rect(&self, id: i64) -> Option<Rect> {
+        if self.search_open || self.blocks_background() {
+            return None;
+        }
+        let (_, _, waterfall) = self.last_grid_scope?;
+        if waterfall {
+            let (_, rect) = self
+                .marquee_header_rects
+                .iter()
+                .rfind(|(cat, _)| *cat == id)?;
+            rect_intersection(rect.inset(0.0, 2.0), self.grid_area_rect)
+        } else {
+            rect_intersection(*self.cat_rects.get(&id)?, self.cat_scroll_rect)
+        }
     }
 
     pub fn modal_open(&self) -> bool {
@@ -636,7 +666,16 @@ impl MainViewState {
     }
 }
 
-pub(crate) fn external_program(app: &CpuiApp) -> Option<&Entry> {
+pub(crate) fn external_drop_category(app: &CpuiApp) -> i64 {
+    if app.main_view.external_category != 0 {
+        app.category_for(app.main_view.external_category)
+    } else {
+        app.collection
+    }
+}
+
+/// The preview and the eventual drop use the same hit test, including partially visible cards.
+pub(crate) fn external_program(app: &CpuiApp) -> Option<(&Entry, Rect)> {
     let view = &app.main_view;
     let (x, y) = view.external_pos;
     if !view.drop_hover
@@ -651,18 +690,21 @@ pub(crate) fn external_program(app: &CpuiApp) -> Option<&Entry> {
         || view.last_grid_scope
             != Some((app.group, app.collection, app.settings.hide_category_rail))
         || !view.marquee_clip_rect.contains(x, y)
-        || view.marquee_header_rects.iter().any(|r| r.contains(x, y))
+        || view
+            .marquee_header_rects
+            .iter()
+            .any(|(_, r)| r.contains(x, y))
     {
         return None;
     }
-    let &(id, _) = view
+    let &(id, rect) = view
         .marquee_item_rects
         .iter()
         .find(|(_, r)| r.contains(x, y))?;
     let entry = app.entry_by_id(id)?;
     (!app.settings.is_linked_category(entry.collection_id)
         && platform::drop_target::can_open_files(&entry.target))
-    .then_some(entry)
+    .then(|| (entry, rect.intersect(view.marquee_clip_rect)))
 }
 
 pub(super) fn emit(app: &CpuiApp, cmd: UiCommand) {
@@ -783,9 +825,6 @@ pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
     // Advance internal DragGuard state machine and execute dropped actions before rendering.
     tick_drag_before_render(app, ui, now);
 
-    // Reset external OLE drop target category before rail/grid hit-testing each frame so
-    // dragging onto the titlebar/group bar or ending OLE drag never retains a stale category.
-    app.main_view.external_category = 0;
     app.main_view.passive_ime_anchor = None;
 
     // Capture modal/tools open state BEFORE pre-render keys and widget clicks so post-render
@@ -885,9 +924,13 @@ pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {
                             });
                     }
 
-                    // External OLE drop target border & status banner
+                    // Auto-scroll can change the drop target even with a stationary pointer.
                     if app.main_view.drop_hover {
-                        overlays::render_external_drop_frame(app, ui, &palette);
+                        let (x, y) = app.main_view.external_pos;
+                        app.main_view.external_category = app.main_view.drop_category_at(x, y);
+                        overlays::render_external_drop(app, ui, &palette);
+                    } else {
+                        app.main_view.external_category = 0;
                     }
 
                     // Inline name / batch target / delete / confirm / link / relocate modals
@@ -1078,7 +1121,7 @@ fn handle_marquee_selection(app: &mut CpuiApp, ui: &mut Ui<'_>) {
                         .main_view
                         .marquee_header_rects
                         .iter()
-                        .any(|r| point_in_rect(r, px, py))
+                        .any(|(_, r)| point_in_rect(r, px, py))
             });
         if let (true, Some(pt)) = (hit_grid_blank, pointer) {
             let additive = ui.input().command || (app.native_key_modifiers() & 2 != 0);
