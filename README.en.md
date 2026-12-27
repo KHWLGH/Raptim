@@ -252,51 +252,19 @@ Built natively with **Rust**, vendored **CPUI 0.4.0** (CPU software renderer), a
 
 ## Performance & Lightweight Benchmarks
 
-The `0.3.10` binary was built with `scripts/verify.ps1 -Release` on Windows x64 (GNU/Zig). Search, waterfall rendering and link imports were measured with synthetic data during this release cycle. The silent startup, memory and icon figures come from `0.3.9`, and the visible startup baseline from `d2646b9`. See [Performance & Boundaries](docs/en/PERFORMANCE.md).
+**Raptim 0.3.10 for Windows x64** ships as a **2.53 MiB ZIP** containing a **4.93 MiB EXE**, the license and third-party notices.
 
-<table width="100%">
-  <tr>
-    <td width="25%" align="center">
-      <h3>4.93 MiB</h3>
-      <sub>0.3.10 EXE · 2.53 MiB ZIP</sub>
-    </td>
-    <td width="25%" align="center">
-      <h3>299 Crates</h3>
-      <sub>Cargo.lock Total (down from 562, -46.8%)</sub>
-    </td>
-    <td width="25%" align="center">
-      <h3>2.93 MiB</h3>
-      <sub>0.3.9 · --silent Fixture Private RAM (0 ms idle CPU)</sub>
-    </td>
-    <td width="25%" align="center">
-      <h3>5.50–5.67 µs</h3>
-      <sub>All-group search per query (300 items)</sub>
-    </td>
-  </tr>
-</table>
+On December 27, 2026, a separate 0.3.10 Release build ran against synthetic data on an Intel Core Ultra 9 285H. The silent startup figures are medians of six launches. The other figures are medians of five benchmark runs.
 
-| Metric | Measured Baseline | Key Mechanism |
+| Measurement | Result | Workload |
 | --- | ---: | --- |
-| Release EXE (`0.3.10` · GNU/Zig) | **4.93 MiB** (5,173,760 B) | Up 15.5 KiB from `0.3.9`. Built with size optimization, LTO, stripped symbols and path remapping. |
-| Windows x64 ZIP | **2.53 MiB** (2,649,752 B) | Contains `raptim.exe`, `LICENSE` and `THIRD_PARTY_NOTICES.md`. |
-| EXE compressed with 7z (`-mx=9`) | **1.85 MiB** (1,940,249 B) | Compression benchmark for the executable alone. See [PE section sizes](docs/en/PERFORMANCE.md#post-cpui-binary-size--dependency-footprint). |
-| `Cargo.lock` package count | **299** (was 562) | **-46.8%** (-263 packages; 89 Windows x64 third-party deps); zero `slint`, `parley`, `resvg`, `image`, `png`, `flate2`, `url`, `idna`, `pinyin`, `cpui-icons`, `icu_segmenter*`, `unicode-properties`, `miniz_oxide`, or `adler2` |
-| Silent startup & Private RAM (300-item fixture) | **2.93 MiB** (**55.1 ms** `input_idle_ms`) | `--silent` 2,996 KiB (8 threads, 173 handles, **0 ms** 10 s idle CPU, -34.4% vs. Slint 4,570 KiB); historical `d2646b9` visible settled **6.54 MiB** (6,702 KiB, -42.6% vs. 11,668 KiB) |
-| 36-icon viewport decode (1,000 items, 48 / 64 px) & meta refresh | **1.01 / 0.95 ms** · **0.253 ms** | WIC + SSE2 translucent unpremul & L1 ring-buffer resampler, 5 s idle decode-worker exit; `entries_meta` uses the `PRAGMA data_version` covering-index fast path |
-| All-group search, 300 / 1,000 items | **5.50–5.67 / 20.03–22.63 µs** per query | Four runs measuring sets of six queries. Searches scan the compact index and allocate less for single-word queries. |
-| Waterfall rendering, 10,000 items in 50 categories | **0.098–0.102 ms** per offscreen frame | A fixed viewport reuses grid rows and per-category item lists. |
-| Parse 500 HTTPS links | **0.652–0.675 ms** | Single-pass parsing. Adding an existing link to a 1,000-item library takes **8.2–9.7 µs** using the category index. |
-| Idle expanded wake / hidden poll / always-on-top slide writes | **0 Hz / 0 polls / 0 writes** | Docked expanded idle/pinned state drops 62.5 Hz polling; strip-less collapsed/hidden state stays at zero polling and purges shared caches; zero frame/style writes during always-on-top slide |
+| Silent startup to first input idle | **41.4 ms** | 300 items, 20 categories, `--silent` |
+| Private memory | **2.94 MiB** | 3 seconds after input idle |
+| Search across all groups | **5.75 µs** per query | 300 items, six queries on a ready index |
+| Search across all groups | **21.08 µs** per query | 1,000 items, same six queries |
+| Parse 500 HTTPS links | **0.630 ms** per batch | Parse text and create entries in memory |
 
-```mermaid
-xychart-beta
-    title "Core Path Latency Reduction (300 items / 7.34 MiB icons, %)"
-    x-axis ["First Frame", "Full Table Read", "Startup DB", "List Refresh", "300-Entry Seed"]
-    y-axis "Reduction (%)" 0 --> 100
-    bar [45.2, 85.2, 87.9, 97.3, 99.0]
-```
-
-> Full before/after comparisons (including the 7.34 MiB synthetic icon fixture), icon pipeline budgeting, and tested/rejected optimizations are documented in [Performance & Boundaries](docs/en/PERFORMANCE.md).
+Build settings, sample ranges and reproduction steps are available in [Performance & Boundaries](docs/en/PERFORMANCE.md) and the [measurement data](docs/perf-0.3.10.json).
 
 ## Tech Stack & Architecture
 

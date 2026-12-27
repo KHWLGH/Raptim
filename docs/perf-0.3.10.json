@@ -1,0 +1,570 @@
+{
+    "env":  {
+                "recorded":  "2026-12-27 20:50:28 +08:00",
+                "commit":  "2534d54",
+                "branch":  "main",
+                "dirty":  false,
+                "rustc":  "rustc 1.100.1 (20ddd0171 2026-11-25)",
+                "cpu":  "Intel(R) Core(TM) Ultra 9 285H",
+                "logical_cpus":  16,
+                "ram_gib":  31.4,
+                "os_build":  "10.0.26300",
+                "power":  "AC",
+                "target_dir":  "target/perf-0.3.10",
+                "target_fresh":  true
+            },
+    "metrics":  {
+                    "binary.raptim_exe_bytes":  {
+                                                    "value":  5184000,
+                                                    "unit":  "B"
+                                                },
+                    "binary.icons_vec_data_rs_bytes":  {
+                                                           "value":  23608,
+                                                           "unit":  "B"
+                                                       },
+                    "binary.icons_vec_data_rs_lines":  {
+                                                           "value":  363,
+                                                           "unit":  "lines"
+                                                       },
+                    "bench.url_drop_parse_500.p50_us":  {
+                                                            "value":  629.9,
+                                                            "min":  618.7,
+                                                            "max":  668.4,
+                                                            "n":  5,
+                                                            "unit":  "us"
+                                                        },
+                    "bench.url_drop_parse_500.p95_us":  {
+                                                            "value":  683.83,
+                                                            "min":  649.48,
+                                                            "max":  693.76,
+                                                            "n":  5,
+                                                            "unit":  "us"
+                                                        },
+                    "bench.store_open_300.p50_us":  {
+                                                        "value":  1698.6,
+                                                        "min":  1675.8,
+                                                        "max":  1769.8,
+                                                        "n":  5,
+                                                        "unit":  "us"
+                                                    },
+                    "bench.store_open_300.p95_us":  {
+                                                        "value":  1915.65,
+                                                        "min":  1830.39,
+                                                        "max":  2117.86,
+                                                        "n":  5,
+                                                        "unit":  "us"
+                                                    },
+                    "bench.entries_meta_300.p50_us":  {
+                                                          "value":  249.3,
+                                                          "min":  246,
+                                                          "max":  268.2,
+                                                          "n":  5,
+                                                          "unit":  "us"
+                                                      },
+                    "bench.entries_meta_300.p95_us":  {
+                                                          "value":  260.46,
+                                                          "min":  253.86,
+                                                          "max":  384.6,
+                                                          "n":  5,
+                                                          "unit":  "us"
+                                                      },
+                    "bench.search_sync_cold_300.p50_us":  {
+                                                              "value":  278.8,
+                                                              "min":  274.7,
+                                                              "max":  280.6,
+                                                              "n":  5,
+                                                              "unit":  "us"
+                                                          },
+                    "bench.search_sync_cold_300.p95_us":  {
+                                                              "value":  288.76,
+                                                              "min":  280.88,
+                                                              "max":  423.97,
+                                                              "n":  5,
+                                                              "unit":  "us"
+                                                          },
+                    "bench.search_sync_noop_300.p50_us":  {
+                                                              "value":  7.7,
+                                                              "min":  7.6,
+                                                              "max":  8.7,
+                                                              "n":  5,
+                                                              "unit":  "us"
+                                                          },
+                    "bench.search_sync_noop_300.p95_us":  {
+                                                              "value":  8,
+                                                              "min":  7.6,
+                                                              "max":  8.73,
+                                                              "n":  5,
+                                                              "unit":  "us"
+                                                          },
+                    "bench.search_query_300_total.p50_us":  {
+                                                                "value":  34.5,
+                                                                "min":  32.9,
+                                                                "max":  37.5,
+                                                                "n":  5,
+                                                                "unit":  "us"
+                                                            },
+                    "bench.search_query_300_total.p95_us":  {
+                                                                "value":  37.82,
+                                                                "min":  35.24,
+                                                                "max":  48.43,
+                                                                "n":  5,
+                                                                "unit":  "us"
+                                                            },
+                    "bench.search_query_300_per_query.p50_us":  {
+                                                                    "value":  5.75,
+                                                                    "min":  5.483,
+                                                                    "max":  6.25,
+                                                                    "n":  5,
+                                                                    "unit":  "us"
+                                                                },
+                    "bench.search_query_300_per_query.p95_us":  {
+                                                                    "value":  6.303,
+                                                                    "min":  5.873,
+                                                                    "max":  8.072,
+                                                                    "n":  5,
+                                                                    "unit":  "us"
+                                                                },
+                    "bench.icons_viewport_36_48px_300.p50_us":  {
+                                                                    "value":  1259.5,
+                                                                    "min":  1225.4,
+                                                                    "max":  1273.4,
+                                                                    "n":  5,
+                                                                    "unit":  "us"
+                                                                },
+                    "bench.icons_viewport_36_48px_300.p95_us":  {
+                                                                    "value":  1430.81,
+                                                                    "min":  1367.81,
+                                                                    "max":  1626.83,
+                                                                    "n":  5,
+                                                                    "unit":  "us"
+                                                                },
+                    "bench.icons_viewport_36_64px_300.p50_us":  {
+                                                                    "value":  1273.8,
+                                                                    "min":  917,
+                                                                    "max":  1299.6,
+                                                                    "n":  5,
+                                                                    "unit":  "us"
+                                                                },
+                    "bench.icons_viewport_36_64px_300.p95_us":  {
+                                                                    "value":  1401.75,
+                                                                    "min":  1265.44,
+                                                                    "max":  1640.66,
+                                                                    "n":  5,
+                                                                    "unit":  "us"
+                                                                },
+                    "bench.row_project_300.p50_us":  {
+                                                         "value":  4.2,
+                                                         "min":  4.1,
+                                                         "max":  4.3,
+                                                         "n":  5,
+                                                         "unit":  "us"
+                                                     },
+                    "bench.row_project_300.p95_us":  {
+                                                         "value":  4.33,
+                                                         "min":  4.23,
+                                                         "max":  4.43,
+                                                         "n":  5,
+                                                         "unit":  "us"
+                                                     },
+                    "bench.export_validate_300.p50_us":  {
+                                                             "value":  1242.3,
+                                                             "min":  1225.6,
+                                                             "max":  1331.2,
+                                                             "n":  5,
+                                                             "unit":  "us"
+                                                         },
+                    "bench.export_validate_300.p95_us":  {
+                                                             "value":  1457.39,
+                                                             "min":  1320.13,
+                                                             "max":  1662.72,
+                                                             "n":  5,
+                                                             "unit":  "us"
+                                                         },
+                    "bench.duplicate_link_300.p50_us":  {
+                                                            "value":  8.3,
+                                                            "min":  8,
+                                                            "max":  8.8,
+                                                            "n":  5,
+                                                            "unit":  "us"
+                                                        },
+                    "bench.duplicate_link_300.p95_us":  {
+                                                            "value":  8.92,
+                                                            "min":  8.46,
+                                                            "max":  15.64,
+                                                            "n":  5,
+                                                            "unit":  "us"
+                                                        },
+                    "bench.add_entries_300.p50_us":  {
+                                                         "value":  2427.6,
+                                                         "min":  2357,
+                                                         "max":  3395.3,
+                                                         "n":  5,
+                                                         "unit":  "us"
+                                                     },
+                    "bench.add_entries_300.p95_us":  {
+                                                         "value":  3204.74,
+                                                         "min":  3011.87,
+                                                         "max":  53036.62,
+                                                         "n":  5,
+                                                         "unit":  "us"
+                                                     },
+                    "bench.store_open_1000.p50_us":  {
+                                                         "value":  3397.2,
+                                                         "min":  3119.8,
+                                                         "max":  3775.7,
+                                                         "n":  5,
+                                                         "unit":  "us"
+                                                     },
+                    "bench.store_open_1000.p95_us":  {
+                                                         "value":  4229.73,
+                                                         "min":  3667.13,
+                                                         "max":  4694.78,
+                                                         "n":  5,
+                                                         "unit":  "us"
+                                                     },
+                    "bench.entries_meta_1000.p50_us":  {
+                                                           "value":  832.2,
+                                                           "min":  805.5,
+                                                           "max":  910.5,
+                                                           "n":  5,
+                                                           "unit":  "us"
+                                                       },
+                    "bench.entries_meta_1000.p95_us":  {
+                                                           "value":  1010.86,
+                                                           "min":  894.02,
+                                                           "max":  1550.53,
+                                                           "n":  5,
+                                                           "unit":  "us"
+                                                       },
+                    "bench.search_sync_cold_1000.p50_us":  {
+                                                               "value":  937.4,
+                                                               "min":  926.3,
+                                                               "max":  1146.3,
+                                                               "n":  5,
+                                                               "unit":  "us"
+                                                           },
+                    "bench.search_sync_cold_1000.p95_us":  {
+                                                               "value":  1006.28,
+                                                               "min":  943.31,
+                                                               "max":  1596.58,
+                                                               "n":  5,
+                                                               "unit":  "us"
+                                                           },
+                    "bench.search_sync_noop_1000.p50_us":  {
+                                                               "value":  25.6,
+                                                               "min":  25.4,
+                                                               "max":  28,
+                                                               "n":  5,
+                                                               "unit":  "us"
+                                                           },
+                    "bench.search_sync_noop_1000.p95_us":  {
+                                                               "value":  28.13,
+                                                               "min":  25.79,
+                                                               "max":  78.21,
+                                                               "n":  5,
+                                                               "unit":  "us"
+                                                           },
+                    "bench.search_query_1000_total.p50_us":  {
+                                                                 "value":  126.5,
+                                                                 "min":  121.2,
+                                                                 "max":  139.6,
+                                                                 "n":  5,
+                                                                 "unit":  "us"
+                                                             },
+                    "bench.search_query_1000_total.p95_us":  {
+                                                                 "value":  136.1,
+                                                                 "min":  126.13,
+                                                                 "max":  181.38,
+                                                                 "n":  5,
+                                                                 "unit":  "us"
+                                                             },
+                    "bench.search_query_1000_per_query.p50_us":  {
+                                                                     "value":  21.083,
+                                                                     "min":  20.2,
+                                                                     "max":  23.267,
+                                                                     "n":  5,
+                                                                     "unit":  "us"
+                                                                 },
+                    "bench.search_query_1000_per_query.p95_us":  {
+                                                                     "value":  22.683,
+                                                                     "min":  21.022,
+                                                                     "max":  30.23,
+                                                                     "n":  5,
+                                                                     "unit":  "us"
+                                                                 },
+                    "bench.icons_viewport_36_48px_1000.p50_us":  {
+                                                                     "value":  1225.8,
+                                                                     "min":  1187.9,
+                                                                     "max":  1447.7,
+                                                                     "n":  5,
+                                                                     "unit":  "us"
+                                                                 },
+                    "bench.icons_viewport_36_48px_1000.p95_us":  {
+                                                                     "value":  1491.27,
+                                                                     "min":  1295.78,
+                                                                     "max":  2218.12,
+                                                                     "n":  5,
+                                                                     "unit":  "us"
+                                                                 },
+                    "bench.icons_viewport_36_64px_1000.p50_us":  {
+                                                                     "value":  1246.2,
+                                                                     "min":  914.6,
+                                                                     "max":  1424.3,
+                                                                     "n":  5,
+                                                                     "unit":  "us"
+                                                                 },
+                    "bench.icons_viewport_36_64px_1000.p95_us":  {
+                                                                     "value":  1366,
+                                                                     "min":  1326.01,
+                                                                     "max":  2040.03,
+                                                                     "n":  5,
+                                                                     "unit":  "us"
+                                                                 },
+                    "bench.row_project_1000.p50_us":  {
+                                                          "value":  13.9,
+                                                          "min":  13.8,
+                                                          "max":  15.9,
+                                                          "n":  5,
+                                                          "unit":  "us"
+                                                      },
+                    "bench.row_project_1000.p95_us":  {
+                                                          "value":  14.17,
+                                                          "min":  14,
+                                                          "max":  18.26,
+                                                          "n":  5,
+                                                          "unit":  "us"
+                                                      },
+                    "bench.export_validate_1000.p50_us":  {
+                                                              "value":  4376.4,
+                                                              "min":  4239.1,
+                                                              "max":  4471.2,
+                                                              "n":  5,
+                                                              "unit":  "us"
+                                                          },
+                    "bench.export_validate_1000.p95_us":  {
+                                                              "value":  4758.86,
+                                                              "min":  4579.87,
+                                                              "max":  4808.36,
+                                                              "n":  5,
+                                                              "unit":  "us"
+                                                          },
+                    "bench.duplicate_link_1000.p50_us":  {
+                                                             "value":  8.1,
+                                                             "min":  8,
+                                                             "max":  8.3,
+                                                             "n":  5,
+                                                             "unit":  "us"
+                                                         },
+                    "bench.duplicate_link_1000.p95_us":  {
+                                                             "value":  8.52,
+                                                             "min":  8.26,
+                                                             "max":  8.7,
+                                                             "n":  5,
+                                                             "unit":  "us"
+                                                         },
+                    "fixture.entries":  {
+                                            "value":  300,
+                                            "unit":  "items"
+                                        },
+                    "fixture.categories":  {
+                                               "value":  20,
+                                               "unit":  "items"
+                                           },
+                    "fixture.icon_png_bytes":  {
+                                                   "value":  837,
+                                                   "unit":  "B"
+                                               },
+                    "fixture.db_bytes":  {
+                                             "value":  450560,
+                                             "unit":  "B"
+                                         },
+                    "runtime.silent.window_ms":  {
+                                                     "value":  26.9,
+                                                     "min":  26,
+                                                     "max":  27.7,
+                                                     "n":  6,
+                                                     "unit":  "ms"
+                                                 },
+                    "runtime.silent.input_idle_ms":  {
+                                                         "value":  41.4,
+                                                         "min":  38.8,
+                                                         "max":  43.1,
+                                                         "n":  6,
+                                                         "unit":  "ms"
+                                                     },
+                    "runtime.silent.private_kib":  {
+                                                       "value":  3008,
+                                                       "min":  3004,
+                                                       "max":  3032,
+                                                       "n":  6,
+                                                       "unit":  "KiB"
+                                                   },
+                    "runtime.silent.working_set_kib":  {
+                                                           "value":  13972,
+                                                           "min":  13956,
+                                                           "max":  13980,
+                                                           "n":  6,
+                                                           "unit":  "KiB"
+                                                       },
+                    "runtime.silent.peak_working_set_kib":  {
+                                                                "value":  13972,
+                                                                "min":  13956,
+                                                                "max":  13980,
+                                                                "n":  6,
+                                                                "unit":  "KiB"
+                                                            },
+                    "runtime.silent.handles":  {
+                                                   "value":  178,
+                                                   "min":  178,
+                                                   "max":  178,
+                                                   "n":  6,
+                                                   "unit":  "count"
+                                               },
+                    "runtime.silent.threads":  {
+                                                   "value":  8,
+                                                   "min":  8,
+                                                   "max":  8,
+                                                   "n":  6,
+                                                   "unit":  "count"
+                                               },
+                    "runtime.silent.gdi_objects":  {
+                                                       "value":  7,
+                                                       "min":  7,
+                                                       "max":  7,
+                                                       "n":  6,
+                                                       "unit":  "count"
+                                                   },
+                    "runtime.silent.user_objects":  {
+                                                        "value":  12,
+                                                        "min":  12,
+                                                        "max":  12,
+                                                        "n":  6,
+                                                        "unit":  "count"
+                                                    },
+                    "runtime.silent.cpu_to_settled_ms":  {
+                                                             "value":  31.2,
+                                                             "min":  31.2,
+                                                             "max":  78.1,
+                                                             "n":  6,
+                                                             "unit":  "ms"
+                                                         },
+                    "runtime.silent.idle_cpu_ms":  {
+                                                       "value":  0,
+                                                       "min":  0,
+                                                       "max":  0,
+                                                       "n":  6,
+                                                       "unit":  "ms"
+                                                   },
+                    "runtime.silent.private_after_idle_kib":  {
+                                                                  "value":  3008,
+                                                                  "min":  3004,
+                                                                  "max":  3032,
+                                                                  "n":  6,
+                                                                  "unit":  "KiB"
+                                                              },
+                    "runtime.silent.runs_without_tray":  {
+                                                             "value":  0,
+                                                             "unit":  "count"
+                                                         }
+                },
+    "runtime_samples":  {
+                            "silent":  [
+                                           {
+                                               "window_ms":  27.7058,
+                                               "visible_ms":  null,
+                                               "input_idle_ms":  41.286,
+                                               "private_kib":  3008,
+                                               "working_set_kib":  13972,
+                                               "peak_working_set_kib":  13972,
+                                               "handles":  178,
+                                               "threads":  8,
+                                               "gdi_objects":  7,
+                                               "user_objects":  12,
+                                               "cpu_to_settled_ms":  78.125,
+                                               "idle_cpu_ms":  0,
+                                               "private_after_idle_kib":  3008,
+                                               "tray_closed":  true
+                                           },
+                                           {
+                                               "window_ms":  26.8652,
+                                               "visible_ms":  null,
+                                               "input_idle_ms":  41.0493,
+                                               "private_kib":  3004,
+                                               "working_set_kib":  13968,
+                                               "peak_working_set_kib":  13968,
+                                               "handles":  178,
+                                               "threads":  8,
+                                               "gdi_objects":  7,
+                                               "user_objects":  12,
+                                               "cpu_to_settled_ms":  31.25,
+                                               "idle_cpu_ms":  0,
+                                               "private_after_idle_kib":  3004,
+                                               "tray_closed":  true
+                                           },
+                                           {
+                                               "window_ms":  26.804000000000002,
+                                               "visible_ms":  null,
+                                               "input_idle_ms":  42.5899,
+                                               "private_kib":  3004,
+                                               "working_set_kib":  13956,
+                                               "peak_working_set_kib":  13956,
+                                               "handles":  178,
+                                               "threads":  8,
+                                               "gdi_objects":  7,
+                                               "user_objects":  12,
+                                               "cpu_to_settled_ms":  46.875,
+                                               "idle_cpu_ms":  0,
+                                               "private_after_idle_kib":  3004,
+                                               "tray_closed":  true
+                                           },
+                                           {
+                                               "window_ms":  25.9749,
+                                               "visible_ms":  null,
+                                               "input_idle_ms":  38.8324,
+                                               "private_kib":  3016,
+                                               "working_set_kib":  13976,
+                                               "peak_working_set_kib":  13976,
+                                               "handles":  178,
+                                               "threads":  8,
+                                               "gdi_objects":  7,
+                                               "user_objects":  12,
+                                               "cpu_to_settled_ms":  31.25,
+                                               "idle_cpu_ms":  0,
+                                               "private_after_idle_kib":  3016,
+                                               "tray_closed":  true
+                                           },
+                                           {
+                                               "window_ms":  27.2089,
+                                               "visible_ms":  null,
+                                               "input_idle_ms":  43.148900000000005,
+                                               "private_kib":  3032,
+                                               "working_set_kib":  13980,
+                                               "peak_working_set_kib":  13980,
+                                               "handles":  178,
+                                               "threads":  8,
+                                               "gdi_objects":  7,
+                                               "user_objects":  12,
+                                               "cpu_to_settled_ms":  31.25,
+                                               "idle_cpu_ms":  0,
+                                               "private_after_idle_kib":  3032,
+                                               "tray_closed":  true
+                                           },
+                                           {
+                                               "window_ms":  26.9237,
+                                               "visible_ms":  null,
+                                               "input_idle_ms":  41.513000000000005,
+                                               "private_kib":  3008,
+                                               "working_set_kib":  13972,
+                                               "peak_working_set_kib":  13972,
+                                               "handles":  178,
+                                               "threads":  8,
+                                               "gdi_objects":  7,
+                                               "user_objects":  12,
+                                               "cpu_to_settled_ms":  31.25,
+                                               "idle_cpu_ms":  0,
+                                               "private_after_idle_kib":  3008,
+                                               "tray_closed":  true
+                                           }
+                                       ]
+                        }
+}

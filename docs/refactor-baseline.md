@@ -2,7 +2,7 @@
 
 [English](en/refactor-baseline.md)
 
-本文件记录 `refactor` 分支开始重构前的验证门禁、性能与代码规模基线，供后续每一步重构与性能优化对照。完整原始数据（含逐次启动样本与 min/max）见 [refactor-baseline.json](refactor-baseline.json)。
+本页归档 2026-12-19 采集的 **Raptim 0.2.3（Slint / MSVC）** 重构前基线。[原始 JSON](refactor-baseline.json) 保留了逐次启动样本和取值范围。当前 CPUI 版本的数据见[性能基准与边界](PERFORMANCE.md)。
 
 ## 采集环境与方法
 
@@ -14,15 +14,15 @@
 | 工具链 | `rustc 1.98.1 (48a229cea 2026-09-01)` · `x86_64-pc-windows-msvc` |
 | 目标目录 | `target/perf`（采集前清空，冷构建） |
 
+> [!IMPORTANT]
+> 原始采集时的 HEAD 为 `d19e7ea`。复测可使用 `2204a15`，该提交在同一份产品代码上补入了 Slint 版测量脚本。请使用同一台接通电源的机器、Rust 1.98.1 MSVC 和相同的构建目录。`target/` 下的发布 EXE 为 13,393,920 B，`target/perf/` 下的探针 EXE 为 13,394,432 B。
+
 ```powershell
 # 性能数据（构建耗时 + 5 轮 perf_bench + 产物体积 + 静默/可见启动各 6 次）
-powershell -File scripts/perf-baseline.ps1 -Clean -BuildTimes -Visible -BenchRuns 5 -OutFile docs/refactor-baseline.json
+powershell -File scripts/perf-baseline.ps1 -Clean -BuildTimes -Visible -BenchRuns 5 -OutFile target/refactor-replay.json
 # 验证门禁（同一目标目录）
 powershell -File scripts/verify.ps1 -TargetDir target\perf
 ```
-
-> [!IMPORTANT]
-> 对比时请在同一台机器、接通电源、相同 `-TargetDir` 与参数下重跑上面的命令，只与本表比较。`docs/PERFORMANCE.md` 中的历史数字采集条件不同（例如 36 图标视口解码历史值 3.46 ms，本次 6.13 ms），不能直接对照。`raptim.exe` 体积也会随目标目录路径变化（`target/` 为 13,393,920 B，`target/perf/` 为 13,394,432 B）。
 
 ## 验证门禁
 
@@ -73,15 +73,15 @@ powershell -File scripts/verify.ps1 -TargetDir target\perf
 | 元数据刷新 `entries_meta` | 0.268 ms（0.261–0.281） | 0.871 ms（0.866–0.905） |
 | 搜索索引冷同步 `sync` | 0.306 ms（0.303–0.327） | 1.033 ms（1.029–1.036） |
 | 搜索索引无变更 `sync` | 19.8 µs（18.2–22.3） | 63.2 µs（54.9–67.5） |
-| 6 组搜索总耗时 `query` | 92.0 µs（91.7–98.3） | 323.5 µs（318.3–459.8） |
-| 单次搜索 `query` | 15.3 µs | 53.9 µs |
+| 6 次查询合计 `query` | 92.0 µs（91.7–98.3） | 323.5 µs（318.3–459.8） |
+| 单次均摊 `query`（合计除以 6） | 15.3 µs | 53.9 µs |
 | 36 图标视口解码 48 px | 6.126 ms（5.928–6.246） | 5.264 ms（5.081–5.483） |
 | 36 图标视口解码 64 px | 8.573 ms（8.444–8.907） | 8.145 ms（8.121–8.325） |
 | 列表显示路径与详情投影 | 27.6 µs（27.3–28.0） | 92.6 µs（91.6–96.9） |
 | 导出 JSON 往返 + 校验 | 52.81 ms（49.07–53.05） | 174.68 ms（163.51–180.88） |
 | 批量写入 `add_entries` | 42.98 ms（37.70–53.75） | — |
 
-> `add_entries` 与 `export_validate` 涉及磁盘写入与大块分配，轮间波动较大（±15% 左右），对比时应关注量级变化。
+> `add_entries` 写入 SQLite。`export_validate` 读取项目库，在内存中完成 JSON 序列化、解析和校验。两者都涉及大块内存分配，轮间波动较大。
 
 ## 运行期（夹具库实测）
 
@@ -90,7 +90,7 @@ powershell -File scripts/verify.ps1 -TargetDir target\perf
 | 指标 | 静默启动 `--silent` | 可见启动 |
 | --- | ---: | ---: |
 | 进程启动 → 首个顶层窗口 | 19.6 ms（18.1–22.9） | 24.3 ms（23.1–26.8） |
-| 进程启动 → 主窗口可见 | — | 25.3 ms（24.0–27.5） |
+| 进程启动 → 首个可见顶层窗口 | — | 25.3 ms（24.0–27.5） |
 | 进程启动 → 首次输入空闲 | 41.5 ms（38.5–45.2） | 50.0 ms（47.4–53.3） |
 | 静置 3 s 后 Private 内存 | 4,570 KiB（4,552–4,696） | 11,668 KiB（11,356–12,084） |
 | 静置 3 s 后工作集 | 22,584 KiB | 32,780 KiB |
@@ -103,8 +103,8 @@ powershell -File scripts/verify.ps1 -TargetDir target\perf
 
 指标口径：
 
-- **首个顶层窗口 / 主窗口可见**：从 `Process.Start` 起，轮询 `EnumWindows` 找到该进程的首个顶层窗口 / 首个可见且有面积的窗口。“可见”指窗口已显示，不代表首帧已绘制完成。
-- **首次输入空闲**：`Process.WaitForInputIdle` 返回的时刻，即主线程消息循环首次空闲，最接近“启动完成”。可见启动时它包含首帧渲染。
+- **首个顶层窗口**和**首个可见窗口**都从 `Process.Start` 起计时。探针轮询 `EnumWindows`，分别记录该进程首次出现顶层窗口、首次出现可见且面积大于零的顶层窗口的时刻。
+- **首次输入空闲**计量从进程启动到 `Process.WaitForInputIdle` 返回的耗时。首帧呈现时间需要单独测量。
 - **CPU 时间**：Windows 进程时间统计粒度约 15.6 ms，单次值只能看量级，应以中位数与范围对比。
 
 ## 代码规模（非空行）

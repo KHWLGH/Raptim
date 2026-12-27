@@ -131,7 +131,7 @@ cargo test --target-dir $build --release --locked -p raptim-core --lib -- --igno
 - 离屏生成双语预览图 140 张。两份 README 共引用 60 张，新增拖放和 Steam 链接截图 8 张，更新 14 张，其余 38 张与上版逐字节一致。
 - GitHub 实网下载测试待运行。真实桌面拖放、启动 Steam 游戏和其他[真机回归项目](#测试与回归边界)仍需实机验收。
 
-**0.3.9 发布构建核对（2026-12-26，`Apache-2.0`，GNU/Zig）**：`x86_64-pc-windows-gnu`（Zig CC，Rust 1.100.1）下 `scripts/verify.ps1 -Release -TargetDir target/verify-0.3.9`（含动态 `--remap-path-prefix`）全套无头门禁通过——`rustfmt`、`clippy --workspace --release --all-targets --locked -- -D warnings`（0 告警）、`test --workspace --release --all-targets --locked` 共 **417 项测试全部通过**（`raptim-core` 257〔另 2 项 `#[ignore]`〕、`raptim-cpui` 133、`examples/ui_preview` 11、`raptim-icons-vec` 9、`tests/compat_v023` 7；另随仓 `vendor/cpui` **163** 项〔157 项单测 + 6 项 `zero_alloc`〕与 `vendor/cpui-render` **188** 项单测通过），`raptim.exe` 体积 **5,157,888 B（4.92 MiB）**（7z `-mx=9` 为 `1,933,445 B`），`--self-check` 输出 `raptim 0.3.9`（退出码 `0`），`Cargo.lock` 移除 `unicode-properties` 并更新 4 个工作区包版本（共 **299** 个包、Windows x64 第三方依赖 **89** 个）。另在独立目录 `target/perf-0.3.9` 运行 `scripts/perf-baseline.ps1 -BenchRuns 5` 采集 300/1,000 项热路径与 `--silent` 基线（详见 [PERFORMANCE.md](PERFORMANCE.md)）。已无头重新生成双语 66+66 张全场景预览并刷新 README 引用的 52 张双语预览截图（其中 32 张更新、20 张与基线逐字节一致；已人工目视核对双语 `overview-light.png`、`overview-dark.png`、`settings-about.png` 及 `main-search-wide.png`、`main-tiles.png`、`main-waterfall.png`、`main-batch.png`、`editor-system-action.png`，应用徽标、定点矢量图标、圆角外框与虚拟化搜索列表均无重叠或裁切）；贴边久置 >2 s 无闪展开、`0.3.9` `-Visible` 探针及[真机回归项目](#测试与回归边界)尚需人工实机验收。
+**0.3.9 发布构建核对（2026-12-26，`Apache-2.0`，GNU/Zig）**：`x86_64-pc-windows-gnu`（Zig CC，Rust 1.100.1）下 `scripts/verify.ps1 -Release -TargetDir target/verify-0.3.9`（含动态 `--remap-path-prefix`）全套无头门禁通过——`rustfmt`、`clippy --workspace --release --all-targets --locked -- -D warnings`（0 告警）、`test --workspace --release --all-targets --locked` 共 **417 项测试全部通过**（`raptim-core` 257〔另 2 项 `#[ignore]`〕、`raptim-cpui` 133、`examples/ui_preview` 11、`raptim-icons-vec` 9、`tests/compat_v023` 7；另随仓 `vendor/cpui` **163** 项〔157 项单测 + 6 项 `zero_alloc`〕与 `vendor/cpui-render` **188** 项单测通过），`raptim.exe` 体积 **5,157,888 B（4.92 MiB）**（7z `-mx=9` 为 `1,933,445 B`），`--self-check` 输出 `raptim 0.3.9`（退出码 `0`），`Cargo.lock` 移除 `unicode-properties` 并更新 4 个工作区包版本（共 **299** 个包、Windows x64 第三方依赖 **89** 个）。另在独立目录 `target/perf-0.3.9` 运行 `scripts/perf-baseline.ps1 -BenchRuns 5` 采集 300/1,000 项热路径与 `--silent` 基线（详见 [0.3.9 历史记录](PERFORMANCE.md#历史基线)）。已无头重新生成双语 66+66 张全场景预览并刷新 README 引用的 52 张双语预览截图（其中 32 张更新、20 张与基线逐字节一致；已人工目视核对双语 `overview-light.png`、`overview-dark.png`、`settings-about.png` 及 `main-search-wide.png`、`main-tiles.png`、`main-waterfall.png`、`main-batch.png`、`editor-system-action.png`，应用徽标、定点矢量图标、圆角外框与虚拟化搜索列表均无重叠或裁切）；贴边久置 >2 s 无闪展开、`0.3.9` `-Visible` 探针及[真机回归项目](#测试与回归边界)尚需人工实机验收。
 
 **0.3.8 发布构建核对（2026-12-26，`Apache-2.0`，GNU/Zig）**：`x86_64-pc-windows-gnu`（Zig CC，Rust 1.100.1）下 `scripts/verify.ps1 -Release -TargetDir target/verify-0.3.8` 全套无头门禁通过——`rustfmt`、`clippy --workspace --release --all-targets --locked -- -D warnings`（0 告警）、`test --workspace --release --all-targets --locked` 共 **407 项测试全部通过**（`raptim-core` 253〔另 2 项 `#[ignore]`〕、`raptim-cpui` 127、`examples/ui_preview` 11、`raptim-icons-vec` 9、`tests/compat_v023` 7），`raptim.exe` 体积 **5,238,784 B（5.00 MiB）**，`--self-check` 输出 `raptim 0.3.8`（退出码 `0`），`Cargo.lock` 仅更新 4 个工作区包版本（仍为 **300** 个包）。已无头重新生成双语 66+66 张全场景预览并刷新 README 引用的 52 张双语预览截图（其中 4 张总览图更新、48 张与基线逐字节一致；已人工目视核对双语 `overview-light.png`、`overview-dark.png` 及中英文浅色 `settings-general.png`，拆分后的「外观 / 视图」卡片、分隔线与文字无重叠或异常裁切）；[真机回归项目](#测试与回归边界)尚需人工实机验收。
 
@@ -149,7 +149,7 @@ cargo test --target-dir $build --release --locked -p raptim-core --lib -- --igno
 
 **0.3.1 发布构建核对（2026-12-21，`Apache-2.0`，GNU/Zig）**：`x86_64-pc-windows-gnu`（Zig CC，Rust 1.100.1）下 `scripts/verify.ps1 -Release -TargetDir target/verify-0.3.1` 全套无头门禁通过——`rustfmt`、`clippy --workspace --release --all-targets --locked -- -D warnings`（0 告警）、`test --workspace --release --all-targets --locked` 共 **305 项测试全部通过**（`raptim-core` 196、`raptim-cpui` 82、`examples/ui_preview` 11、`raptim-icons-vec` 9、`tests/compat_v023` 7），`raptim.exe` 体积 **4,933,120 B（4.70 MiB）**，`Cargo.lock` 仅更新 4 个工作区包版本（仍为 **300** 个包）。已无头重新生成双语 64+64 张全场景预览并刷新 README 引用的 44 张双语预览截图（含新增 `main-tiles` 与 `main-search-wide`）；[真机回归项目](#测试与回归边界)尚需人工实机验收。
 
-**0.3.0 发布构建核对（2026-12-21，`Apache-2.0`，GNU/Zig）**：`x86_64-pc-windows-gnu`（Zig CC，Rust 1.100.1）下 `scripts/verify.ps1 -Release` 全套无头门禁通过——`rustfmt`、`clippy --workspace --release --all-targets --locked -- -D warnings`（0 告警）、`test --workspace --release --all-targets --locked` 共 **301 项测试全部通过**（`raptim-core` 195、`raptim-cpui` 79、`examples/ui_preview` 11、`raptim-icons-vec` 9、`tests/compat_v023` 7；另随仓 `vendor/cpui` **157** 项〔151 项单测 + 6 项 `zero_alloc`〕与 `vendor/cpui-render` **184** 项单测〔+ 169 项文档测试〕通过），`raptim.exe` 体积 **4,923,392 B（4.70 MiB）**，`Cargo.lock` 共 **300** 个包（Windows x64 第三方依赖 90 个）。完整 300 项夹具运行期探针与 7z 基线记录于 [PERFORMANCE.md](PERFORMANCE.md)；个人真实大库长期驻留及[真机回归项目](#测试与回归边界)尚需人工实机验收。
+**0.3.0 发布构建核对（2026-12-21，`Apache-2.0`，GNU/Zig）**：`x86_64-pc-windows-gnu`（Zig CC，Rust 1.100.1）下 `scripts/verify.ps1 -Release` 全套无头门禁通过——`rustfmt`、`clippy --workspace --release --all-targets --locked -- -D warnings`（0 告警）、`test --workspace --release --all-targets --locked` 共 **301 项测试全部通过**（`raptim-core` 195、`raptim-cpui` 79、`examples/ui_preview` 11、`raptim-icons-vec` 9、`tests/compat_v023` 7；另随仓 `vendor/cpui` **157** 项〔151 项单测 + 6 项 `zero_alloc`〕与 `vendor/cpui-render` **184** 项单测〔+ 169 项文档测试〕通过），`raptim.exe` 体积 **4,923,392 B（4.70 MiB）**，`Cargo.lock` 共 **300** 个包（Windows x64 第三方依赖 90 个）。迁移期的 300 项运行记录与 7z 压缩样本见 [CPUI 历史基线](PERFORMANCE.md#历史基线)；个人真实大库长期驻留及[真机回归项目](#测试与回归边界)尚需人工实机验收。
 
 **0.2.3 发布构建核对（2026-12-16，历史 Slint/MSVC 正式版）**：Rust 1.98.1、Windows x64 MSVC。格式检查、Clippy（`-D warnings`）、Release 单元测试与 Release 构建全部通过，共 199 项测试通过（库 184、主程序 6、预览工具 9），`raptim.exe` 体积 `13,393,920 B`（`12.77 MiB`）。已重新无头生成双语 60+60 张全场景预览并刷新 README 引用的 36 张双语预览截图（其中编辑弹窗、批量选择栏与双语总览共 20 张随界面布局修复更新，其余 16 张与基线逐字节一致）。本次仅做无头验证，未执行[真机回归项目](#测试与回归边界)。
 
@@ -178,19 +178,19 @@ cargo run --release --locked --example perf_bench
 
 ### 性能基线采集
 
-重构或性能优化前后，使用 `scripts/perf-baseline.ps1` 在同一台机器上采集可对比的数据（独立目标目录默认 `target/perf`，不影响日常 `target/`）：
+在同一台机器上运行 `scripts/perf-baseline.ps1` 复测改动前后的性能。脚本直接用 Cargo 构建 Release 探针。发布体积以 `scripts/verify.ps1 -Release` 开启路径映射后打包的文件为准。
 
 ```powershell
-# 完整采集：清空 target/perf 后测冷/增量构建耗时、5 轮 perf_bench、产物体积、静默与可见启动
-powershell -File scripts/perf-baseline.ps1 -Clean -BuildTimes -Visible -BenchRuns 5 -OutFile target/perf.json
+# 复测 0.3.10 基线，5 轮核心操作与 6 次静默启动。原始采集使用 CARGO_BUILD_JOBS=2
+powershell -NoProfile -File scripts/perf-baseline.ps1 -TargetDir target/perf-0.3.10 -BenchRuns 5 -StartupRuns 6 -SettleSeconds 3 -IdleSeconds 10 -OutFile target/perf-0.3.10.json
 
-# 日常快速采集：仅 release 构建 + perf_bench + 静默启动（不弹窗）
-powershell -File scripts/perf-baseline.ps1 -OutFile target/perf.json
+# 可选完整采集，清空 target/perf 后加测冷构建、增量构建和可见启动
+powershell -File scripts/perf-baseline.ps1 -Clean -BuildTimes -Visible -BenchRuns 5 -OutFile target/perf-full.json
 ```
 
 - 运行期探针用 `perf_bench --export-fixture` 生成 300 项夹具库，并以 `--data-dir` 启动 `raptim.exe`，**不读写真实数据**；每组首次启动作为预热丢弃，结束时向本进程 `Raptim.TrayHost` 窗口发送 `WM_CLOSE` 移除托盘图标后终止进程。
 - `-Visible` 会让启动器窗口短暂弹出并获取焦点（默认 7 次，每次约 4 秒），采集期间请勿操作键鼠。
-- 结果以 `METRIC` 行输出，`-OutFile` 另存 JSON（环境、汇总指标与逐次样本）。当前基线见 [refactor-baseline.md](refactor-baseline.md)。
+- `-OutFile` 保存环境、指标汇总与逐次启动样本。复测时对齐构建参数、夹具、启动模式和采样次数。参见[当前 CPUI 基线](PERFORMANCE.md#无头基线)与 [0.2.3 Slint 归档](refactor-baseline.md)。
 
 ### Windows 实时防护拦截处理
 
@@ -255,7 +255,7 @@ cargo run --release --locked --example ui_preview -- --help
   - 「保持贴边/四角收纳位置」开关：配合「屏幕居中 / 跟随光标」呼出并常规隐藏后应经保护策略门控回到原收纳边或角；贴边态执行「快捷键」等需释焦项目应先真正隐藏交还前台焦点、完成后无焦点恢复收纳条；手动拖离边缘、重停靠或关闭开关应更新/清除停靠锚点。
   - 网格框选多选、整批拖拽与独立视图：卡片缝隙/空白处左键框选（`Ctrl` 叠加、`Esc` 取消、`Delete` 批量确认、瀑布流吸顶标题不穿透）、跨分组/跨分类整批原子移动（`Ctrl` 复制及重名冲突回滚）、非网格空白区左键拖窗与窗口缩放边互不冲突，以及各分类独立视图记忆与「重置各分类独立视图」。
   - 直连原地更新 GUI 端到端闭环（需高于当前版本且支持 `--self-check` 的测试 Release）：点击「立即更新」验证进度条、取消/重试、退出同卷换包、重启提示及 Windows Defender / SmartScreen 对落盘新 EXE 的拦截或延迟表现，并人工复核 `0.3.5` 新 Fluent 导航外壳、滑移动效（含关闭系统动画即时切换）与外置自动隐藏滚动条观感。
-  - 真实桌面运行期冷启动首帧、静默/可见空闲 Private 内存与句柄/对象计数（新 CPUI 二进制可于真机运行 `scripts/perf-baseline.ps1` 采集对照）。
+  - 真实桌面的冷启动首帧与个人项目库长期驻留的资源占用。`--silent` 夹具探针测量输入空闲、内存和进程计数器，`-Visible` 另测窗口首次可见时间。
   - 在编辑窗和设置页实测长按 `Alt+Space`、`Ctrl+Alt+*`、系统菜单抑制和全局热键注册。通过「选择按键」面板与修饰键开关组合单独的 `Win` 和 `Win+D`，检查配置时系统动作是否被误触发。贴边启动快捷键、截图或剪贴板历史时，核对前台应用实际收到的按键、焦点交还、收纳条恢复和 UAC/UIPI 拦截。
   - 置顶状态下的原生文件/文件夹选择框：开启「始终置顶」或图钉固定后，从设置/编辑/主界面打开备份、恢复、浏览等原生选择器，验证对话框稳定位于 Raptim 窗口前方且关闭后正确恢复置顶层级。
   - 真实浏览器（Edge / Chrome / Firefox 等）OLE 拖入交互、仅允许 `DROPEFFECT_LINK` 的拖源以及含点号/`#` 标题的 `text/x-moz-url` 标签页拖入。
