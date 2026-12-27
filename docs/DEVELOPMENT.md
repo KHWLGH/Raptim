@@ -122,14 +122,20 @@ foreach ($lang in 'zh', 'en') {
 $env:RAPTIM_TEST_ZIP = (Resolve-Path 'target/dist/0.3.10/Raptim-0.3.10-windows-x64.zip').Path
 $env:RAPTIM_TEST_EXE = (Resolve-Path "$build/release/raptim.exe").Path
 cargo test --target-dir $build --release --locked -p raptim-core --lib -- --ignored --exact zip_read::tests::real_release_zip_smoke_from_env
+
+# 联网验证 GitHub 当前稳定版的下载、校验与解包
+cargo test --target-dir $build --release --locked -p raptim-core --lib -- --ignored --exact platform::windows_impl::updater::tests::live_github_latest_release_download_smoke --nocapture
 ```
 
 **0.3.10 发布构建核对（2026-12-27，GNU/Zig，Rust 1.100.1）**
 
 - `scripts/verify.ps1 -Release -TargetDir target/verify-0.3.10 -Jobs 2` 通过格式检查、Clippy、测试和发布构建。**452 项测试通过**，含 27 项 `ui_flow`，0 项失败，默认跳过 2 项。其中 `raptim-core` 269 项、`raptim-cpui` 156 项、`ui_preview` 11 项、`raptim-icons-vec` 9 项、`compat_v023` 7 项。
-- 单独补跑的本地 ZIP 解包测试通过。Windows x64 发布包为 2,649,752 B，解出的 EXE 与本次构建的 5,173,760 B 程序逐字节一致。清单版本为 `0.3.10.0`，程序执行 `--self-check` 输出 `raptim 0.3.10`，退出码为 0。
+- 另用 Rust 1.92.0（Windows x64 GNU）运行 `cargo check --workspace --all-targets --locked`，通过最低支持版本检查。独立目录 `target/release-check-0.3.10` 的第二次 Release 构建与发布 EXE 仅 PE 时间戳不同。
+- 分别使用随仓锁文件运行 `cargo test --locked --offline`。`cpui` 通过 157 项单元测试和 6 项 `zero_alloc` 测试，`cpui-render` 通过 188 项单元测试和 169 项文档测试。
+- 两项默认跳过的测试均已单独通过。本地测试从 0.3.10 的 Windows x64 ZIP（2,649,752 B）解出 `raptim.exe`，与发布程序（5,173,760 B）逐字节一致。清单版本为 `0.3.10.0`，`--self-check` 输出 `raptim 0.3.10`，退出码为 0。实网测试通过 GitHub 下载了当时的稳定版 `v0.3.9`，核对 SHA-256 并按白名单解包。
 - 离屏生成双语预览图 140 张。两份 README 共引用 60 张，新增拖放和 Steam 链接截图 8 张，更新 14 张，其余 38 张与上版逐字节一致。
-- GitHub 实网下载测试待运行。真实桌面拖放、启动 Steam 游戏和其他[真机回归项目](#测试与回归边界)仍需实机验收。
+- 在临时目录用 0.3.9 更新器、模拟的 GitHub 发布信息和本地 0.3.10 发布包验证版本识别、校验、解包、自检、在线备份、同卷换包及模拟启动失败后的回滚。成功路径以 `--self-check` 代替界面重启。0.3.10 可读取 0.3.9 的测试库并保存 Steam 链接，0.3.9 可重新打开升级前的备份，详见[回退步骤](USAGE.md#数据备份与导出恢复)。
+- 真实桌面拖放、启动 Steam 游戏、图形界面原地更新及其他[真机回归项目](#测试与回归边界)仍需实机验收。
 
 **0.3.9 发布构建核对（2026-12-26，`Apache-2.0`，GNU/Zig）**：`x86_64-pc-windows-gnu`（Zig CC，Rust 1.100.1）下 `scripts/verify.ps1 -Release -TargetDir target/verify-0.3.9`（含动态 `--remap-path-prefix`）全套无头门禁通过——`rustfmt`、`clippy --workspace --release --all-targets --locked -- -D warnings`（0 告警）、`test --workspace --release --all-targets --locked` 共 **417 项测试全部通过**（`raptim-core` 257〔另 2 项 `#[ignore]`〕、`raptim-cpui` 133、`examples/ui_preview` 11、`raptim-icons-vec` 9、`tests/compat_v023` 7；另随仓 `vendor/cpui` **163** 项〔157 项单测 + 6 项 `zero_alloc`〕与 `vendor/cpui-render` **188** 项单测通过），`raptim.exe` 体积 **5,157,888 B（4.92 MiB）**（7z `-mx=9` 为 `1,933,445 B`），`--self-check` 输出 `raptim 0.3.9`（退出码 `0`），`Cargo.lock` 移除 `unicode-properties` 并更新 4 个工作区包版本（共 **299** 个包、Windows x64 第三方依赖 **89** 个）。另在独立目录 `target/perf-0.3.9` 运行 `scripts/perf-baseline.ps1 -BenchRuns 5` 采集 300/1,000 项热路径与 `--silent` 基线（详见 [0.3.9 历史记录](PERFORMANCE.md#历史基线)）。已无头重新生成双语 66+66 张全场景预览并刷新 README 引用的 52 张双语预览截图（其中 32 张更新、20 张与基线逐字节一致；已人工目视核对双语 `overview-light.png`、`overview-dark.png`、`settings-about.png` 及 `main-search-wide.png`、`main-tiles.png`、`main-waterfall.png`、`main-batch.png`、`editor-system-action.png`，应用徽标、定点矢量图标、圆角外框与虚拟化搜索列表均无重叠或裁切）；贴边久置 >2 s 无闪展开、`0.3.9` `-Visible` 探针及[真机回归项目](#测试与回归边界)尚需人工实机验收。
 
@@ -279,7 +285,7 @@ cargo run --release --locked --example ui_preview -- --help
 - **准备正式版本**：
   1. 整理校对 `changelog/unreleased/{zh-CN,en-US}.md`，将其分别归档至 `changelog/<version>/{zh-CN,en-US}.md`（首行标题使用 `# <version> - YYYY-MM-DD`）。
   2. 在根目录 [CHANGELOG.md](../CHANGELOG.md) 的 `<!-- releases:start -->` 下方插入新版本入口并链接到双语归档文件，同时保留 `[Unreleased]` 入口并将 `changelog/unreleased/{zh-CN,en-US}.md` 重置为 `# Unreleased`。
-  3. 同步更新 [Cargo.toml](../Cargo.toml) 的 `version`、[Cargo.lock](../Cargo.lock) 中的包版本、[raptim.manifest](../raptim.manifest) 的 `assemblyIdentity version`、双语使用指南（[中文](USAGE.md) / [英文](en/USAGE.md)）顶部版本标注与双语 README 的下载文件名和更新日志链接。「设置 → 数据与关于」与环境信息复制自动读取 `CARGO_PKG_VERSION`。
+  3. 同步更新根 [Cargo.toml](../Cargo.toml) 和 `crates/` 下三个工作区包的 `version`、[Cargo.lock](../Cargo.lock) 中的包版本、[raptim.manifest](../raptim.manifest) 的 `assemblyIdentity version`、双语使用指南（[中文](USAGE.md) / [英文](en/USAGE.md)）顶部版本标注与双语 README 的下载文件名和更新日志链接。「设置 → 数据与关于」与环境信息复制自动读取 `CARGO_PKG_VERSION`。
   4. 运行 `powershell -File scripts/verify.ps1 -Release` 验证全套门禁通过并复核相关文档链接后，再提交发布或打 Tag。
 
 > 普通功能开发与文档整理不自动升版或归档日志，仅在明确准备发版时执行上述归档步骤。

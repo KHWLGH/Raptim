@@ -302,9 +302,9 @@ For module layout, threading model, and Win32/DWM boundaries, see [Architecture]
 
 ### Download Pre-built Binary
 
-Download `Raptim-0.3.10-windows-x64.zip` and `SHA256SUMS.txt` from the same [GitHub release](https://github.com/KHWLGH/Raptim/releases). Run `Get-FileHash .\Raptim-0.3.10-windows-x64.zip -Algorithm SHA256` in the download folder. Compare the hash with the entry for that filename, ignoring case. If they match, extract the ZIP and run `raptim.exe`. By default, Raptim stores its data in `raptim.db` next to the executable. Starting with 0.3.5, future releases can update in-place directly from **Settings → Data & About** (manual download remains available).
+Download `Raptim-0.3.10-windows-x64.zip` and `SHA256SUMS.txt` from the same [GitHub release](https://github.com/KHWLGH/Raptim/releases). Run `Get-FileHash .\Raptim-0.3.10-windows-x64.zip -Algorithm SHA256` in the download folder. Compare the hash with the entry for that filename, ignoring case. If they match, extract the ZIP and run `raptim.exe`. By default, Raptim stores its data in `raptim.db` next to the executable.
 
-Before upgrading from 0.1.6, back up your database and exit Raptim before replacing `raptim.exe`. Older builds do not recognize the new item types and settings fields. Use the pre-upgrade backup to roll back.
+**Upgrading and rolling back**  Back up your database first. In 0.3.5 through 0.3.9, go to **Settings → Data & About**, check for updates and select **Update now**. For a manual upgrade, quit Raptim from the tray before replacing `raptim.exe`. Version 0.3.9 rejects databases containing Steam or other app links. Use a pre-upgrade backup to roll back. See the [usage guide](docs/en/USAGE.md#backups-exportrestore-and-troubleshooting).
 
 ### Build from Source
 
@@ -328,7 +328,7 @@ The compiled executable is placed at `target/release/raptim.exe`. Supported laun
 ```
 
 > [!IMPORTANT]
-> Use **Settings → Data & About → Back up** to save a standalone `.db` snapshot while Raptim is running, including databases over 32 MiB. **Restore** also accepts legacy JSON v2 files. See [Usage Guide](docs/en/USAGE.md#backups-exportrestore-and-troubleshooting).
+> Use **Settings → Data & About → Backup database** to save a standalone `.db` snapshot while Raptim is running, including databases over 32 MiB. **Restore backup** also accepts legacy JSON v2 files. See [Usage Guide](docs/en/USAGE.md#backups-exportrestore-and-troubleshooting).
 
 ## Documentation
 

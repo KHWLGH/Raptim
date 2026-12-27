@@ -302,9 +302,9 @@ flowchart LR
 
 ### 下载使用
 
-前往 [GitHub Releases](https://github.com/KHWLGH/Raptim/releases) 下载 `Raptim-0.3.10-windows-x64.zip` 和同版本的 `SHA256SUMS.txt`。在下载目录运行 `Get-FileHash .\Raptim-0.3.10-windows-x64.zip -Algorithm SHA256`，将结果与清单中同名文件的哈希对照（忽略大小写）。一致后解压并运行 `raptim.exe`。数据默认保存在同级目录的 `raptim.db` 中。从 0.3.5 起，后续版本可直接在「设置 → 数据与关于」中一键原地更新（仍保留手动下载兜底）。
+前往 [GitHub Releases](https://github.com/KHWLGH/Raptim/releases) 下载 `Raptim-0.3.10-windows-x64.zip` 和同版本的 `SHA256SUMS.txt`。在下载目录运行 `Get-FileHash .\Raptim-0.3.10-windows-x64.zip -Algorithm SHA256`，将结果与清单中同名文件的哈希对照（忽略大小写）。一致后解压并运行 `raptim.exe`。数据默认保存在同级目录的 `raptim.db` 中。
 
-从 0.1.6 升级前，请先备份数据库，退出程序后再替换 `raptim.exe`。旧版不识别新增的项目类型和设置字段，回退时请使用升级前的备份。
+**升级与回退**　升级前先备份数据库。0.3.5 至 0.3.9 可在「设置 → 数据与关于」检查更新并选择「立即更新」。手动升级时，先从托盘退出，再替换 `raptim.exe`。0.3.9 无法打开含 Steam 等应用链接的数据库。回退时请使用升级前的备份，详见[使用指南](docs/USAGE.md#数据备份与导出恢复)。
 
 ### 从源码构建
 

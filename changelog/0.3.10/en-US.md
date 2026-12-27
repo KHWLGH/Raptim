@@ -2,11 +2,13 @@
 
 [简体中文](zh-CN.md) | **English**
 
+> **Back up your database before upgrading.** Version 0.3.10 opens 0.3.9 databases directly. After you save Steam or other app links, 0.3.9 will reject that database. Use your pre-upgrade backup to [roll back](../../docs/en/USAGE.md#backups-exportrestore-and-troubleshooting).
+
 ## Added
 
 - Drop one or more desktop shortcuts, including Steam games, onto a category or blank space. To edit a shortcut first, drop it into **Add Item**. Raptim follows plain `.lnk` shortcuts to local `.url` files, accepts a single virtual `.url` and prefers local game icons specified by disk shortcuts.
 - **Link** supports Steam, VS Code and other app protocols, such as `steam://run/730`, `ms-settings:display` and `mailto:`. When adding an item, paste a link into the empty name field or the target field. Leave the name blank to generate one. Imports support dropped text, `.url` shortcuts, Rolan and Maye.
-- Drop files or folders on a program to open them with it. After opening the main window once, drag files over its docked edge to reveal it after the configured delay.
+- Drop files or folders onto a program outlined in green in the main view to open them with it. With **Show edge strip** and **Hover to reveal** enabled, open the main window once, then drag files over its docked strip to reveal it after the configured delay.
 - In search, use `Alt+1` through `Alt+9` to open a numbered result, `Ctrl+Enter` to reveal its location, `Ctrl+Shift+C` to copy its target and `Ctrl+K` to open its menu.
 
 ## Changed
@@ -28,3 +30,4 @@
 - Indexed items by category and reused the grid layout during scrolling and hover. All-group searches scan the compact index directly, with fewer allocations for single-word queries.
 - The verification script and CI now run `ui_flow` regression tests. Offscreen views and an in-memory database cover search, IME confirmation, shortcut recording, file and link drops, docking, and Game DND recovery. Hidden Win32 windows verify owner and child window layering and foreground state.
 - Added offscreen previews of file drops and Steam links in both languages and themes.
+- Removed the stale `unicode-properties` entry from the standalone `cpui-render` lockfile so its tests run with `--locked`.

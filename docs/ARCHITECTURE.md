@@ -148,7 +148,7 @@ sequenceDiagram
 
 ## 数据存储与兼容边界
 
-业务数据与设置保存在数据目录的 `raptim.db`（开启 `WAL`、`synchronous = FULL`、`foreign_keys = ON`，`busy_timeout = 2s`），由 `tests/compat_v023.rs` 回归锁定与 v0.2.3 的完全磁盘及序列化兼容。
+业务数据与设置保存在数据目录的 `raptim.db` 中。SQLite 使用 WAL 模式，设置 `synchronous = FULL`、`foreign_keys = ON` 和 `busy_timeout = 2s`。`tests/compat_v023.rs` 验证新版读取 v0.2.3 数据库、快照和旧 JSON 的能力，以及序列化字段兼容性。
 
 ### SQLite 表结构
 
@@ -172,7 +172,7 @@ sequenceDiagram
 - `crates/raptim-core/src/storage/backup.rs` 使用 Online Backup API 备份只读事务的快照。恢复预检持有读事务直至确认或取消，按目标目录校验去重键。确认后逐条读取图标并在目标库的同一事务中替换业务数据；旧 JSON 在 `PreparedRestore::open` 与 `Store::replace_library` 中均将遗留 `hot_corner_enabled` 折叠进 `edge_hide` 后再落库。
 - `Store::save_settings` 在 `IMMEDIATE` 事务内保留数据库权威 `linked_folders` 并按现存子分类（`parent_id IS NOT NULL`）过滤，防止删除关联子分类后内存旧设置回写悬空引用；`Store::save_collection` 在将子分类升格为顶层分组时同步裁剪其关联记录，删除分类后同步重载 `settings` 并清理关联同步运行态。`sync_linked_folder_entries` 通过 `FolderSyncReport::updated` 计入仅元信息变更（如文件名大小写改名或 `relative_paths` 切换），驱动界面及时刷新。
 - 旧 JSON 格式固定携带 `format_version = 2`，`Entry.icon` 使用标准 Base64 字符串（相比整数数组约 3.6 字符/字节降至 1.33），结构体均启用 `#[serde(deny_unknown_fields)]`。
-- 打开数据库时校验内部 `PRAGMA user_version == 2` 与预期表结构；若遇到无法识别的库文件或非空不兼容表结构，直接返回明确中文错误并保持原文件字节零修改，不做静默迁移或覆盖。
+- 打开已有数据库时，`Store::open` 检查 `PRAGMA user_version`、表结构、设置和项目内容。v2 的 `Target::Url` 从 0.3.10 起可存储应用链接。0.3.9 的 `Target::validate` 只接受 HTTP(S) 网页，遇到 `steam://` 等链接会拒绝加载整个库。回退方法见[使用指南](USAGE.md#数据备份与导出恢复)。
 
 ## 菜单树与命令路由
 
@@ -231,18 +231,18 @@ sequenceDiagram
 
 ## 单元测试与兼容测试分布
 
-全工作区共在 **63 个源文件** 中维护了 `#[cfg(test)]` 单元测试，外加根目录兼容性集成测试 **`tests/compat_v023.rs`**，在无头门禁 `scripts/verify.ps1` 中共计 **452 项自动化测试**（另含 2 项忽略的实网/归档冒烟测试；随仓 `vendor/cpui` 含 **163** 项测试〔157 项单测 + 6 项 `zero_alloc`〕，`vendor/cpui-render` 含 **188** 项单测〔+ 169 项文档测试〕，全部聚焦于不依赖真机桌面图形窗口的纯逻辑、离屏渲染与磁盘契约）：
+`scripts/verify.ps1` 默认运行 **452 项测试**，覆盖 63 个含单元测试的源文件和集成测试 `tests/compat_v023.rs`。下表按默认运行的测试计数。本地 ZIP 和 GitHub 实网下载两项测试需单独运行。随仓 `vendor/cpui` 的 163 项测试（157 项单测和 6 项 `zero_alloc`）及 `vendor/cpui-render` 的 188 项单测和 169 项文档测试由各自的测试套件运行。
 
 | 范围 | 测试数 | 模块路径 | 核心验证点 |
 | --- | ---: | --- | --- |
-| `crates/raptim-core` | **269** | 43 个源文件（`model` / `paths` / `storage` / `search` / `pinyin_table` / `url_norm` / `zip_read` / `icons` / `icons/{wic,system}` / `importing` / `data_import/{mod,apply,portable,rolan,maye}` / `launch` / `i18n` / `menus` / `policy` / `summon` / `docking` / `windowing` / `gestures` / `hotkey` / `session` / `diagnostics` / `platform/*`） | 网址规范化、纯 Rust ZIP/DEFLATE/CRC-32 解包、静态拼音查表一致性、`LayoutMode` 与窗口模式 `dup_key`、SQLite CRUD/覆盖索引/在线备份/旧 JSON 恢复/权威 `linked_folders`/导入单事务与受检图标批量写回、外部启动器数据导入与 Rolan 1.x / Maye 解析、拼音与多词排序、WIC 编解码与 SSE2 预乘 Alpha 重采样、16 MiB LRU 图标缓存与空闲退出、双语强类型 `BuiltMenu`/`MenuCommand` 路由、`DisplayPolicy` 与三域 `AutoHideGuard`、四层呼出与双击状态机、`DockAnchor` 四角防误吸与阻尼缩放、拖拽/IME/热键与别名、日志脱敏截断、SHA-256 与原地更新暂存/回滚/清理、`FrameState`/`IDataObject`/`MiddleClickMachine`/`launch_monitor`/`SPI_SETWORKAREA` 等全部 Win32 纯逻辑（另含 2 项 `#[ignore]` 实网与归档冒烟测试） |
-| `crates/raptim-cpui` | **156** | 16 个源文件（`lib` / `shell` / `dock_loop` / `dock_loop/ui_flow` / `state` / `theme` / `icons` / `views/{mod,main_view,editor_view/logic,settings_view,settings_view/logic,tools_view,tools_view/logic}` / `offscreen`） | CLI 参数契约（含 `--self-check` / `--wait-pid` / `--cleanup-old` / `--updated-from`）、`RAPTIM_SCALE_FACTOR`/`SLINT_SCALE_FACTOR` 解析、CPUI Windows 补丁选项与 `0.80` 设置阻尼、`SC_KEYMENU` 拦截规则、`ChildWindowSlot` 子窗首次点击建窗多轮状态测试、贴边两拍预绘与 0 Hz 静止计划、具名工作线程回调 `spawn_callback`、Fluent 令牌、滑移导航指示条与外置自动隐藏导航滚动条、瀑布流滚动时的拖入落点、框选与整批拖拽冲突预检、零复制 `IconStore` 缓存、`.rsrc`/回退徽标加载、主窗相位守卫与 120 ms 节流/关联同步代际、`type_to_search` 被动 IME 提交与清空收起、编辑器快捷键录制与特殊键表、更新安装状态机、设置/编辑/工具视图纯逻辑与 `offscreen` 离屏渲染冒烟 |
+| `crates/raptim-core` | **269** | 43 个源文件（`model` / `paths` / `storage/tests` / `search` / `pinyin_table` / `url_norm` / `zip_read` / `icons/{cache_tests,system}` / `importing` / `data_import/{mod,apply,portable,rolan,maye}` / `launch` / `i18n` / `menus` / `policy` / `summon` / `docking` / `windowing` / `gestures` / `hotkey` / `session/{tests,scheduling_tests}` / `diagnostics` / `platform/*`） | 网页与应用链接校验、快捷方式导入、纯 Rust ZIP/DEFLATE/CRC-32 解包、静态拼音查表一致性、`LayoutMode` 与窗口模式 `dup_key`、SQLite CRUD/覆盖索引/在线备份/旧 JSON 恢复/权威 `linked_folders`/导入单事务与受检图标批量写回、外部启动器数据导入与 Rolan 1.x / Maye 解析、拼音与多词排序、WIC 编解码与 SSE2 预乘 Alpha 重采样、16 MiB LRU 图标缓存与空闲退出、双语强类型 `BuiltMenu`/`MenuCommand` 路由、`DisplayPolicy` 与三域 `AutoHideGuard`、四层呼出与双击状态机、`DockAnchor` 四角防误吸与阻尼缩放、拖拽/IME/热键与别名、日志脱敏截断、SHA-256 与原地更新暂存/回滚/清理、`FrameState`/`IDataObject`/`MiddleClickMachine`/`launch_monitor`/`SPI_SETWORKAREA` 等全部 Win32 纯逻辑（另含 2 项 `#[ignore]` 实网与归档冒烟测试） |
+| `crates/raptim-cpui` | **156** | 16 个源文件（`lib` / `shell` / `dock_loop/{tests,ui_flow}` / `state` / `theme` / `icons` / `ui_helpers` / `views/{mod,main_view/tests,editor_view/tests,settings_view/{tests,logic},tools_view/{tests,logic}}` / `offscreen`） | CLI 参数契约（含 `--self-check` / `--wait-pid` / `--cleanup-old` / `--updated-from`）、`RAPTIM_SCALE_FACTOR`/`SLINT_SCALE_FACTOR` 解析、CPUI Windows 补丁选项与 `0.80` 设置阻尼、`SC_KEYMENU` 拦截规则、`ChildWindowSlot` 子窗首次点击建窗多轮状态测试、贴边两拍预绘与 0 Hz 静止计划、具名工作线程回调 `spawn_callback`、Fluent 令牌、滑移导航指示条与外置自动隐藏导航滚动条、瀑布流滚动时的拖入落点、框选与整批拖拽冲突预检、零复制 `IconStore` 缓存、`.rsrc`/回退徽标加载、主窗相位守卫与 120 ms 节流/关联同步代际、`type_to_search` 被动 IME 提交与清空收起、编辑器快捷键录制与特殊键表、更新安装状态机、设置/编辑/工具视图纯逻辑与 `offscreen` 离屏渲染冒烟 |
 | `examples/ui_preview` | **11** | 3 个源文件（`main` / `compose` / `scenes`） | 离屏预览 CLI 解析、画框合成、预乘 Lanczos3 总览缩图以及端到端 CPUI 离屏渲染 + WIC PNG 编码验证 |
 | `tests/compat_v023.rs` | **7** | `tests/compat_v023.rs` + `tests/fixtures/` | 锁定 v0.2.3 磁盘库打开/非唯一 `dup_key` 索引、v0.2.3 快照与旧 JSON v2 恢复、严格 `#[serde(deny_unknown_fields)]` 反向反序列化校验与路径/单实例/自启动不变量 |
 | `crates/raptim-icons-vec` | **9** | `crates/raptim-icons-vec/src/lib.rs` | 全部 42 项系统功能矢量几何唯一性与色值校验、Rust/CPUI 官方标志光栅化、`cpui-render` 输出检查与静态表体积上限校验（< 32 KiB） |
 
 ## 安全与网络边界
 
-- **本地优先与按需联网**：除用户显式打开设置关于页点击官网外链、手动点击「检查更新」（只读 `GET https://api.github.com/repos/KHWLGH/Raptim/releases/latest`，响应上限 256 KiB，严格校验返回链接归属本仓库 Releases 命名空间，绝不自动/强制更新）及用户主动点击「立即更新」执行直连原地更新（仅允许 HTTPS 与 `github.com` / `*.githubusercontent.com` 终址域名并禁用 HTTPS→HTTP 重定向降级；纯 Rust FIPS 180-4 SHA-256 校验 `SHA256SUMS.txt`；`zip_read` 白名单解包 `raptim.exe` / `LICENSE` / `THIRD_PARTY_NOTICES.md`；`--self-check` 冒烟校验与自动备份 `raptim-pre-update-backup.db` 后，在事件循环退出释放 `Store`/`Instance` 锁后执行同卷 `MoveFileExW` 原子替换与失败自动回滚）、以及对 HTTP(S) 网页执行「新增保存 / 外部拖入 / 手动刷新图标缓存」时通过 WinHTTP `GET` 抓取页面图标外，应用不建立任何网络连接；启动回填跳过网页。应用链接通过 `AssocQueryStringW` 查询协议关联的本地程序，同一批次内按协议复用回退图标。导入时若本地图标读取失败，网页项目仍保持离线。
+- **本地优先与按需联网**：除用户显式打开设置关于页点击官网外链、手动点击「检查更新」（只读 `GET https://api.github.com/repos/KHWLGH/Raptim/releases/latest`，响应上限 256 KiB，严格校验返回链接归属本仓库 Releases 命名空间，绝不自动/强制更新）及用户主动点击「立即更新」执行直连原地更新（仅允许 HTTPS 与 `github.com` / `*.githubusercontent.com` 终址域名并禁用 HTTPS→HTTP 重定向降级；纯 Rust FIPS 180-4 SHA-256 校验 `SHA256SUMS.txt`；`zip_read` 白名单解包 `raptim.exe` / `LICENSE` / `THIRD_PARTY_NOTICES.md`；`--self-check` 冒烟校验与自动备份 `raptim-pre-update-backup.db` 后，在事件循环退出释放 `Store`/`Instance` 锁后执行同卷 `MoveFileExW` 原子替换与失败自动回滚）、以及对 HTTP(S) 网页执行「保存新网页或更改网址、拖入新的网页链接、手动刷新图标缓存」时通过 WinHTTP `GET` 抓取页面图标外，应用不建立任何网络连接；启动回填跳过网页。应用链接通过 `AssocQueryStringW` 查询协议关联的本地程序，同一批次内按协议复用回退图标。主窗口的磁盘文件导入队列传入 `fetch_favicons = false`。浏览器链接、文本和虚拟 `.url` 仅为新加入且缺少图标的网页请求站点图标。其他启动器的批量导入仅使用本地资源。
 - **网页抓取限制（`crates/raptim-core/src/platform/web_icon.rs`）**：仅接受 `http`/`https`，严格校验 HTTP `2xx` 响应（拒绝 404 错误页或门户页返回的图片/HTML），页面大小上限 256 KiB、图片下载上限 1 MiB、入库上限 200 KiB、单网址总预算 10 秒、尺寸限制 16 px – 4096 px（输出经 WIC 缩放编码为最长边 ≤ 128 px PNG）。
 - **路径输入、网址净化与日志脱敏**：`Target::validate()` 拒绝空字符、超长字符串、脚本、内嵌数据和 `file:` 等受限协议及裸相对路径（允许驱动器绝对路径、UNC、同盘根相对 `\...` 与显式 `.\` / `..\` 相对路径）；`normalize_url()` 与 `Target::Url::validate()` 共同拦截空白、控制字符及 `"`、`<`、`>`、`\`，`launch_with_cursor_screen()` 在调用 `ShellExecuteExW` 前复核链接，网页域名通过 Win32 IDN 规范化。日志模块（`crates/raptim-core/src/diagnostics.rs`）按原始、长路径前缀与规范化变体由长到短依次替换用户主目录与数据目录为 `<用户>` / `<数据目录>`，即使 `--data-dir` 为主目录祖先路径也不会破坏脱敏。
