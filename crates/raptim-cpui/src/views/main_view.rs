@@ -732,6 +732,20 @@ pub(crate) fn main_surface_width(window_w: f32, edge: Option<Edge>, overhang_dip
     (window_w - pad_l - pad_r).max(0.0)
 }
 
+/// Use the first offscreen layout to hover a file over a visible program on the next frame.
+pub fn render_preview_file_drop(app: &mut CpuiApp, ui: &mut Ui<'_>) {
+    let view = &app.main_view;
+    if let Some((_, rect)) = view.marquee_item_rects.iter().find(|(id, _)| {
+        app.entry_by_id(*id)
+            .is_some_and(|entry| platform::drop_target::can_open_files(&entry.target))
+    }) {
+        let rect = rect.intersect(view.marquee_clip_rect);
+        app.main_view
+            .external_hover(rect.x + rect.w * 0.5, rect.y + rect.h * 0.5, true);
+    }
+    render(app, ui);
+}
+
 /// Top-level MainWindow render entry called by `CpuiApp::render`.
 #[inline(never)]
 pub fn render(app: &mut CpuiApp, ui: &mut Ui<'_>) {

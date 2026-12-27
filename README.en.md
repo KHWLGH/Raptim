@@ -99,6 +99,26 @@ Built natively with **Rust**, vendored **CPUI 0.4.0** (CPU software renderer), a
 <table>
   <tr>
     <td width="50%" align="center">
+      <strong>Drop Files onto a Program</strong><br />
+      <sub>The green outline shows which program will open the files</sub><br /><br />
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/previews/en/dark/main-file-drop.png" />
+        <source media="(prefers-color-scheme: light)" srcset="docs/previews/en/light/main-file-drop.png" />
+        <img src="docs/previews/en/light/main-file-drop.png" alt="VS Code highlighted as the drop target" width="320" />
+      </picture>
+    </td>
+    <td width="50%" align="center">
+      <strong>Add a Steam Game</strong><br />
+      <sub>Drop a desktop shortcut or paste a link, then set a search alias</sub><br /><br />
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/previews/en/dark/editor-app-link.png" />
+        <source media="(prefers-color-scheme: light)" srcset="docs/previews/en/light/editor-app-link.png" />
+        <img src="docs/previews/en/light/editor-app-link.png" alt="Steam link and CS2 alias in Add Item" width="420" />
+      </picture>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
       <strong>Waterfall View</strong><br />
       <sub>Hide the sidebar to browse, collapse, and organize multiple categories on one page</sub><br /><br />
       <picture>
@@ -195,7 +215,7 @@ Built natively with **Rust**, vendored **CPUI 0.4.0** (CPU software renderer), a
     </td>
     <td width="50%" align="center">
       <strong>Centered Wide-Window Search</strong><br />
-      <sub>Centered width-bounded search bar and results card keeping Add and Pin visible</sub><br /><br />
+      <sub>Press Alt+1 through Alt+9 to open a result or Ctrl+K for more actions</sub><br /><br />
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/previews/en/dark/main-search-wide.png" />
         <source media="(prefers-color-scheme: light)" srcset="docs/previews/en/light/main-search-wide.png" />
@@ -228,17 +248,17 @@ Built natively with **Rust**, vendored **CPUI 0.4.0** (CPU software renderer), a
 </details>
 
 > [!TIP]
-> To render all 32 UI scenes locally (including external data import, tile cards, wide search, icon-only grid, list views, installed-app scan, broken-item audit, and all settings tabs), run `powershell -File scripts/preview.ps1 -Preset all -Lang en`. See [Headless UI Preview Generator](docs/en/DEVELOPMENT.md#headless-ui-preview-generator).
+> Run `powershell -File scripts/preview.ps1 -Preset all -Lang en` to render all 34 scenes offscreen. To preview just the two examples above, add `-Scenes "main-file-drop,editor-app-link"`. See [Headless UI Preview Generator](docs/en/DEVELOPMENT.md#headless-ui-preview-generator).
 
 ## Performance & Lightweight Benchmarks
 
-Binary size and dependency counts are measured on the `0.3.9` CPUI workspace (`x86_64-pc-windows-gnu` / Zig CC release build via `scripts/verify.ps1 -Release` with `--remap-path-prefix`). Silent runtime and hot-path figures come from same-machine **300-item** fixture benchmarks (`scripts/perf-baseline.ps1`; full before/after tables and the carried-forward `d2646b9` visible-startup baseline in [Performance & Boundaries](docs/en/PERFORMANCE.md)). Real personal large-DB long-runs and interactive desktop scenarios (browser OLE drop, mixed-DPI hot-plug, flicker-free dock expand, game DND) still require manual real-machine verification.
+The `0.3.10` binary was built with `scripts/verify.ps1 -Release` on Windows x64 (GNU/Zig). Search, waterfall rendering and link imports were measured with synthetic data during this release cycle. The silent startup, memory and icon figures come from `0.3.9`, and the visible startup baseline from `d2646b9`. See [Performance & Boundaries](docs/en/PERFORMANCE.md).
 
 <table width="100%">
   <tr>
     <td width="25%" align="center">
-      <h3>4.92 MiB</h3>
-      <sub>0.3.9 Single EXE · ~1.84 MiB 7z</sub>
+      <h3>4.93 MiB</h3>
+      <sub>0.3.10 EXE · 2.53 MiB ZIP</sub>
     </td>
     <td width="25%" align="center">
       <h3>299 Crates</h3>
@@ -246,23 +266,26 @@ Binary size and dependency counts are measured on the `0.3.9` CPUI workspace (`x
     </td>
     <td width="25%" align="center">
       <h3>2.93 MiB</h3>
-      <sub>--silent Fixture Private RAM (0 ms idle CPU)</sub>
+      <sub>0.3.9 · --silent Fixture Private RAM (0 ms idle CPU)</sub>
     </td>
     <td width="25%" align="center">
-      <h3>0.009 ms</h3>
-      <sub>300-Item Pinyin Query (9.2 µs avg)</sub>
+      <h3>5.50–5.67 µs</h3>
+      <sub>All-group search per query (300 items)</sub>
     </td>
   </tr>
 </table>
 
 | Metric | Measured Baseline | Key Mechanism |
 | --- | ---: | --- |
-| Release binary size (`0.3.9` · GNU/Zig) | **4.92 MiB** (5,157,888 B) | `opt-level = "z"` + `lto = true` + `strip = true` + `--remap-path-prefix` + vendored CPUI 0.4.0 / `cpui-render 0.4.0` (`&mut dyn` de-monomorphization, zero `unicode-properties`) + Windows WIC + 6.15 KiB fixed-point vector paths (zero `resvg`) + `.rsrc` logo read + SQLite trimming (-79.0 KiB vs. `0.3.8` 5,238,784 B; -63.2% vs. GNU Slint 13.37 MiB; -61.5% vs. `0.2.3` MSVC Slint 12.77 MiB) |
-| 7z (`-mx=9`) archive size | **1.84 MiB** (1,933,445 B) | `.text` 3.92 MiB / `.rdata` 826.5 KiB / `.pdata` 101.0 KiB / `.rsrc` 64.0 KiB (-60.8% vs. ~4.71 MiB pre-migration) |
+| Release EXE (`0.3.10` · GNU/Zig) | **4.93 MiB** (5,173,760 B) | Up 15.5 KiB from `0.3.9`. Built with size optimization, LTO, stripped symbols and path remapping. |
+| Windows x64 ZIP | **2.53 MiB** (2,649,752 B) | Contains `raptim.exe`, `LICENSE` and `THIRD_PARTY_NOTICES.md`. |
+| EXE compressed with 7z (`-mx=9`) | **1.85 MiB** (1,940,249 B) | Compression benchmark for the executable alone. See [PE section sizes](docs/en/PERFORMANCE.md#post-cpui-binary-size--dependency-footprint). |
 | `Cargo.lock` package count | **299** (was 562) | **-46.8%** (-263 packages; 89 Windows x64 third-party deps); zero `slint`, `parley`, `resvg`, `image`, `png`, `flate2`, `url`, `idna`, `pinyin`, `cpui-icons`, `icu_segmenter*`, `unicode-properties`, `miniz_oxide`, or `adler2` |
 | Silent startup & Private RAM (300-item fixture) | **2.93 MiB** (**55.1 ms** `input_idle_ms`) | `--silent` 2,996 KiB (8 threads, 173 handles, **0 ms** 10 s idle CPU, -34.4% vs. Slint 4,570 KiB); historical `d2646b9` visible settled **6.54 MiB** (6,702 KiB, -42.6% vs. 11,668 KiB) |
 | 36-icon viewport decode (1,000 items, 48 / 64 px) & meta refresh | **1.01 / 0.95 ms** · **0.253 ms** | WIC + SSE2 translucent unpremul & L1 ring-buffer resampler, 5 s idle decode-worker exit; `entries_meta` uses the `PRAGMA data_version` covering-index fast path |
-| 300 / 1,000-item Pinyin query | **0.009 / 0.031 ms** (55.4 / 188.0 µs per 6 queries) | Contiguous text arena + lightweight 64-bit fingerprint + hoisted SSE2 substring filter (-37.2% / -38.9% vs. `d2646b9` 88.2 / 307.5 µs); no-op `sync` **7.9 / 25.8 µs** (-54.9% / -59.4%) |
+| All-group search, 300 / 1,000 items | **5.50–5.67 / 20.03–22.63 µs** per query | Four runs measuring sets of six queries. Searches scan the compact index and allocate less for single-word queries. |
+| Waterfall rendering, 10,000 items in 50 categories | **0.098–0.102 ms** per offscreen frame | A fixed viewport reuses grid rows and per-category item lists. |
+| Parse 500 HTTPS links | **0.652–0.675 ms** | Single-pass parsing. Adding an existing link to a 1,000-item library takes **8.2–9.7 µs** using the category index. |
 | Idle expanded wake / hidden poll / always-on-top slide writes | **0 Hz / 0 polls / 0 writes** | Docked expanded idle/pinned state drops 62.5 Hz polling; strip-less collapsed/hidden state stays at zero polling and purges shared caches; zero frame/style writes during always-on-top slide |
 
 ```mermaid
@@ -298,7 +321,7 @@ flowchart LR
 
 | Layer | Choice | Rationale |
 | --- | --- | --- |
-| Language & workspace | Rust 1.92+ (Edition 2024) multi-crate workspace | Split into thin root `raptim`, zero-UI `raptim-core`, compile-time vector icons `raptim-icons-vec`, and `raptim-cpui` frontend; release builds use `opt-level = "z"`, `lto = true`, `strip = true`, and `--remap-path-prefix` for a 4.92 MiB single `.exe`. |
+| Language & workspace | Rust 1.92+ (Edition 2024) multi-crate workspace | Split into thin root `raptim`, zero-UI `raptim-core`, compile-time vector icons `raptim-icons-vec`, and `raptim-cpui` frontend; release builds use `opt-level = "z"`, `lto = true`, `strip = true`, and `--remap-path-prefix` for a 4.93 MiB single `.exe`. |
 | UI & renderer | Vendored CPUI 0.4.0 & `cpui-render 0.4.0` (`Apache-2.0`, CPU software renderer, `winit` 0.30, `softbuffer`, `AccessKit`, custom Fluent theme) | Pure-Rust immediate-mode CPU rendering with zero WebView/Electron overhead and no resident GPU VRAM/shader cache; `vendor/cpui` and `vendor/cpui-render` carry Windows integration patches, explicit SSE2 blending, pixel-shift scrolling, zero-scan font loading, idle DIB/cache purge, and `&mut dyn` de-monomorphization. |
 | Icons & imaging | Windows native WIC + pure-Rust resampler + `raptim-icons-vec` | Decodes PNG/JPEG/ICO and encodes 128 px PNGs via Windows WIC without the `image` crate; all 42 Lucide `SystemAction` SVGs compile down to a fixed-point vector command stream (**6.15 KiB** `.rodata`, rasterized via font-free `VectorRasterizer`, zero `resvg`). |
 | Local storage | `rusqlite` (embedded SQLite, WAL mode) | Single-file database holds all configuration, collections, and icons without external services; `.cargo/config.toml` trims unused FTS/RTree/JSON1 SQLite modules to keep binary size down. |
@@ -311,7 +334,7 @@ For module layout, threading model, and Win32/DWM boundaries, see [Architecture]
 
 ### Download Pre-built Binary
 
-Download `Raptim-0.3.9-windows-x64.zip` and `SHA256SUMS.txt` from the same [GitHub release](https://github.com/KHWLGH/Raptim/releases). Run `Get-FileHash .\Raptim-0.3.9-windows-x64.zip -Algorithm SHA256` in the download folder. Compare the hash with the entry for that filename, ignoring case. If they match, extract the ZIP and run `raptim.exe`. By default, Raptim stores its data in `raptim.db` next to the executable. Starting with 0.3.5, future releases can update in-place directly from **Settings → Data & About** (manual download remains available).
+Download `Raptim-0.3.10-windows-x64.zip` and `SHA256SUMS.txt` from the same [GitHub release](https://github.com/KHWLGH/Raptim/releases). Run `Get-FileHash .\Raptim-0.3.10-windows-x64.zip -Algorithm SHA256` in the download folder. Compare the hash with the entry for that filename, ignoring case. If they match, extract the ZIP and run `raptim.exe`. By default, Raptim stores its data in `raptim.db` next to the executable. Starting with 0.3.5, future releases can update in-place directly from **Settings → Data & About** (manual download remains available).
 
 Before upgrading from 0.1.6, back up your database and exit Raptim before replacing `raptim.exe`. Older builds do not recognize the new item types and settings fields. Use the pre-upgrade backup to roll back.
 
@@ -347,7 +370,7 @@ The compiled executable is placed at `target/release/raptim.exe`. Supported laun
 | [Architecture](docs/en/ARCHITECTURE.md) | Module layout, threading & events, SQLite schema, `dup_key` deduplication, policy state machine, and Win32/DWM boundaries |
 | [Development & Build](docs/en/DEVELOPMENT.md) | Environment setup, Cargo/SQLite build config, headless verification gate, preview generator, tests, and changelog workflow |
 | [Performance & Boundaries](docs/en/PERFORMANCE.md) | Storage and startup benchmarks, icon cache budget, edge frame-write findings, and rejected optimizations |
-| [Changelog](CHANGELOG.md) | Release index (`zh-CN` & `en-US`; latest [0.3.9](changelog/0.3.9/en-US.md)) |
+| [Changelog](CHANGELOG.md) | Release index (`zh-CN` & `en-US`; latest [0.3.10](changelog/0.3.10/en-US.md)) |
 | [License (Apache-2.0)](LICENSE) · [Third-Party Notices](THIRD_PARTY_NOTICES.md) | Full Apache License 2.0 text, direct dependency license review, and asset attribution |
 
 <details>

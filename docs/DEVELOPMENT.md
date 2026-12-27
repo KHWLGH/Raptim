@@ -102,7 +102,7 @@ powershell -File scripts/verify.ps1 -Prune
 在仓库根目录执行。`-TargetDir` 指定 Cargo 构建目录，`-OutDir` 指定预览输出目录。两种语言分开生成，避免相互覆盖。
 
 ```powershell
-$build = 'target/verify-0.3.9'
+$build = 'target/verify-0.3.10'
 if (Test-Path -LiteralPath $build) { throw '请选择尚不存在的构建目录' }
 powershell -NoProfile -File scripts/verify.ps1 -Release -TargetDir $build
 if ($LASTEXITCODE) { throw 'Release 验证失败' }
@@ -112,9 +112,24 @@ foreach ($lang in 'zh', 'en') {
 }
 ```
 
-1. 对照 `docs/previews/` 和 `docs/previews/en/` 检查截图。每种语言生成 32 个场景的浅色、深色图和两张总览，共 66 张；仓库只收录 README 引用的子集（共 52 张）。检查文档链接、版本号和 `git diff --check`。
+1. 对照 `docs/previews/` 和 `docs/previews/en/` 检查截图。每种语言生成 34 个场景的浅色、深色图和两张总览，共 70 张；仓库只收录 README 引用的子集（共 60 张）。检查文档链接、版本号和 `git diff --check`。
 2. 在构建目录之外的 `target/dist/<version>/` 准备发布包。Windows x64 ZIP 根目录只放本次生成的 `$build/release/raptim.exe`、`LICENSE` 和 `THIRD_PARTY_NOTICES.md`。源码 ZIP 使用 `Raptim-<version>/` 前缀，包含本次构建对应的源码、资源、`Cargo.lock`、`.cargo/config.toml` 和双语文档。排除构建目录、运行数据和日志。
 3. 重新打开两份 ZIP，比对文件清单和各项内容，尤其是程序哈希。将两份 ZIP 的 SHA-256 写入 `SHA256SUMS.txt` 并复核。确认发布包和需保留的程序已放在 `$build` 之外，检查 `$build` 的绝对路径及内容后，才可用 `cargo clean --locked --target-dir $build` 回收该次构建。验证脚本不会自动打包、提交或发布。
+
+打包完成后，可在冷构建所用的 PowerShell 会话中运行以下命令，用 Raptim 的解包逻辑校验 Windows 发布包。
+
+```powershell
+$env:RAPTIM_TEST_ZIP = (Resolve-Path 'target/dist/0.3.10/Raptim-0.3.10-windows-x64.zip').Path
+$env:RAPTIM_TEST_EXE = (Resolve-Path "$build/release/raptim.exe").Path
+cargo test --target-dir $build --release --locked -p raptim-core --lib -- --ignored --exact zip_read::tests::real_release_zip_smoke_from_env
+```
+
+**0.3.10 发布构建核对（2026-12-27，GNU/Zig，Rust 1.100.1）**
+
+- `scripts/verify.ps1 -Release -TargetDir target/verify-0.3.10 -Jobs 2` 通过格式检查、Clippy、测试和发布构建。**452 项测试通过**，含 27 项 `ui_flow`，0 项失败，默认跳过 2 项。其中 `raptim-core` 269 项、`raptim-cpui` 156 项、`ui_preview` 11 项、`raptim-icons-vec` 9 项、`compat_v023` 7 项。
+- 单独补跑的本地 ZIP 解包测试通过。Windows x64 发布包为 2,649,752 B，解出的 EXE 与本次构建的 5,173,760 B 程序逐字节一致。清单版本为 `0.3.10.0`，程序执行 `--self-check` 输出 `raptim 0.3.10`，退出码为 0。
+- 离屏生成双语预览图 140 张。两份 README 共引用 60 张，新增拖放和 Steam 链接截图 8 张，更新 14 张，其余 38 张与上版逐字节一致。
+- GitHub 实网下载测试待运行。真实桌面拖放、启动 Steam 游戏和其他[真机回归项目](#测试与回归边界)仍需实机验收。
 
 **0.3.9 发布构建核对（2026-12-26，`Apache-2.0`，GNU/Zig）**：`x86_64-pc-windows-gnu`（Zig CC，Rust 1.100.1）下 `scripts/verify.ps1 -Release -TargetDir target/verify-0.3.9`（含动态 `--remap-path-prefix`）全套无头门禁通过——`rustfmt`、`clippy --workspace --release --all-targets --locked -- -D warnings`（0 告警）、`test --workspace --release --all-targets --locked` 共 **417 项测试全部通过**（`raptim-core` 257〔另 2 项 `#[ignore]`〕、`raptim-cpui` 133、`examples/ui_preview` 11、`raptim-icons-vec` 9、`tests/compat_v023` 7；另随仓 `vendor/cpui` **163** 项〔157 项单测 + 6 项 `zero_alloc`〕与 `vendor/cpui-render` **188** 项单测通过），`raptim.exe` 体积 **5,157,888 B（4.92 MiB）**（7z `-mx=9` 为 `1,933,445 B`），`--self-check` 输出 `raptim 0.3.9`（退出码 `0`），`Cargo.lock` 移除 `unicode-properties` 并更新 4 个工作区包版本（共 **299** 个包、Windows x64 第三方依赖 **89** 个）。另在独立目录 `target/perf-0.3.9` 运行 `scripts/perf-baseline.ps1 -BenchRuns 5` 采集 300/1,000 项热路径与 `--silent` 基线（详见 [PERFORMANCE.md](PERFORMANCE.md)）。已无头重新生成双语 66+66 张全场景预览并刷新 README 引用的 52 张双语预览截图（其中 32 张更新、20 张与基线逐字节一致；已人工目视核对双语 `overview-light.png`、`overview-dark.png`、`settings-about.png` 及 `main-search-wide.png`、`main-tiles.png`、`main-waterfall.png`、`main-batch.png`、`editor-system-action.png`，应用徽标、定点矢量图标、圆角外框与虚拟化搜索列表均无重叠或裁切）；贴边久置 >2 s 无闪展开、`0.3.9` `-Visible` 探针及[真机回归项目](#测试与回归边界)尚需人工实机验收。
 
@@ -196,12 +211,12 @@ powershell -File scripts/verify.ps1 -TargetDir C:\Temp\raptim-target -Jobs 1
 # 生成默认精选场景（浅色 + 深色，2x DPI，带 Windows 11 圆角与阴影）及本地图库
 powershell -File scripts/preview.ps1
 
-# 生成全部 32 个场景（含平铺卡片、宽窗居中搜索、纯图标网格、外部数据导入、关联文件夹、EXE / DLL 图标库、瀑布流、系统功能、快捷键添加与编辑及精简设置页）。加 -Lang en 可渲染英文界面
+# 生成全部 34 个场景的浅色和深色截图，包括拖放打开文件、添加 Steam 游戏链接。加 -Lang en 可渲染英文界面
 powershell -File scripts/preview.ps1 -Preset all -Theme both
 powershell -File scripts/preview.ps1 -Preset all -Lang en -Theme both
 
 # 使用展示卡片底色导出，或只渲染指定场景
-powershell -File scripts/preview.ps1 -Frame card -Scenes "main-grid,main-search,settings-about"
+powershell -File scripts/preview.ps1 -Frame card -Scenes "main-file-drop,editor-app-link,main-search-wide,settings-about"
 
 # 基于已有数据目录或旧版导出 JSON 渲染真实项目列表（不新建空库）
 powershell -File scripts/preview.ps1 -DataDir C:\Temp\RaptimTrial

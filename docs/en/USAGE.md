@@ -2,7 +2,7 @@
 
 # Usage Guide
 
-This guide covers Raptim 0.3.9, including its CLI flags, daily interactions, keyboard shortcuts, settings, and database backup and restore. For internal design details see [Architecture](ARCHITECTURE.md); for build and verify instructions see [Development & Build](DEVELOPMENT.md).
+This guide covers Raptim 0.3.10, including its CLI flags, daily interactions, keyboard shortcuts, settings, and database backup and restore. For internal design details see [Architecture](ARCHITECTURE.md); for build and verify instructions see [Development & Build](DEVELOPMENT.md).
 
 - [Getting Started and CLI Flags](#getting-started-and-cli-flags)
 - [Window Layout & Browsing](#window-layout--browsing)
@@ -98,7 +98,7 @@ When dragging files or folders from Explorer, check the outline and the hint sho
 
 With hover reveal and the edge strip enabled, hold the files over the visible strip of an existing main window for the configured delay, then move to a program. After a silent start, summon the main window once before using this gesture.
 
-- **Explorer / Browser drop**: Drop up to 500 local files/folders/shortcuts or web and app links at once (supports link-only OLE drag sources and preserves browser tab titles from `text/x-moz-url`, including `#`-prefixed and dotted names such as `Node.js`). Dropping onto a sidebar category imports directly into that category; duplicates within the destination category are skipped automatically.
+- **Explorer and browser drops** accept up to 500 files, folders, shortcuts, web links or app links at a time. Raptim supports link-only OLE sources, preserves browser tab titles such as `#topic` or `Node.js` and reports how many duplicates it skipped in the destination category.
 - **Scan & import apps**: Open from **More → Scan Installed Apps…**, blank-space context menu, or the empty-category card. Scans Start Menu shortcuts (up to 4 levels deep, filtering uninstallers/readme/help entries) and `AppsFolder` packaged apps, lets you filter by keyword, and imports checked items excluding existing duplicates.
 
 ### Reordering, Collections & Batch Mode

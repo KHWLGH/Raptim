@@ -161,6 +161,18 @@ pub const SCENES: &[SceneSpec] = &[
         height: 540.0,
     },
     SceneSpec {
+        id: "main-file-drop",
+        group: "主窗口",
+        group_en: "Main Window",
+        title: "主窗口 · 拖放打开文件",
+        title_en: "Main Window · Drop to Open",
+        description: "把文件拖到程序图标上，绿框和提示条会显示松开后使用的程序。",
+        description_en: "A green outline and a hint show which program will open the dropped files.",
+        in_showcase: false,
+        width: 396.0,
+        height: 540.0,
+    },
+    SceneSpec {
         id: "main-batch",
         group: "主窗口",
         group_en: "Main Window",
@@ -336,6 +348,18 @@ pub const SCENES: &[SceneSpec] = &[
         title_en: "Editor · Web URL",
         description: "针对网址类型自动精简表单字段，支持抓取网站图标与省略协议自动补全。",
         description_en: "Streamlined URL form with automatic HTTPS completion and on-demand favicon fetching.",
+        in_showcase: false,
+        width: 472.0,
+        height: 492.0,
+    },
+    SceneSpec {
+        id: "editor-app-link",
+        group: "编辑窗口",
+        group_en: "Editor",
+        title: "添加项目 · Steam 游戏链接",
+        title_en: "Add Item · Steam Game Link",
+        description: "拖入 Steam 快捷方式或粘贴游戏链接，保存前可修改名称和别名。",
+        description_en: "Drop a Steam shortcut or paste a game link, then edit the name and aliases before saving.",
         in_showcase: false,
         width: 472.0,
         height: 492.0,
@@ -755,7 +779,17 @@ fn build_main_app(
             let mut result_ids = Vec::with_capacity(data.search_results.len());
             for (idx, item) in data.search_results.iter().enumerate() {
                 let target_cat = cat_ids.get(idx).copied().unwrap_or(active_category);
-                let result_id = 500 + idx as i64;
+                if target_cat == active_category
+                    && data
+                        .grid_items
+                        .iter()
+                        .any(|grid_item| grid_item.id == item.id)
+                {
+                    result_ids.push(i64::from(item.id));
+                    continue;
+                }
+                // Keep synthetic results outside the grid's i32 ID range.
+                let result_id = i64::from(i32::MAX) + 1 + idx as i64;
                 let mut entry = entry_from_preview(item, target_cat, idx as i64);
                 entry.id = result_id;
                 // Give realistic alias/notes matches for showcase entries so real `match_hint`
@@ -982,6 +1016,12 @@ fn build_editor_app(
                 app.editor_state.icon_bytes = vec![1];
             }
         }
+        "editor-app-link" => {
+            app.editor_state.kind = 3;
+            app.editor_state.name = "Counter-Strike 2".into();
+            app.editor_state.target = "steam://run/730".into();
+            app.editor_state.aliases = "CS2".into();
+        }
         "editor-system-action" => {
             app.editor_state.editing_id = 1;
             app.editor_state.name = SystemAction::Calculator.label().into();
@@ -1173,7 +1213,11 @@ pub fn render_scene(
             scale,
             dark,
             en,
-            main_view::render,
+            if scene.id == "main-file-drop" {
+                main_view::render_preview_file_drop
+            } else {
+                main_view::render
+            },
         )
     } else if scene.id.starts_with("editor-") {
         let app = build_editor_app(scene.id, data, dark, en)?;

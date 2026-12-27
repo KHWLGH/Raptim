@@ -13,18 +13,19 @@ This document records Raptim's measured binary/dependency footprint, storage and
 
 ## Post-CPUI Binary Size & Dependency Footprint
 
-The following artifact and dependency measurements come from headless `scripts/verify.ps1 -Release` builds (with dynamic `--remap-path-prefix`) of the `0.3.9` CPUI workspace on `x86_64-pc-windows-gnu` (Zig CC; `opt-level = "z"`, `lto = true`, `codegen-units = 1`, `panic = "abort"`, `strip = true`, with `opt-level = 3` limited to `base64` and `serde_json`):
+The following artifact and dependency measurements come from headless `scripts/verify.ps1 -Release` builds (with dynamic `--remap-path-prefix`) of the `0.3.10` CPUI workspace on `x86_64-pc-windows-gnu` (Zig CC; `opt-level = "z"`, `lto = true`, `codegen-units = 1`, `panic = "abort"`, `strip = true`, with `opt-level = 3` limited to `base64` and `serde_json`):
 
-| Artifact / Metric | Slint Baseline | `0.3.9` CPUI Measured | Change |
+| Artifact / Metric | Reference | `0.3.10` CPUI Measured | Change |
 | --- | ---: | ---: | --- |
-| `target/release/raptim.exe` (vs. GNU Slint baseline) | 14,020,608 B (13.37 MiB) | **5,157,888 B (4.92 MiB)** | **↓ 63.2%** (-8.45 MiB) |
-| `target/release/raptim.exe` (vs. `0.2.3` MSVC Slint release) | 13,393,920 B (12.77 MiB) | **5,157,888 B (4.92 MiB)** | **↓ 61.5%** (-7.85 MiB) |
-| `target/release/raptim.exe` (vs. `0.3.8` release) | 5,238,784 B (5.00 MiB) | **5,157,888 B (4.92 MiB)** | **↓ 79.0 KiB (-80,896 B)** |
-| PE `.text` section | — | **4,108,288 B (3.92 MiB)** | — |
-| PE `.rdata` section | ~5.60 MiB | **846,336 B (826.5 KiB)** | Removed `unicode-properties`, packed vector table, `.rsrc` logo dedup & `--remap-path-prefix` |
-| PE `.pdata` section | — | **103,424 B (101.0 KiB)** | Windows x64 unwind table |
+| `raptim.exe` (vs. GNU Slint baseline) | 14,020,608 B (13.37 MiB) | **5,173,760 B (4.93 MiB)** | **↓ 63.1%** (-8.44 MiB) |
+| `raptim.exe` (vs. `0.2.3` MSVC Slint release) | 13,393,920 B (12.77 MiB) | **5,173,760 B (4.93 MiB)** | **↓ 61.4%** (-7.84 MiB) |
+| `raptim.exe` (vs. `0.3.9`) | 5,157,888 B (4.92 MiB) | **5,173,760 B (4.93 MiB)** | **+15.5 KiB (+15,872 B)** |
+| Windows x64 ZIP (vs. `0.3.9`) | 2,639,973 B | **2,649,752 B (2.53 MiB)** | +9,779 B including the license and notices |
+| PE `.text` section | — | **4,121,088 B (3.93 MiB)** | — |
+| PE `.rdata` section | ~5.60 MiB | **848,896 B (829.0 KiB)** | Removed `unicode-properties`, packed vector table, `.rsrc` logo dedup & `--remap-path-prefix` |
+| PE `.pdata` section | — | **103,936 B (101.5 KiB)** | Windows x64 unwind table |
 | PE `.rsrc` section | 68,096 B (66.5 KiB) | **65,536 B (64.0 KiB)** | Losslessly recompressed `raptim.ico` PNG frames + embedded `raptim.manifest` |
-| 7z (`-mx=9`) archive | ~4.71 MiB | **1,933,445 B (1.84 MiB)** | **↓ 60.8%** (`d2646b9` initial baseline was 1,838,339 B) |
+| EXE alone, 7z (`-mx=9`) | ~4.71 MiB | **1,940,249 B (1.85 MiB)** | **↓ 60.7%** (`d2646b9` initial baseline was 1,838,339 B) |
 | `Cargo.lock` total packages | 562 | **299** | **-263 packages (↓ 46.8%)** (89 Windows x64 third-party deps) |
 | System Action vector icons (`raptim-icons-vec`) | Embedded SVG + `resvg` | Fixed-point stream (**6,301 B / 6.15 KiB** `.rodata`) | Down from 22.1 KiB `PathCmd` table, zero `resvg` |
 
@@ -63,7 +64,7 @@ Collected on the same AC-powered machine via `scripts/perf-baseline.ps1`: Slint 
 > [!NOTE]
 > **Real-machine acceptance boundary**: Same-machine 300-item fixture `--silent` and `perf_bench` probes were re-collected on `0.3.9`; **`0.3.9` `-Visible` desktop probes, flicker-free re-expand after >2 s edge-dock idle, real personal large-DB long-runs, live browser OLE drag-and-drop, mixed-DPI monitor hot-plug, Precision Touchpad pinch zoom, Narrator/high-contrast, and fullscreen game DND** still require manual real-machine verification.
 
-### Unreleased Search and Waterfall Changes
+### 0.3.10 Search and Waterfall Changes
 
 The before and after measurements used synthetic data on the same Windows machine with `rustc 1.100.1`, `x86_64-pc-windows-gnu` and the Release profile.
 
@@ -72,13 +73,13 @@ The before and after measurements used synthetic data on the same Windows machin
 | 300 items, time per all-group query | 8.63 µs | 5.50–5.67 µs |
 | 1,000 items, time per all-group query | 29.80 µs | 20.03–22.63 µs |
 | 10,000 items in 50 populated categories, time per offscreen waterfall frame | 1.25–1.32 ms | 0.098–0.102 ms |
-| Release EXE from `scripts/verify.ps1` | 5,157,888 B | 5,166,592 B |
+| Intermediate search build from `scripts/verify.ps1` | 5,157,888 B | 5,166,592 B |
 
 - `cargo run --release --locked --example perf_bench` warms up three times, times 15 sets of six queries and divides the median set time by six. The table shows one baseline run and the range of four consecutive runs on the final code. All-group searches scan the compact index first. Single-word searches keep the first matcher on the stack and can immediately rank a complete name or alias hit.
 - A temporary `ViewHarness` measurement used a fixed 396 × 540 DIP viewport at 100% scale and synthetic URL entries interleaved across categories. Each run warmed up for 24 frames and timed 31 batches of 10 frames. The table shows the range of median frame times across two runs. These timings cover repeated offscreen rendering. Desktop composition, cold startup and live scrolling require separate measurements.
 - Each snapshot builds ordered ID lists per category at a cost of one `i64` per item plus container overhead. Repaints reuse the row layout and navigation order. Snapshot refreshes, scope changes, new column counts or row heights, folding and batch mode changes rebuild the layout. Initial icon prefetch stops iterating once it reaches the viewport budget.
 
-### Unreleased Link Handling Changes
+### 0.3.10 Link Handling Changes
 
 On the same Windows machine, `rustc 1.100.1` and `x86_64-pc-windows-gnu` ran `cargo run --release --locked --example perf_bench` three times per build. Each run used three warmups and 15 timed samples. The table shows the range of the three medians. System load affects these short measurements.
 
@@ -87,9 +88,11 @@ On the same Windows machine, `rustc 1.100.1` and `x86_64-pc-windows-gnu` ran `ca
 | Parse 500 HTTPS links with queries and fragments | 1.523–1.794 ms | 0.652–0.675 ms |
 | Add one existing link to a 300-item library | 80.6–102.9 µs | 8.0–14.2 µs |
 | Add one existing link to a 1,000-item library | 282.0–305.6 µs | 8.2–9.7 µs |
-| Release EXE from `scripts/verify.ps1` (including shortcut drops) | 5,166,592 B | 5,174,272 B |
+| Intermediate build from `scripts/verify.ps1` (shortcut support, before the drag highlight fix) | 5,166,592 B | 5,174,272 B |
 
 `url_drop_parse_500` measures text parsing and entry construction. `duplicate_link_300` and `duplicate_link_1000` measure `Store::add_entries` transactions on an open local SQLite library. A single drop probes the category and target key. Duplicate-only drops skip position calculation and UI refresh. Icon extraction, OLE interaction, client launches and desktop drawing require separate checks.
+
+<a name="storage--startup-benchmarks"></a>
 
 ## Storage & Startup Benchmarks (Historical Baseline)
 

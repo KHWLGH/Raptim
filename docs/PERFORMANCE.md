@@ -13,18 +13,19 @@
 
 ## CPUI 迁移后的发布体积与依赖实测
 
-以下产物体积与依赖收敛数据来自当前 `0.3.9` 工作区在 `x86_64-pc-windows-gnu`（Zig CC）下执行 `scripts/verify.ps1 -Release`（含动态 `--remap-path-prefix`）的无头发布构建实测（`opt-level = "z"`、`lto = true`、`codegen-units = 1`、`panic = "abort"`、`strip = true`，仅 `base64` 与 `serde_json` 2 个计算热点依赖启用 `opt-level = 3`）：
+以下产物体积与依赖收敛数据来自当前 `0.3.10` 工作区在 `x86_64-pc-windows-gnu`（Zig CC）下执行 `scripts/verify.ps1 -Release`（含动态 `--remap-path-prefix`）的无头发布构建实测（`opt-level = "z"`、`lto = true`、`codegen-units = 1`、`panic = "abort"`、`strip = true`，仅 `base64` 与 `serde_json` 2 个计算热点依赖启用 `opt-level = 3`）：
 
-| 产物 / 指标 | Slint 历史基线 | `0.3.9` CPUI 实测 | 变化 |
+| 产物 / 指标 | 对照基线 | `0.3.10` CPUI 实测 | 变化 |
 | --- | ---: | ---: | --- |
-| `target/release/raptim.exe`（vs. GNU Slint 基线） | 14,020,608 B（13.37 MiB） | **5,157,888 B（4.92 MiB）** | ↓ **63.2%**（-8.45 MiB） |
-| `target/release/raptim.exe`（vs. `0.2.3` MSVC Slint 正式版） | 13,393,920 B（12.77 MiB） | **5,157,888 B（4.92 MiB）** | ↓ **61.5%**（-7.85 MiB） |
-| `target/release/raptim.exe`（vs. `0.3.8` 发布版） | 5,238,784 B（5.00 MiB） | **5,157,888 B（4.92 MiB）** | ↓ **79.0 KiB（-80,896 B）** |
-| PE `.text` 段 | — | **4,108,288 B（3.92 MiB）** | — |
-| PE `.rdata` 段 | ~5.60 MiB | **846,336 B（826.5 KiB）** | 移除 `unicode-properties`、定点压缩矢量表、`.rsrc` 徽标去重与 `--remap-path-prefix` |
-| PE `.pdata` 段 | — | **103,424 B（101.0 KiB）** | Windows x64 展开表 |
+| `raptim.exe`（vs. GNU Slint 基线） | 14,020,608 B（13.37 MiB） | **5,173,760 B（4.93 MiB）** | ↓ **63.1%**（-8.44 MiB） |
+| `raptim.exe`（vs. `0.2.3` MSVC Slint 正式版） | 13,393,920 B（12.77 MiB） | **5,173,760 B（4.93 MiB）** | ↓ **61.4%**（-7.84 MiB） |
+| `raptim.exe`（与 `0.3.9` 对比） | 5,157,888 B（4.92 MiB） | **5,173,760 B（4.93 MiB）** | **增加 15.5 KiB（15,872 B）** |
+| Windows x64 发布 ZIP（与 `0.3.9` 对比） | 2,639,973 B | **2,649,752 B（2.53 MiB）** | 增加 9,779 B，含许可证与第三方声明 |
+| PE `.text` 段 | — | **4,121,088 B（3.93 MiB）** | — |
+| PE `.rdata` 段 | ~5.60 MiB | **848,896 B（829.0 KiB）** | 移除 `unicode-properties`、定点压缩矢量表、`.rsrc` 徽标去重与 `--remap-path-prefix` |
+| PE `.pdata` 段 | — | **103,936 B（101.5 KiB）** | Windows x64 展开表 |
 | PE `.rsrc` 段 | 68,096 B（66.5 KiB） | **65,536 B（64.0 KiB）** | `raptim.ico` PNG 帧无损重压缩 + 嵌入式 `raptim.manifest` |
-| 7z（`-mx=9`）压缩包体积 | ~4.71 MiB | **1,933,445 B（1.84 MiB）** | ↓ **60.8%**（`d2646b9` 迁移初期基线为 1,838,339 B） |
+| 仅压缩 EXE（7z `-mx=9`） | ~4.71 MiB | **1,940,249 B（1.85 MiB）** | ↓ **60.7%**（`d2646b9` 迁移初期基线为 1,838,339 B） |
 | `Cargo.lock` 锁定包总数 | 562 | **299** | **-263 包（↓ 46.8%）**（Windows x64 第三方依赖 89 个） |
 | 系统动作矢量表（`raptim-icons-vec`） | 内嵌 SVG + `resvg` | 定点命令流（**6,301 B / 6.15 KiB** `.rodata`） | 由 22.1 KiB `PathCmd` 进一步压缩，零 `resvg` |
 
@@ -37,7 +38,7 @@
 
 ### 同机前后实测对照（`scripts/perf-baseline.ps1`）
 
-以下对照在同一台机器接通电源条件下通过 `scripts/perf-baseline.ps1` 采集：Slint 基线为 [refactor-baseline.md](refactor-baseline.md)（`d19e7ea`，`x86_64-pc-windows-msvc`，`rustc 1.98.1`），迁移初期为 `d2646b9`（`x86_64-pc-windows-gnu` / Zig CC，`rustc 1.100.1`），当前 `0.3.9` 为独立目录 `target/perf-0.3.9`（`BenchRuns = 5`，无 `-Visible` 无头采集，未带 `--remap-path-prefix` 时产物 `5,168,128 B`）。`0.3.9` 列的 `-Visible` 项未重新运行，保留 `d2646b9` 实测供参考并显式标注：
+以下对照在同一台机器接通电源条件下通过 `scripts/perf-baseline.ps1` 采集：Slint 基线为 [refactor-baseline.md](refactor-baseline.md)（`d19e7ea`，`x86_64-pc-windows-msvc`，`rustc 1.98.1`），迁移初期为 `d2646b9`（`x86_64-pc-windows-gnu` / Zig CC，`rustc 1.100.1`），`0.3.9` 为独立目录 `target/perf-0.3.9`（`BenchRuns = 5`，无 `-Visible` 无头采集，未带 `--remap-path-prefix` 时产物 `5,168,128 B`）。`0.3.9` 列的 `-Visible` 项未重新运行，保留 `d2646b9` 实测供参考并显式标注：
 
 | 类别 / 指标 | Slint 基线（`d19e7ea`） | CPUI 迁移基线（`d2646b9`） | `0.3.9` 实测 | 相对 `d2646b9` |
 | --- | ---: | ---: | ---: | --- |
@@ -63,7 +64,7 @@
 > [!NOTE]
 > **真机运行期验收边界**：同机 300 项夹具 `--silent` 与 `perf_bench` 已于 `0.3.9` 完成重采；**`0.3.9` `-Visible` 桌面探针、贴边久置 >2 s 无闪展开观感、个人真实大库长期驻留、真实浏览器 OLE 拖放、混合 DPI 显示器热插拔、精确触控板双指缩放、讲述人/高对比度及全屏游戏勿扰**仍需人工真机验收。
 
-### 未发布的搜索和瀑布流优化
+### 0.3.10 搜索和瀑布流优化
 
 在同一台 Windows 机器上使用 `rustc 1.100.1`、`x86_64-pc-windows-gnu` 和 Release 配置，对比本轮优化前后的合成数据。
 
@@ -72,13 +73,13 @@
 | 300 项，全库搜索每次均摊 | 8.63 µs | 5.50–5.67 µs |
 | 1,000 项，全库搜索每次均摊 | 29.80 µs | 20.03–22.63 µs |
 | 10,000 项，50 个有内容的分类，瀑布流离屏重绘每帧 | 1.25–1.32 ms | 0.098–0.102 ms |
-| `scripts/verify.ps1` 的 Release EXE | 5,157,888 B | 5,166,592 B |
+| `scripts/verify.ps1` 搜索优化阶段构建 | 5,157,888 B | 5,166,592 B |
 
 - 搜索使用 `cargo run --release --locked --example perf_bench`，预热 3 轮后取 15 轮的六词组合耗时中位数，再除以 6。优化前测一次，优化后列出最终代码连续四次的范围。全库查询优先扫描紧凑索引，单词查询把首个匹配器放在栈上，匹配到完整名称或别名时可直接确定最高排名。
 - 瀑布流用临时 `ViewHarness` 测量，窗口为 396 × 540 DIP、缩放 100%，项目为按分类交错排列的合成网址，视口固定。预热 24 帧后测 31 组，每组 10 帧，列出两次运行的每帧中位数范围。这里测量离屏重复绘制，桌面合成、冷启动和实际滑动动画需单独测量。
 - 每次载入项目快照时按分类建立有序 ID 列表，每个项目额外保存一个 `i64`，另有容器开销。重绘复用当前行布局和导航顺序，数据刷新、切换范围、列数或行高变化、折叠分类和切换多选模式时重建。首屏预取按需遍历分类，达到图标预算即停止。
 
-### 未发布的链接处理优化
+### 0.3.10 链接处理优化
 
 在同一台 Windows 机器上用 `rustc 1.100.1` 和 `x86_64-pc-windows-gnu` 运行 `cargo run --release --locked --example perf_bench`。优化前后各取三次运行，每次预热 3 轮、计时 15 轮。下表列出三次中位数的范围，系统负载会影响短耗时测量。
 
@@ -87,9 +88,11 @@
 | 解析 500 条含查询和片段的 HTTPS 文本链接 | 1.523–1.794 ms | 0.652–0.675 ms |
 | 300 项库中重复添加 1 条已有链接 | 80.6–102.9 µs | 8.0–14.2 µs |
 | 1,000 项库中重复添加 1 条已有链接 | 282.0–305.6 µs | 8.2–9.7 µs |
-| `scripts/verify.ps1` 构建的 Release EXE（含快捷方式拖入） | 5,166,592 B | 5,174,272 B |
+| `scripts/verify.ps1` 阶段构建（已支持快捷方式，修复拖入高亮前） | 5,166,592 B | 5,174,272 B |
 
 `url_drop_parse_500` 计量文本解析和构造项目的开销。`duplicate_link_300` 和 `duplicate_link_1000` 计量已打开的本地 SQLite 库中 `Store::add_entries` 的事务耗时。单项查重直接查询分类与目标键，全部重复时跳过位置计算和界面刷新。图标提取、OLE 交互、客户端启动和桌面绘制另行验收。
+
+<a name="存储与启动实测"></a>
 
 ## 存储与启动实测（历史基线）
 

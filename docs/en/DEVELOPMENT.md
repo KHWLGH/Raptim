@@ -102,7 +102,7 @@ The gate prints Cargo output as it arrives and stops at the first failure, keepi
 Run from the repository root. `-TargetDir` selects the Cargo build directory. `-OutDir` selects the preview output directory. Use separate outputs so one language does not overwrite the other.
 
 ```powershell
-$build = 'target/verify-0.3.9'
+$build = 'target/verify-0.3.10'
 if (Test-Path -LiteralPath $build) { throw 'Choose a new build directory' }
 powershell -NoProfile -File scripts/verify.ps1 -Release -TargetDir $build
 if ($LASTEXITCODE) { throw 'Release verification failed' }
@@ -112,9 +112,24 @@ foreach ($lang in 'zh', 'en') {
 }
 ```
 
-1. Compare screenshots against `docs/previews/` and `docs/previews/en/`. Each language produces 32 scenes in two themes plus two overviews, or 66 images. Keep only the subset used by the READMEs (52 images total). Check documentation links, version numbers and `git diff --check`.
+1. Compare screenshots against `docs/previews/` and `docs/previews/en/`. Each language produces 34 scenes in two themes plus two overviews, or 70 images. Keep only the subset used by the READMEs (60 images total). Check documentation links, version numbers and `git diff --check`.
 2. Prepare packages outside the build directory in `target/dist/<version>/`. The Windows x64 ZIP contains only the freshly built `$build/release/raptim.exe`, `LICENSE` and `THIRD_PARTY_NOTICES.md` at the root. The source ZIP uses a `Raptim-<version>/` prefix and includes the matching source, assets, `Cargo.lock`, `.cargo/config.toml` and bilingual docs. Exclude build outputs, runtime data and logs.
 3. Reopen both ZIPs and compare their file lists and contents, especially the executable hash. Generate `SHA256SUMS.txt` for the two ZIPs and verify it. Keep the packages and any executable you need outside `$build`. Check its absolute path and contents before reclaiming that build with `cargo clean --locked --target-dir $build`. The verification script does not package, commit or publish anything.
+
+After packaging, check the Windows ZIP with Raptim’s updater. Run this from the same PowerShell session as the clean build.
+
+```powershell
+$env:RAPTIM_TEST_ZIP = (Resolve-Path 'target/dist/0.3.10/Raptim-0.3.10-windows-x64.zip').Path
+$env:RAPTIM_TEST_EXE = (Resolve-Path "$build/release/raptim.exe").Path
+cargo test --target-dir $build --release --locked -p raptim-core --lib -- --ignored --exact zip_read::tests::real_release_zip_smoke_from_env
+```
+
+**0.3.10 release verification (2026-12-27, GNU/Zig, Rust 1.100.1)**
+
+- `scripts/verify.ps1 -Release -TargetDir target/verify-0.3.10 -Jobs 2` passed formatting, Clippy, tests and the release build. **452 tests passed** including 27 `ui_flow` cases, with 0 failures and 2 ignored by default. Counts by target were 269 for `raptim-core`, 156 for `raptim-cpui`, 11 for `ui_preview`, 9 for `raptim-icons-vec` and 7 for `compat_v023`.
+- The local ZIP test passed separately. The Windows x64 ZIP weighed 2,649,752 B. The extracted EXE matched the 5,173,760 B build, with manifest version `0.3.10.0`. The build printed `raptim 0.3.10` and exited with code 0 on `--self-check`.
+- Offscreen rendering produced 140 images. The READMEs use 60, including 8 new screenshots for file drops and Steam links and 14 refreshed images. The remaining 38 matched the previous version byte for byte.
+- The live GitHub download test is pending. Desktop drag-and-drop, launching a Steam game and the other [hardware checks](#testing--regression-boundaries) require real-machine testing.
 
 **0.3.9 release verification (2026-12-26, `Apache-2.0`, GNU/Zig)**: On `x86_64-pc-windows-gnu` (Zig CC, Rust 1.100.1), `scripts/verify.ps1 -Release -TargetDir target/verify-0.3.9` (with dynamic `--remap-path-prefix`) passed completely — `rustfmt`, `clippy --workspace --release --all-targets --locked -- -D warnings` (0 warnings), `test --workspace --release --all-targets --locked` with **417 passed, 0 failed, 2 ignored** (`raptim-core` 257 [+ 2 `#[ignore]`], `raptim-cpui` 133, `examples/ui_preview` 11, `raptim-icons-vec` 9, `tests/compat_v023` 7; plus standalone `vendor/cpui` **163** [157 unit + 6 `zero_alloc`] and `vendor/cpui-render` **188** unit), and release build producing `raptim.exe` at **5,157,888 B (4.92 MiB)** (`7z -mx=9`: `1,933,445 B`; `--self-check` printed `raptim 0.3.9`, exit `0`), with `Cargo.lock` dropping `unicode-properties` and updating the 4 workspace packages (**299** packages total, **89** Windows x64 third-party deps). Also collected fresh 300/1,000-item `perf_bench` and `--silent` baselines in isolated `target/perf-0.3.9` via `scripts/perf-baseline.ps1 -BenchRuns 5` (see [PERFORMANCE.md](PERFORMANCE.md)). Re-rendered all 66+66 bilingual scenes headlessly and refreshed the 52 README-referenced preview images (32 updated, 20 byte-identical to baseline; visually inspected bilingual `overview-light.png`, `overview-dark.png`, `settings-about.png`, plus `main-search-wide.png`, `main-tiles.png`, `main-waterfall.png`, `main-batch.png`, and `editor-system-action.png`, confirming logos, fixed-point vector icons, rounded workspace frame, and virtualized search list render cleanly with no overlap or clipping); flicker-free expansion after >2 s edge-dock idle, `0.3.9` `-Visible` probes, and [manual regression checks](#testing--regression-boundaries) require real-machine acceptance.
 
@@ -193,11 +208,11 @@ powershell -File scripts/verify.ps1 -TargetDir C:\Temp\raptim-target -Jobs 1
 # Render showcase scenes (zh default, Light + Dark, 2x DPI, Windows corners + shadows) + HTML gallery
 powershell -File scripts/preview.ps1
 
-# Render all 32 scenes in English across both themes, including tile cards, wide search, icon-only grid, external data import, linked folders, the EXE/DLL icon picker, and Keystroke items
+# Render all 34 scenes in both themes, including dropping files on a program and adding a Steam link
 powershell -File scripts/preview.ps1 -Preset all -Lang en -Theme both
 
 # Use backdrop card framing or select specific scenes
-powershell -File scripts/preview.ps1 -Lang en -Frame card -Scenes "main-grid,main-search,settings-about"
+powershell -File scripts/preview.ps1 -Lang en -Frame card -Scenes "main-file-drop,editor-app-link,main-search-wide,settings-about"
 
 # Render real items from an existing Raptim data dir or legacy JSON export (never creates an empty DB)
 powershell -File scripts/preview.ps1 -Lang en -DataDir C:\Temp\RaptimTrial
