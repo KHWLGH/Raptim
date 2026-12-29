@@ -662,6 +662,17 @@ impl MainViewState {
         }));
     }
 
+    /// Configures the collection icon picker modal for headless offscreen previews.
+    #[doc(hidden)]
+    #[inline(never)]
+    pub fn open_preview_collection_icon_picker(&mut self, id: i64, name: String) {
+        self.modal = Some(MainModal::CollectionIconPicker {
+            id,
+            name,
+            error: String::new(),
+        });
+    }
+
     pub(super) fn discard_undo_banner(&mut self, store: &Store) {
         if self.undo_toast.count > 0 {
             let _ = store.discard_undo();

@@ -2,7 +2,7 @@
 
 # Performance & Boundaries
 
-**Raptim 0.3.10** · 2026-12-27 · Windows x64 · Rust 1.100.1 · GNU / Zig
+**Raptim 0.3.11** · 2026-12-29 · Windows x64 · Rust 1.100.1 · GNU / Zig
 
 [Release sizes](#release-sizes) · [Headless baseline](#headless-baseline) · [Development experiments](#development-experiments) · [Historical baselines](#historical-baselines) · [Implementation and limits](#implementation-and-limits)
 
@@ -12,30 +12,30 @@
 
 Both versions used `scripts/verify.ps1 -Release` for `x86_64-pc-windows-gnu` with `--remap-path-prefix`. EXE and PE section sizes come from the files inside each Windows x64 release ZIP. Both archives contain `raptim.exe`, `LICENSE` and `THIRD_PARTY_NOTICES.md`.
 
-| Release file | 0.3.9 | 0.3.10 | Change |
+| Release file | 0.3.10 | 0.3.11 | Change |
 | --- | ---: | ---: | ---: |
-| `raptim.exe` | 5,157,888 B | **5,173,760 B (4.93 MiB)** | +15,872 B |
-| Windows x64 ZIP | 2,639,973 B | **2,649,752 B (2.53 MiB)** | +9,779 B |
+| `raptim.exe` | 5,173,760 B | **5,214,720 B (4.97 MiB)** | +40,960 B |
+| Windows x64 ZIP | 2,649,752 B | **2,667,934 B (2.54 MiB)** | +18,182 B |
 
 <details>
-<summary>Where the extra 15.5 KiB in the EXE came from</summary>
+<summary>Where the extra 40.0 KiB in the EXE came from</summary>
 
-| PE section on disk | 0.3.9 | 0.3.10 | Change |
+| PE section on disk | 0.3.10 | 0.3.11 | Change |
 | --- | ---: | ---: | ---: |
-| `.text` | 4,108,288 B | 4,121,088 B | +12,800 B |
-| `.rdata` | 846,336 B | 848,896 B | +2,560 B |
-| `.pdata` | 103,424 B | 103,936 B | +512 B |
+| `.text` | 4,121,088 B | 4,153,856 B | +32,768 B |
+| `.rdata` | 848,896 B | 855,552 B | +6,656 B |
+| `.pdata` | 103,936 B | 104,960 B | +1,024 B |
 | `.rsrc` | 65,536 B | 65,536 B | 0 B |
 
 </details>
 
-Compressing the 0.3.10 EXE alone with 7z `-mx=9` produced **1,940,249 B (1.85 MiB)** in a separate compression test.
+In a separate 0.3.10 compression test, 7z `-mx=9` compressed the 0.3.10 EXE to **1,940,249 B (1.85 MiB)** (7z was not re-run for 0.3.11).
 
 `Cargo.lock` lists 299 packages across all platforms. `cargo metadata --locked --offline --format-version 1 --filter-platform x86_64-pc-windows-gnu` resolves 93 packages, including 4 workspace packages and 89 third-party packages.
 
 ## Headless baseline
 
-The 0.3.10 measurements used commit `2534d54` on an Intel Core Ultra 9 285H with 31.4 GiB of RAM, Windows 11 build 26300 and AC power. `scripts/perf-baseline.ps1` invokes `cargo build --release --locked` in a separate target directory. The JSON field `binary.raptim_exe_bytes` records the size of this test build with the original paths (5,184,000 B).
+The runtime measurements below come from 0.3.10 commit `2534d54` (0.3.11 did not alter these hot paths and was not re-benchmarked), on an Intel Core Ultra 9 285H with 31.4 GiB of RAM, Windows 11 build 26300 and AC power. `scripts/perf-baseline.ps1` invokes `cargo build --release --locked` in a separate target directory. The JSON field `binary.raptim_exe_bytes` records the size of this test build with the original paths (5,184,000 B).
 
 See the [recorded data](../perf-0.3.10.json) for the five-run benchmark summary and six individual silent launches, and [Collecting Performance Baselines](DEVELOPMENT.md#collecting-performance-baselines) for the command.
 

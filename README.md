@@ -60,7 +60,7 @@ Raptim 可以集中管理常用的程序、文件、文件夹、网页、Steam �
     <td width="50%" valign="top">
       <strong>🗂️ 分组组织、关联目录与多视图浏览</strong><br />
       <sub><code>GRID · LIST · LINKED FOLDER</code></sub><br /><br />
-      支持一级分组与二级分类、拖拽排序和跨组移动，并可将子分类关联到本地文件夹作为只读镜像（事件驱动差异同步，自动加载子文件夹与文件）。提供各分类独立视图记忆（三档图标网格、多列平铺卡片、常规/紧凑列表与可折叠瀑布流），以及框选多选与整批拖拽归类。
+      支持一级分组与二级分类、拖拽排序、跨组移动和自定义小图标（24 项内置预设或本地图片），并可将子分类关联到本地文件夹作为只读镜像（事件驱动差异同步，自动加载子文件夹与文件）。提供各分类独立视图记忆（三档图标网格、可选单行标题、多列平铺卡片、常规/紧凑列表与可折叠瀑布流），以及框选多选与整批拖拽归类。
     </td>
     <td width="50%" valign="top">
       <strong>🔍 即时检索与全键盘流</strong><br />
@@ -72,12 +72,12 @@ Raptim 可以集中管理常用的程序、文件、文件夹、网页、Steam �
     <td width="50%" valign="top">
       <strong>📥 批量导入与维护整理</strong><br />
       <sub><code>DRAG-DROP · BATCH</code></sub><br /><br />
-      把文件拖到程序图标上打开，拖到分类或空白处添加。绿框标出打开文件的程序，蓝框标出接收项目的分类，红框提示分类只读。可直接拖入 Steam 游戏快捷方式，或按 Ctrl+N 后拖入单个快捷方式、粘贴 <code>steam://run/730</code> 等链接，编辑后按 Ctrl+Enter 保存。支持扫描应用和从其他启动器（<strong>Rolan 1.x</strong> / <strong>Maye / Maye Lite</strong>）一键导入分组与项目。用 Ctrl 或 Shift 配合单击跨分类多选，查看隐藏的已选项目，移除后 8 秒内可撤销。支持失效检查、重定位和路径转换。
+      把文件拖到程序图标上打开，拖到分类或空白处添加。绿框标出打开文件的程序，蓝框标出接收项目的分类，红框提示分类只读。可直接拖入 Steam 游戏快捷方式，或按 Ctrl+N 后拖入单个快捷方式、粘贴 <code>steam://run/730</code> 等链接，编辑后按 Ctrl+Enter 保存。支持扫描应用和从其他启动器（<strong>Rolan 1.x</strong> / <strong>Maye / Maye Lite</strong>）一键导入分组与项目。用 Ctrl 或 Shift 配合单击跨分类多选，查看隐藏的已选项目，移除后 8 秒内可撤销（可选跳过删除确认提示）。支持失效检查、重定位和路径转换。
     </td>
     <td width="50%" valign="top">
       <strong>📌 贴边自动收纳与随时呼出</strong><br />
       <sub><code>EDGE DOCK · HOTKEY</code></sub><br /><br />
-      把窗口拖到工作区左边、右边、上边或四角即可停靠，指针离开后自动收起并支持可选「保持贴边/四角收纳位置」。支持全局热键（默认 <code>Ctrl+Alt+Space</code>）、鼠标中键、双击桌面/任务栏空白处、悬停停靠边缘或托盘呼出。
+      把窗口拖到工作区左边、右边、上边或四角即可停靠（四角停靠支持沿左右停靠边全高悬停呼出），指针离开后自动收起并支持可选「保持贴边/四角收纳位置」。支持全局热键（默认 <code>Ctrl+Alt+Space</code>）、鼠标中键、双击桌面/任务栏空白处、悬停停靠边缘或托盘呼出。
     </td>
   </tr>
   <tr>
@@ -97,6 +97,26 @@ Raptim 可以集中管理常用的程序、文件、文件夹、网页、Steam �
 ## 界面预览
 
 <table>
+  <tr>
+    <td width="50%" align="center">
+      <strong>单行标题与分类图标</strong><br />
+      <sub>紧凑统一行高并自动省略长名，分组与分类可配 24 项内置预设或自定义图标</sub><br /><br />
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/previews/dark/main-single-line-icons.png" />
+        <source media="(prefers-color-scheme: light)" srcset="docs/previews/light/main-single-line-icons.png" />
+        <img src="docs/previews/light/main-single-line-icons.png" alt="单行名称与分类图标预览" width="320" />
+      </picture>
+    </td>
+    <td width="50%" align="center">
+      <strong>分类图标选择器</strong><br />
+      <sub>右键分组或分类打开，支持内置矢量预设、本地图片及清除图标</sub><br /><br />
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/previews/dark/main-collection-icon-picker.png" />
+        <source media="(prefers-color-scheme: light)" srcset="docs/previews/light/main-collection-icon-picker.png" />
+        <img src="docs/previews/light/main-collection-icon-picker.png" alt="分类图标选择器浮层" width="320" />
+      </picture>
+    </td>
+  </tr>
   <tr>
     <td width="50%" align="center">
       <strong>拖到程序上打开</strong><br />
@@ -248,13 +268,13 @@ Raptim 可以集中管理常用的程序、文件、文件夹、网页、Steam �
 </details>
 
 > [!TIP]
-> 运行 `powershell -File scripts/preview.ps1 -Preset all` 可在本地离屏生成全部 34 个场景。追加 `-Scenes "main-file-drop,editor-app-link"` 可单独生成拖放与 Steam 链接示例。详见[界面预览生成工具](docs/DEVELOPMENT.md#界面预览生成工具)。
+> 运行 `powershell -File scripts/preview.ps1 -Preset all` 可在本地离屏生成全部 36 个场景。追加 `-Scenes "main-single-line-icons,main-collection-icon-picker"` 可单独生成单行名称与分类图标示例。详见[界面预览生成工具](docs/DEVELOPMENT.md#界面预览生成工具)。
 
 ## 性能与轻量化实测
 
-**Raptim 0.3.10 Windows x64** 的发布 ZIP 为 **2.53 MiB**，内含 **4.93 MiB** 的 `raptim.exe`、许可证和第三方声明。
+**Raptim 0.3.11 Windows x64** 的发布 ZIP 为 **2.54 MiB**，内含 **4.97 MiB** 的 `raptim.exe`、许可证和第三方声明。
 
-下表使用 0.3.10 的独立 Release 测试构建和合成数据，采集于 2026-12-27，处理器为 Intel Core Ultra 9 285H。静默启动取 6 次启动的中位数，核心操作取 5 轮测试的中位数。
+下表保留 0.3.10（未重复采集 0.3.11 运行期基准）的独立 Release 测试构建与合成数据结果，采集于 2026-12-27，处理器为 Intel Core Ultra 9 285H。静默启动取 6 次启动的中位数，核心操作取 5 轮测试的中位数。
 
 | 指标 | 实测 | 测量条件 |
 | --- | ---: | --- |
@@ -289,7 +309,7 @@ flowchart LR
 
 | 技术层 | 选型 | 选型原因 |
 | --- | --- | --- |
-| 核心语言与工作区 | Rust 1.92+（Edition 2024）多 crate 工作区 | 拆分为薄根二进制 `raptim`、零 UI 核心 `raptim-core`、编译期矢量图标 `raptim-icons-vec` 与前端 `raptim-cpui`；发布构建启用 `opt-level = "z"`、`lto = true`、`strip = true` 与 `--remap-path-prefix`，生成 4.93 MiB 单文件 `.exe` |
+| 核心语言与工作区 | Rust 1.92+（Edition 2024）多 crate 工作区 | 拆分为薄根二进制 `raptim`、零 UI 核心 `raptim-core`、编译期矢量图标 `raptim-icons-vec` 与前端 `raptim-cpui`；发布构建启用 `opt-level = "z"`、`lto = true`、`strip = true` 与 `--remap-path-prefix`，生成 4.97 MiB 单文件 `.exe` |
 | 界面与渲染 | Vendored CPUI 0.4.0 & `cpui-render 0.4.0`（Apache-2.0、CPU 软件渲染、`winit` 0.30、`softbuffer`、`AccessKit`、自定义 Fluent 主题） | 纯 Rust 即时模式 CPU 软件渲染，避开 WebView / Electron 的浏览器进程开销与 GPU 显存常驻；`vendor/cpui` 与 `vendor/cpui-render` 包含 Windows 集成补丁、显式 SSE2 混合、滚动像素搬移、零扫描字体直连、空闲 DIB 与共享缓存释放及 `&mut dyn` 去单态化优化 |
 | 图像与矢量图标 | Windows 原生 WIC + 纯 Rust 重采样器 + `raptim-icons-vec` | 直接调用系统 WIC 编解码 PNG/JPEG/ICO 并配合 SSE2 预乘 Alpha 重采样器，无需 `image` 依赖；42 项 Lucide 系统动作 SVG 在编译期降为静态定点矢量命令流（**6.15 KiB** `.rodata`，经无字体轻量 `VectorRasterizer` 光栅化，零 `resvg`） |
 | 本地存储 | `rusqlite`（内嵌 SQLite，WAL 模式） | 内置单文件数据库即可存下全部配置、分组和图标，不依赖外部服务；通过 `.cargo/config.toml` 裁掉 FTS、RTree、JSON1 等未用模块控制体积 |
@@ -302,9 +322,9 @@ flowchart LR
 
 ### 下载使用
 
-前往 [GitHub Releases](https://github.com/KHWLGH/Raptim/releases) 下载 `Raptim-0.3.10-windows-x64.zip` 和同版本的 `SHA256SUMS.txt`。在下载目录运行 `Get-FileHash .\Raptim-0.3.10-windows-x64.zip -Algorithm SHA256`，将结果与清单中同名文件的哈希对照（忽略大小写）。一致后解压并运行 `raptim.exe`。数据默认保存在同级目录的 `raptim.db` 中。
+前往 [GitHub Releases](https://github.com/KHWLGH/Raptim/releases) 下载 `Raptim-0.3.11-windows-x64.zip` 和同版本的 `SHA256SUMS.txt`。在下载目录运行 `Get-FileHash .\Raptim-0.3.11-windows-x64.zip -Algorithm SHA256`，将结果与清单中同名文件的哈希对照（忽略大小写）。一致后解压并运行 `raptim.exe`。数据默认保存在同级目录的 `raptim.db` 中。
 
-**升级与回退**　升级前先备份数据库。0.3.5 至 0.3.9 可在「设置 → 数据与关于」检查更新并选择「立即更新」。手动升级时，先从托盘退出，再替换 `raptim.exe`。0.3.9 无法打开含 Steam 等应用链接的数据库。回退时请使用升级前的备份，详见[使用指南](docs/USAGE.md#数据备份与导出恢复)。
+**升级与回退**　升级前先备份数据库。0.3.5 至 0.3.10 可在「设置 → 数据与关于」检查更新并选择「立即更新」。手动升级时，先从托盘退出，再替换 `raptim.exe`。若启用了 0.3.11 新增的设置项或设置了分组/分类自定义图标，0.3.10 将无法打开该库。回退时请使用升级前的备份，详见[使用指南](docs/USAGE.md#数据备份与导出恢复)。
 
 ### 从源码构建
 
@@ -338,7 +358,7 @@ cargo run --release --locked
 | [技术架构](docs/ARCHITECTURE.md) | 模块划分、事件模型、SQLite 存储结构、防打扰状态机与窗口边界 |
 | [开发与构建](docs/DEVELOPMENT.md) | 环境要求、编译配置、无头验证脚本、测试边界与更新日志流程 |
 | [性能基准与边界](docs/PERFORMANCE.md) | 存储与启动实测数据、图标缓存策略及 DWM 合成器已知边界 |
-| [更新日志](CHANGELOG.md) | 版本发布索引与各版本变更记录（最新 [0.3.10](changelog/0.3.10/zh-CN.md) · [English](changelog/0.3.10/en-US.md)） |
+| [更新日志](CHANGELOG.md) | 版本发布索引与各版本变更记录（最新 [0.3.11](changelog/0.3.11/zh-CN.md) · [English](changelog/0.3.11/en-US.md)） |
 | [许可证 (Apache-2.0)](LICENSE) · [第三方组件](THIRD_PARTY_NOTICES.md) | Apache License 2.0 协议全文、直接依赖许可核查与内置资产归属 |
 
 <details>

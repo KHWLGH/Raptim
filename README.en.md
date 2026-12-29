@@ -60,7 +60,7 @@ Built natively with **Rust**, vendored **CPUI 0.4.0** (CPU software renderer), a
     <td width="50%" valign="top">
       <strong>🗂️ Groups, Linked Folders &amp; Flexible Views</strong><br />
       <sub><code>GRID · LIST · LINKED FOLDER</code></sub><br /><br />
-      Organize items in groups and categories with drag-and-drop reordering, cross-group moves, and read-only folder-linked subcategories. Remembers independent views per collection (three grid sizes, tile cards, standard/compact list, or collapsible waterfall) with marquee multi-selection and atomic batch dragging.
+      Organize items in groups and categories with drag-and-drop reordering, cross-group moves, custom icons (24 built-in presets or local images), and read-only folder-linked subcategories. Remembers independent views per collection (three grid sizes, optional single-line labels, tile cards, standard/compact list, or collapsible waterfall) with marquee multi-selection and atomic batch dragging.
     </td>
     <td width="50%" valign="top">
       <strong>🔍 Instant Search &amp; Full Keyboard Flow</strong><br />
@@ -72,12 +72,12 @@ Built natively with **Rust**, vendored **CPUI 0.4.0** (CPU software renderer), a
     <td width="50%" valign="top">
       <strong>📥 Easy Import &amp; Batch Maintenance</strong><br />
       <sub><code>DRAG-DROP · BATCH</code></sub><br /><br />
-      Drop files on a program to open them, or on a category or blank space to add them. A green outline marks the program, blue marks the destination category, and red marks a read-only category. Drop Steam game shortcuts directly, or press Ctrl+N to edit a single dropped shortcut or pasted link such as <code>steam://run/730</code> before saving with Ctrl+Enter. Scan installed apps or import groups and entries from <strong>Rolan 1.x</strong> or <strong>Maye / Maye Lite</strong>. Ctrl-click or Shift-click to select across categories, review hidden selections and undo removals within 8 seconds. Audit broken targets, relocate items and convert paths in bulk.
+      Drop files on a program to open them, or on a category or blank space to add them. A green outline marks the program, blue marks the destination category, and red marks a read-only category. Drop Steam game shortcuts directly, or press Ctrl+N to edit a single dropped shortcut or pasted link such as <code>steam://run/730</code> before saving with Ctrl+Enter. Scan installed apps or import groups and entries from <strong>Rolan 1.x</strong> or <strong>Maye / Maye Lite</strong>. Ctrl-click or Shift-click to select across categories, review hidden selections and undo removals within 8 seconds (with an optional toggle to skip delete confirmation). Audit broken targets, relocate items and convert paths in bulk.
     </td>
     <td width="50%" valign="top">
       <strong>📌 Edge Auto-Hide &amp; Flexible Summon</strong><br />
       <sub><code>EDGE DOCK · HOTKEY</code></sub><br /><br />
-      Drag the launcher to the left, right or top edge, or any corner of the work area, with optional <strong>Keep docked edge/corner position</strong> on summon. Summon via global hotkey (<code>Ctrl+Alt+Space</code> by default), middle-click, double-clicking blank desktop/taskbar space, edge hover, or tray.
+      Drag the launcher to the left, right or top edge, or any corner of the work area (corner docks reveal along the full docked left/right edge), with optional <strong>Keep docked edge/corner position</strong> on summon. Summon via global hotkey (<code>Ctrl+Alt+Space</code> by default), middle-click, double-clicking blank desktop/taskbar space, edge hover, or tray.
     </td>
   </tr>
   <tr>
@@ -97,6 +97,26 @@ Built natively with **Rust**, vendored **CPUI 0.4.0** (CPU software renderer), a
 ## UI Previews
 
 <table>
+  <tr>
+    <td width="50%" align="center">
+      <strong>Single-Line Labels &amp; Category Icons</strong><br />
+      <sub>Uniform compact rows with ellipsis, plus 24 built-in presets or custom icons for groups and categories</sub><br /><br />
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/previews/en/dark/main-single-line-icons.png" />
+        <source media="(prefers-color-scheme: light)" srcset="docs/previews/en/light/main-single-line-icons.png" />
+        <img src="docs/previews/en/light/main-single-line-icons.png" alt="Single-line labels and category icons preview" width="320" />
+      </picture>
+    </td>
+    <td width="50%" align="center">
+      <strong>Category Icon Picker</strong><br />
+      <sub>Right-click a group or category to choose a preset, import a local icon, or clear it</sub><br /><br />
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/previews/en/dark/main-collection-icon-picker.png" />
+        <source media="(prefers-color-scheme: light)" srcset="docs/previews/en/light/main-collection-icon-picker.png" />
+        <img src="docs/previews/en/light/main-collection-icon-picker.png" alt="Category icon picker modal" width="320" />
+      </picture>
+    </td>
+  </tr>
   <tr>
     <td width="50%" align="center">
       <strong>Drop Files onto a Program</strong><br />
@@ -248,13 +268,13 @@ Built natively with **Rust**, vendored **CPUI 0.4.0** (CPU software renderer), a
 </details>
 
 > [!TIP]
-> Run `powershell -File scripts/preview.ps1 -Preset all -Lang en` to render all 34 scenes offscreen. To preview just the two examples above, add `-Scenes "main-file-drop,editor-app-link"`. See [Headless UI Preview Generator](docs/en/DEVELOPMENT.md#headless-ui-preview-generator).
+> Run `powershell -File scripts/preview.ps1 -Preset all -Lang en` to render all 36 scenes offscreen. To preview just the two new examples above, add `-Scenes "main-single-line-icons,main-collection-icon-picker"`. See [Headless UI Preview Generator](docs/en/DEVELOPMENT.md#headless-ui-preview-generator).
 
 ## Performance & Lightweight Benchmarks
 
-**Raptim 0.3.10 for Windows x64** ships as a **2.53 MiB ZIP** containing a **4.93 MiB EXE**, the license and third-party notices.
+**Raptim 0.3.11 for Windows x64** ships as a **2.54 MiB ZIP** containing a **4.97 MiB EXE**, the license and third-party notices.
 
-On December 27, 2026, a separate 0.3.10 Release build ran against synthetic data on an Intel Core Ultra 9 285H. The silent startup figures are medians of six launches. The other figures are medians of five benchmark runs.
+The runtime figures below are retained from the 0.3.10 Release benchmark (not re-measured for 0.3.11), run on December 27, 2026 against synthetic data on an Intel Core Ultra 9 285H. The silent startup figures are medians of six launches. The other figures are medians of five benchmark runs.
 
 | Measurement | Result | Workload |
 | --- | ---: | --- |
@@ -289,7 +309,7 @@ flowchart LR
 
 | Layer | Choice | Rationale |
 | --- | --- | --- |
-| Language & workspace | Rust 1.92+ (Edition 2024) multi-crate workspace | Split into thin root `raptim`, zero-UI `raptim-core`, compile-time vector icons `raptim-icons-vec`, and `raptim-cpui` frontend; release builds use `opt-level = "z"`, `lto = true`, `strip = true`, and `--remap-path-prefix` for a 4.93 MiB single `.exe`. |
+| Language & workspace | Rust 1.92+ (Edition 2024) multi-crate workspace | Split into thin root `raptim`, zero-UI `raptim-core`, compile-time vector icons `raptim-icons-vec`, and `raptim-cpui` frontend; release builds use `opt-level = "z"`, `lto = true`, `strip = true`, and `--remap-path-prefix` for a 4.97 MiB single `.exe`. |
 | UI & renderer | Vendored CPUI 0.4.0 & `cpui-render 0.4.0` (`Apache-2.0`, CPU software renderer, `winit` 0.30, `softbuffer`, `AccessKit`, custom Fluent theme) | Pure-Rust immediate-mode CPU rendering with zero WebView/Electron overhead and no resident GPU VRAM/shader cache; `vendor/cpui` and `vendor/cpui-render` carry Windows integration patches, explicit SSE2 blending, pixel-shift scrolling, zero-scan font loading, idle DIB/cache purge, and `&mut dyn` de-monomorphization. |
 | Icons & imaging | Windows native WIC + pure-Rust resampler + `raptim-icons-vec` | Decodes PNG/JPEG/ICO and encodes 128 px PNGs via Windows WIC without the `image` crate; all 42 Lucide `SystemAction` SVGs compile down to a fixed-point vector command stream (**6.15 KiB** `.rodata`, rasterized via font-free `VectorRasterizer`, zero `resvg`). |
 | Local storage | `rusqlite` (embedded SQLite, WAL mode) | Single-file database holds all configuration, collections, and icons without external services; `.cargo/config.toml` trims unused FTS/RTree/JSON1 SQLite modules to keep binary size down. |
@@ -302,9 +322,9 @@ For module layout, threading model, and Win32/DWM boundaries, see [Architecture]
 
 ### Download Pre-built Binary
 
-Download `Raptim-0.3.10-windows-x64.zip` and `SHA256SUMS.txt` from the same [GitHub release](https://github.com/KHWLGH/Raptim/releases). Run `Get-FileHash .\Raptim-0.3.10-windows-x64.zip -Algorithm SHA256` in the download folder. Compare the hash with the entry for that filename, ignoring case. If they match, extract the ZIP and run `raptim.exe`. By default, Raptim stores its data in `raptim.db` next to the executable.
+Download `Raptim-0.3.11-windows-x64.zip` and `SHA256SUMS.txt` from the same [GitHub release](https://github.com/KHWLGH/Raptim/releases). Run `Get-FileHash .\Raptim-0.3.11-windows-x64.zip -Algorithm SHA256` in the download folder. Compare the hash with the entry for that filename, ignoring case. If they match, extract the ZIP and run `raptim.exe`. By default, Raptim stores its data in `raptim.db` next to the executable.
 
-**Upgrading and rolling back**  Back up your database first. In 0.3.5 through 0.3.9, go to **Settings → Data & About**, check for updates and select **Update now**. For a manual upgrade, quit Raptim from the tray before replacing `raptim.exe`. Version 0.3.9 rejects databases containing Steam or other app links. Use a pre-upgrade backup to roll back. See the [usage guide](docs/en/USAGE.md#backups-exportrestore-and-troubleshooting).
+**Upgrading and rolling back**  Back up your database first. In 0.3.5 through 0.3.10, go to **Settings → Data & About**, check for updates and select **Update now**. For a manual upgrade, quit Raptim from the tray before replacing `raptim.exe`. If you enable any new 0.3.11 setting or assign a custom group/category icon, version 0.3.10 will reject that database. Use a pre-upgrade backup to roll back. See the [usage guide](docs/en/USAGE.md#backups-exportrestore-and-troubleshooting).
 
 ### Build from Source
 
@@ -338,7 +358,7 @@ The compiled executable is placed at `target/release/raptim.exe`. Supported laun
 | [Architecture](docs/en/ARCHITECTURE.md) | Module layout, threading & events, SQLite schema, `dup_key` deduplication, policy state machine, and Win32/DWM boundaries |
 | [Development & Build](docs/en/DEVELOPMENT.md) | Environment setup, Cargo/SQLite build config, headless verification gate, preview generator, tests, and changelog workflow |
 | [Performance & Boundaries](docs/en/PERFORMANCE.md) | Storage and startup benchmarks, icon cache budget, edge frame-write findings, and rejected optimizations |
-| [Changelog](CHANGELOG.md) | Release index (`zh-CN` & `en-US`; latest [0.3.10](changelog/0.3.10/en-US.md)) |
+| [Changelog](CHANGELOG.md) | Release index (`zh-CN` & `en-US`; latest [0.3.11](changelog/0.3.11/en-US.md)) |
 | [License (Apache-2.0)](LICENSE) · [Third-Party Notices](THIRD_PARTY_NOTICES.md) | Full Apache License 2.0 text, direct dependency license review, and asset attribution |
 
 <details>

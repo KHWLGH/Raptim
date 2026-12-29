@@ -2,7 +2,7 @@ use crate::compose::RgbBuffer;
 use crate::demo::{PreviewData, PreviewItem};
 use raptim::{
     commands,
-    model::{Collection, Entry, LinkedFolder, Settings, SystemAction, Target},
+    model::{Collection, CollectionIcon, Entry, LinkedFolder, Settings, SystemAction, Target},
     platform::DiscoveredApp,
     raptim_cpui::{
         cpui::Bitmap,
@@ -96,6 +96,30 @@ pub const SCENES: &[SceneSpec] = &[
         title_en: "Main Window · Icon-Only Grid",
         description: "图标模式下隐藏名称，紧凑网格自动增加每行列数并保留悬停 Tooltip。",
         description_en: "Hiding labels in icon mode compacts rows and fits more columns while keeping hover tooltips.",
+        in_showcase: false,
+        width: 396.0,
+        height: 540.0,
+    },
+    SceneSpec {
+        id: "main-single-line-icons",
+        group: "主窗口",
+        group_en: "Main Window",
+        title: "主窗口 · 单行名称与分类图标",
+        title_en: "Main Window · Single-Line Labels & Category Icons",
+        description: "开启单行图标名称统一紧凑行高，并为分组与分类配置内置矢量预设图标（侧栏自动扩宽至 92 DIP）。",
+        description_en: "Compact single-line icon labels paired with built-in preset icons on group tabs and the widened 92 DIP category rail.",
+        in_showcase: false,
+        width: 396.0,
+        height: 540.0,
+    },
+    SceneSpec {
+        id: "main-collection-icon-picker",
+        group: "主窗口",
+        group_en: "Main Window",
+        title: "主窗口 · 分类图标选择",
+        title_en: "Main Window · Category Icon Picker",
+        description: "右键分组或分类后打开图标选择器，可挑选 24 项内置预设、导入本地自定义图标或清除图标。",
+        description_en: "Right-click a group or category to pick from 24 built-in presets, import a custom icon, or clear the icon.",
         in_showcase: false,
         width: 396.0,
         height: 540.0,
@@ -623,6 +647,53 @@ fn build_main_app(
             app.settings.show_icon_labels = false;
             app.main_view.selected_id = data.grid_items.first().map_or(0, |i| i64::from(i.id));
             app.main_view.keyboard_focus = true;
+        }
+        "main-single-line-icons" | "main-collection-icon-picker" => {
+            let mut items = data.grid_items.clone();
+            if let Some(first) = items.first_mut() {
+                first.name = t("笔记", "Notes").into();
+            }
+            if let Some(second) = items.get_mut(1) {
+                second.name =
+                    t("超长应用标题演示_2026_PRO", "VeryLongAppTitleDemo_2026_PRO").into();
+            }
+            if let Some(third) = items.get_mut(2) {
+                third.name = t("统计", "Stats").into();
+            }
+            push_preview_entries(&mut app, &items, active_category, 0);
+            app.settings.single_line_icon_labels = true;
+            let group_presets = ["apps", "terminal", "media"];
+            for (idx, g) in data.groups.iter().enumerate() {
+                if let Some(&preset) = group_presets.get(idx) {
+                    app.settings.collection_icons.insert(
+                        i64::from(g.id),
+                        CollectionIcon::Preset { id: preset.into() },
+                    );
+                }
+            }
+            let cat_presets = [
+                "desktop", "folder", "settings", "network", "display", "audio",
+            ];
+            for (idx, c) in data.categories.iter().enumerate() {
+                if let Some(&preset) = cat_presets.get(idx) {
+                    app.settings.collection_icons.insert(
+                        i64::from(c.id),
+                        CollectionIcon::Preset { id: preset.into() },
+                    );
+                }
+            }
+            if scene_id == "main-collection-icon-picker" {
+                let cat_name = app
+                    .collections
+                    .iter()
+                    .find(|c| c.id == active_category)
+                    .map_or_else(|| t("常用", "Common").to_string(), |c| c.name.clone());
+                app.main_view
+                    .open_preview_collection_icon_picker(active_category, cat_name);
+            } else {
+                app.main_view.selected_id = items.first().map_or(0, |i| i64::from(i.id));
+                app.main_view.keyboard_focus = true;
+            }
         }
         "main-tiles" => {
             push_preview_entries(&mut app, &data.grid_items, active_category, 0);

@@ -102,7 +102,7 @@ powershell -File scripts/verify.ps1 -Prune
 在仓库根目录执行。`-TargetDir` 指定 Cargo 构建目录，`-OutDir` 指定预览输出目录。两种语言分开生成，避免相互覆盖。
 
 ```powershell
-$build = 'target/verify-0.3.10'
+$build = 'target/verify-0.3.11'
 if (Test-Path -LiteralPath $build) { throw '请选择尚不存在的构建目录' }
 powershell -NoProfile -File scripts/verify.ps1 -Release -TargetDir $build
 if ($LASTEXITCODE) { throw 'Release 验证失败' }
@@ -112,20 +112,27 @@ foreach ($lang in 'zh', 'en') {
 }
 ```
 
-1. 对照 `docs/previews/` 和 `docs/previews/en/` 检查截图。每种语言生成 34 个场景的浅色、深色图和两张总览，共 70 张；仓库只收录 README 引用的子集（共 60 张）。检查文档链接、版本号和 `git diff --check`。
+1. 对照 `docs/previews/` 和 `docs/previews/en/` 检查截图。每种语言生成 36 个场景的浅色、深色图和两张总览，共 74 张；仓库只收录 README 引用的子集（共 68 张）。检查文档链接、版本号和 `git diff --check`。
 2. 在构建目录之外的 `target/dist/<version>/` 准备发布包。Windows x64 ZIP 根目录只放本次生成的 `$build/release/raptim.exe`、`LICENSE` 和 `THIRD_PARTY_NOTICES.md`。源码 ZIP 使用 `Raptim-<version>/` 前缀，包含本次构建对应的源码、资源、`Cargo.lock`、`.cargo/config.toml` 和双语文档。排除构建目录、运行数据和日志。
 3. 重新打开两份 ZIP，比对文件清单和各项内容，尤其是程序哈希。将两份 ZIP 的 SHA-256 写入 `SHA256SUMS.txt` 并复核。确认发布包和需保留的程序已放在 `$build` 之外，检查 `$build` 的绝对路径及内容后，才可用 `cargo clean --locked --target-dir $build` 回收该次构建。验证脚本不会自动打包、提交或发布。
 
 打包完成后，可在冷构建所用的 PowerShell 会话中运行以下命令，用 Raptim 的解包逻辑校验 Windows 发布包。
 
 ```powershell
-$env:RAPTIM_TEST_ZIP = (Resolve-Path 'target/dist/0.3.10/Raptim-0.3.10-windows-x64.zip').Path
+$env:RAPTIM_TEST_ZIP = (Resolve-Path 'target/dist/0.3.11/Raptim-0.3.11-windows-x64.zip').Path
 $env:RAPTIM_TEST_EXE = (Resolve-Path "$build/release/raptim.exe").Path
 cargo test --target-dir $build --release --locked -p raptim-core --lib -- --ignored --exact zip_read::tests::real_release_zip_smoke_from_env
 
 # 联网验证 GitHub 当前稳定版的下载、校验与解包
 cargo test --target-dir $build --release --locked -p raptim-core --lib -- --ignored --exact platform::windows_impl::updater::tests::live_github_latest_release_download_smoke --nocapture
 ```
+
+**0.3.11 发布构建核对（2026-12-29，GNU/Zig，Rust 1.100.1）**
+
+- `scripts/verify.ps1 -Release -TargetDir target/verify-0.3.11` 通过格式检查、Clippy、测试和发布构建。**463 项测试通过**，含 27 项 `ui_flow`（`raptim-core` 4 项、`raptim-cpui` 23 项），0 项失败，默认跳过 2 项。其中 `raptim-core` 277 项、`raptim-cpui` 159 项、`ui_preview` 11 项、`raptim-icons-vec` 9 项、`compat_v023` 7 项。
+- `raptim.exe` 体积 **5,214,720 B（4.97 MiB）**，清单版本 `0.3.11.0`，`--self-check` 输出 `raptim 0.3.11`（退出码 `0`）；Windows x64 发布 ZIP 体积 **2,667,934 B（2.54 MiB）**，`zip_read::tests::real_release_zip_smoke_from_env` 校验解包字节一致。`Cargo.lock` 仅更新 4 个工作区包版本（仍为 **299** 个包，Windows x64 第三方依赖 **89** 个）。
+- 离屏生成双语预览图 148 张（36 个场景）。两份 README 共引用 68 张，新增单行标题与分类图标、分类图标选择器截图 8 张，更新双语总览 4 张，其余 56 张与上版逐字节一致；已目视核对双语 `overview-light.png`、浅深色 `main-single-line-icons.png` 及双语浅色 `main-collection-icon-picker.png`，无重叠、裁切或缺失图标。
+- Win10 真实拖拽/DPI 缩放与混合 DPI 跨屏（#29）、Win10/11 四角贴边悬停与任务栏防误触（#25）、免确认删除及 8 秒撤销（#28）、真实高 DPI 分类栏与原生自定义图标选择框（#27）及其他[真机回归项目](#测试与回归边界)仍需实机验收。
 
 **0.3.10 发布构建核对（2026-12-27，GNU/Zig，Rust 1.100.1）**
 

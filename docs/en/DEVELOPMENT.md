@@ -102,7 +102,7 @@ The gate prints Cargo output as it arrives and stops at the first failure, keepi
 Run from the repository root. `-TargetDir` selects the Cargo build directory. `-OutDir` selects the preview output directory. Use separate outputs so one language does not overwrite the other.
 
 ```powershell
-$build = 'target/verify-0.3.10'
+$build = 'target/verify-0.3.11'
 if (Test-Path -LiteralPath $build) { throw 'Choose a new build directory' }
 powershell -NoProfile -File scripts/verify.ps1 -Release -TargetDir $build
 if ($LASTEXITCODE) { throw 'Release verification failed' }
@@ -112,20 +112,27 @@ foreach ($lang in 'zh', 'en') {
 }
 ```
 
-1. Compare screenshots against `docs/previews/` and `docs/previews/en/`. Each language produces 34 scenes in two themes plus two overviews, or 70 images. Keep only the subset used by the READMEs (60 images total). Check documentation links, version numbers and `git diff --check`.
+1. Compare screenshots against `docs/previews/` and `docs/previews/en/`. Each language produces 36 scenes in two themes plus two overviews, or 74 images. Keep only the subset used by the READMEs (68 images total). Check documentation links, version numbers and `git diff --check`.
 2. Prepare packages outside the build directory in `target/dist/<version>/`. The Windows x64 ZIP contains only the freshly built `$build/release/raptim.exe`, `LICENSE` and `THIRD_PARTY_NOTICES.md` at the root. The source ZIP uses a `Raptim-<version>/` prefix and includes the matching source, assets, `Cargo.lock`, `.cargo/config.toml` and bilingual docs. Exclude build outputs, runtime data and logs.
 3. Reopen both ZIPs and compare their file lists and contents, especially the executable hash. Generate `SHA256SUMS.txt` for the two ZIPs and verify it. Keep the packages and any executable you need outside `$build`. Check its absolute path and contents before reclaiming that build with `cargo clean --locked --target-dir $build`. The verification script does not package, commit or publish anything.
 
 After packaging, check the Windows ZIP with Raptim’s updater. Run this from the same PowerShell session as the clean build.
 
 ```powershell
-$env:RAPTIM_TEST_ZIP = (Resolve-Path 'target/dist/0.3.10/Raptim-0.3.10-windows-x64.zip').Path
+$env:RAPTIM_TEST_ZIP = (Resolve-Path 'target/dist/0.3.11/Raptim-0.3.11-windows-x64.zip').Path
 $env:RAPTIM_TEST_EXE = (Resolve-Path "$build/release/raptim.exe").Path
 cargo test --target-dir $build --release --locked -p raptim-core --lib -- --ignored --exact zip_read::tests::real_release_zip_smoke_from_env
 
 # Download, verify and unpack the current stable release from GitHub.
 cargo test --target-dir $build --release --locked -p raptim-core --lib -- --ignored --exact platform::windows_impl::updater::tests::live_github_latest_release_download_smoke --nocapture
 ```
+
+**0.3.11 release verification (2026-12-29, GNU/Zig, Rust 1.100.1)**
+
+- `scripts/verify.ps1 -Release -TargetDir target/verify-0.3.11` passed formatting, Clippy, tests and the release build. **463 tests passed** including 27 `ui_flow` cases (4 in `raptim-core`, 23 in `raptim-cpui`), with 0 failures and 2 ignored by default. Counts by target were 277 for `raptim-core`, 159 for `raptim-cpui`, 11 for `ui_preview`, 9 for `raptim-icons-vec` and 7 for `compat_v023`.
+- `raptim.exe` measures **5,214,720 B (4.97 MiB)** with manifest version `0.3.11.0` and `--self-check` printed `raptim 0.3.11` (exit code `0`). The Windows x64 release ZIP measures **2,667,934 B (2.54 MiB)** and passed `zip_read::tests::real_release_zip_smoke_from_env`. `Cargo.lock` updates only the 4 workspace package versions (**299** packages total, **89** Windows x64 third-party deps).
+- Offscreen rendering produced 148 images across 36 scenes. The READMEs reference 68 images, adding 8 new screenshots for single-line labels and the category icon picker, updating 4 overviews, and leaving 56 byte-identical to the previous release. Visually inspected bilingual `overview-light.png`, light/dark `main-single-line-icons.png`, and bilingual light `main-collection-icon-picker.png` with no overlap, clipping, or missing icons.
+- Real Windows 10 live resize/DPI and mixed-DPI multi-monitor checks (#29), Win10/11 four-corner edge-hover and taskbar non-interference (#25), skip-delete-confirm and 8 s undo (#28), high-DPI category rail and native custom icon picker (#27), and the other [hardware checks](#testing--regression-boundaries) require real-machine testing.
 
 **0.3.10 release verification (2026-12-27, GNU/Zig, Rust 1.100.1)**
 

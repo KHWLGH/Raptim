@@ -2,7 +2,7 @@
 
 # 性能基准与边界
 
-**Raptim 0.3.10** · 2026-12-27 · Windows x64 · Rust 1.100.1 · GNU / Zig
+**Raptim 0.3.11** · 2026-12-29 · Windows x64 · Rust 1.100.1 · GNU / Zig
 
 [发布包体积](#发布包体积) · [无头基线](#无头基线) · [开发期专项测试](#开发期专项测试) · [历史基线](#历史基线) · [实现与边界](#实现与边界)
 
@@ -12,30 +12,30 @@
 
 两版均使用 `scripts/verify.ps1 -Release` 构建，目标为 `x86_64-pc-windows-gnu`，启用 `--remap-path-prefix`。EXE 和 PE 分段直接取自各自的 Windows x64 发布 ZIP。两个 ZIP 都包含 `raptim.exe`、`LICENSE` 和 `THIRD_PARTY_NOTICES.md`。
 
-| 发布文件 | 0.3.9 | 0.3.10 | 增量 |
+| 发布文件 | 0.3.10 | 0.3.11 | 增量 |
 | --- | ---: | ---: | ---: |
-| `raptim.exe` | 5,157,888 B | **5,173,760 B（4.93 MiB）** | +15,872 B |
-| Windows x64 ZIP | 2,639,973 B | **2,649,752 B（2.53 MiB）** | +9,779 B |
+| `raptim.exe` | 5,173,760 B | **5,214,720 B（4.97 MiB）** | +40,960 B |
+| Windows x64 ZIP | 2,649,752 B | **2,667,934 B（2.54 MiB）** | +18,182 B |
 
 <details>
-<summary>EXE 增加的 15.5 KiB 分布在哪些段</summary>
+<summary>EXE 增加的 40.0 KiB 分布在哪些段</summary>
 
-| PE 分段（磁盘大小） | 0.3.9 | 0.3.10 | 增量 |
+| PE 分段（磁盘大小） | 0.3.10 | 0.3.11 | 增量 |
 | --- | ---: | ---: | ---: |
-| `.text` | 4,108,288 B | 4,121,088 B | +12,800 B |
-| `.rdata` | 846,336 B | 848,896 B | +2,560 B |
-| `.pdata` | 103,424 B | 103,936 B | +512 B |
+| `.text` | 4,121,088 B | 4,153,856 B | +32,768 B |
+| `.rdata` | 848,896 B | 855,552 B | +6,656 B |
+| `.pdata` | 103,936 B | 104,960 B | +1,024 B |
 | `.rsrc` | 65,536 B | 65,536 B | 0 B |
 
 </details>
 
-在单文件压缩实验中，7z `-mx=9` 将 0.3.10 的 EXE 压缩至 **1,940,249 B（1.85 MiB）**。
+在 0.3.10 的单文件压缩实验中，7z `-mx=9` 将 0.3.10 的 EXE 压缩至 **1,940,249 B（1.85 MiB）**（0.3.11 未重复测量 7z）。
 
 `Cargo.lock` 共锁定 299 个包。`cargo metadata --locked --offline --format-version 1 --filter-platform x86_64-pc-windows-gnu` 解析到 93 个包，包括 4 个工作区包和 89 个第三方包。
 
 ## 无头基线
 
-本轮使用 0.3.10 的提交 `2534d54`。测试机接通电源，配置为 Intel Core Ultra 9 285H、31.4 GiB 内存和 Windows 11 build 26300。`scripts/perf-baseline.ps1` 在独立目录中直接执行 `cargo build --release --locked`。JSON 中的 `binary.raptim_exe_bytes` 记录保留原始路径的测试程序大小（5,184,000 B）。
+本轮运行期基准采集自 0.3.10 提交 `2534d54`（0.3.11 未改动热路径，未重复采集）。测试机接通电源，配置为 Intel Core Ultra 9 285H、31.4 GiB 内存和 Windows 11 build 26300。`scripts/perf-baseline.ps1` 在独立目录中直接执行 `cargo build --release --locked`。JSON 中的 `binary.raptim_exe_bytes` 记录保留原始路径的测试程序大小（5,184,000 B）。
 
 5 轮基准汇总和 6 次静默启动样本见[原始数据](perf-0.3.10.json)，复测命令见[性能基线采集](DEVELOPMENT.md#性能基线采集)。
 
