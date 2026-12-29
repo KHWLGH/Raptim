@@ -823,6 +823,14 @@ fn modal_open_covers_all_m3_modals() {
             MainModalKind::DeleteCollection,
         ),
         (
+            MainModal::CollectionIconPicker {
+                id: 1,
+                name: "G".into(),
+                error: String::new(),
+            },
+            MainModalKind::CollectionIconPicker,
+        ),
+        (
             MainModal::ConfirmLinkFolder(ConfirmLinkModal {
                 category_id: 2,
                 category_name: "Cat".into(),
@@ -1085,45 +1093,81 @@ fn grid_and_search_keyboard_navigation_and_icon_size_stepping() {
 fn grid_metrics_and_tooltip_notes_clamp_match_spec() {
     // List modes always return 1 column with exact row heights
     assert_eq!(
-        grid::grid_metrics(400.0, true, false, false, 1, true),
+        grid::grid_metrics(400.0, true, false, false, 1, true, false),
         (1, 48)
     );
     assert_eq!(
-        grid::grid_metrics(400.0, true, true, false, 1, true),
+        grid::grid_metrics(400.0, true, true, false, 1, true, false),
         (1, 30)
     );
     // List view takes precedence if both list_view and tile_view are set
     assert_eq!(
-        grid::grid_metrics(600.0, true, false, true, 1, true),
+        grid::grid_metrics(600.0, true, false, true, 1, true, false),
         (1, 48)
     );
 
     // Tile cards adapt columns from >= 1 up as width grows with fixed 48 DIP row height
     assert_eq!(
-        grid::grid_metrics(200.0, false, false, true, 1, true),
+        grid::grid_metrics(200.0, false, false, true, 1, true, false),
         (1, 48)
     );
     assert_eq!(
-        grid::grid_metrics(290.0, false, false, true, 1, true),
+        grid::grid_metrics(290.0, false, false, true, 1, true, false),
         (2, 48)
     );
     assert_eq!(
-        grid::grid_metrics(434.0, false, false, true, 1, true),
+        grid::grid_metrics(434.0, false, false, true, 1, true, false),
         (3, 48)
     );
     assert_eq!(
-        grid::grid_metrics(694.0, false, false, true, 1, true),
+        grid::grid_metrics(694.0, false, false, true, 1, true, false),
         (4, 48)
     );
 
     // Grid mode always enforces >= 2 columns even in narrow viewport
-    let (cols_narrow, row_h_med) = grid::grid_metrics(60.0, false, false, false, 1, true);
+    let (cols_narrow, row_h_med) = grid::grid_metrics(60.0, false, false, false, 1, true, false);
     assert_eq!(cols_narrow, 2);
     assert_eq!(row_h_med, 92);
 
-    // Hiding labels reduces row height and increases column density
-    let (cols_labels, h_labels) = grid::grid_metrics(300.0, false, false, false, 1, true);
-    let (cols_compact, h_compact) = grid::grid_metrics(300.0, false, false, false, 1, false);
+    // Single-line icon labels use compact uniform row heights while preserving min_cell_w
+    assert_eq!(
+        grid::grid_metrics(300.0, false, false, false, 0, true, true),
+        (
+            grid::grid_metrics(300.0, false, false, false, 0, true, false).0,
+            62
+        )
+    );
+    assert_eq!(
+        grid::grid_metrics(300.0, false, false, false, 1, true, true),
+        (
+            grid::grid_metrics(300.0, false, false, false, 1, true, false).0,
+            74
+        )
+    );
+    assert_eq!(
+        grid::grid_metrics(300.0, false, false, false, 2, true, true),
+        (
+            grid::grid_metrics(300.0, false, false, false, 2, true, false).0,
+            88
+        )
+    );
+    // Two-line row heights stay 78 / 92 / 106
+    assert_eq!(
+        grid::grid_metrics(300.0, false, false, false, 0, true, false).1,
+        78
+    );
+    assert_eq!(
+        grid::grid_metrics(300.0, false, false, false, 1, true, false).1,
+        92
+    );
+    assert_eq!(
+        grid::grid_metrics(300.0, false, false, false, 2, true, false).1,
+        106
+    );
+
+    // Hiding labels reduces row height and increases column density (regardless of single-line flag)
+    let (cols_labels, h_labels) = grid::grid_metrics(300.0, false, false, false, 1, true, false);
+    let (cols_compact, h_compact) = grid::grid_metrics(300.0, false, false, false, 1, false, true);
     assert!(cols_compact >= cols_labels);
     assert!(h_compact < h_labels);
 
@@ -2462,4 +2506,118 @@ fn marquee_skips_waterfall_headers_and_adapts_to_borderless_workspace() {
     h.ctx.input.down = false;
     h.frame();
     h.ctx.input.released = false;
+}
+
+#[test]
+fn skip_entry_delete_confirm_deletes_single_and_batch_with_undo_and_status_fallback() {
+    use crate::test_harness::{ViewHarness, new_headless_app, seed_url_entries};
+
+    let mut app = new_headless_app(false, false);
+    let cat = app.collection;
+    let ids = seed_url_entries(&mut app, cat, 3, "Item");
+    app.settings.skip_entry_delete_confirm = true;
+    app.main_view.selected_id = ids[0];
+    app.main_view.keyboard_focus = true;
+
+    let mut h = ViewHarness::main(app, 480.0, 360.0);
+    h.frames(2);
+
+    // 1. Single entry Delete key bypasses modal and arms 8s undo toast.
+    h.press_key(Key::Delete);
+    assert!(!h.main_view.modal_open());
+    assert_eq!(h.main_view.undo_toast.count, 1);
+    assert_eq!(h.store.entries().unwrap().len(), 2);
+
+    // 2. Batch selection Delete key bypasses confirmation modal and arms 8s undo toast.
+    h.browsing.selected = std::collections::HashSet::from([ids[1], ids[2]]);
+    h.press_key(Key::Delete);
+    assert!(!h.main_view.modal_open());
+    assert_eq!(h.main_view.undo_toast.count, 2);
+    assert!(h.browsing.selected.is_empty());
+    assert!(h.store.entries().unwrap().is_empty());
+
+    // 3. Busy error with no modal open falls back to app.status(...) instead of silent drop.
+    let new_ids = seed_url_entries(&mut h, cat, 1, "BusyItem");
+    h.refresh().unwrap();
+    h.browsing.selected = std::collections::HashSet::from([new_ids[0]]);
+    h.editor_state.open = true;
+    h.main_view.status.clear();
+    h.press_key(Key::Delete);
+    assert!(!h.main_view.modal_open());
+    assert!(
+        !h.main_view.status.is_empty(),
+        "busy batch delete without modal must surface error via app.status"
+    );
+    assert_eq!(h.store.entries().unwrap().len(), 1);
+
+    // 4. Deleting a collection ALWAYS keeps its confirmation modal even when skip is enabled.
+    h.editor_state.open = false;
+    open_delete_collection_modal(&mut h, cat);
+    assert_eq!(
+        h.main_view.modal_kind(),
+        Some(MainModalKind::DeleteCollection)
+    );
+}
+
+#[test]
+fn category_rail_width_expands_only_when_active_group_category_has_icon() {
+    use crate::test_harness::{ViewHarness, new_headless_app, seed_url_entries};
+    use raptim_core::model::CollectionIcon;
+
+    let mut app = new_headless_app(false, false);
+    let g1 = app.group;
+    let c1 = app.collection;
+    let g2 = app.store.save_collection(None, None, "OtherGroup").unwrap();
+    let c2 = app
+        .store
+        .save_collection(None, Some(g2), "OtherCat")
+        .unwrap();
+    seed_url_entries(&mut app, c1, 4, "Item");
+    app.settings.hide_category_rail = false;
+    app.settings.hide_workspace_frame = false;
+    app.refresh().unwrap();
+
+    // No icons: 76 DIP rail.
+    assert_eq!(category_rail_width(&app), 76.0);
+    assert!((grid::grid_area_width(400.0, false, false, 76.0) - 318.0).abs() < 0.01);
+    assert!((grid::grid_area_width(400.0, false, true, 92.0) - 308.0).abs() < 0.01);
+    assert!((grid::grid_area_width(400.0, true, false, 92.0) - 388.0).abs() < 0.01);
+
+    // Icon on c2 (in g2) does NOT widen g1's rail.
+    app.settings.collection_icons.insert(
+        c2,
+        CollectionIcon::Preset {
+            id: "terminal".into(),
+        },
+    );
+    assert_eq!(category_rail_width(&app), 76.0);
+
+    // Icon on c1 (in active g1) widens rail to 92 DIP and narrows grid_area_rect accordingly.
+    let mut h = ViewHarness::main(app, 420.0, 360.0);
+    h.frames(3);
+    let narrow_grid_w = h.main_view.grid_area_rect.w;
+    h.settings
+        .collection_icons
+        .insert(c1, CollectionIcon::Preset { id: "apps".into() });
+    assert_eq!(category_rail_width(&h), 92.0);
+    h.frames(3);
+    let wide_rail_grid_w = h.main_view.grid_area_rect.w;
+    assert!(
+        (narrow_grid_w - wide_rail_grid_w - 16.0).abs() < 0.5,
+        "expected grid width to shrink by 16 DIP (narrow={narrow_grid_w}, wide_rail={wide_rail_grid_w})"
+    );
+    assert_eq!(h.group, g1);
+
+    // Single-line icon label rendering & preset picker modal render cleanly without panics.
+    h.settings.single_line_icon_labels = true;
+    h.main_view.modal = Some(MainModal::CollectionIconPicker {
+        id: c1,
+        name: "Default".into(),
+        error: String::new(),
+    });
+    h.frames(2);
+    assert_eq!(
+        h.main_view.modal_kind(),
+        Some(MainModalKind::CollectionIconPicker)
+    );
 }

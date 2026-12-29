@@ -1101,6 +1101,26 @@ fn extract_pe_icon_from_reader<R: Read + Seek>(
 }
 
 pub fn from_file(path: &Path) -> Result<Vec<u8>> {
+    from_file_sized(path, STORE_MAX)
+}
+
+/// Reads an image, `.ico`, or PE icon container (`.exe`/`.dll`/etc.) and encodes it as a PNG
+/// downscaled so its longest edge does not exceed `max_edge`.
+pub fn from_file_sized(path: &Path, max_edge: u32) -> Result<Vec<u8>> {
+    let max_edge = max_edge.clamp(1, STORE_MAX);
+    if is_pe_icon_container(path) {
+        let image = extract_pe_icon(path, 0).ok_or_else(|| {
+            Error::Invalid(
+                crate::i18n::t(
+                    "无法从该文件提取图标",
+                    "Failed to extract an icon from this file.",
+                )
+                .into(),
+            )
+        })?;
+        let image = downscale_rgba(image, max_edge);
+        return wic::encode_png(&image).map_err(|e| Error::Invalid(e.to_string()));
+    }
     if std::fs::metadata(path)?.len() > MAX_SOURCE_BYTES {
         return Err(Error::Invalid(
             crate::i18n::t("图标文件不能超过 16 MB", "Icon file must not exceed 16 MB.").into(),
@@ -1118,7 +1138,8 @@ pub fn from_file(path: &Path) -> Result<Vec<u8>> {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("ico"))
         && let Some(image) = decode_best_ico(&bytes)
     {
-        return encode(image);
+        let image = downscale_rgba(image, max_edge);
+        return wic::encode_png(&image).map_err(|e| Error::Invalid(e.to_string()));
     }
     let image = wic::decode_bytes(&bytes, SOURCE_LIMITS).map_err(|e| {
         Error::Invalid(format!(
@@ -1126,7 +1147,8 @@ pub fn from_file(path: &Path) -> Result<Vec<u8>> {
             crate::i18n::t("无法读取图标：", "Failed to read icon: ")
         ))
     })?;
-    encode(image)
+    let image = downscale_rgba(image, max_edge);
+    wic::encode_png(&image).map_err(|e| Error::Invalid(e.to_string()))
 }
 
 fn decode(bytes: &[u8]) -> Option<RgbaBuffer> {

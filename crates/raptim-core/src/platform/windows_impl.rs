@@ -196,10 +196,10 @@ pub use window_frame::{
     apply_native_dark_mode, begin_launcher_drag, cancel_launcher_drag, cursor_on_resize_border,
     decorate, ensure_custom_frame, ensure_shown_no_activate, finish_edge_motion, focus,
     is_launcher_drag_active, is_native_visible, is_sizing, is_topmost, launcher_window,
-    move_clipped, native_ready, outer_size_of, reanchor_launcher_drag, restore_position,
-    set_bounds, set_collapsed_appearance, set_opacity, set_owner, set_resize_edges,
-    set_size_no_activate, show_without_activation, skip_taskbar, take_drag_moved, take_sized,
-    topmost, with_no_activate,
+    move_clipped, native_ready, outer_size_of, reanchor_launcher_drag, refresh_frame_region,
+    restore_position, set_bounds, set_collapsed_appearance, set_opacity, set_owner,
+    set_resize_edges, set_size_no_activate, show_without_activation, skip_taskbar, take_drag_moved,
+    take_sized, topmost, with_no_activate,
 };
 
 pub fn show_menu(

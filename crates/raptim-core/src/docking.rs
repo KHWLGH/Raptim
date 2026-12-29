@@ -110,8 +110,8 @@ impl DockAnchor {
         hidden_hwnd_position(self.edge, self.visible, strip, overhang)
     }
 
-    pub fn reveal_hotzone(&self, strip: i32) -> Rect {
-        reveal_hotzone_for_monitor(
+    pub fn reveal_hotzone(&self, strip: i32) -> RevealHotzone {
+        reveal_hotzone_region(
             self.edge,
             self.visible,
             self.work,
@@ -645,6 +645,63 @@ pub fn reveal_hotzone_for_monitor(
         width: (right - left).max(1),
         height: (bottom - top).max(1),
     }
+}
+
+/// Composite hover trigger zone for edge/corner auto-hide. Corner docks pair the corner tip
+/// (`primary`, extended to physical monitor edges behind a taskbar) with the docked side edge
+/// (`secondary`, full panel height at side thickness) without expanding across horizontal bars.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RevealHotzone {
+    pub primary: Rect,
+    pub secondary: Option<Rect>,
+}
+
+impl RevealHotzone {
+    pub const fn single(rect: Rect) -> Self {
+        Self {
+            primary: rect,
+            secondary: None,
+        }
+    }
+
+    pub fn contains(self, p: (i32, i32)) -> bool {
+        contains(self.primary, p) || self.secondary.is_some_and(|r| contains(r, p))
+    }
+}
+
+/// Builds the complete hover trigger region for `edge`. Corner docks include a full-panel-height
+/// side-edge strip on the docked left/right edge while never extending horizontally along a top
+/// or bottom edge (avoiding taskbar Start buttons and maximized window close buttons).
+pub fn reveal_hotzone_region(
+    edge: Edge,
+    visible: Rect,
+    work: Rect,
+    monitor_bounds: Rect,
+    strip: i32,
+    os_scale: f32,
+) -> RevealHotzone {
+    let aligned = align_to_edge(edge, visible, work);
+    let primary = reveal_hotzone_for_monitor(edge, aligned, work, monitor_bounds, strip, os_scale);
+    let secondary = match edge {
+        Edge::TopLeft | Edge::BottomLeft => Some(reveal_hotzone_for_monitor(
+            Edge::Left,
+            aligned,
+            work,
+            monitor_bounds,
+            strip,
+            os_scale,
+        )),
+        Edge::TopRight | Edge::BottomRight => Some(reveal_hotzone_for_monitor(
+            Edge::Right,
+            aligned,
+            work,
+            monitor_bounds,
+            strip,
+            os_scale,
+        )),
+        Edge::Left | Edge::Right | Edge::Top => None,
+    };
+    RevealHotzone { primary, secondary }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1304,6 +1361,10 @@ mod tests {
                 assert!(contains(side_zone, (bounds.x + bounds.width - 1, 400)));
                 assert!(!contains(side_zone, (bounds.x + bounds.width - 1, 100)));
 
+                let side_region =
+                    reveal_hotzone_region(Edge::Right, right, work, bounds, strip, scale);
+                assert_eq!(side_region, RevealHotzone::single(side_zone));
+
                 let corner_zone = reveal_hotzone_for_monitor(
                     Edge::BottomRight,
                     right,
@@ -1320,8 +1381,134 @@ mod tests {
                     corner_zone,
                     (bounds.x + bounds.width - 1, bounds.y + bounds.height - 1)
                 ));
+
+                // All 4 corners include the full-panel-height docked side strip without expanding
+                // horizontally along the top or bottom bar.
+                let side_thick = strip.max(min_side);
+                let corner_thick = strip.max(min_corner);
+                for (corner, is_left, is_top) in [
+                    (Edge::TopLeft, true, true),
+                    (Edge::TopRight, false, true),
+                    (Edge::BottomLeft, true, false),
+                    (Edge::BottomRight, false, false),
+                ] {
+                    let anchor = DockAnchor::with_monitor_bounds(
+                        corner,
+                        Rect {
+                            x: 0,
+                            y: 200,
+                            width: 400,
+                            height: 600,
+                        },
+                        work,
+                        bounds,
+                        scale,
+                        r"\\.\DISPLAY1".into(),
+                    );
+                    let region = anchor.reveal_hotzone(strip);
+                    assert_eq!(
+                        region,
+                        reveal_hotzone_region(corner, anchor.visible, work, bounds, strip, scale)
+                    );
+                    assert!(region.secondary.is_some());
+
+                    let edge_x = if is_left {
+                        bounds.x
+                    } else {
+                        bounds.x + bounds.width - 1
+                    };
+                    let inner_x = if is_left {
+                        bounds.x + side_thick
+                    } else {
+                        bounds.x + bounds.width - 1 - side_thick
+                    };
+                    let mid_y = anchor.visible.y + anchor.visible.height / 2;
+                    let upper_side_y = if is_top {
+                        anchor.visible.y + anchor.visible.height - 1
+                    } else {
+                        anchor.visible.y
+                    };
+                    let outside_y = if is_top {
+                        anchor.visible.y + anchor.visible.height
+                    } else {
+                        anchor.visible.y - 1
+                    };
+                    let physical_corner_y = if is_top {
+                        bounds.y
+                    } else {
+                        bounds.y + bounds.height - 1
+                    };
+
+                    // Triggers along the full panel height on the docked side edge and behind taskbar.
+                    assert!(region.contains((edge_x, mid_y)));
+                    assert!(region.contains((edge_x, upper_side_y)));
+                    assert!(region.contains((edge_x, physical_corner_y)));
+                    // Rejects points outside the panel footprint on the side edge.
+                    assert!(!region.contains((edge_x, outside_y)));
+                    // Rejects interior points past the side-edge thickness on the opposite vertical half.
+                    assert!(!region.contains((inner_x, upper_side_y)));
+                    // Never expands horizontally into taskbar buttons or maximized close buttons.
+                    let bar_far_x = if is_left {
+                        bounds.x + corner_thick
+                    } else {
+                        bounds.x + bounds.width - 1 - corner_thick
+                    };
+                    assert!(!region.contains((bar_far_x, physical_corner_y)));
+                }
             }
         }
+
+        // Standard 1080p taskbar checks: reject Start-button / taskbar hits while triggering
+        // corner tip behind taskbar and full-panel-height side strip.
+        let hd_bounds = Rect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        };
+        let hd_work = Rect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1040,
+        };
+        let bl = DockAnchor::with_monitor_bounds(
+            Edge::BottomLeft,
+            Rect {
+                x: 0,
+                y: 500,
+                width: 400,
+                height: 540,
+            },
+            hd_work,
+            hd_bounds,
+            1.0,
+            r"\\.\DISPLAY1".into(),
+        );
+        let bl_zone = bl.reveal_hotzone(1);
+        assert!(bl_zone.contains((0, 1079)));
+        assert!(bl_zone.contains((0, 500)));
+        assert!(bl_zone.contains((5, 700)));
+        assert!(!bl_zone.contains((6, 700)));
+        assert!(!bl_zone.contains((0, 499)));
+        assert!(!bl_zone.contains((40, 1060)));
+        assert!(!bl_zone.contains((120, 1060)));
+
+        // Non-corner Top edge also has no secondary zone.
+        let top_zone = reveal_hotzone_region(
+            Edge::Top,
+            Rect {
+                x: 600,
+                y: 0,
+                width: 400,
+                height: 500,
+            },
+            hd_work,
+            hd_bounds,
+            1,
+            1.0,
+        );
+        assert!(top_zone.secondary.is_none());
 
         // Negative multi-monitor left taskbar edge extends outward to rcMonitor.left.
         let neg_bounds = Rect {
@@ -1348,6 +1535,12 @@ mod tests {
         assert_eq!(neg_zone.y, 0);
         assert!(contains(neg_zone, (-1920, 0)));
         assert!(contains(neg_zone, (-1872, 40)));
+        let neg_region = reveal_hotzone_region(Edge::TopLeft, neg_tl, neg_work, neg_bounds, 1, 1.0);
+        assert!(neg_region.contains((-1920, 0)));
+        assert!(neg_region.contains((-1920, 300)));
+        assert!(neg_region.contains((-1872, 300)));
+        assert!(!neg_region.contains((-1866, 300)));
+        assert!(!neg_region.contains((-1920, 540)));
 
         // DockAnchor preserves its edge and realigns cleanly when work area or DPI shifts.
         let anchor = DockAnchor::with_monitor_bounds(

@@ -102,6 +102,7 @@ pub(crate) enum ViewChange {
     IconSize(u8),
     Layout(LayoutMode),
     ToggleIconLabels,
+    ToggleSingleLineIconLabels,
     ToggleWaterfall,
     SetWaterfallFoldAll { collapsed: bool },
 }

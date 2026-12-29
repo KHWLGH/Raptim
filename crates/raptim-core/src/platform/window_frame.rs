@@ -68,6 +68,35 @@ enum EdgeClipState {
     WorkAreaRegion,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SizeRegionAction {
+    None,
+    WorkAreaClip,
+    RoundRectFallback,
+}
+
+fn size_region_action(
+    wparam: usize,
+    edge_clip: EdgeClipState,
+    rounding: FrameRounding,
+) -> SizeRegionAction {
+    const SIZE_MINIMIZED: usize = 1;
+    if wparam == SIZE_MINIMIZED {
+        return SizeRegionAction::None;
+    }
+    if edge_clip == EdgeClipState::WorkAreaRegion {
+        SizeRegionAction::WorkAreaClip
+    } else if rounding == FrameRounding::RegionFallback {
+        SizeRegionAction::RoundRectFallback
+    } else {
+        SizeRegionAction::None
+    }
+}
+
+fn round_rect_diameter_px(scale: f32) -> i32 {
+    (16.0 * scale).round().max(1.0) as i32
+}
+
 struct LauncherDrag {
     cursor: POINT,
     origin: POINT,
@@ -81,7 +110,9 @@ pub(super) struct FrameState {
     dark_mode: Option<bool>,
     frame_rounding: FrameRounding,
     has_region: bool,
+    region_rect: Option<(u32, u32, i32)>,
     edge_clip: EdgeClipState,
+    clip_work: Option<crate::windowing::Rect>,
     shadow_muted: bool,
     cloaked: bool,
     layered_alpha: Option<u8>,
@@ -100,7 +131,9 @@ impl FrameState {
             dark_mode: None,
             frame_rounding: FrameRounding::Unset,
             has_region: false,
+            region_rect: None,
             edge_clip: EdgeClipState::None,
+            clip_work: None,
             shadow_muted: false,
             cloaked: false,
             layered_alpha: None,
@@ -296,11 +329,90 @@ pub fn native_ready(window: NativeWindow) -> bool {
 /// touches a window we actually gave a region to: `SetWindowRgn` rebuilds the frame, so calling it
 /// on a window that already has none is what makes corners and shadows jump.
 unsafe fn clear_region(hwnd: HWND, state: &mut FrameState) {
+    state.region_rect = None;
+    state.clip_work = None;
     if state.has_region {
         state.has_region = false;
         unsafe {
             let _ = SetWindowRgn(hwnd, None, true);
         }
+    }
+}
+
+unsafe fn apply_round_rect_region(
+    hwnd: HWND,
+    state: &mut FrameState,
+    width: u32,
+    height: u32,
+    os_scale: f32,
+    redraw: bool,
+) {
+    if width == 0 || height == 0 {
+        return;
+    }
+    let diameter = round_rect_diameter_px(effective_hwnd_scale(hwnd, os_scale));
+    if state.has_region && state.region_rect == Some((width, height, diameter)) {
+        return;
+    }
+    unsafe {
+        let region = CreateRoundRectRgn(
+            0,
+            0,
+            width as i32 + 1,
+            height as i32 + 1,
+            diameter,
+            diameter,
+        );
+        if SetWindowRgn(hwnd, Some(region), redraw) == 0 {
+            state.has_region = false;
+            state.region_rect = None;
+            let _ = DeleteObject(region.into());
+        } else {
+            state.has_region = true;
+            state.region_rect = Some((width, height, diameter));
+        }
+    }
+}
+
+unsafe fn refresh_frame_region_state(
+    hwnd: HWND,
+    state: &mut FrameState,
+    wparam: usize,
+    os_scale: f32,
+) {
+    match size_region_action(wparam, state.edge_clip, state.frame_rounding) {
+        SizeRegionAction::WorkAreaClip => {
+            if let Some(work) = state
+                .clip_work
+                .or_else(|| geometry(hwnd.0 as NativeWindow).map(|(_, w)| w))
+            {
+                clip_to_work_area(hwnd, state, work, os_scale);
+            }
+        }
+        SizeRegionAction::RoundRectFallback => {
+            if let Some((w, h)) = rect_size(hwnd) {
+                unsafe { apply_round_rect_region(hwnd, state, w, h, os_scale, true) };
+            }
+        }
+        SizeRegionAction::None => {}
+    }
+}
+
+/// Refreshes the native window `HRGN` after a DPI or programmatic resize when the window relies
+/// on a `WorkAreaRegion` clip or the Win10 `RegionFallback` rounded-rectangle region.
+/// No-op for minimized windows and Win11 `DwmRound` non-`WorkAreaRegion` windows.
+pub fn refresh_frame_region(window: NativeWindow, os_scale: f32) {
+    let Some(hwnd) = hwnd_from_native(window) else {
+        return;
+    };
+    unsafe {
+        if IsIconic(hwnd).as_bool() {
+            return;
+        }
+        let Some(state) = frame_state_mut_existing(hwnd) else {
+            return;
+        };
+        refresh_frame_region_state(hwnd, state, 0, os_scale);
     }
 }
 
@@ -623,14 +735,17 @@ pub(super) unsafe extern "system" fn frame_proc(
                 }
                 DefSubclassProc(hwnd, message, wparam, lparam)
             }
-            WM_SIZE
-                if !state_ptr.is_null()
-                    && (*state_ptr).sizing
-                    && (*state_ptr).edge_clip == EdgeClipState::WorkAreaRegion =>
-            {
+            WM_SIZE if !state_ptr.is_null() => {
+                let action = size_region_action(
+                    wparam.0,
+                    (*state_ptr).edge_clip,
+                    (*state_ptr).frame_rounding,
+                );
                 let res = DefSubclassProc(hwnd, message, wparam, lparam);
-                if let Some((_, work)) = geometry(hwnd.0 as NativeWindow) {
-                    clip_to_work_area(hwnd, &mut *state_ptr, work, 0.0);
+                if action != SizeRegionAction::None
+                    && let Some(state) = frame_state_mut_existing(hwnd)
+                {
+                    refresh_frame_region_state(hwnd, state, wparam.0, 0.0);
                 }
                 res
             }
@@ -724,6 +839,7 @@ fn decorate_inner(
         let undoing_clip = !keep_edge_clip && edge_clip == EdgeClipState::WorkAreaRegion;
         if !keep_edge_clip && edge_clip != EdgeClipState::None {
             state.edge_clip = EdgeClipState::None;
+            state.clip_work = None;
         }
         enable_custom_frame_with(hwnd, state);
         let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
@@ -777,21 +893,7 @@ fn decorate_inner(
                 state.frame_rounding = FrameRounding::DwmRound;
             } else {
                 let (width, height) = rect_size(hwnd).unwrap_or(fallback_size);
-                let diameter = (16. * effective_hwnd_scale(hwnd, os_scale)).round() as i32;
-                let region = CreateRoundRectRgn(
-                    0,
-                    0,
-                    width as i32 + 1,
-                    height as i32 + 1,
-                    diameter,
-                    diameter,
-                );
-                if SetWindowRgn(hwnd, Some(region), true) == 0 {
-                    state.has_region = false;
-                    let _ = DeleteObject(region.into());
-                } else {
-                    state.has_region = true;
-                }
+                apply_round_rect_region(hwnd, state, width, height, os_scale, true);
                 state.frame_rounding = FrameRounding::RegionFallback;
             }
         }
@@ -1010,6 +1112,8 @@ fn clip_to_work_area(
     unsafe {
         let first = state.edge_clip != EdgeClipState::WorkAreaRegion;
         state.edge_clip = EdgeClipState::WorkAreaRegion;
+        state.clip_work = Some(work);
+        state.region_rect = None;
         let mut r = RECT::default();
         if GetWindowRect(hwnd, &mut r).is_err() {
             return;
@@ -1035,7 +1139,7 @@ fn clip_to_work_area(
         let bottom = r.bottom.min(work.y + work.height).max(top);
         let region = CreateRectRgn(left - r.left, top - r.top, right - r.left, bottom - r.top);
         if right > left && bottom > top {
-            let diameter = (16. * effective_hwnd_scale(hwnd, os_scale)).round() as i32;
+            let diameter = round_rect_diameter_px(effective_hwnd_scale(hwnd, os_scale));
             let rounded = CreateRoundRectRgn(
                 0,
                 0,
@@ -1182,4 +1286,77 @@ pub fn apply_native_dark_mode(window: NativeWindow, dark: bool) -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn size_region_action_dispatches_all_state_combinations() {
+        const SIZE_RESTORED: usize = 0;
+        const SIZE_MINIMIZED: usize = 1;
+        const SIZE_MAXIMIZED: usize = 2;
+
+        let clips = [
+            EdgeClipState::None,
+            EdgeClipState::OffDesktopSlide,
+            EdgeClipState::WorkAreaRegion,
+        ];
+        let roundings = [
+            FrameRounding::Unset,
+            FrameRounding::DwmRound,
+            FrameRounding::RegionFallback,
+        ];
+
+        for clip in clips {
+            for rounding in roundings {
+                assert_eq!(
+                    size_region_action(SIZE_MINIMIZED, clip, rounding),
+                    SizeRegionAction::None,
+                    "minimized must skip region refresh for clip={clip:?} rounding={rounding:?}"
+                );
+            }
+        }
+
+        for wparam in [SIZE_RESTORED, SIZE_MAXIMIZED] {
+            for rounding in roundings {
+                assert_eq!(
+                    size_region_action(wparam, EdgeClipState::WorkAreaRegion, rounding),
+                    SizeRegionAction::WorkAreaClip,
+                    "WorkAreaRegion must win for wparam={wparam} rounding={rounding:?}"
+                );
+            }
+            for clip in [EdgeClipState::None, EdgeClipState::OffDesktopSlide] {
+                assert_eq!(
+                    size_region_action(wparam, clip, FrameRounding::RegionFallback),
+                    SizeRegionAction::RoundRectFallback,
+                    "RegionFallback must refresh for wparam={wparam} clip={clip:?}"
+                );
+                assert_eq!(
+                    size_region_action(wparam, clip, FrameRounding::DwmRound),
+                    SizeRegionAction::None,
+                    "DwmRound must never set region for wparam={wparam} clip={clip:?}"
+                );
+                assert_eq!(
+                    size_region_action(wparam, clip, FrameRounding::Unset),
+                    SizeRegionAction::None,
+                    "Unset must not set region for wparam={wparam} clip={clip:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn round_rect_diameter_px_scales_and_clamps_minimum() {
+        assert_eq!(round_rect_diameter_px(0.0), 1);
+        assert_eq!(round_rect_diameter_px(-1.0), 1);
+        assert_eq!(round_rect_diameter_px(0.01), 1);
+        assert_eq!(round_rect_diameter_px(1.0), 16);
+        assert_eq!(round_rect_diameter_px(1.1), 18);
+        assert_eq!(round_rect_diameter_px(1.25), 20);
+        assert_eq!(round_rect_diameter_px(1.5), 24);
+        assert_eq!(round_rect_diameter_px(1.75), 28);
+        assert_eq!(round_rect_diameter_px(2.0), 32);
+    }
 }

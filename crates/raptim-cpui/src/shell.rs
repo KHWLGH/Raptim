@@ -713,14 +713,29 @@ mod win32_subclass {
                             let _guard = SuppressDpiMoveGuard(state);
                             let result = DefSubclassProc(hwnd, message, wparam, lparam);
                             drop(_guard);
+                            let scale = ((wparam.0 & 0xFFFF) as f32) / 96.0;
+                            raptim_core::platform::refresh_frame_region(
+                                hwnd.0 as raptim_core::platform::NativeWindow,
+                                scale,
+                            );
                             (*state).events.send(AppEvent::DockMonitorSync);
                             return result;
                         }
                         let result = DefSubclassProc(hwnd, message, wparam, lparam);
+                        let scale = ((wparam.0 & 0xFFFF) as f32) / 96.0;
+                        raptim_core::platform::refresh_frame_region(
+                            hwnd.0 as raptim_core::platform::NativeWindow,
+                            scale,
+                        );
                         (*state).events.send(AppEvent::ScaleChanged);
                         return result;
                     }
                     let result = DefSubclassProc(hwnd, message, wparam, lparam);
+                    let scale = ((wparam.0 & 0xFFFF) as f32) / 96.0;
+                    raptim_core::platform::refresh_frame_region(
+                        hwnd.0 as raptim_core::platform::NativeWindow,
+                        scale,
+                    );
                     if !state.is_null() {
                         (*state).events.send(AppEvent::ScaleChanged);
                     }

@@ -1235,11 +1235,125 @@ pub struct CollectionView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub show_icon_labels: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub single_line_icon_labels: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub list_view: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub compact_list: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tile_view: Option<bool>,
+}
+
+pub const MAX_COLLECTION_ICON_PNG_BYTES: usize = 16 * 1024;
+pub const MAX_COLLECTION_ICON_EDGE: u32 = 32;
+pub const MAX_COLLECTION_ICONS: usize = 256;
+
+/// Small customizable icon attached to a top-level group or subcategory.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum CollectionIcon {
+    Preset { id: String },
+    CustomPng { png_base64: String },
+}
+
+/// Curated category-friendly presets backed by compiled `raptim-icons-vec` colored vectors.
+pub const COLLECTION_ICON_PRESETS: &[(&str, SystemAction, &str, &str)] = &[
+    ("folder", SystemAction::FileExplorer, "文件", "Files"),
+    ("apps", SystemAction::AppsSettings, "应用", "Apps"),
+    ("desktop", SystemAction::ShowDesktop, "桌面", "Desktop"),
+    ("windows", SystemAction::TaskView, "窗口", "Windows"),
+    ("terminal", SystemAction::PowerShell, "终端", "Terminal"),
+    ("cmd", SystemAction::CommandPrompt, "命令行", "Command"),
+    (
+        "settings",
+        SystemAction::WindowsSettings,
+        "设置",
+        "Settings",
+    ),
+    ("control", SystemAction::ControlPanel, "控制", "Control"),
+    ("network", SystemAction::NetworkSettings, "网络", "Network"),
+    (
+        "bluetooth",
+        SystemAction::BluetoothSettings,
+        "蓝牙",
+        "Bluetooth",
+    ),
+    ("audio", SystemAction::SoundSettings, "音频", "Audio"),
+    ("media", SystemAction::MediaPlayPause, "媒体", "Media"),
+    ("volume", SystemAction::VolumeUp, "音量", "Volume"),
+    ("display", SystemAction::DisplaySettings, "显示", "Display"),
+    ("camera", SystemAction::Screenshot, "截图", "Capture"),
+    (
+        "clipboard",
+        SystemAction::ClipboardHistory,
+        "剪贴板",
+        "Clipboard",
+    ),
+    ("emoji", SystemAction::EmojiPanel, "表情", "Emoji"),
+    ("notes", SystemAction::Notepad, "笔记", "Notes"),
+    ("calc", SystemAction::Calculator, "计算", "Calc"),
+    ("monitor", SystemAction::TaskManager, "监控", "Monitor"),
+    ("hardware", SystemAction::DeviceManager, "设备", "Devices"),
+    ("remote", SystemAction::RemoteDesktop, "远程", "Remote"),
+    ("power", SystemAction::PowerSettings, "电源", "Power"),
+    ("cleanup", SystemAction::DiskCleanup, "清理", "Cleanup"),
+];
+
+pub fn collection_icon_preset(id: &str) -> Option<SystemAction> {
+    COLLECTION_ICON_PRESETS
+        .iter()
+        .find_map(|&(preset_id, action, _, _)| (preset_id == id).then_some(action))
+}
+
+pub fn encode_collection_icon_png(bytes: &[u8]) -> String {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    STANDARD.encode(bytes)
+}
+
+/// Validates and decodes a base64-encoded custom collection icon PNG (`<= 16 KiB`, PNG header).
+pub fn decode_collection_icon_png(png_base64: &str) -> Result<Vec<u8>> {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    if png_base64.is_empty() {
+        return Err(Error::Invalid(
+            crate::i18n::t(
+                "自定义分组图标数据为空",
+                "Custom collection icon data is empty.",
+            )
+            .into(),
+        ));
+    }
+    let max_b64_len = MAX_COLLECTION_ICON_PNG_BYTES.div_ceil(3) * 4;
+    if png_base64.len() > max_b64_len {
+        return Err(Error::Invalid(
+            crate::i18n::t(
+                "自定义分组图标过大（最大 16 KB）",
+                "Custom collection icon is too large (max 16 KB).",
+            )
+            .into(),
+        ));
+    }
+    let decoded = STANDARD.decode(png_base64.as_bytes()).map_err(|_| {
+        Error::Invalid(
+            crate::i18n::t(
+                "自定义分组图标 Base64 无效",
+                "Custom collection icon has invalid Base64 data.",
+            )
+            .into(),
+        )
+    })?;
+    if decoded.is_empty()
+        || decoded.len() > MAX_COLLECTION_ICON_PNG_BYTES
+        || !decoded.starts_with(b"\x89PNG\r\n\x1a\n")
+    {
+        return Err(Error::Invalid(
+            crate::i18n::t(
+                "自定义分组图标必须为不超过 16 KB 的有效 PNG",
+                "Custom collection icon must be a valid PNG up to 16 KB.",
+            )
+            .into(),
+        ));
+    }
+    Ok(decoded)
 }
 
 /// Mutually exclusive workspace card layout modes resolved from `Settings` / `CollectionView`.
@@ -1257,6 +1371,7 @@ pub enum LayoutMode {
 pub struct EffectiveView {
     pub icon_size: u8,
     pub show_icon_labels: bool,
+    pub single_line_icon_labels: bool,
     pub list_view: bool,
     pub compact_list: bool,
     pub tile_view: bool,
@@ -1339,6 +1454,9 @@ pub struct Settings {
     pub double_click_add: bool,
     pub icon_size: u8,
     pub show_icon_labels: bool,
+    /// Render icon-grid labels on a single ellipsized line for uniform compact row height.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub single_line_icon_labels: bool,
     pub list_view: bool,
     pub compact_list: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1368,6 +1486,9 @@ pub struct Settings {
     pub relative_paths: bool,
     pub hide_after_launch: bool,
     pub launch_on_cursor_screen: bool,
+    /// Skip the confirmation modal when deleting single or selected entries (8s undo remains).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub skip_entry_delete_confirm: bool,
     pub fullscreen_protection: bool,
     /// Opt-in local record of protection decisions; those rows can contain local paths.
     pub protection_log: bool,
@@ -1378,6 +1499,9 @@ pub struct Settings {
     /// Per-group / per-category view overrides keyed by collection ID.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub collection_views: HashMap<i64, CollectionView>,
+    /// Optional small icons assigned to groups or subcategories, keyed by collection ID.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub collection_icons: HashMap<i64, CollectionIcon>,
 }
 impl Settings {
     pub const SUMMON_POSITION_REMEMBER: u8 = 0;
@@ -1463,6 +1587,7 @@ impl Settings {
         let mut view = EffectiveView {
             icon_size: self.icon_size,
             show_icon_labels: self.show_icon_labels,
+            single_line_icon_labels: self.single_line_icon_labels,
             list_view: self.list_view,
             compact_list: self.compact_list,
             tile_view: self.tile_view,
@@ -1473,6 +1598,9 @@ impl Settings {
             }
             if let Some(v) = override_view.show_icon_labels {
                 view.show_icon_labels = v;
+            }
+            if let Some(v) = override_view.single_line_icon_labels {
+                view.single_line_icon_labels = v;
             }
             if let Some(v) = override_view.list_view {
                 view.list_view = v;
@@ -1494,6 +1622,8 @@ impl Settings {
             icon_size: (view.icon_size != self.icon_size).then_some(view.icon_size),
             show_icon_labels: (view.show_icon_labels != self.show_icon_labels)
                 .then_some(view.show_icon_labels),
+            single_line_icon_labels: (view.single_line_icon_labels != self.single_line_icon_labels)
+                .then_some(view.single_line_icon_labels),
             list_view: (view.list_view != self.list_view).then_some(view.list_view),
             compact_list: (view.compact_list != self.compact_list).then_some(view.compact_list),
             tile_view: (view.tile_view != self.tile_view).then_some(view.tile_view),
@@ -1530,6 +1660,7 @@ impl Default for Settings {
             double_click_add: false,
             icon_size: 1,
             show_icon_labels: true,
+            single_line_icon_labels: false,
             list_view: false,
             compact_list: false,
             tile_view: false,
@@ -1552,11 +1683,13 @@ impl Default for Settings {
             relative_paths: false,
             hide_after_launch: false,
             launch_on_cursor_screen: false,
+            skip_entry_delete_confirm: false,
             fullscreen_protection: true,
             protection_log: false,
             protected_apps: vec![],
             linked_folders: vec![],
             collection_views: HashMap::new(),
+            collection_icons: HashMap::new(),
         }
     }
 }
@@ -2342,6 +2475,7 @@ mod tests {
             EffectiveView {
                 icon_size: 1,
                 show_icon_labels: true,
+                single_line_icon_labels: false,
                 list_view: false,
                 compact_list: false,
                 tile_view: false,
@@ -2404,5 +2538,75 @@ mod tests {
         view.set_icon_grid_size(2);
         assert_eq!(view.layout_mode(), LayoutMode::IconGrid);
         assert_eq!(view.icon_size, 2);
+    }
+
+    #[test]
+    fn skip_entry_delete_confirm_and_single_line_labels_default_false_and_skip_serialization() {
+        let defaults = Settings::default();
+        assert!(!defaults.skip_entry_delete_confirm);
+        assert!(!defaults.single_line_icon_labels);
+        assert!(defaults.collection_icons.is_empty());
+        let json = serde_json::to_value(&defaults).unwrap();
+        assert!(json.get("skip_entry_delete_confirm").is_none());
+        assert!(json.get("single_line_icon_labels").is_none());
+        assert!(json.get("collection_icons").is_none());
+
+        let mut settings = Settings {
+            skip_entry_delete_confirm: true,
+            single_line_icon_labels: true,
+            ..Settings::default()
+        };
+        let encoded = serde_json::to_string(&settings).unwrap();
+        assert!(encoded.contains("\"skip_entry_delete_confirm\":true"));
+        assert!(encoded.contains("\"single_line_icon_labels\":true"));
+        let decoded: Settings = serde_json::from_str(&encoded).unwrap();
+        assert!(decoded.skip_entry_delete_confirm);
+        assert!(decoded.single_line_icon_labels);
+
+        // Per-collection single-line override inherits global and reverts cleanly.
+        let mut cat_view = settings.view_for(2);
+        assert!(cat_view.single_line_icon_labels);
+        cat_view.single_line_icon_labels = false;
+        settings.set_view_for(2, cat_view);
+        assert!(!settings.view_for(2).single_line_icon_labels);
+        assert!(settings.view_for(3).single_line_icon_labels);
+        assert_eq!(
+            settings.collection_views[&2].single_line_icon_labels,
+            Some(false)
+        );
+        let reverted = settings.view_for(3);
+        settings.set_view_for(2, reverted);
+        assert!(!settings.collection_views.contains_key(&2));
+    }
+
+    #[test]
+    fn collection_icon_presets_are_unique_and_png_roundtrips() {
+        let mut ids = std::collections::HashSet::new();
+        assert!(COLLECTION_ICON_PRESETS.len() >= 20);
+        for &(id, action, zh, en) in COLLECTION_ICON_PRESETS {
+            assert!(ids.insert(id), "duplicate preset id: {id}");
+            assert!(!zh.is_empty() && !en.is_empty());
+            assert_eq!(collection_icon_preset(id), Some(action));
+            let icon = CollectionIcon::Preset { id: id.into() };
+            let encoded = serde_json::to_string(&icon).unwrap();
+            assert_eq!(
+                serde_json::from_str::<CollectionIcon>(&encoded).unwrap(),
+                icon
+            );
+        }
+        assert_eq!(collection_icon_preset("nonexistent"), None);
+        assert!(
+            serde_json::from_str::<CollectionIcon>(r#"{"kind":"preset","id":"folder","extra":1}"#)
+                .is_err()
+        );
+
+        let png = b"\x89PNG\r\n\x1a\nfake";
+        let b64 = encode_collection_icon_png(png);
+        assert_eq!(decode_collection_icon_png(&b64).unwrap(), png);
+        assert!(decode_collection_icon_png("").is_err());
+        assert!(decode_collection_icon_png("!!!not-base64!!!").is_err());
+        assert!(decode_collection_icon_png(&encode_collection_icon_png(b"not-a-png")).is_err());
+        let too_big = vec![0x89u8; MAX_COLLECTION_ICON_PNG_BYTES + 1];
+        assert!(decode_collection_icon_png(&encode_collection_icon_png(&too_big)).is_err());
     }
 }

@@ -20,10 +20,13 @@ use cpui::{
 };
 use raptim_core::{
     i18n,
-    icons::target_physical_edge,
+    icons::{self, target_physical_edge},
     menus::MenuKind,
-    model::{Error, Target},
-    paths,
+    model::{
+        COLLECTION_ICON_PRESETS, CollectionIcon, Error, MAX_COLLECTION_ICON_EDGE,
+        MAX_COLLECTION_ICON_PNG_BYTES, Target, encode_collection_icon_png,
+    },
+    paths, platform,
     policy::Protection,
     search,
     session::SearchScope,
@@ -882,9 +885,13 @@ pub(super) fn render_batch_bar(
     }
     if open_delete {
         app.main_view.batch_popover_open = false;
-        app.main_view.modal = Some(MainModal::BatchDeleteConfirm {
-            error: String::new(),
-        });
+        if app.settings.skip_entry_delete_confirm {
+            execute_batch_delete(app);
+        } else {
+            app.main_view.modal = Some(MainModal::BatchDeleteConfirm {
+                error: String::new(),
+            });
+        }
     }
     if close_batch {
         exit_batch_mode(app);
@@ -1049,7 +1056,7 @@ fn set_active_batch_error(app: &mut CpuiApp, msg: String) {
     match &mut app.main_view.modal {
         Some(MainModal::BatchTarget(m)) => m.error = msg,
         Some(MainModal::BatchDeleteConfirm { error }) => *error = msg,
-        _ => {}
+        _ => app.status(msg),
     }
 }
 
@@ -1183,6 +1190,9 @@ pub(super) fn render_modals(
         }
         MainModal::DeleteCollection(state) => {
             render_delete_collection_modal(app, ui, palette, state, progress);
+        }
+        MainModal::CollectionIconPicker { id, name, error } => {
+            render_collection_icon_picker_modal(app, ui, palette, id, &name, &error, progress);
         }
         MainModal::DeleteEntry { id, name } => {
             render_delete_item_modal(app, ui, palette, id, &name, progress);
@@ -1686,6 +1696,268 @@ pub(super) fn commit_delete_collection(app: &mut CpuiApp) {
                 m.error = e.to_string();
             }
         }
+    }
+}
+
+pub(super) fn save_collection_icon(
+    app: &mut CpuiApp,
+    id: i64,
+    icon: Option<CollectionIcon>,
+) -> Result<(), String> {
+    let mut draft = app.settings.clone();
+    match icon {
+        Some(icon) => {
+            draft.collection_icons.insert(id, icon);
+        }
+        None => {
+            draft.collection_icons.remove(&id);
+        }
+    }
+    app.store.save_settings(&draft).map_err(|e| e.to_string())?;
+    app.settings.collection_icons = app
+        .store
+        .settings()
+        .map(|s| s.collection_icons)
+        .unwrap_or(draft.collection_icons);
+    app.mark_redraw();
+    Ok(())
+}
+
+fn begin_custom_collection_icon_pick(app: &mut CpuiApp, id: i64) {
+    let label = i18n::t("图标与程序", "Icons & Programs").to_string();
+    let started = app.run_file_dialog(
+        move || {
+            platform::pick_file_with_filters(
+                None,
+                &[(
+                    label.as_str(),
+                    &["png", "ico", "jpg", "jpeg", "bmp", "exe", "dll"],
+                )],
+            )
+        },
+        move |app, picked| {
+            let Some(path) = picked else {
+                return;
+            };
+            if !app.spawn_callback(
+                "raptim-col-icon",
+                move || {
+                    icons::from_file_sized(&path, MAX_COLLECTION_ICON_EDGE)
+                        .map_err(|e| e.to_string())
+                },
+                move |app, result| {
+                    let outcome = result.and_then(|bytes| {
+                        if bytes.len() > MAX_COLLECTION_ICON_PNG_BYTES {
+                            return Err(i18n::t(
+                                "自定义分组图标过大（最大 16 KB）",
+                                "Custom collection icon is too large (max 16 KB)",
+                            )
+                            .into());
+                        }
+                        save_collection_icon(
+                            app,
+                            id,
+                            Some(CollectionIcon::CustomPng {
+                                png_base64: encode_collection_icon_png(&bytes),
+                            }),
+                        )
+                    });
+                    match outcome {
+                        Ok(()) => {
+                            if matches!(
+                                app.main_view.modal,
+                                Some(MainModal::CollectionIconPicker { id: mid, .. }) if mid == id
+                            ) {
+                                app.main_view.dismiss_modal();
+                            }
+                        }
+                        Err(err) => {
+                            if let Some(MainModal::CollectionIconPicker { id: mid, error, .. }) =
+                                &mut app.main_view.modal
+                                && *mid == id
+                            {
+                                *error = err;
+                            } else {
+                                app.status(err);
+                            }
+                        }
+                    }
+                },
+            ) {
+                let err = i18n::t("无法读取图标文件", "Failed to load icon file").to_string();
+                if let Some(MainModal::CollectionIconPicker { id: mid, error, .. }) =
+                    &mut app.main_view.modal
+                    && *mid == id
+                {
+                    *error = err;
+                } else {
+                    app.status(err);
+                }
+            }
+        },
+    );
+    if !started {
+        let err = i18n::t(
+            "请先关闭当前打开的文件对话框",
+            "Close the active file dialog first",
+        )
+        .to_string();
+        if let Some(MainModal::CollectionIconPicker { id: mid, error, .. }) =
+            &mut app.main_view.modal
+            && *mid == id
+        {
+            *error = err;
+        } else {
+            app.status(err);
+        }
+    }
+}
+
+#[inline(never)]
+fn render_collection_icon_picker_modal(
+    app: &mut CpuiApp,
+    ui: &mut Ui<'_>,
+    palette: &FluentPalette,
+    id: i64,
+    name: &str,
+    error: &str,
+    progress: f32,
+) {
+    let active_preset = match app.settings.collection_icons.get(&id) {
+        Some(CollectionIcon::Preset { id }) => Some(id.as_str()),
+        _ => None,
+    };
+    let has_icon = app.settings.collection_icons.contains_key(&id);
+    let badge_edge = target_physical_edge(18, ui.scale_factor().max(0.5));
+    let mut picked_preset: Option<&'static str> = None;
+    let mut pick_custom = false;
+    let mut clear_icon = false;
+    let mut cancel = false;
+
+    ui_helpers::centered_modal_card_animated(ui, palette, 320.0, progress, &mut |ui| {
+        ui_helpers::text_styled(
+            ui,
+            i18n::t("设置图标", "Set Icon"),
+            14.0,
+            true,
+            palette.foreground,
+        );
+        ui_helpers::callout_box(ui, palette, name, 12.5, true, palette.foreground, true);
+
+        const COLS: usize = 6;
+        ui.column().w_fill().gap(6).items_center().children(|ui| {
+            for chunk in COLLECTION_ICON_PRESETS.chunks(COLS) {
+                ui.row().gap(6).items_center().children(|ui| {
+                    for &(preset_id, action, zh, en) in chunk {
+                        let is_active = active_preset == Some(preset_id);
+                        let bmp = app.icon_store.get_system_action_bitmap(action, badge_edge);
+                        let (_, resp) = ui
+                            .row()
+                            .size(28, 28)
+                            .center()
+                            .rounded(palette.radius_md)
+                            .bg(if is_active {
+                                palette.selection
+                            } else {
+                                palette.navigation
+                            })
+                            .border(
+                                if is_active { 1.5 } else { palette.hairline },
+                                if is_active {
+                                    palette.accent
+                                } else {
+                                    palette.subtle_stroke
+                                },
+                            )
+                            .hover(|s| if is_active { s } else { s.bg(palette.hover) })
+                            .active(|s| s.bg(palette.active))
+                            .children_with_response(|ui| {
+                                ui.image(&bmp).size(18.0, 18.0);
+                            });
+                        if resp.hovered() {
+                            ui.set_cursor(CursorIcon::Pointer);
+                        }
+                        ui.tooltip(&resp, i18n::t(zh, en));
+                        if resp.clicked() {
+                            picked_preset = Some(preset_id);
+                        }
+                    }
+                });
+            }
+        });
+
+        if !error.is_empty() {
+            ui_helpers::text_styled(ui, error, 12.0, false, palette.danger);
+        }
+
+        ui.row()
+            .w_fill()
+            .gap(6)
+            .justify_between()
+            .items_center()
+            .children(|ui| {
+                ui.row().gap(6).items_center().children(|ui| {
+                    if ui
+                        .button(i18n::t("自定义图标…", "Custom Icon…"))
+                        .outline()
+                        .small()
+                        .clicked()
+                    {
+                        pick_custom = true;
+                    }
+                    if has_icon
+                        && ui
+                            .button(i18n::t("清除图标", "Clear Icon"))
+                            .ghost()
+                            .small()
+                            .clicked()
+                    {
+                        clear_icon = true;
+                    }
+                });
+                if ui
+                    .button(i18n::t("取消", "Cancel"))
+                    .outline()
+                    .small()
+                    .clicked()
+                {
+                    cancel = true;
+                }
+            });
+    });
+
+    if let Some(preset_id) = picked_preset {
+        match save_collection_icon(
+            app,
+            id,
+            Some(CollectionIcon::Preset {
+                id: preset_id.to_string(),
+            }),
+        ) {
+            Ok(()) => app.main_view.dismiss_modal(),
+            Err(err) => {
+                if let Some(MainModal::CollectionIconPicker { error, .. }) =
+                    &mut app.main_view.modal
+                {
+                    *error = err;
+                }
+            }
+        }
+    } else if pick_custom {
+        begin_custom_collection_icon_pick(app, id);
+    } else if clear_icon {
+        match save_collection_icon(app, id, None) {
+            Ok(()) => app.main_view.dismiss_modal(),
+            Err(err) => {
+                if let Some(MainModal::CollectionIconPicker { error, .. }) =
+                    &mut app.main_view.modal
+                {
+                    *error = err;
+                }
+            }
+        }
+    } else if cancel {
+        app.main_view.dismiss_modal();
     }
 }
 

@@ -991,11 +991,15 @@ impl Store {
             return Ok(());
         }
         let mut settings = Self::settings_in(conn)?;
-        let before = settings.collection_views.len();
+        let before_views = settings.collection_views.len();
+        let before_icons = settings.collection_icons.len();
         for id in removed_ids {
             settings.collection_views.remove(id);
+            settings.collection_icons.remove(id);
         }
-        if settings.collection_views.len() != before {
+        if settings.collection_views.len() != before_views
+            || settings.collection_icons.len() != before_icons
+        {
             conn.execute(
                 "UPDATE settings SET payload=?1 WHERE id=1",
                 [serde_json::to_string(&settings)?],
@@ -1238,6 +1242,9 @@ impl Store {
         to_save.linked_folders = authoritative;
         to_save
             .collection_views
+            .retain(|id, _| collection_ids.contains(id));
+        to_save
+            .collection_icons
             .retain(|id, _| collection_ids.contains(id));
         to_save.edge_hide = to_save.effective_edge_hide();
         to_save.legacy_corner_enabled = false;
@@ -2131,6 +2138,9 @@ impl Store {
         normalized_settings
             .collection_views
             .retain(|id, _| imported_ids.contains(id));
+        normalized_settings
+            .collection_icons
+            .retain(|id, _| imported_ids.contains(id));
         normalized_settings.edge_hide = normalized_settings.effective_edge_hide();
         normalized_settings.legacy_corner_enabled = false;
         tx.execute(
@@ -2695,6 +2705,26 @@ pub fn validate_settings(settings: &Settings) -> Result<()> {
             ));
         }
     }
+    if settings.collection_icons.len() > MAX_COLLECTION_ICONS {
+        return Err(Error::Invalid(
+            crate::i18n::t("分组图标数量超出限制", "Too many collection icons.").into(),
+        ));
+    }
+    for icon in settings.collection_icons.values() {
+        match icon {
+            CollectionIcon::Preset { id } => {
+                if collection_icon_preset(id).is_none() {
+                    return Err(Error::Invalid(
+                        crate::i18n::t("分组图标预设无效", "Invalid collection icon preset.")
+                            .into(),
+                    ));
+                }
+            }
+            CollectionIcon::CustomPng { png_base64 } => {
+                let _ = decode_collection_icon_png(png_base64)?;
+            }
+        }
+    }
     Ok(())
 }
 pub fn validate_export(data: &Export) -> Result<()> {
@@ -3012,3 +3042,140 @@ impl ImportTx<'_> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod collection_icon_tests {
+    use super::*;
+
+    fn valid_png_icon() -> CollectionIcon {
+        CollectionIcon::CustomPng {
+            png_base64: encode_collection_icon_png(b"\x89PNG\r\n\x1a\nvalid"),
+        }
+    }
+
+    #[test]
+    fn validate_settings_checks_collection_icons() {
+        let mut s = Settings::default();
+        s.collection_icons.insert(
+            1,
+            CollectionIcon::Preset {
+                id: "terminal".into(),
+            },
+        );
+        s.collection_icons.insert(2, valid_png_icon());
+        assert!(validate_settings(&s).is_ok());
+
+        // Unknown preset rejected.
+        let mut bad_preset = Settings::default();
+        bad_preset.collection_icons.insert(
+            1,
+            CollectionIcon::Preset {
+                id: "no_such_preset".into(),
+            },
+        );
+        assert!(validate_settings(&bad_preset).is_err());
+
+        // Oversized custom PNG rejected.
+        let mut oversized = Settings::default();
+        let big = vec![0u8; MAX_COLLECTION_ICON_PNG_BYTES + 1];
+        oversized.collection_icons.insert(
+            1,
+            CollectionIcon::CustomPng {
+                png_base64: encode_collection_icon_png(&big),
+            },
+        );
+        assert!(validate_settings(&oversized).is_err());
+
+        // Non-PNG bytes rejected.
+        let mut bad_sig = Settings::default();
+        bad_sig.collection_icons.insert(
+            1,
+            CollectionIcon::CustomPng {
+                png_base64: encode_collection_icon_png(b"GIF89a"),
+            },
+        );
+        assert!(validate_settings(&bad_sig).is_err());
+
+        // Exceeding MAX_COLLECTION_ICONS rejected.
+        let mut too_many = Settings::default();
+        for id in 1..=(MAX_COLLECTION_ICONS as i64 + 1) {
+            too_many.collection_icons.insert(
+                id,
+                CollectionIcon::Preset {
+                    id: "folder".into(),
+                },
+            );
+        }
+        assert!(validate_settings(&too_many).is_err());
+    }
+
+    #[test]
+    fn collection_icons_are_pruned_across_delete_migrate_save_and_restore() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("raptim.db")).unwrap();
+
+        let g2 = store.save_collection(None, None, "G2").unwrap();
+        let g2_default = store
+            .collections()
+            .unwrap()
+            .into_iter()
+            .find(|c| c.parent_id == Some(g2))
+            .unwrap()
+            .id;
+        let c_empty = store.save_collection(None, Some(1), "Empty").unwrap();
+        let g3 = store.save_collection(None, None, "G3").unwrap();
+        let g3_child = store.save_collection(None, Some(g3), "Child").unwrap();
+
+        let mut settings = store.settings().unwrap();
+        let preset = |id: &str| CollectionIcon::Preset { id: id.into() };
+        settings.collection_icons.insert(1, preset("apps"));
+        settings.collection_icons.insert(g2, preset("terminal"));
+        settings
+            .collection_icons
+            .insert(g2_default, valid_png_icon());
+        settings.collection_icons.insert(c_empty, preset("notes"));
+        settings.collection_icons.insert(g3, preset("media"));
+        settings.collection_icons.insert(g3_child, preset("audio"));
+        settings.collection_icons.insert(99999, preset("folder"));
+        store.save_settings(&settings).unwrap();
+
+        // save_settings prunes dangling ID 99999.
+        let saved = store.settings().unwrap();
+        assert!(!saved.collection_icons.contains_key(&99999));
+        assert!(saved.collection_icons.contains_key(&c_empty));
+
+        // delete_collection prunes c_empty.
+        store.delete_collection(c_empty).unwrap();
+        assert!(
+            !store
+                .settings()
+                .unwrap()
+                .collection_icons
+                .contains_key(&c_empty)
+        );
+
+        // delete_collection_with_contents prunes g3 and g3_child.
+        store.delete_collection_with_contents(g3).unwrap();
+        let after_del = store.settings().unwrap();
+        assert!(!after_del.collection_icons.contains_key(&g3));
+        assert!(!after_del.collection_icons.contains_key(&g3_child));
+
+        // migrate_delete prunes g2 and its auto-dropped empty default category.
+        store.migrate_delete(g2, 1).unwrap();
+        let after_mig = store.settings().unwrap();
+        assert!(!after_mig.collection_icons.contains_key(&g2));
+        assert!(!after_mig.collection_icons.contains_key(&g2_default));
+        assert!(after_mig.collection_icons.contains_key(&1));
+
+        // replace_library_with_keys prunes dangling IDs in imported settings.
+        let mut export = store.export().unwrap();
+        export
+            .settings
+            .collection_icons
+            .insert(88888, preset("calc"));
+        store.restore(&export).unwrap();
+        let restored = store.settings().unwrap();
+        assert!(restored.collection_icons.contains_key(&1));
+        assert!(!restored.collection_icons.contains_key(&88888));
+    }
+}

@@ -43,6 +43,7 @@ pub(crate) fn grid_metrics(
     tile_view: bool,
     icon_size: u8,
     show_icon_labels: bool,
+    single_line_labels: bool,
 ) -> (usize, i32) {
     if list_view {
         let row_h = if compact_list { 30 } else { 48 };
@@ -71,10 +72,18 @@ pub(crate) fn grid_metrics(
         }
     };
     let row_h: i32 = if show_icon_labels {
-        match icon_size {
-            0 => 78,
-            2 => 106,
-            _ => 92,
+        if single_line_labels {
+            match icon_size {
+                0 => 62,
+                2 => 88,
+                _ => 74,
+            }
+        } else {
+            match icon_size {
+                0 => 78,
+                2 => 106,
+                _ => 92,
+            }
         }
     } else {
         match icon_size {
@@ -307,13 +316,18 @@ fn sync_viewport_icons(
     app.main_view.last_icon_band_sig = sig;
 }
 
-pub(crate) fn grid_area_width(surface_w: f32, waterfall: bool, hide_frame: bool) -> f32 {
+pub(crate) fn grid_area_width(
+    surface_w: f32,
+    waterfall: bool,
+    hide_frame: bool,
+    rail_w: f32,
+) -> f32 {
     let chrome_w = if hide_frame {
-        if waterfall { 0.0 } else { 76.0 }
+        if waterfall { 0.0 } else { rail_w }
     } else if waterfall {
         12.0
     } else {
-        76.0 + 6.0
+        rail_w + 6.0
     };
     (surface_w - chrome_w).max(0.0)
 }
@@ -366,6 +380,7 @@ pub(super) fn render_entry_area(
     let compact_list = layout_mode == LayoutMode::CompactList;
     let tile_view = layout_mode == LayoutMode::Tile;
     let show_icon_labels = view.show_icon_labels;
+    let single_line_labels = view.single_line_icon_labels;
     let waterfall = app.settings.hide_category_rail;
     let hide_frame = app.settings.hide_workspace_frame;
     let grid_scope = (app.group, app.collection, waterfall);
@@ -383,7 +398,8 @@ pub(super) fn render_entry_area(
 
     // Determine viewport width and adaptive column count deterministically from the current
     // surface width so horizontal drag-resizing and post-collapse remounts never lag by a frame.
-    let area_w = grid_area_width(surface_w, waterfall, hide_frame);
+    let rail_w = super::chrome::category_rail_width(app);
+    let area_w = grid_area_width(surface_w, waterfall, hide_frame, rail_w);
     let scroll_pl: f32 = 8.0;
     // Keep the scrollbar at least 7 DIP from the right window edge to clear the 5 DIP Win32
     // `HTRIGHT` native resize border even when the 6 DIP outer frame gutter is removed.
@@ -396,6 +412,7 @@ pub(super) fn render_entry_area(
         tile_view,
         view.icon_size,
         show_icon_labels,
+        single_line_labels,
     );
 
     // Reuse the same row map for paint, scrolling and navigation until its inputs change.
@@ -1001,6 +1018,7 @@ pub(super) fn render_entry_area(
                                                         icon_logical as f32,
                                                         grid_edge,
                                                         show_icon_labels,
+                                                        single_line_labels,
                                                         selected,
                                                         app.main_view.keyboard_focus,
                                                         batch_mode,
@@ -1692,6 +1710,7 @@ fn render_grid_item(
     icon_px: f32,
     edge: u32,
     show_icon_labels: bool,
+    single_line_labels: bool,
     selected: bool,
     keyboard_focus: bool,
     batch_mode: bool,
@@ -1735,23 +1754,40 @@ fn render_grid_item(
                 .children(|ui| {
                     render_entry_icon(app, ui, entry, icon_px, edge, palette);
                     if show_icon_labels {
-                        // Fixed 35px top-aligned 2-line label slot keeps 1-line and 2-line tiles
-                        // aligned on the exact same icon horizontal baseline.
-                        ui.column()
-                            .w_fill()
-                            .h(35)
-                            .items_center()
-                            .justify_start()
-                            .overflow_hidden()
-                            .children(|ui| {
-                                let width = grid_label_width(ui, &entry.name, cell_w);
-                                ui.text(&entry.name)
-                                    .text_size(12)
-                                    .text_color(palette.foreground)
-                                    .text_align(Align::Center)
-                                    .line_clamp(2)
-                                    .w(width);
-                            });
+                        if single_line_labels {
+                            ui.column()
+                                .w_fill()
+                                .h(18)
+                                .items_center()
+                                .justify_center()
+                                .overflow_hidden()
+                                .children(|ui| {
+                                    ui.text(&entry.name)
+                                        .text_size(12)
+                                        .text_color(palette.foreground)
+                                        .text_align(Align::Center)
+                                        .truncate()
+                                        .w_fill();
+                                });
+                        } else {
+                            // Fixed 35px top-aligned 2-line label slot keeps 1-line and 2-line tiles
+                            // aligned on the exact same icon horizontal baseline.
+                            ui.column()
+                                .w_fill()
+                                .h(35)
+                                .items_center()
+                                .justify_start()
+                                .overflow_hidden()
+                                .children(|ui| {
+                                    let width = grid_label_width(ui, &entry.name, cell_w);
+                                    ui.text(&entry.name)
+                                        .text_size(12)
+                                        .text_color(palette.foreground)
+                                        .text_align(Align::Center)
+                                        .line_clamp(2)
+                                        .w(width);
+                                });
+                        }
                     }
                 });
 
@@ -2158,6 +2194,19 @@ fn render_waterfall_header_bar(
 
                     if props.linked {
                         ui.icon(IconName::Folder).size(12).text_color(palette.muted);
+                    }
+
+                    let col_icon_edge = target_physical_edge(14, ui.scale_factor().max(0.5));
+                    if let Some(bmp) = app
+                        .settings
+                        .collection_icons
+                        .get(&props.category_id)
+                        .and_then(|icon| {
+                            app.icon_store
+                                .get_collection_icon_bitmap(icon, col_icon_edge)
+                        })
+                    {
+                        ui.image(&bmp).size(14.0, 14.0);
                     }
 
                     ui.text(props.title)

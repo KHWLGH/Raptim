@@ -7,7 +7,10 @@
 use cpui::{Bitmap, IconName};
 use raptim_core::{
     icons::{Cache as CoreCache, DecodedRgba, IconKey, STORE_MAX, decode_rgba},
-    model::{SystemAction, Target},
+    model::{
+        CollectionIcon, MAX_COLLECTION_ICONS, SystemAction, Target, collection_icon_preset,
+        decode_collection_icon_png,
+    },
 };
 use std::{
     cell::RefCell,
@@ -217,6 +220,7 @@ pub struct IconStore {
     bitmaps: HashMap<(i64, u32), (u64, Bitmap)>,
     preview_bitmaps: HashMap<i64, Bitmap>,
     system_bitmaps: RefCell<HashMap<(usize, u32), Bitmap>>,
+    custom_collection_bitmaps: RefCell<HashMap<(u64, u32), Bitmap>>,
 }
 
 impl IconStore {
@@ -226,6 +230,7 @@ impl IconStore {
             bitmaps: HashMap::new(),
             preview_bitmaps: HashMap::new(),
             system_bitmaps: RefCell::new(HashMap::new()),
+            custom_collection_bitmaps: RefCell::new(HashMap::new()),
         }
     }
 
@@ -336,15 +341,46 @@ impl IconStore {
         self.bitmaps.retain(|pair, _| keep.contains(pair));
     }
 
+    /// Returns a memoized `cpui::Bitmap` for a group/category [`CollectionIcon`] preset or
+    /// custom PNG with zero per-frame base64 or PNG decoding.
+    pub fn get_collection_icon_bitmap(&self, icon: &CollectionIcon, edge: u32) -> Option<Bitmap> {
+        let edge = edge.clamp(16, STORE_MAX);
+        match icon {
+            CollectionIcon::Preset { id } => {
+                collection_icon_preset(id).map(|action| self.get_system_action_bitmap(action, edge))
+            }
+            CollectionIcon::CustomPng { png_base64 } => {
+                let key = (raptim_core::icons::fingerprint(png_base64.as_bytes()), edge);
+                if let Some(bmp) = self.custom_collection_bitmaps.borrow().get(&key) {
+                    return Some(bmp.clone());
+                }
+                let bytes = decode_collection_icon_png(png_base64).ok()?;
+                let bitmap = display_bitmap(&bytes)?;
+                let mut cache = self.custom_collection_bitmaps.borrow_mut();
+                if cache.len() >= MAX_COLLECTION_ICONS {
+                    cache.clear();
+                }
+                cache.insert(key, bitmap.clone());
+                Some(bitmap)
+            }
+        }
+    }
+
     /// Drops cached rasterized [`SystemAction`] bitmaps when the launcher hides or collapses
     /// to a docked edge; they re-rasterize on demand from `raptim-icons-vec` in microseconds.
     pub fn clear_system_bitmaps(&self) {
         self.system_bitmaps.borrow_mut().clear();
+        self.custom_collection_bitmaps.borrow_mut().clear();
     }
 
     #[cfg(test)]
     pub(crate) fn system_bitmap_count(&self) -> usize {
         self.system_bitmaps.borrow().len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn custom_collection_bitmap_count(&self) -> usize {
+        self.custom_collection_bitmaps.borrow().len()
     }
 }
 
@@ -442,6 +478,42 @@ mod tests {
         let restored = store.get_system_action_bitmap(SystemAction::LockScreen, 36);
         assert_eq!(restored.size(), (36, 36));
         assert_eq!(store.system_bitmap_count(), 1);
+    }
+
+    #[test]
+    fn collection_icon_bitmap_memoizes_presets_and_custom_pngs() {
+        let ico =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ui/icons/raptim.ico");
+        let small_png =
+            raptim_core::icons::from_file_sized(&ico, raptim_core::model::MAX_COLLECTION_ICON_EDGE)
+                .expect("resize raptim.ico to <= 32px png");
+        assert!(small_png.len() <= raptim_core::model::MAX_COLLECTION_ICON_PNG_BYTES);
+
+        let store = IconStore::new(|| {});
+        let preset = CollectionIcon::Preset {
+            id: "terminal".into(),
+        };
+        let p1 = store.get_collection_icon_bitmap(&preset, 16).unwrap();
+        let p2 = store.get_collection_icon_bitmap(&preset, 16).unwrap();
+        assert_eq!(p1, p2);
+        assert_eq!(p1.size(), (16, 16));
+
+        let custom = CollectionIcon::CustomPng {
+            png_base64: raptim_core::model::encode_collection_icon_png(&small_png),
+        };
+        let c1 = store.get_collection_icon_bitmap(&custom, 16).unwrap();
+        let c2 = store.get_collection_icon_bitmap(&custom, 16).unwrap();
+        assert_eq!(c1, c2);
+        assert!(c1.size().0 <= 32 && c1.size().1 <= 32);
+        assert_eq!(store.custom_collection_bitmap_count(), 1);
+
+        let bad_preset = CollectionIcon::Preset {
+            id: "unknown".into(),
+        };
+        assert!(store.get_collection_icon_bitmap(&bad_preset, 16).is_none());
+
+        store.clear_system_bitmaps();
+        assert_eq!(store.custom_collection_bitmap_count(), 0);
     }
 
     #[test]

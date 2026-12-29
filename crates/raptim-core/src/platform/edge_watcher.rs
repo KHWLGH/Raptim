@@ -57,7 +57,7 @@ const HID_USAGE_GENERIC_MOUSE: u16 = 0x02;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EdgeWatchConfig {
     pub generation: u64,
-    pub hotzone: Rect,
+    pub hotzone: docking::RevealHotzone,
     pub hover_enabled: bool,
     pub reveal_delay_ms: u32,
     pub strip_rect: Option<Rect>,
@@ -82,7 +82,7 @@ enum HoverAction {
 }
 
 struct EdgeHoverMachine {
-    active: Option<(u64, Rect, bool, u32)>,
+    active: Option<(u64, docking::RevealHotzone, bool, u32)>,
     phase: HoverPhase,
 }
 
@@ -105,7 +105,7 @@ impl EdgeHoverMachine {
                 Some(c)
                     if Some(c.generation) != prev_gen
                         && c.hover_enabled
-                        && cursor.is_some_and(|p| docking::contains(c.hotzone, p)) =>
+                        && cursor.is_some_and(|p| c.hotzone.contains(p)) =>
                 {
                     HoverPhase::Triggered
                 }
@@ -124,7 +124,7 @@ impl EdgeHoverMachine {
             self.phase = HoverPhase::Idle;
             return HoverAction::Noop;
         };
-        if !hover_enabled || button_down || cursor.is_none_or(|p| !docking::contains(hotzone, p)) {
+        if !hover_enabled || button_down || cursor.is_none_or(|p| !hotzone.contains(p)) {
             let was_dwelling = matches!(self.phase, HoverPhase::Dwelling { .. });
             self.phase = HoverPhase::Idle;
             return if was_dwelling {
@@ -167,7 +167,7 @@ impl EdgeHoverMachine {
             self.phase = HoverPhase::Idle;
             return HoverAction::DisarmDwell;
         };
-        if !hover_enabled || button_down || cursor.is_none_or(|p| !docking::contains(hotzone, p)) {
+        if !hover_enabled || button_down || cursor.is_none_or(|p| !hotzone.contains(p)) {
             self.phase = HoverPhase::Idle;
             return HoverAction::DisarmDwell;
         }
@@ -849,12 +849,12 @@ mod tests {
     fn cfg(generation: u64, hover_enabled: bool, delay_ms: u32) -> EdgeWatchConfig {
         EdgeWatchConfig {
             generation,
-            hotzone: Rect {
+            hotzone: docking::RevealHotzone::single(Rect {
                 x: 1914,
                 y: 200,
                 width: 6,
                 height: 500,
-            },
+            }),
             hover_enabled,
             reveal_delay_ms: delay_ms,
             strip_rect: None,
@@ -952,6 +952,66 @@ mod tests {
             m.sample(inside, false, t0 + Duration::from_millis(650)),
             HoverAction::Reveal(4)
         );
+    }
+
+    #[test]
+    fn bottom_left_corner_hotzone_triggers_tip_and_side_strip_but_ignores_taskbar() {
+        let bounds = Rect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        };
+        let work = Rect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1040,
+        };
+        let visible = Rect {
+            x: 0,
+            y: 500,
+            width: 400,
+            height: 540,
+        };
+        let config = EdgeWatchConfig {
+            generation: 1,
+            hotzone: docking::reveal_hotzone_region(
+                Edge::BottomLeft,
+                visible,
+                work,
+                bounds,
+                1,
+                1.0,
+            ),
+            hover_enabled: true,
+            reveal_delay_ms: 0,
+            strip_rect: None,
+            edge: Edge::BottomLeft,
+            dark: false,
+            os_scale_x100: 100,
+        };
+        let mut m = EdgeHoverMachine::default();
+        let t0 = Instant::now();
+        let outside = Some((500, 700));
+
+        // Taskbar Start-button area must never trigger reveal.
+        m.reconfigure(Some(&config), outside);
+        assert_eq!(m.sample(Some((40, 1060)), false, t0), HoverAction::Noop);
+        assert_eq!(m.sample(Some((120, 1060)), false, t0), HoverAction::Noop);
+
+        // Corner tip behind the taskbar triggers reveal.
+        assert_eq!(m.sample(Some((0, 1079)), false, t0), HoverAction::Reveal(1));
+
+        // Mid-left vertical side strip also triggers reveal after re-arming.
+        m.reconfigure(
+            Some(&EdgeWatchConfig {
+                generation: 2,
+                ..config
+            }),
+            outside,
+        );
+        assert_eq!(m.sample(Some((0, 750)), false, t0), HoverAction::Reveal(2));
     }
 
     #[test]

@@ -5,7 +5,8 @@ use super::{
     ConfirmLinkModal, DragPayload, DropAction, MainModal, MainModalKind, NavFocus,
     begin_relocate_dialog, close_search_and_restore, emit, exit_batch_mode,
     input::try_enter_batch_mode, open_delete_collection_modal, open_inline_new, open_inline_rename,
-    open_search, preview_entry_drop, restart_search, selectable_ids_for_view,
+    open_search, preview_entry_drop, remove_entries_with_undo, restart_search,
+    selectable_ids_for_view,
 };
 use crate::shell;
 use crate::state::{CpuiApp, EntryAction, LinkedFolderOp, UiCommand, ViewChange};
@@ -14,6 +15,7 @@ use crate::ui_helpers::{self, transparent};
 use cpui::{CursorIcon, FontWeight, IconName, Scrollbar, Sizing, Ui};
 use raptim_core::{
     i18n,
+    icons::target_physical_edge,
     menus::{self, MenuCommand, MenuContext, MenuDestination, MenuEntry, MenuKind, MenuNode},
     paths, platform,
     policy::ShowSource,
@@ -743,9 +745,19 @@ fn render_slim_scrollbar(ui: &mut Ui<'_>, args: SlimScrollbar<'_>) -> bool {
     interacted
 }
 
+/// Returns the left category rail width in DIP: `92` when any category in the active group
+/// has a custom icon assigned, else `76`.
+pub(crate) fn category_rail_width(app: &CpuiApp) -> f32 {
+    let any_has_icon = app.collections.iter().any(|c| {
+        c.parent_id == Some(app.group) && app.settings.collection_icons.contains_key(&c.id)
+    });
+    if any_has_icon { 92.0 } else { 76.0 }
+}
+
 /// Renders the horizontal scrollable Group Tab Bar + `+` new group button.
 #[inline(never)]
 pub(super) fn render_group_tabs(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
+    let col_icon_edge = target_physical_edge(14, ui.scale_factor().max(0.5));
     let groups: Vec<(i64, String)> = app
         .collections
         .iter()
@@ -980,9 +992,24 @@ pub(super) fn render_group_tabs(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &Fl
                                                     .min_w(52)
                                                     .h(28)
                                                     .px(10)
+                                                    .gap(5)
                                                     .items_center()
                                                     .justify_center()
                                                     .children(|ui| {
+                                                        if let Some(bmp) = app
+                                                            .settings
+                                                            .collection_icons
+                                                            .get(&id)
+                                                            .and_then(|icon| {
+                                                                app.icon_store
+                                                                    .get_collection_icon_bitmap(
+                                                                        icon,
+                                                                        col_icon_edge,
+                                                                    )
+                                                            })
+                                                        {
+                                                            ui.image(&bmp).size(14.0, 14.0);
+                                                        }
                                                         ui.text(name)
                                                             .text_size(13)
                                                             .text_color(if highlight_drop {
@@ -1297,10 +1324,12 @@ pub(super) fn render_category_rail(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: 
         app.main_view.cat_slider_snap = true;
     }
 
+    let rail_w = category_rail_width(app);
+    let col_icon_edge = target_physical_edge(14, ui.scale_factor().max(0.5));
     let mut cat_list_bg_id: Option<cpui::Id> = None;
     let ((scroll_resp, slim_interacted), rail_resp) = ui
         .column()
-        .w(76)
+        .w(rail_w)
         .h_fill()
         .pl(6)
         .pr(0)
@@ -1494,19 +1523,56 @@ pub(super) fn render_category_rail(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: 
                                                     .justify_center()
                                                     .children(|ui| {
                                                         // Wrapping category name (never truncated single-line)
-                                                        ui.text(name)
-                                                            .text_size(12.5)
-                                                            .w_fill()
-                                                            .text_color(if drop_highlight {
-                                                                palette.accent
-                                                            } else {
-                                                                palette.foreground
+                                                        if let Some(bmp) = app
+                                                            .settings
+                                                            .collection_icons
+                                                            .get(&id)
+                                                            .and_then(|icon| {
+                                                                app.icon_store
+                                                                    .get_collection_icon_bitmap(
+                                                                        icon,
+                                                                        col_icon_edge,
+                                                                    )
                                                             })
-                                                            .font_weight(if active {
-                                                                FontWeight::SEMIBOLD
-                                                            } else {
-                                                                FontWeight::NORMAL
-                                                            });
+                                                        {
+                                                            ui.row()
+                                                                .w_fill()
+                                                                .gap(4)
+                                                                .items_center()
+                                                                .children(|ui| {
+                                                                    ui.image(&bmp)
+                                                                        .size(14.0, 14.0);
+                                                                    ui.text(name)
+                                                                        .text_size(12.5)
+                                                                        .w(Sizing::FILL)
+                                                                        .text_color(
+                                                                            if drop_highlight {
+                                                                                palette.accent
+                                                                            } else {
+                                                                                palette.foreground
+                                                                            },
+                                                                        )
+                                                                        .font_weight(if active {
+                                                                            FontWeight::SEMIBOLD
+                                                                        } else {
+                                                                            FontWeight::NORMAL
+                                                                        });
+                                                                });
+                                                        } else {
+                                                            ui.text(name)
+                                                                .text_size(12.5)
+                                                                .w_fill()
+                                                                .text_color(if drop_highlight {
+                                                                    palette.accent
+                                                                } else {
+                                                                    palette.foreground
+                                                                })
+                                                                .font_weight(if active {
+                                                                    FontWeight::SEMIBOLD
+                                                                } else {
+                                                                    FontWeight::NORMAL
+                                                                });
+                                                        }
                                                         if linked {
                                                             ui.row()
                                                                 .w_fill()
@@ -1936,8 +2002,12 @@ fn build_menu_context(app: &CpuiApp, kind: MenuKind, id: i64) -> MenuContext {
         target,
         layout: view.layout_mode(),
         show_icon_labels: view.show_icon_labels,
+        single_line_icon_labels: view.single_line_icon_labels,
         hide_category_rail: app.settings.hide_category_rail,
         icon_size: view.icon_size,
+        skip_entry_delete_confirm: app.settings.skip_entry_delete_confirm,
+        has_collection_icon: matches!(kind, MenuKind::Group | MenuKind::Category)
+            && app.settings.collection_icons.contains_key(&id),
         batch_blocked: app.editor_state.open || app.importing || app.file_dialog_open(),
         can_move_up,
         can_move_down,
@@ -2045,6 +2115,12 @@ pub(super) fn open_context_menu_at(
             }
             MenuCommand::ToggleIconLabels => {
                 app.handle_ui_command(UiCommand::ViewChange(ViewChange::ToggleIconLabels), ctrl);
+            }
+            MenuCommand::ToggleSingleLineIconLabels => {
+                app.handle_ui_command(
+                    UiCommand::ViewChange(ViewChange::ToggleSingleLineIconLabels),
+                    ctrl,
+                );
             }
             MenuCommand::SetLayout(mode) => {
                 app.handle_ui_command(UiCommand::ViewChange(ViewChange::Layout(mode)), ctrl);
@@ -2164,10 +2240,14 @@ pub(super) fn open_context_menu_at(
                 convert_single_entry_path(app, id, relative, ctrl);
             }
             MenuCommand::DeleteEntry => {
-                app.main_view.modal = Some(MainModal::DeleteEntry {
-                    id,
-                    name: entry_name,
-                });
+                if app.settings.skip_entry_delete_confirm {
+                    remove_entries_with_undo(app, &[id]);
+                } else {
+                    app.main_view.modal = Some(MainModal::DeleteEntry {
+                        id,
+                        name: entry_name,
+                    });
+                }
             }
             MenuCommand::NewGroup => {
                 open_inline_new(app, true, 0);
@@ -2189,6 +2269,20 @@ pub(super) fn open_context_menu_at(
             }
             MenuCommand::RenameCollection => {
                 open_inline_rename(app, id);
+            }
+            MenuCommand::SetCollectionIcon => {
+                if let Some(col) = app.collections.iter().find(|c| c.id == id) {
+                    app.main_view.modal = Some(MainModal::CollectionIconPicker {
+                        id,
+                        name: col.name.clone(),
+                        error: String::new(),
+                    });
+                }
+            }
+            MenuCommand::ClearCollectionIcon => {
+                if let Err(err) = super::overlays::save_collection_icon(app, id, None) {
+                    app.status(err);
+                }
             }
             MenuCommand::ReorderCollection(direction) => {
                 app.handle_ui_command(UiCommand::ReorderCollection { id, direction }, ctrl);

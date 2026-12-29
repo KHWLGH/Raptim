@@ -398,9 +398,13 @@ pub(super) fn handle_keyboard(app: &mut CpuiApp, ui: &mut Ui<'_>, composing_bloc
     if !non_grid && !app.browsing.selected.is_empty() {
         if ui.key_pressed(Key::Delete) && !ui.input().command && !any_alt && !ui.input().shift {
             app.main_view.batch_popover_open = false;
-            app.main_view.modal = Some(MainModal::BatchDeleteConfirm {
-                error: String::new(),
-            });
+            if app.settings.skip_entry_delete_confirm {
+                super::overlays::execute_batch_delete(app);
+            } else {
+                app.main_view.modal = Some(MainModal::BatchDeleteConfirm {
+                    error: String::new(),
+                });
+            }
             return;
         }
     } else if !non_grid && app.main_view.selected_id != 0 {
@@ -449,10 +453,14 @@ pub(super) fn handle_keyboard(app: &mut CpuiApp, ui: &mut Ui<'_>, composing_bloc
             if !is_entry_linked(app, id)
                 && let Some(entry) = app.entries.iter().find(|e| e.id == id)
             {
-                app.main_view.modal = Some(MainModal::DeleteEntry {
-                    id,
-                    name: entry.name.clone(),
-                });
+                if app.settings.skip_entry_delete_confirm {
+                    remove_entries_with_undo(app, &[id]);
+                } else {
+                    app.main_view.modal = Some(MainModal::DeleteEntry {
+                        id,
+                        name: entry.name.clone(),
+                    });
+                }
             }
             return;
         }
@@ -668,7 +676,9 @@ pub(super) fn handle_post_render_keys(
                 super::overlays::commit_delete_collection(app);
             }
         }
-        MainModalKind::ConfirmLinkFolder | MainModalKind::RelocateEntry => {}
+        MainModalKind::ConfirmLinkFolder
+        | MainModalKind::RelocateEntry
+        | MainModalKind::CollectionIconPicker => {}
     }
 }
 

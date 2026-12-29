@@ -37,6 +37,7 @@ pub enum MenuCommand {
     SortByName,
     SetIconSize(u8),
     ToggleIconLabels,
+    ToggleSingleLineIconLabels,
     SetLayout(LayoutMode),
     ToggleWaterfall,
     SetWaterfallFoldAll { collapsed: bool },
@@ -73,6 +74,8 @@ pub enum MenuCommand {
     NewSiblingCategory,
     NewChildCategory,
     RenameCollection,
+    SetCollectionIcon,
+    ClearCollectionIcon,
     ReorderCollection(i32),
     MoveCategoryToGroup(i64),
     DeleteCollection,
@@ -171,8 +174,11 @@ pub struct MenuContext {
     pub target: Option<MenuEntry>,
     pub layout: LayoutMode,
     pub show_icon_labels: bool,
+    pub single_line_icon_labels: bool,
     pub hide_category_rail: bool,
     pub icon_size: u8,
+    pub skip_entry_delete_confirm: bool,
+    pub has_collection_icon: bool,
     /// An editor session, an import or a file dialog is open, so batch mode cannot start.
     pub batch_blocked: bool,
     pub can_move_up: bool,
@@ -259,6 +265,13 @@ fn view_submenu(ctx: &MenuContext, locale: crate::i18n::Locale, alloc: &mut Menu
                 check(ctx.show_icon_labels, '\u{e8d2}'),
             )
             .disabled(!grid),
+        alloc
+            .action(
+                s("单行图标名称", "Single-Line Icon Labels"),
+                MenuCommand::ToggleSingleLineIconLabels,
+                check(ctx.single_line_icon_labels, '\u{e8d2}'),
+            )
+            .disabled(!grid || !ctx.show_icon_labels),
         MenuItem::separator(),
         alloc.action(
             s("平铺卡片 · 多列", "Tile Cards · Grid"),
@@ -625,7 +638,12 @@ fn item_menu(
 
     if !ctx.linked_target {
         items.push(MenuItem::separator());
-        items.push(alloc.action(s("删除…", "Delete…"), MenuCommand::DeleteEntry, '\u{e74d}'));
+        let delete_label = if ctx.skip_entry_delete_confirm {
+            s("删除", "Delete")
+        } else {
+            s("删除…", "Delete…")
+        };
+        items.push(alloc.action(delete_label, MenuCommand::DeleteEntry, '\u{e74d}'));
     }
     items
 }
@@ -663,6 +681,18 @@ fn collection_menu(
         MenuCommand::RenameCollection,
         '\u{e70f}',
     ));
+    items.push(alloc.action(
+        s("设置图标…", "Set Icon…"),
+        MenuCommand::SetCollectionIcon,
+        '\u{e91b}',
+    ));
+    if ctx.has_collection_icon {
+        items.push(alloc.action(
+            s("清除图标", "Clear Icon"),
+            MenuCommand::ClearCollectionIcon,
+            '\u{e894}',
+        ));
+    }
     let reorder_children = vec![
         alloc
             .action(
@@ -1069,6 +1099,86 @@ mod tests {
                 }
                 _ => unreachable!(),
             }
+        }
+    }
+
+    #[test]
+    fn delete_label_single_line_toggle_and_collection_icon_commands_follow_context() {
+        let mut ctx = MenuContext {
+            target: Some(MenuEntry { kind: 0 }),
+            layout: LayoutMode::IconGrid,
+            show_icon_labels: true,
+            single_line_icon_labels: true,
+            skip_entry_delete_confirm: false,
+            has_collection_icon: false,
+            ..Default::default()
+        };
+
+        // Delete entry ellipsis reflects skip_entry_delete_confirm.
+        let label_of = |kind, ctx: &MenuContext, want| {
+            let menu = build_for_locale(kind, ctx, crate::i18n::Locale::EnUs);
+            let mut found = None;
+            walk(&menu.items, &mut |item| {
+                if menu.resolve(item.command) == Some(want) {
+                    found = Some((item.label.clone(), item.enabled, item.icon));
+                }
+            });
+            found
+        };
+        assert_eq!(
+            label_of(MenuKind::Entry, &ctx, MenuCommand::DeleteEntry)
+                .unwrap()
+                .0,
+            "Delete…"
+        );
+        ctx.skip_entry_delete_confirm = true;
+        assert_eq!(
+            label_of(MenuKind::Entry, &ctx, MenuCommand::DeleteEntry)
+                .unwrap()
+                .0,
+            "Delete"
+        );
+
+        // Single-line icon labels enabled only in IconGrid when show_icon_labels is true.
+        let (lbl, enabled, icon) = label_of(
+            MenuKind::More,
+            &ctx,
+            MenuCommand::ToggleSingleLineIconLabels,
+        )
+        .unwrap();
+        assert_eq!(lbl, "Single-Line Icon Labels");
+        assert!(enabled);
+        assert_eq!(icon, '\u{e73e}');
+
+        ctx.show_icon_labels = false;
+        assert!(
+            !label_of(
+                MenuKind::More,
+                &ctx,
+                MenuCommand::ToggleSingleLineIconLabels
+            )
+            .unwrap()
+            .1
+        );
+        ctx.show_icon_labels = true;
+        ctx.layout = LayoutMode::Tile;
+        assert!(
+            !label_of(
+                MenuKind::More,
+                &ctx,
+                MenuCommand::ToggleSingleLineIconLabels
+            )
+            .unwrap()
+            .1
+        );
+
+        // Collection icon menu items.
+        for kind in [MenuKind::Group, MenuKind::Category] {
+            ctx.has_collection_icon = false;
+            assert!(label_of(kind, &ctx, MenuCommand::SetCollectionIcon).is_some());
+            assert!(label_of(kind, &ctx, MenuCommand::ClearCollectionIcon).is_none());
+            ctx.has_collection_icon = true;
+            assert!(label_of(kind, &ctx, MenuCommand::ClearCollectionIcon).is_some());
         }
     }
 }

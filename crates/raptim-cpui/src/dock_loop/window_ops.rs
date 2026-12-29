@@ -1274,7 +1274,7 @@ impl CpuiApp {
             }
             let strip = self.edge_strip_px();
             let hotzone = anchor.reveal_hotzone(strip);
-            let pointer_inside = docking::contains(r, cursor) || docking::contains(hotzone, cursor);
+            let pointer_inside = docking::contains(r, cursor) || hotzone.contains(cursor);
             let collapsed = self.phase.is_collapsed();
             if edge_paused {
                 self.edge_hold.refresh_pending(now);
@@ -1609,7 +1609,7 @@ impl CpuiApp {
             let strip = self.edge_strip_px();
             let hotzone = anchor.reveal_hotzone(strip);
             let pointer_inside =
-                docking::contains(anchor.visible, cursor) || docking::contains(hotzone, cursor);
+                docking::contains(anchor.visible, cursor) || hotzone.contains(cursor);
             let on_resize_border =
                 platform::cursor_on_resize_border(hwnd, cursor, self.main_resize_mask());
             let near_edge = docking::near_expanded_edge(

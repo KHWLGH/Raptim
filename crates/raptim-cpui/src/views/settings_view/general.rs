@@ -244,6 +244,27 @@ pub(super) fn render_general_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &F
             commit(app, draft, SettingErrorTarget::Status, false);
         }
 
+        // Single-line icon labels (icon mode)
+        if let Some(v) = switch_row(
+            ui,
+            palette,
+            i18n::t(
+                "图标名称单行显示（图标模式）",
+                "Single-line icon labels (grid view)",
+            ),
+            Some(i18n::t(
+                "统一行高与间距，超长标题自动省略，悬停可看全称",
+                "Uniform compact rows with ellipsis; hover shows the full name",
+            )),
+            app.settings.single_line_icon_labels,
+            app.settings.show_icon_labels,
+            true,
+        ) {
+            let mut draft = app.settings.clone();
+            draft.single_line_icon_labels = v;
+            commit(app, draft, SettingErrorTarget::Status, false);
+        }
+
         // Waterfall mode (`hide_category_rail`)
         if let Some(v) = switch_row(
             ui,
@@ -352,6 +373,27 @@ pub(super) fn render_general_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &F
             ) {
                 let mut draft = app.settings.clone();
                 draft.launch_on_cursor_screen = v;
+                commit(app, draft, SettingErrorTarget::Status, false);
+            }
+
+            // Skip entry delete confirmation
+            if let Some(v) = switch_row(
+                ui,
+                palette,
+                i18n::t(
+                    "删除项目时不弹出确认提示",
+                    "Delete items without confirmation",
+                ),
+                Some(i18n::t(
+                    "删除后仍可通过底部提示在 8 秒内撤销；删除分组或分类仍需确认",
+                    "Deleted items can still be undone for 8 seconds; deleting groups or categories still asks to confirm",
+                )),
+                app.settings.skip_entry_delete_confirm,
+                true,
+                true,
+            ) {
+                let mut draft = app.settings.clone();
+                draft.skip_entry_delete_confirm = v;
                 commit(app, draft, SettingErrorTarget::Status, false);
             }
 

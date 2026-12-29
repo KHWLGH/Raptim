@@ -10,6 +10,7 @@
 //! - Inline modals, scrims, 8s Undo toast + 4.2s Status toast (pause-on-hover), broken-launch relocate dialog, full keyboard navigation & layered `Esc`, and `tools_view::render_overlays`
 
 mod chrome;
+pub(crate) use chrome::category_rail_width;
 pub(crate) mod grid;
 mod input;
 mod overlays;
@@ -287,6 +288,7 @@ pub(crate) enum MainModalKind {
     ConfirmSystemAction,
     RelocateEntry,
     DeleteCollection,
+    CollectionIconPicker,
     ConfirmLinkFolder,
     BatchTarget,
     BatchDeleteConfirm,
@@ -309,6 +311,11 @@ pub(crate) enum MainModal {
         relocatable: bool,
     },
     DeleteCollection(DeleteCollectionModal),
+    CollectionIconPicker {
+        id: i64,
+        name: String,
+        error: String,
+    },
     ConfirmLinkFolder(ConfirmLinkModal),
     BatchTarget(BatchTargetModal),
     BatchDeleteConfirm {
@@ -323,6 +330,7 @@ impl MainModal {
             Self::ConfirmSystemAction { .. } => MainModalKind::ConfirmSystemAction,
             Self::RelocateEntry { .. } => MainModalKind::RelocateEntry,
             Self::DeleteCollection(_) => MainModalKind::DeleteCollection,
+            Self::CollectionIconPicker { .. } => MainModalKind::CollectionIconPicker,
             Self::ConfirmLinkFolder(_) => MainModalKind::ConfirmLinkFolder,
             Self::BatchTarget(_) => MainModalKind::BatchTarget,
             Self::BatchDeleteConfirm { .. } => MainModalKind::BatchDeleteConfirm,
