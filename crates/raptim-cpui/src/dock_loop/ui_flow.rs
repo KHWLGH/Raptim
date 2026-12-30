@@ -338,6 +338,66 @@ fn pump_while_hidden(h: &mut ViewHarness) {
 }
 
 #[test]
+fn changing_corner_reveal_area_discards_queued_side_hover() {
+    use cpui::accesskit::{Role, Toggled};
+
+    let mut app = docked_app();
+    app.phase.set_collapsed(true);
+    app.edge_progress = 1.0;
+    app.settings_state.open = true;
+    app.settings_state.page = 1;
+    let mut h = ViewHarness::settings(app, 472.0, 1200.0);
+    // Only the corner choices depend on the hover switch.
+    h.settings.edge_hover_reveal = false;
+    h.frames(2);
+    let choices = h.a11y_nodes_by_role(Role::RadioButton);
+    let choice = |state| {
+        choices
+            .iter()
+            .find(|(_, node)| node.is_disabled() && node.toggled() == Some(state))
+            .expect("corner reveal option disabled with hover off")
+            .0
+    };
+    let tip = choice(Toggled::True);
+    let side = choice(Toggled::False);
+    h.settings.edge_hover_reveal = true;
+    h.frames(2);
+    assert!(h.a11y_click(side));
+    h.defer_control(|app, ctrl| {
+        let config = app.edge_watch_config(ctrl).unwrap();
+        assert!(config.hotzone.secondary.is_some());
+    });
+    h.pump_update();
+    assert!(!h.store.settings().unwrap().corner_reveal_only);
+
+    let old_generation = h.edge_watch_gen;
+    h.frame();
+    assert!(h.a11y_click(tip));
+    h.defer_control(|app, ctrl| {
+        let config = app.edge_watch_config(ctrl).unwrap();
+        assert!(config.hover_enabled);
+        assert!(config.hotzone.secondary.is_none());
+    });
+    h.pump_update();
+    assert!(h.store.settings().unwrap().corner_reveal_only);
+    h.events.send(AppEvent::Native(
+        NativeSignal::EdgeHoverReveal(old_generation),
+        h.policy.ticket(),
+    ));
+    h.pump_update();
+    assert!(h.phase.is_collapsed());
+    assert!(!h.pending_edge_reveal);
+    assert_eq!(h.phase.dock_edge(), Some(Edge::BottomRight));
+
+    h.events.send(AppEvent::Native(
+        NativeSignal::EdgeHoverReveal(h.edge_watch_gen),
+        h.policy.ticket(),
+    ));
+    h.pump_update();
+    assert!(h.pending_edge_reveal);
+}
+
+#[test]
 fn file_drag_over_a_docked_strip_observes_dwell_cancellation_and_focus_policy() {
     let mut app = docked_app();
     app.phase.set_collapsed(true);

@@ -177,7 +177,7 @@ impl CpuiApp {
         let settings = Settings {
             theme_mode: if dark { 2 } else { 1 },
             language: if en { 2 } else { 1 },
-            ..Settings::default()
+            ..Settings::for_new_library()
         };
 
         let mut app = Self {

@@ -77,7 +77,7 @@ Raptim 可以集中管理常用的程序、文件、文件夹、网页、Steam �
     <td width="50%" valign="top">
       <strong>📌 贴边自动收纳与随时呼出</strong><br />
       <sub><code>EDGE DOCK · HOTKEY</code></sub><br /><br />
-      把窗口拖到工作区左边、右边、上边或四角即可停靠（四角停靠支持沿左右停靠边全高悬停呼出），指针离开后自动收起并支持可选「保持贴边/四角收纳位置」。支持全局热键（默认 <code>Ctrl+Alt+Space</code>）、鼠标中键、双击桌面/任务栏空白处、悬停停靠边缘或托盘呼出。
+      把窗口拖到工作区左边、右边、上边或四角即可停靠，指针离开后自动收起。四角停靠可选「仅角落」或「角落及相邻侧边」悬停呼出，也可开启「保持贴边/四角收纳位置」。支持全局热键（默认 <code>Ctrl+Alt+Space</code>）、鼠标中键、双击桌面/任务栏空白处、悬停停靠边缘或托盘呼出。
     </td>
   </tr>
   <tr>
@@ -255,7 +255,7 @@ Raptim 可以集中管理常用的程序、文件、文件夹、网页、Steam �
     </td>
     <td width="50%" align="center">
       <strong>设置 · 贴边收纳与延迟滑块</strong><br />
-      <sub>独立悬停边缘呼出开关，配合滑块、微调与点击重置延迟数值</sub><br /><br />
+      <sub>设置四角停靠呼出范围、露边宽度和悬停呼出与收起延迟</sub><br /><br />
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/previews/dark/settings-edge.png" />
         <source media="(prefers-color-scheme: light)" srcset="docs/previews/light/settings-edge.png" />

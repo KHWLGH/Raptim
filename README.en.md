@@ -77,7 +77,7 @@ Built natively with **Rust**, vendored **CPUI 0.4.0** (CPU software renderer), a
     <td width="50%" valign="top">
       <strong>📌 Edge Auto-Hide &amp; Flexible Summon</strong><br />
       <sub><code>EDGE DOCK · HOTKEY</code></sub><br /><br />
-      Drag the launcher to the left, right or top edge, or any corner of the work area (corner docks reveal along the full docked left/right edge), with optional <strong>Keep docked edge/corner position</strong> on summon. Summon via global hotkey (<code>Ctrl+Alt+Space</code> by default), middle-click, double-clicking blank desktop/taskbar space, edge hover, or tray.
+      Drag the launcher to the left, right or top edge or any corner of the work area. For corner docks, choose <strong>Corner only</strong> or <strong>Corner + side</strong> for hover reveal. You can also keep the docked position when summoning via hotkey (<code>Ctrl+Alt+Space</code> by default), middle-click, double-clicking blank desktop/taskbar space, or the tray.
     </td>
   </tr>
   <tr>
@@ -255,7 +255,7 @@ Built natively with **Rust**, vendored **CPUI 0.4.0** (CPU software renderer), a
     </td>
     <td width="50%" align="center">
       <strong>Settings · Edge Auto-Hide &amp; Delay Sliders</strong><br />
-      <sub>Dedicated hover-to-reveal switch paired with sliders, steppers, and click-to-reset values</sub><br /><br />
+      <sub>Choose the corner reveal area, strip width, and hover and collapse delays</sub><br /><br />
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/previews/en/dark/settings-edge.png" />
         <source media="(prefers-color-scheme: light)" srcset="docs/previews/en/light/settings-edge.png" />

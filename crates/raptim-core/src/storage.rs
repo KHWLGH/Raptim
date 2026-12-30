@@ -126,7 +126,7 @@ impl Store {
             )?;
             tx.execute(
                 "INSERT INTO settings VALUES(1, ?1)",
-                [serde_json::to_string(&Settings::default())?],
+                [serde_json::to_string(&Settings::for_new_library())?],
             )?;
             tx.commit()?;
         }

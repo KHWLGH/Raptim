@@ -263,7 +263,7 @@ cargo run --release --locked --example ui_preview -- --help
   - `raptim-icons-vec` / `raptim-cpui` / `tests/compat_v023` / `examples/ui_preview`：42 项系统功能矢量路径构建与 `cpui-render` 光栅化检验、CPUI 壳层缩放与 4 项 Windows 补丁参数校验、视图逻辑与离屏渲染冒烟、v0.2.3 SQLite v2 / 旧 JSON v2 / 严格 `deny_unknown_fields` / OS 路径回归契约，以及无头预览 CLI、WIC 编码与画框合成。
   - `gestures` / `diagnostics` / `platform` / `zip_read`：180 ms/12 DIP 拖拽防误触、IME 组合保护、最长前缀优先日志脱敏与按行半段截断、WIC 编解码与预乘 Alpha 重采样、纯 Rust ZIP/DEFLATE/CRC-32 解包与白名单校验、SHA-256 与原地更新按次暂存隔离/回滚/精确进程名清理、软件发现/图标提取、`IDropTarget` 效果协商与 `text/x-moz-url` 解析、Fluent 菜单 `MFT_SEPARATOR` 标记、保护判定与 `SPI_SETWORKAREA` → `DisplayChanged` 路由、`.lnk` `%VAR%` 工作目录展开与 `.url` 快捷方式导出、网页图标标签解析与状态校验、`ShellExecuteExW` 前网址净化、`save_window` 相位守卫、120 ms 保护评估尾部节流与关联同步代际校验。
 - **需人工真机验收的边界**：
-  - 混合贴边隐藏与 Raw Input 悬停呼出：验证常态收起/展开无圆角跳变与提示条闪跳、未固定贴边态点击 `×` 或 `Alt+F4` 收回停靠边缘、任务栏邻近底角（`6 OS-DIP` 延伸至 `rcMonitor`）悬停展开且不误收起、`NonRudeHWND`/无边框最大化不再误触发全屏拦截，以及远程桌面（RDP）下 `32 ms` `SetTimer` 回退与 `--silent` 兜底提示条表现。
+  - 混合贴边隐藏与 Raw Input 悬停呼出：验证常态收起/展开无圆角跳变与提示条闪跳、未固定贴边态点击 `×` 或 `Alt+F4` 收回停靠边缘、四角停靠时「仅角落」只在对应角尖展开、「角落及相邻侧边」也可在原面板高度中点贴边展开，任务栏邻近底角（`14 OS-DIP` 延伸至 `rcMonitor`）悬停展开且不误收起、`NonRudeHWND`/无边框最大化不再误触发全屏拦截，以及远程桌面（RDP）下 `32 ms` `SetTimer` 回退与 `--silent` 兜底提示条表现。
   - 双击桌面空白处与双击任务栏空白处呼出/隐藏：验证桌面图标、任务栏按钮与系统托盘双击均不受拦截影响，且严格保护态与热键录制期间鼠标钩子及后台 UIA 线程状态正常。
   - 「保持贴边/四角收纳位置」开关：配合「屏幕居中 / 跟随光标」呼出并常规隐藏后应经保护策略门控回到原收纳边或角；贴边态执行「快捷键」等需释焦项目应先真正隐藏交还前台焦点、完成后无焦点恢复收纳条；手动拖离边缘、重停靠或关闭开关应更新/清除停靠锚点。
   - 网格框选多选、整批拖拽与独立视图：卡片缝隙/空白处左键框选（`Ctrl` 叠加、`Esc` 取消、`Delete` 批量确认、瀑布流吸顶标题不穿透）、跨分组/跨分类整批原子移动（`Ctrl` 复制及重名冲突回滚）、非网格空白区左键拖窗与窗口缩放边互不冲突，以及各分类独立视图记忆与「重置各分类独立视图」。

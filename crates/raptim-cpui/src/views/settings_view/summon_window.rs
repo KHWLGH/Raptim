@@ -449,6 +449,26 @@ pub(super) fn render_summon_window_tab(
                     commit(app, draft, SettingErrorTarget::Status, false);
                 }
 
+                let scope_label = i18n::t("四角停靠呼出范围", "Corner reveal area");
+                let mut corner_only = app.settings.corner_reveal_only;
+                ui_helpers::setting_row_210(ui, palette, scope_label, None, true, &mut |ui| {
+                    ui.row().w_fill().disabled(!hover_reveal).children(|ui| {
+                        if ui
+                            .segmented(&mut corner_only)
+                            .w_fill()
+                            .aria_label(scope_label)
+                            .children(|g| {
+                                g.item(true, i18n::t("仅角落", "Corner only"));
+                                g.item(false, i18n::t("角落及相邻侧边", "Corner + side"));
+                            })
+                        {
+                            let mut draft = app.settings.clone();
+                            draft.corner_reveal_only = corner_only;
+                            commit(app, draft, SettingErrorTarget::Status, false);
+                        }
+                    });
+                });
+
                 let applied_reveal = app.settings.edge_reveal_delay_ms;
                 if let Some(next_ms) = delay_slider_row(
                     ui,

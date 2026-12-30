@@ -1469,6 +1469,9 @@ pub struct Settings {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keep_dock_on_summon: bool,
     pub edge_hover_reveal: bool,
+    /// Omit false so existing libraries retain the 0.3.11 side trigger (#25).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub corner_reveal_only: bool,
     pub edge_strip_visible: bool,
     pub edge_strip_width_px: u32,
     pub edge_reveal_delay_ms: u32,
@@ -1521,6 +1524,15 @@ impl Settings {
     pub const HOVER_DELAY_MIN_MS: u32 = 100;
     pub const HOVER_DELAY_MAX_MS: u32 = 2000;
     pub const HOVER_DELAY_STEP_MS: u32 = 50;
+
+    /// New libraries start with the smaller corner target. Existing settings and backups
+    /// that lack this preference use the serialization default instead.
+    pub fn for_new_library() -> Self {
+        Self {
+            corner_reveal_only: true,
+            ..Self::default()
+        }
+    }
 
     pub fn effective_edge_hide(&self) -> bool {
         self.edge_hide || self.legacy_corner_enabled
@@ -1669,6 +1681,7 @@ impl Default for Settings {
             edge_hide: true,
             keep_dock_on_summon: false,
             edge_hover_reveal: true,
+            corner_reveal_only: false,
             edge_strip_visible: true,
             edge_strip_width_px: 1,
             edge_reveal_delay_ms: Self::DEFAULT_EDGE_REVEAL_DELAY_MS,

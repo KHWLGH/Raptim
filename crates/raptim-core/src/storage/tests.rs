@@ -828,6 +828,7 @@ fn ui_scale_setting_validation_and_legacy_json_defaults() {
 fn summon_and_edge_settings_roundtrip_and_validation() {
     let mut store = Store::open(Path::new(":memory:")).unwrap();
     let mut settings = store.settings().unwrap();
+    assert!(settings.corner_reveal_only);
     settings.hotkey_enabled = false;
     settings.summon_position = Some(Settings::SUMMON_POSITION_CURSOR_SCREEN);
     settings.middle_click_summon = true;
@@ -860,6 +861,14 @@ fn summon_and_edge_settings_roundtrip_and_validation() {
 
     let exported = serde_json::to_vec(&store.export().unwrap()).unwrap();
     store.save_settings(&Settings::default()).unwrap();
+    assert!(!store.settings().unwrap().corner_reveal_only);
+    let payload: String = store
+        .conn
+        .query_row("SELECT payload FROM settings WHERE id=1", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert!(!payload.contains("corner_reveal_only"));
     store
         .restore(&serde_json::from_slice(&exported).unwrap())
         .unwrap();
@@ -877,6 +886,7 @@ fn summon_and_edge_settings_roundtrip_and_validation() {
     );
     assert_eq!(restored.edge_reveal_delay_ms, 450);
     assert!(!restored.edge_hover_reveal);
+    assert!(restored.corner_reveal_only);
     assert!(!restored.show_icon_labels);
     assert!(restored.tile_view);
     assert!(restored.launch_on_cursor_screen);
@@ -906,6 +916,7 @@ fn summon_and_edge_settings_roundtrip_and_validation() {
         );
         assert_eq!(legacy.edge_reveal_delay_ms, 120);
         assert!(legacy.edge_hover_reveal);
+        assert!(!legacy.corner_reveal_only);
         assert!(legacy.show_icon_labels);
         assert!(!legacy.tile_view);
         assert!(!legacy.launch_on_cursor_screen);

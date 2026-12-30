@@ -80,46 +80,35 @@ impl CpuiApp {
         }
     }
 
-    /// Reconciles the decoupled `EdgeWatcher` (Raw Input hover sensor + fallback `EdgeStrip`
-    /// shown only while `WINDOW_MAIN` is unopened on `--silent` or hidden after protection).
-    pub fn sync_edge_watcher(&mut self, app: &AppControl<'_>) {
-        let want = if self.settings.effective_edge_hide()
-            && self.policy.protection() == Protection::Normal
-            && let Some(anchor) = self.phase.dock_anchor()
+    pub(super) fn edge_watch_config(&self, app: &AppControl<'_>) -> Option<EdgeWatchConfig> {
+        let at_rest = self.phase.is_collapsed() && self.edge_motion.is_none();
+        if !self.settings.effective_edge_hide()
+            || self.policy.protection() != Protection::Normal
+            || !(at_rest || self.pending_edge_reveal)
         {
-            let strip = self.edge_strip_px();
-            if self.pending_edge_reveal {
-                Some(EdgeWatchConfig {
-                    generation: self.edge_watch_gen,
-                    hotzone: anchor.reveal_hotzone(strip),
-                    hover_enabled: false,
-                    reveal_delay_ms: self.settings.edge_reveal_delay_ms,
-                    strip_rect: anchor.strip_rect(strip),
-                    edge: anchor.edge,
-                    dark: platform::resolve_dark_mode(self.settings.theme_mode),
-                    os_scale_x100: (anchor.os_scale * 100.0).round().clamp(50.0, 400.0) as u16,
-                })
-            } else if self.phase.is_collapsed() && self.edge_motion.is_none() {
-                Some(EdgeWatchConfig {
-                    generation: self.edge_watch_gen,
-                    hotzone: anchor.reveal_hotzone(strip),
-                    hover_enabled: self.settings.edge_hover_reveal,
-                    reveal_delay_ms: self.settings.edge_reveal_delay_ms,
-                    strip_rect: if self.is_main_visible(app) {
-                        None
-                    } else {
-                        anchor.strip_rect(strip)
-                    },
-                    edge: anchor.edge,
-                    dark: platform::resolve_dark_mode(self.settings.theme_mode),
-                    os_scale_x100: (anchor.os_scale * 100.0).round().clamp(50.0, 400.0) as u16,
-                })
+            return None;
+        }
+        let anchor = self.phase.dock_anchor()?;
+        let strip = self.edge_strip_px();
+        Some(EdgeWatchConfig {
+            generation: self.edge_watch_gen,
+            hotzone: anchor.reveal_hotzone_for_scope(strip, self.settings.corner_reveal_only),
+            hover_enabled: self.settings.edge_hover_reveal && !self.pending_edge_reveal,
+            reveal_delay_ms: self.settings.edge_reveal_delay_ms,
+            strip_rect: if self.pending_edge_reveal || !self.is_main_visible(app) {
+                anchor.strip_rect(strip)
             } else {
                 None
-            }
-        } else {
-            None
-        };
+            },
+            edge: anchor.edge,
+            dark: platform::resolve_dark_mode(self.settings.theme_mode),
+            os_scale_x100: (anchor.os_scale * 100.0).round().clamp(50.0, 400.0) as u16,
+        })
+    }
+
+    /// Reconciles the Raw Input hover sensor and the fallback strip used during cold reveals.
+    pub fn sync_edge_watcher(&mut self, app: &AppControl<'_>) {
+        let want = self.edge_watch_config(app);
         if let Some(watcher) = &mut self.edge_watcher {
             watcher.configure(want);
         }
@@ -627,8 +616,11 @@ impl CpuiApp {
             return;
         }
         if !self.ensure_main_window_open(app) {
-            self.pending_main_ready.push(Box::new(|this, ctrl| {
-                this.reveal_hovered_edge_ready(ctrl);
+            let generation = self.edge_watch_gen;
+            self.pending_main_ready.push(Box::new(move |this, ctrl| {
+                if generation == this.edge_watch_gen {
+                    this.reveal_hovered_edge_ready(ctrl);
+                }
             }));
             return;
         }
@@ -1273,8 +1265,7 @@ impl CpuiApp {
                 return true;
             }
             let strip = self.edge_strip_px();
-            let hotzone = anchor.reveal_hotzone(strip);
-            let pointer_inside = docking::contains(r, cursor) || hotzone.contains(cursor);
+            let hotzone = anchor.reveal_hotzone_for_scope(strip, self.settings.corner_reveal_only);
             let collapsed = self.phase.is_collapsed();
             if edge_paused {
                 self.edge_hold.refresh_pending(now);
@@ -1287,8 +1278,11 @@ impl CpuiApp {
                 self.edge_leave_since = None;
                 self.dock_had_focus = false;
                 let button_down = platform::any_mouse_button_down();
+                // A shrinking corner window can leave most of its old footprint empty.
+                let corner_only = edge.is_corner() && self.settings.corner_reveal_only;
                 if self.edge_motion.is_some()
-                    && (pointer_inside
+                    && (hotzone.contains(cursor)
+                        || (!corner_only && docking::contains(r, cursor))
                         || geometry.is_some_and(|(actual, _)| {
                             docking::contains(actual, cursor)
                                 && docking::contains(anchor.work, cursor)
@@ -1300,6 +1294,7 @@ impl CpuiApp {
                     ui_changed = true;
                 }
             } else {
+                let pointer_inside = docking::contains(r, cursor) || hotzone.contains(cursor);
                 let focused = platform::app_has_focus();
                 if focused {
                     self.dock_had_focus = true;
@@ -1607,7 +1602,7 @@ impl CpuiApp {
             let guard = self.auto_hide_guard(app);
             let cursor = platform::cursor();
             let strip = self.edge_strip_px();
-            let hotzone = anchor.reveal_hotzone(strip);
+            let hotzone = anchor.reveal_hotzone_for_scope(strip, self.settings.corner_reveal_only);
             let pointer_inside =
                 docking::contains(anchor.visible, cursor) || hotzone.contains(cursor);
             let on_resize_border =
@@ -2616,6 +2611,12 @@ impl CpuiApp {
             }
         }
 
+        if self.settings.corner_reveal_only != previous.corner_reveal_only
+            && self.phase.dock_edge().is_some_and(Edge::is_corner)
+        {
+            // Discard queued hover notifications from the previous corner hotzone.
+            self.edge_watch_gen = self.edge_watch_gen.wrapping_add(1);
+        }
         let edge_tuning_changed = self.settings.edge_strip_visible != previous.edge_strip_visible
             || self.settings.edge_strip_width_px != previous.edge_strip_width_px
             || self.settings.edge_hover_reveal != previous.edge_hover_reveal

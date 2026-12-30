@@ -121,6 +121,21 @@ impl DockAnchor {
         )
     }
 
+    /// The primary zone is the tip for a corner and the whole docked span for a plain edge.
+    pub fn reveal_hotzone_for_scope(&self, strip: i32, corner_only: bool) -> RevealHotzone {
+        if !corner_only {
+            return self.reveal_hotzone(strip);
+        }
+        RevealHotzone::single(reveal_hotzone_for_monitor(
+            self.edge,
+            self.visible,
+            self.work,
+            self.monitor_bounds,
+            strip,
+            self.os_scale,
+        ))
+    }
+
     pub fn strip_rect(&self, strip: i32) -> Option<Rect> {
         strip_rect(self.edge, self.visible, self.work, strip)
     }
@@ -647,7 +662,7 @@ pub fn reveal_hotzone_for_monitor(
     }
 }
 
-/// Composite hover trigger zone for edge/corner auto-hide. Corner docks pair the corner tip
+/// Composite hover trigger zone for edge/corner auto-hide. Corner docks can pair the corner tip
 /// (`primary`, extended to physical monitor edges behind a taskbar) with the docked side edge
 /// (`secondary`, full panel height at side thickness) without expanding across horizontal bars.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1364,6 +1379,20 @@ mod tests {
                 let side_region =
                     reveal_hotzone_region(Edge::Right, right, work, bounds, strip, scale);
                 assert_eq!(side_region, RevealHotzone::single(side_zone));
+                for edge in [Edge::Left, Edge::Right, Edge::Top] {
+                    let anchor = DockAnchor::with_monitor_bounds(
+                        edge,
+                        right,
+                        work,
+                        bounds,
+                        scale,
+                        String::new(),
+                    );
+                    assert_eq!(
+                        anchor.reveal_hotzone_for_scope(strip, true),
+                        anchor.reveal_hotzone_for_scope(strip, false)
+                    );
+                }
 
                 let corner_zone = reveal_hotzone_for_monitor(
                     Edge::BottomRight,
@@ -1382,8 +1411,7 @@ mod tests {
                     (bounds.x + bounds.width - 1, bounds.y + bounds.height - 1)
                 ));
 
-                // All 4 corners include the full-panel-height docked side strip without expanding
-                // horizontally along the top or bottom bar.
+                // The optional side strip follows the panel height on all four corners.
                 let side_thick = strip.max(min_side);
                 let corner_thick = strip.max(min_corner);
                 for (corner, is_left, is_top) in [
@@ -1405,7 +1433,7 @@ mod tests {
                         scale,
                         r"\\.\DISPLAY1".into(),
                     );
-                    let region = anchor.reveal_hotzone(strip);
+                    let region = anchor.reveal_hotzone_for_scope(strip, false);
                     assert_eq!(
                         region,
                         reveal_hotzone_region(corner, anchor.visible, work, bounds, strip, scale)
@@ -1438,6 +1466,12 @@ mod tests {
                     } else {
                         bounds.y + bounds.height - 1
                     };
+
+                    let tip = anchor.reveal_hotzone_for_scope(strip, true);
+                    assert_eq!(tip, RevealHotzone::single(region.primary));
+                    assert!(tip.contains((edge_x, physical_corner_y)));
+                    assert!(!tip.contains((edge_x, mid_y)));
+                    assert!(!tip.contains((edge_x, upper_side_y)));
 
                     // Triggers along the full panel height on the docked side edge and behind taskbar.
                     assert!(region.contains((edge_x, mid_y)));
@@ -1541,6 +1575,18 @@ mod tests {
         assert!(neg_region.contains((-1872, 300)));
         assert!(!neg_region.contains((-1866, 300)));
         assert!(!neg_region.contains((-1920, 540)));
+        let neg_anchor = DockAnchor::with_monitor_bounds(
+            Edge::TopLeft,
+            neg_tl,
+            neg_work,
+            neg_bounds,
+            1.0,
+            String::new(),
+        );
+        let tip = neg_anchor.reveal_hotzone_for_scope(1, true);
+        assert!(tip.contains((-1920, 0)));
+        assert!(!tip.contains((-1920, 300)));
+        assert!(!tip.contains((-1921, 0)));
 
         // DockAnchor preserves its edge and realigns cleanly when work area or DPI shifts.
         let anchor = DockAnchor::with_monitor_bounds(
