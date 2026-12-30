@@ -272,9 +272,9 @@ Built natively with **Rust**, vendored **CPUI 0.4.0** (CPU software renderer), a
 
 ## Performance & Lightweight Benchmarks
 
-**Raptim 0.3.11 for Windows x64** ships as a **2.54 MiB ZIP** containing a **4.97 MiB EXE**, the license and third-party notices.
+**Raptim 0.3.12 for Windows x64** ships as a **2.55 MiB ZIP** containing a **4.98 MiB EXE**, the license and third-party notices.
 
-The runtime figures below are retained from the 0.3.10 Release benchmark (not re-measured for 0.3.11), run on December 27, 2026 against synthetic data on an Intel Core Ultra 9 285H. The silent startup figures are medians of six launches. The other figures are medians of five benchmark runs.
+The runtime figures below are retained from the 0.3.10 Release benchmark, run on December 27, 2026 against synthetic data on an Intel Core Ultra 9 285H. The silent startup figures are medians of six launches. The other figures are medians of five benchmark runs.
 
 | Measurement | Result | Workload |
 | --- | ---: | --- |
@@ -309,7 +309,7 @@ flowchart LR
 
 | Layer | Choice | Rationale |
 | --- | --- | --- |
-| Language & workspace | Rust 1.92+ (Edition 2024) multi-crate workspace | Split into thin root `raptim`, zero-UI `raptim-core`, compile-time vector icons `raptim-icons-vec`, and `raptim-cpui` frontend; release builds use `opt-level = "z"`, `lto = true`, `strip = true`, and `--remap-path-prefix` for a 4.97 MiB single `.exe`. |
+| Language & workspace | Rust 1.92+ (Edition 2024) multi-crate workspace | Split into thin root `raptim`, zero-UI `raptim-core`, compile-time vector icons `raptim-icons-vec`, and `raptim-cpui` frontend; release builds use `opt-level = "z"`, `lto = true`, `strip = true`, and `--remap-path-prefix` for a 4.98 MiB single `.exe`. |
 | UI & renderer | Vendored CPUI 0.4.0 & `cpui-render 0.4.0` (`Apache-2.0`, CPU software renderer, `winit` 0.30, `softbuffer`, `AccessKit`, custom Fluent theme) | Pure-Rust immediate-mode CPU rendering with zero WebView/Electron overhead and no resident GPU VRAM/shader cache; `vendor/cpui` and `vendor/cpui-render` carry Windows integration patches, explicit SSE2 blending, pixel-shift scrolling, zero-scan font loading, idle DIB/cache purge, and `&mut dyn` de-monomorphization. |
 | Icons & imaging | Windows native WIC + pure-Rust resampler + `raptim-icons-vec` | Decodes PNG/JPEG/ICO and encodes 128 px PNGs via Windows WIC without the `image` crate; all 42 Lucide `SystemAction` SVGs compile down to a fixed-point vector command stream (**6.15 KiB** `.rodata`, rasterized via font-free `VectorRasterizer`, zero `resvg`). |
 | Local storage | `rusqlite` (embedded SQLite, WAL mode) | Single-file database holds all configuration, collections, and icons without external services; `.cargo/config.toml` trims unused FTS/RTree/JSON1 SQLite modules to keep binary size down. |
@@ -322,11 +322,11 @@ For module layout, threading model, and Win32/DWM boundaries, see [Architecture]
 
 ### Download Pre-built Binary
 
-Download `Raptim-0.3.11-windows-x64.zip` and `SHA256SUMS.txt` from the same [GitHub release](https://github.com/KHWLGH/Raptim/releases). Run `Get-FileHash .\Raptim-0.3.11-windows-x64.zip -Algorithm SHA256` in the download folder. Compare the hash with the entry for that filename, ignoring case. If they match, extract the ZIP and run `raptim.exe`. By default, Raptim stores its data in `raptim.db` next to the executable.
+Download `Raptim-0.3.12-windows-x64.zip` and `SHA256SUMS.txt` from the same [GitHub release](https://github.com/KHWLGH/Raptim/releases). Run `Get-FileHash .\Raptim-0.3.12-windows-x64.zip -Algorithm SHA256` in the download folder. Compare the hash with the entry for that filename, ignoring case. If they match, extract the ZIP and run `raptim.exe`. By default, Raptim stores its data in `raptim.db` next to the executable.
 
-**Upgrading**  Version 0.3.11 opens 0.3.10 databases directly. Back up your database first. In 0.3.5 through 0.3.10, go to **Settings → Data & About**, check for updates and select **Update now**. For a manual upgrade, quit Raptim from the tray before replacing `raptim.exe`.
+**Upgrading**  Version 0.3.12 opens 0.3.11 databases directly. Back up your database first. In 0.3.5 through 0.3.11, go to **Settings → Data & About**, check for updates and select **Update now**. For a manual upgrade, quit Raptim from the tray before replacing `raptim.exe`.
 
-**Rolling back**  Version 0.3.10 rejects databases with **Delete items without confirmation**, **Single-line icon labels** (including per-category overrides), or group and category icons (including presets). Use a pre-upgrade backup. To keep newer items, clear these settings on a copy of the current database. See [Rolling back to an earlier version](docs/en/USAGE.md#rolling-back-to-an-earlier-version).
+**Rolling back**  Version 0.3.11 cannot read a database with **Corner only** enabled. Use a pre-upgrade backup or open a copy of the current database in 0.3.12 and set **Corner reveal area** to **Corner + side**. See [Rolling back to an earlier version](docs/en/USAGE.md#rolling-back-to-an-earlier-version).
 
 ### Build from Source
 
@@ -360,7 +360,7 @@ The compiled executable is placed at `target/release/raptim.exe`. Supported laun
 | [Architecture](docs/en/ARCHITECTURE.md) | Module layout, threading & events, SQLite schema, `dup_key` deduplication, policy state machine, and Win32/DWM boundaries |
 | [Development & Build](docs/en/DEVELOPMENT.md) | Environment setup, Cargo/SQLite build config, headless verification gate, preview generator, tests, and changelog workflow |
 | [Performance & Boundaries](docs/en/PERFORMANCE.md) | Storage and startup benchmarks, icon cache budget, edge frame-write findings, and rejected optimizations |
-| [Changelog](CHANGELOG.md) | Release index (`zh-CN` & `en-US`; latest [0.3.11](changelog/0.3.11/en-US.md)) |
+| [Changelog](CHANGELOG.md) | Release index (`zh-CN` & `en-US`; latest [0.3.12](changelog/0.3.12/en-US.md)) |
 | [License (Apache-2.0)](LICENSE) · [Third-Party Notices](THIRD_PARTY_NOTICES.md) | Full Apache License 2.0 text, direct dependency license review, and asset attribution |
 
 <details>

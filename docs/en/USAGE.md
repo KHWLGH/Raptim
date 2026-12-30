@@ -2,7 +2,7 @@
 
 # Usage Guide
 
-This guide covers Raptim 0.3.11, including its CLI flags, daily interactions, keyboard shortcuts, settings, and database backup and restore. For internal design details see [Architecture](ARCHITECTURE.md); for build and verify instructions see [Development & Build](DEVELOPMENT.md).
+This guide covers Raptim 0.3.12, including its CLI flags, daily interactions, keyboard shortcuts, settings, and database backup and restore. For internal design details see [Architecture](ARCHITECTURE.md); for build and verify instructions see [Development & Build](DEVELOPMENT.md).
 
 - [Getting Started and CLI Flags](#getting-started-and-cli-flags)
 - [Window Layout & Browsing](#window-layout--browsing)
@@ -213,19 +213,20 @@ Settings uses a compact single-header, grouped-card layout (`472 × 492` default
 
 ### Rolling back to an earlier version
 
-**Going from a development build to 0.3.11 or earlier**  **Corner only** saves a `corner_reveal_only` field that older versions reject. Use a pre-upgrade backup or open a copy of the library in the development build. Under **Settings → Window**, set **Corner reveal area** to **Corner + side** to remove the field when the setting is saved. If the control is hidden or disabled, enable **Edge & corner auto-hide** and **Hover to reveal** first.
+**Going from 0.3.12 to 0.3.11 or earlier**  **Corner only** saves a `corner_reveal_only` field that older versions reject. Use a pre-upgrade backup or open a copy of the library in 0.3.12. Under **Settings → Window**, set **Corner reveal area** to **Corner + side** to remove the field when the setting is saved. If the control is hidden or disabled, enable **Edge & corner auto-hide** and **Hover to reveal** first.
 
-Version 0.3.11 opens 0.3.10 databases directly. When you roll back, the older version checks settings and items even though both versions use SQLite `user_version = 2`. A single unsupported field or item can prevent both opening the database and restoring a backup.
+Version 0.3.12 opens 0.3.11 and 0.3.10 databases directly. When you roll back, the older version checks settings and items even though all three versions use SQLite `user_version = 2`. A single unsupported field or item can prevent both opening the database and restoring a backup.
 
 | Target version | Data the older version rejects |
 | --- | --- |
-| 0.3.10 | **Delete items without confirmation** or **Single-line icon labels** enabled, a saved single-line label override for a group or category, or any group or category icon, including built-in presets and local images. |
+| 0.3.11 | **Corner reveal area** set to **Corner only**. |
+| 0.3.10 | All of the above, plus **Delete items without confirmation** or **Single-line icon labels** enabled, a saved single-line label override for a group or category, or any group or category icon, including built-in presets and local images. |
 | 0.3.9 | All of the above, plus app links such as `steam://`. This version accepts only HTTP(S) web links. |
 | Earlier versions such as 0.1.6 | Newer item types and settings may also be incompatible. Use a backup created by the target version. |
 
 **Use a pre-upgrade backup**
 
-1. In 0.3.11, open **Settings → Data & About** and note your original data folder. Use **Backup database** to save the current library under a separate name so you keep any items added or edited since the upgrade. Quit from the system tray.
+1. In 0.3.12, open **Settings → Data & About** and note your original data folder. Use **Backup database** to save the current library under a separate name so you keep any items added or edited since the upgrade. Quit from the system tray.
 2. Find a `.db` backup made by the version you want to run. If you last used **Update now** to upgrade from that version, you can use `raptim-pre-update-backup.db` in the original data folder. Each in-place update replaces this snapshot. For manual upgrades, make your own backup.
 3. **Copy** the pre-upgrade backup into a new, empty folder and name the copy `raptim.db`. Download the target version from GitHub Releases and extract it into a separate folder. Open PowerShell in the older executable’s folder and run the following command, replacing the example path with the folder containing the database copy.
 
@@ -233,17 +234,18 @@ Version 0.3.11 opens 0.3.10 databases directly. When you roll back, the older ve
    .\raptim.exe --data-dir "D:\RaptimRollback"
    ```
 
-4. Check your groups, items and settings. Relative paths resolve from the copy’s folder, so check target files and working directories. Keep using the same command to run the older version. If it fails to open the copy, quit any running instance from the tray and reopen the original data folder with 0.3.11.
+4. Check your groups, items and settings. Relative paths resolve from the copy’s folder, so check target files and working directories. Keep using the same command to run the older version. If it fails to open the copy, quit any running instance from the tray and reopen the original data folder with 0.3.12.
 
 **Use a copy of the current library with 0.3.10**
 
-If you have no pre-upgrade backup or want to use newer items in 0.3.10, copy the current backup from step 1 into a new, empty folder as `raptim.db`. First run the command above from the **0.3.11** executable’s folder. Confirm that **Data & About** shows the copy’s folder before making any changes.
+If you have no pre-upgrade backup or want to use newer items in 0.3.10, copy the current backup from step 1 into a new, empty folder as `raptim.db`. First run the command above from the **0.3.12** executable’s folder. Confirm that **Data & About** shows the copy’s folder before making any changes.
 
+- Under **Settings → Window**, set **Corner reveal area** to **Corner + side**.
 - Under **Settings → General → Launch & System**, turn off **Delete items without confirmation**.
 - Under **Settings → General → View**, turn off **Single-line icon labels (grid view)**. If the switch is disabled, turn on **Show icon labels** first. Clear any group or category override for single-line labels, even one saved as off. **Reset per-category views** clears all overrides, including view mode and icon size.
 - Right-click each group and category with an assigned icon and choose **Clear Icon**.
 
-Once the changes are saved, quit 0.3.11 from the tray. Run the same command from the **0.3.10** executable’s folder and check the edited copy as in step 4. Keep the original database and backup separate from the edited copy.
+Once the changes are saved, quit 0.3.12 from the tray. Run the same command from the **0.3.10** executable’s folder and check the edited copy as in step 4. Keep the original database and backup separate from the edited copy.
 
 ## File & Log Formats
 

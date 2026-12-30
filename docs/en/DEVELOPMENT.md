@@ -102,7 +102,7 @@ The gate prints Cargo output as it arrives and stops at the first failure, keepi
 Run from the repository root. `-TargetDir` selects the Cargo build directory. `-OutDir` selects the preview output directory. Use separate outputs so one language does not overwrite the other.
 
 ```powershell
-$build = 'target/verify-0.3.11'
+$build = 'target/verify-0.3.12'
 if (Test-Path -LiteralPath $build) { throw 'Choose a new build directory' }
 powershell -NoProfile -File scripts/verify.ps1 -Release -TargetDir $build
 if ($LASTEXITCODE) { throw 'Release verification failed' }
@@ -119,13 +119,19 @@ foreach ($lang in 'zh', 'en') {
 After packaging, check the Windows ZIP with Raptim’s updater. Run this from the same PowerShell session as the clean build.
 
 ```powershell
-$env:RAPTIM_TEST_ZIP = (Resolve-Path 'target/dist/0.3.11/Raptim-0.3.11-windows-x64.zip').Path
+$env:RAPTIM_TEST_ZIP = (Resolve-Path 'target/dist/0.3.12/Raptim-0.3.12-windows-x64.zip').Path
 $env:RAPTIM_TEST_EXE = (Resolve-Path "$build/release/raptim.exe").Path
 cargo test --target-dir $build --release --locked -p raptim-core --lib -- --ignored --exact zip_read::tests::real_release_zip_smoke_from_env
 
 # Download, verify and unpack the current stable release from GitHub.
 cargo test --target-dir $build --release --locked -p raptim-core --lib -- --ignored --exact platform::windows_impl::updater::tests::live_github_latest_release_download_smoke --nocapture
 ```
+
+**0.3.12 release verification (2026-12-30, GNU/Zig, Rust 1.100.1)**
+
+- `scripts/verify.ps1 -Release -TargetDir target/verify-0.3.12` passed formatting, Clippy, tests and the release build. **464 tests passed** (277 in `raptim-core`, 160 in `raptim-cpui`, 11 in `ui_preview`, 9 in `raptim-icons-vec` and 7 in `compat_v023`), with 0 failures and 2 ignored by default. The 28 `ui_flow` tests include changing the corner reveal area, saving the preference and discarding a queued hover from the previous side trigger.
+- The **5,218,304 B (4.98 MiB)** executable embeds manifest version `0.3.12.0`. Its `--self-check` printed `raptim 0.3.12` and exited with code `0`. The Windows x64 ZIP measures **2,668,997 B (2.55 MiB)**. Running `zip_read::tests::real_release_zip_smoke_from_env` separately confirmed that the extracted executable matches the release build byte for byte.
+- Headless rendering produced 148 images across both languages and themes. Of the 68 images used in the two READMEs, the eight `settings-edge` and `settings-summon` previews changed. Physical mouse hover, accidental reveals near the taskbar and mixed-DPI monitor transitions still require hands-on Windows 10/11 testing.
 
 **0.3.11 release verification (2026-12-29, GNU/Zig, Rust 1.100.1)**
 

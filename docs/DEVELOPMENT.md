@@ -102,7 +102,7 @@ powershell -File scripts/verify.ps1 -Prune
 在仓库根目录执行。`-TargetDir` 指定 Cargo 构建目录，`-OutDir` 指定预览输出目录。两种语言分开生成，避免相互覆盖。
 
 ```powershell
-$build = 'target/verify-0.3.11'
+$build = 'target/verify-0.3.12'
 if (Test-Path -LiteralPath $build) { throw '请选择尚不存在的构建目录' }
 powershell -NoProfile -File scripts/verify.ps1 -Release -TargetDir $build
 if ($LASTEXITCODE) { throw 'Release 验证失败' }
@@ -119,13 +119,19 @@ foreach ($lang in 'zh', 'en') {
 打包完成后，可在冷构建所用的 PowerShell 会话中运行以下命令，用 Raptim 的解包逻辑校验 Windows 发布包。
 
 ```powershell
-$env:RAPTIM_TEST_ZIP = (Resolve-Path 'target/dist/0.3.11/Raptim-0.3.11-windows-x64.zip').Path
+$env:RAPTIM_TEST_ZIP = (Resolve-Path 'target/dist/0.3.12/Raptim-0.3.12-windows-x64.zip').Path
 $env:RAPTIM_TEST_EXE = (Resolve-Path "$build/release/raptim.exe").Path
 cargo test --target-dir $build --release --locked -p raptim-core --lib -- --ignored --exact zip_read::tests::real_release_zip_smoke_from_env
 
 # 联网验证 GitHub 当前稳定版的下载、校验与解包
 cargo test --target-dir $build --release --locked -p raptim-core --lib -- --ignored --exact platform::windows_impl::updater::tests::live_github_latest_release_download_smoke --nocapture
 ```
+
+**0.3.12 发布构建核对（2026-12-30，GNU/Zig，Rust 1.100.1）**
+
+- `scripts/verify.ps1 -Release -TargetDir target/verify-0.3.12` 通过格式检查、Clippy、测试和发布构建。**464 项测试通过**（`raptim-core` 277 项、`raptim-cpui` 160 项、`ui_preview` 11 项、`raptim-icons-vec` 9 项、`compat_v023` 7 项），0 项失败，默认跳过 2 项。28 项 `ui_flow` 测试覆盖了切换四角呼出范围、保存设置和丢弃旧侧边悬停事件的流程。
+- `raptim.exe` 体积 **5,218,304 B（4.98 MiB）**，清单版本 `0.3.12.0`，`--self-check` 输出 `raptim 0.3.12`（退出码 `0`）。Windows x64 ZIP 体积 **2,668,997 B（2.55 MiB）**，单独运行 `zip_read::tests::real_release_zip_smoke_from_env` 确认解包后的程序与发布构建逐字节一致。
+- 离屏生成中英文、浅深色预览图 148 张。两份 README 引用的 68 张图中，更新了 `settings-edge` 和 `settings-summon` 的 8 张图。Windows 10/11 真实鼠标悬停、任务栏防误触及混合 DPI 跨屏仍需实机验收。
 
 **0.3.11 发布构建核对（2026-12-29，GNU/Zig，Rust 1.100.1）**
 
