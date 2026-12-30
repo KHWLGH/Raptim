@@ -324,7 +324,9 @@ For module layout, threading model, and Win32/DWM boundaries, see [Architecture]
 
 Download `Raptim-0.3.11-windows-x64.zip` and `SHA256SUMS.txt` from the same [GitHub release](https://github.com/KHWLGH/Raptim/releases). Run `Get-FileHash .\Raptim-0.3.11-windows-x64.zip -Algorithm SHA256` in the download folder. Compare the hash with the entry for that filename, ignoring case. If they match, extract the ZIP and run `raptim.exe`. By default, Raptim stores its data in `raptim.db` next to the executable.
 
-**Upgrading and rolling back**  Back up your database first. In 0.3.5 through 0.3.10, go to **Settings → Data & About**, check for updates and select **Update now**. For a manual upgrade, quit Raptim from the tray before replacing `raptim.exe`. If you enable any new 0.3.11 setting or assign a custom group/category icon, version 0.3.10 will reject that database. Use a pre-upgrade backup to roll back. See the [usage guide](docs/en/USAGE.md#backups-exportrestore-and-troubleshooting).
+**Upgrading**  Version 0.3.11 opens 0.3.10 databases directly. Back up your database first. In 0.3.5 through 0.3.10, go to **Settings → Data & About**, check for updates and select **Update now**. For a manual upgrade, quit Raptim from the tray before replacing `raptim.exe`.
+
+**Rolling back**  Version 0.3.10 rejects databases with **Delete items without confirmation**, **Single-line icon labels** (including per-category overrides), or group and category icons (including presets). Use a pre-upgrade backup. To keep newer items, clear these settings on a copy of the current database. See [Rolling back to an earlier version](docs/en/USAGE.md#rolling-back-to-an-earlier-version).
 
 ### Build from Source
 

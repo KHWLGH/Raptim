@@ -13,6 +13,7 @@ This guide covers Raptim 0.3.11, including its CLI flags, daily interactions, ke
 - [Game Do Not Disturb (DND)](#game-do-not-disturb-dnd)
 - [Settings Reference](#settings-reference)
 - [Backups, Export/Restore, and Troubleshooting](#backups-exportrestore-and-troubleshooting)
+  - [Rolling back to an earlier version](#rolling-back-to-an-earlier-version)
 - [File & Log Formats](#file--log-formats)
 - [FAQ](#faq)
 
@@ -200,8 +201,7 @@ Settings uses a compact single-header, grouped-card layout (`472 × 492` default
 
 ## Backups, Export/Restore, and Troubleshooting
 
-- **Before upgrading**  Back up the database in your current version. In 0.3.5 through 0.3.9, go to **Settings → Data & About**, check for updates and select **Update now**. For a manual upgrade, quit Raptim from the tray before replacing `raptim.exe`.
-- **Rolling back to 0.3.9**  The database format marker is still v2. Version 0.3.9 accepts only HTTP(S) web links and rejects databases containing Steam or other app links. Quit Raptim and copy the pre-upgrade `.db` backup into an empty folder as `raptim.db`. From the folder containing the older executable, run `.\raptim.exe --data-dir "D:\RaptimRollback"` using the path to the backup copy’s folder. Older versions such as 0.1.6 may also reject newer item types and settings. Use a backup created by the version you are returning to.
+- **Before upgrading**  Back up the database in your current version and include the version number in the filename for [rollback](#rolling-back-to-an-earlier-version). In 0.3.5 through 0.3.10, go to **Settings → Data & About**, check for updates and select **Update now**. For a manual upgrade, quit Raptim from the tray before replacing `raptim.exe`.
 - **Full folder backup**: Exit Raptim completely before copying your data folder (`raptim.db` + `raptim.db-wal` + `raptim.db-shm`) so WAL frames are preserved.
 - **Backup database** in **Settings → Data & About** saves a standalone `.db` snapshot while Raptim is running. It includes committed WAL changes, original icon bytes and host state. The completed temporary file replaces the selected destination. SQLite backups can exceed 32 MiB. In addition, **Update now** automatically writes a rolling `raptim-pre-update-backup.db` snapshot in the data directory before replacing the executable.
 - **Restore backup** checks the database and duplicate targets relative to the current data folder, then displays collection and item counts. Confirm to replace collections, entries, icons and settings in one transaction. Window position, dock edge and always-on-top settings stay local. A write failure rolls back. Create a backup first if you want to keep the previous library.
@@ -209,6 +209,38 @@ Settings uses a compact single-header, grouped-card layout (`472 × 492` default
 - **Import from other launchers**: open the embedded pure-text **Import Data** overlay from **More → Data & Tools → Import Data…** or **Settings → Data & About → Import Data**. It lists each supported launcher's name, data file, and storage location without bundling third-party icons. **Rolan 1.x** (`Rolan.cfg`) and **Maye / Maye Lite** (`JDB.json`) are supported with per-source portable placeholders and environment expansion (`%rp%` / legacy `%rolan%` and `%rr%` for Rolan; `%mp%` and `%mr%` for Maye), resolving `.\`, `..\`, and nested relative paths against the data-file folder and normalizing imported local paths to absolute ones without turning nonexistent bare filenames into broken paths. Rolan strips `IcoPath` resource indexes, preserves argument quoting, and maps `shell:AppsFolder\…` to `App` targets; Maye preserves category/item ordering, arguments, working directory, elevation, and notes while tolerating `null` fields. Both auto-detect UTF-8/GBK across group names and decoded payloads and enforce a 32 MiB limit. Imports run atomically in a single SQLite transaction on a background thread, create or reuse same-name groups (creating a writable subcategory when a group's default category is a read-only linked folder), skip duplicates, honor the relative-path preference, close automatically on completion, report results via the bottom status toast, and backfill local icons offline in the background.
 - **Launch relocation**: Missing file/folder/shortcut targets, offline drives, or unreachable network paths open the in-window **Relocate** dialog, updating only the path while preserving arguments, working dir, and run mode.
 - **Error log**: `error-log.txt` records launch errors, unrouted commands, and panics with redacted user/data paths and auto-truncates above 512 KiB.
+
+### Rolling back to an earlier version
+
+Version 0.3.11 opens 0.3.10 databases directly. When you roll back, the older version checks settings and items even though both versions use SQLite `user_version = 2`. A single unsupported field or item can prevent both opening the database and restoring a backup.
+
+| Target version | Data the older version rejects |
+| --- | --- |
+| 0.3.10 | **Delete items without confirmation** or **Single-line icon labels** enabled, a saved single-line label override for a group or category, or any group or category icon, including built-in presets and local images. |
+| 0.3.9 | All of the above, plus app links such as `steam://`. This version accepts only HTTP(S) web links. |
+| Earlier versions such as 0.1.6 | Newer item types and settings may also be incompatible. Use a backup created by the target version. |
+
+**Use a pre-upgrade backup**
+
+1. In 0.3.11, open **Settings → Data & About** and note your original data folder. Use **Backup database** to save the current library under a separate name so you keep any items added or edited since the upgrade. Quit from the system tray.
+2. Find a `.db` backup made by the version you want to run. If you last used **Update now** to upgrade from that version, you can use `raptim-pre-update-backup.db` in the original data folder. Each in-place update replaces this snapshot. For manual upgrades, make your own backup.
+3. **Copy** the pre-upgrade backup into a new, empty folder and name the copy `raptim.db`. Download the target version from GitHub Releases and extract it into a separate folder. Open PowerShell in the older executable’s folder and run the following command, replacing the example path with the folder containing the database copy.
+
+   ```powershell
+   .\raptim.exe --data-dir "D:\RaptimRollback"
+   ```
+
+4. Check your groups, items and settings. Relative paths resolve from the copy’s folder, so check target files and working directories. Keep using the same command to run the older version. If it fails to open the copy, quit any running instance from the tray and reopen the original data folder with 0.3.11.
+
+**Use a copy of the current library with 0.3.10**
+
+If you have no pre-upgrade backup or want to use newer items in 0.3.10, copy the current backup from step 1 into a new, empty folder as `raptim.db`. First run the command above from the **0.3.11** executable’s folder. Confirm that **Data & About** shows the copy’s folder before making any changes.
+
+- Under **Settings → General → Launch & System**, turn off **Delete items without confirmation**.
+- Under **Settings → General → View**, turn off **Single-line icon labels (grid view)**. If the switch is disabled, turn on **Show icon labels** first. Clear any group or category override for single-line labels, even one saved as off. **Reset per-category views** clears all overrides, including view mode and icon size.
+- Right-click each group and category with an assigned icon and choose **Clear Icon**.
+
+Once the changes are saved, quit 0.3.11 from the tray. Run the same command from the **0.3.10** executable’s folder and check the edited copy as in step 4. Keep the original database and backup separate from the edited copy.
 
 ## File & Log Formats
 

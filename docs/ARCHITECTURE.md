@@ -172,7 +172,8 @@ sequenceDiagram
 - `crates/raptim-core/src/storage/backup.rs` 使用 Online Backup API 备份只读事务的快照。恢复预检持有读事务直至确认或取消，按目标目录校验去重键。确认后逐条读取图标并在目标库的同一事务中替换业务数据；旧 JSON 在 `PreparedRestore::open` 与 `Store::replace_library` 中均将遗留 `hot_corner_enabled` 折叠进 `edge_hide` 后再落库。
 - `Store::save_settings` 在 `IMMEDIATE` 事务内保留数据库权威 `linked_folders` 并按现存子分类（`parent_id IS NOT NULL`）过滤，防止删除关联子分类后内存旧设置回写悬空引用；`Store::save_collection` 在将子分类升格为顶层分组时同步裁剪其关联记录，删除分类后同步重载 `settings` 并清理关联同步运行态。`sync_linked_folder_entries` 通过 `FolderSyncReport::updated` 计入仅元信息变更（如文件名大小写改名或 `relative_paths` 切换），驱动界面及时刷新。
 - 旧 JSON 格式固定携带 `format_version = 2`，`Entry.icon` 使用标准 Base64 字符串（相比整数数组约 3.6 字符/字节降至 1.33），结构体均启用 `#[serde(deny_unknown_fields)]`。
-- 打开已有数据库时，`Store::open` 检查 `PRAGMA user_version`、表结构、设置和项目内容。v2 的 `Target::Url` 从 0.3.10 起可存储应用链接。0.3.9 的 `Target::validate` 只接受 HTTP(S) 网页，遇到 `steam://` 等链接会拒绝加载整个库。回退方法见[使用指南](USAGE.md#数据备份与导出恢复)。
+- `Store::open` 和 `PreparedRestore::open` 读取已有 SQLite 数据库时都会检查 `PRAGMA user_version`、表结构、设置和项目内容。0.3.11 读取 0.3.10 的设置时为缺失字段补默认值。写入时，`Settings` 省略值为 `false` 的 `skip_entry_delete_confirm` 和 `single_line_icon_labels`，以及空的 `collection_icons`。`collection_views` 中的 `CollectionView.single_line_icon_labels` 仅在 `None` 时省略，显式的 `Some(false)` 也会写入。0.3.10 的 `Settings` 和 `CollectionView` 都启用 `deny_unknown_fields`，任一新增字段都会导致读取失败。
+- 从 0.3.10 起，v2 的 `Target::Url` 可存储应用链接。0.3.9 的 `Target::validate` 只接受 HTTP(S) 网页，遇到 `steam://` 等链接会拒绝加载整个库。操作步骤见[回退到旧版](USAGE.md#回退到旧版)。
 
 ## 菜单树与命令路由
 
