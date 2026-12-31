@@ -107,6 +107,9 @@ pub struct SettingsState {
     pub(crate) autostart_warning: String,
     pub(crate) has_error_log: bool,
     pub(crate) ui_scale_draft: Option<u16>,
+    pub(crate) text_scale_draft: Option<u16>,
+    font_scan_started: bool,
+    font_options: Vec<(&'static str, &'static str)>,
     pub(crate) strip_width_draft: Option<u32>,
     pub(crate) hover_delay_draft: Option<u32>,
     pub(crate) edge_reveal_delay_draft: Option<u32>,
@@ -148,6 +151,7 @@ impl SettingsState {
 
     pub(crate) fn clear_slider_drafts(&mut self) {
         self.ui_scale_draft = None;
+        self.text_scale_draft = None;
         self.strip_width_draft = None;
         self.hover_delay_draft = None;
         self.edge_reveal_delay_draft = None;
@@ -436,6 +440,7 @@ fn header_tab_pill(
     width: f32,
     active: bool,
 ) -> (bool, i32, cpui::Response) {
+    let tab_size = 12.0 / ui.theme().text_scale.max(1.0);
     let resp = ui.stack().w(width).h(26).children(|ui| {
         let resp = ui
             .canvas(width, 26)
@@ -456,7 +461,7 @@ fn header_tab_pill(
         pill.children(|ui| {
             let mut txt = ui
                 .text(label)
-                .text_size(12)
+                .text_size(tab_size)
                 .text_color(if active {
                     palette.foreground
                 } else {
@@ -718,16 +723,17 @@ pub(super) fn scale_percent_box(
     palette: &FluentPalette,
     shown_scale: u16,
     applied_scale: u16,
+    aria: &str,
 ) -> bool {
     let can_reset = applied_scale != DEFAULT_UI_SCALE_PERCENT;
+    let number_size = 12.0 / (ui.theme().text_scale / 1.2).max(1.0);
     let accent_text = shown_scale != DEFAULT_UI_SCALE_PERCENT;
     let pct_text = format!("{shown_scale}%");
     let tooltip = if can_reset {
         i18n::t("点击重置为 100%", "Click to reset to 100%")
     } else {
-        i18n::t("100% 默认 · Ctrl+0 重置", "100% Default · Ctrl+0 to reset")
+        i18n::t("100% 默认", "100% Default")
     };
-    let aria = i18n::t("重置界面大小为 100%", "Reset UI size to 100%");
     let rest_border = if can_reset {
         control_border(ui, palette)
     } else {
@@ -763,7 +769,7 @@ pub(super) fn scale_percent_box(
             .children(|ui| {
                 let mut txt = ui
                     .text(&pct_text)
-                    .text_size(12)
+                    .text_size(number_size)
                     .tabular_nums(true)
                     .text_color(if accent_text {
                         palette.accent

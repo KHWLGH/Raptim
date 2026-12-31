@@ -825,6 +825,36 @@ fn ui_scale_setting_validation_and_legacy_json_defaults() {
 }
 
 #[test]
+fn typography_defaults_preserve_legacy_settings_and_custom_values_round_trip() {
+    let mut settings: Settings = serde_json::from_str("{}").unwrap();
+    assert_eq!(settings.text_scale_percent, 100);
+    assert!(settings.font_family.is_empty());
+    assert!(!settings.center_category_names);
+    let original = serde_json::to_value(&settings).unwrap();
+    for key in ["font_family", "text_scale_percent", "center_category_names"] {
+        assert!(original.get(key).is_none());
+    }
+    settings.font_family = "Microsoft YaHei UI".into();
+    settings.center_category_names = true;
+    for percent in [80, 105, 150] {
+        settings.text_scale_percent = percent;
+        validate_settings(&settings).unwrap();
+        let saved = serde_json::to_string(&settings).unwrap();
+        let restored: Settings = serde_json::from_str(&saved).unwrap();
+        assert_eq!(restored.font_family, settings.font_family);
+        assert_eq!(restored.text_scale_percent, percent);
+        assert!(restored.center_category_names);
+    }
+    for percent in [79, 151] {
+        settings.text_scale_percent = percent;
+        assert!(validate_settings(&settings).is_err());
+    }
+    settings.text_scale_percent = 100;
+    settings.font_family = "Broken\0Name".into();
+    assert!(validate_settings(&settings).is_err());
+}
+
+#[test]
 fn summon_and_edge_settings_roundtrip_and_validation() {
     let mut store = Store::open(Path::new(":memory:")).unwrap();
     let mut settings = store.settings().unwrap();

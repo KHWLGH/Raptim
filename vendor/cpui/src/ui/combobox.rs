@@ -406,6 +406,8 @@ impl<V: PartialEq + Clone, T: Display> Widget for Combobox<'_, V, T> {
             (ctx.focus, ctx.focus_claimed) = (Some(input), true);
         }
         let focused = ctx.focus == Some(input) && !disabled;
+        // The nested text field is the focusable part of a combobox.
+        response.focused = focused;
 
         // The field outside the text shows and hides the list; the text and typing show it.
         let mut opened = false;

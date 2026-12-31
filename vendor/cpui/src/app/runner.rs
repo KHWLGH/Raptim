@@ -188,6 +188,10 @@ impl<A: App> Runner<A> {
         {
             return;
         }
+        self.invalidate_text();
+    }
+
+    fn invalidate_text(&mut self) {
         for view in &mut self.views {
             if let Some(surface) = &mut view.surface {
                 surface.renderer.invalidate();
@@ -285,6 +289,14 @@ impl<A: App> Runner<A> {
         if requests.quit {
             event_loop.exit();
             return false;
+        }
+        if let Some(fonts) = requests.fonts {
+            // All surfaces share one glyph cache, but each keeps its own damage tracking.
+            let first = self.views.iter_mut().find_map(|view| view.surface.as_mut());
+            if first.is_none_or(|surface| surface.renderer.set_fonts(&fonts).is_ok()) {
+                self.fonts = fonts;
+                self.invalidate_text();
+            }
         }
         for (window, options) in requests.open {
             self.open(event_loop, window, options);
@@ -649,6 +661,7 @@ impl<A: App> Runner<A> {
             platform::set_badge(windows, self.badge.as_deref(), fill, ink);
         }
         let requests = Requests {
+            fonts: None,
             open: output.open_windows,
             close: output.close_window.then_some(key).into_iter().collect(),
             request_close: output.request_close.then_some(key).into_iter().collect(),

@@ -450,8 +450,7 @@ impl CpuiApp {
         self.settings_state.pin_shortcut_error.clear();
         self.settings_state.protected_error.clear();
         self.settings_state.saved_until = None;
-        self.settings_state.ui_scale_draft = None;
-        self.settings_state.strip_width_draft = None;
+        self.settings_state.clear_slider_drafts();
         self.settings_state.update_check_generation =
             self.settings_state.update_check_generation.wrapping_add(1);
         self.settings_state.checking_update = false;

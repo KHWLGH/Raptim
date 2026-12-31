@@ -2,7 +2,7 @@
 
 # Usage Guide
 
-This guide covers Raptim 0.3.12, including its CLI flags, daily interactions, keyboard shortcuts, settings, and database backup and restore. For internal design details see [Architecture](ARCHITECTURE.md); for build and verify instructions see [Development & Build](DEVELOPMENT.md).
+This guide covers Raptim 0.3.13, including its CLI flags, daily interactions, keyboard shortcuts, settings, and database backup and restore. For internal design details see [Architecture](ARCHITECTURE.md); for build and verify instructions see [Development & Build](DEVELOPMENT.md).
 
 - [Getting Started and CLI Flags](#getting-started-and-cli-flags)
 - [Window Layout & Browsing](#window-layout--browsing)
@@ -188,6 +188,9 @@ Settings uses a compact single-header, grouped-card layout (`472 × 492` default
 | Tab | Section & Setting | Description & Default |
 | --- | --- | --- |
 | **General** | **Appearance** · Theme / Language / UI size / Borderless workspace | Segmented controls for Theme (`Auto / Light / Dark`; **Auto** follows live Windows light/dark switches), Language (`Auto / 中文 / EN`), fine-grained `80%–150%` UI size slider + steppers (Main/Editor direct scale; Settings `0.80` OS-anchored damped scale `0.84×–1.40×`; optionally overridden via `RAPTIM_SCALE_FACTOR`, with `SLINT_SCALE_FACTOR` accepted as a fallback), and **Hide workspace border (seamless background)** (off by default) |
+| | **Appearance** · UI font | The first time you open the picker, Raptim loads installed fonts in the background. Type to search and select a family to apply it immediately. Choose **Default** to reset. Raptim uses fallback fonts if the chosen family is missing on another PC. |
+| | **Appearance** · Text size | Adjust text independently from **UI Scale** in `5%` steps from `80%` to `150%`. Release the slider to apply, use `−` / `+` for fine adjustments, or click the percentage to reset to `100%`. UI scale shortcuts adjust **UI Scale** only. |
+| | **Appearance** · Category alignment | Choose **Left** (default) or **Center** for sidebar category names, including multi-line names and categories with icons. |
 | | **View** · Default view / Icon size / Icon labels / Single-line labels / Waterfall | **Default view mode** (`Grid / Tile / List / Slim`), **Default icon size** (`Small / Medium / Large`, shown when default view is `Grid`), **Show icon labels (grid view)** (on by default; compacts tiles while preserving tooltips), **Single-line icon labels (grid view)** (off by default; uses uniform compact rows with ellipsis and full-name tooltips), and **Waterfall view (hide sidebar)** (off by default). Default view mode, icon size, icon labels, and single-line labels apply to collections without their own override (also toggleable per category from **View**), with a **Reset per-category views** button when overrides exist |
 | | **Launch & system** · Launch click / Hide after launch / Delete confirm / Cursor screen / Startup | **Single click** (default) / **Double click**, **Hide after launch** (off; triggers immediately on launch from main view, Search, or Recent—collapses to docked edge when docked or hides to tray when floating, and re-shows on launch error), **Delete items without confirmation** (off; keeps 8-second undo while group/category deletes still confirm), **Open launched apps on cursor's screen** (native `SEE_MASK_HMONITOR` + short post-launch relocation for standard windows; off), and **Launch at startup** (writes HKCU `CurrentVersion\Run` with `--data-dir` & `--silent`; warns on mismatch) |
 | | **Search & mouse** · Type to search / Recent items / Gestures & hover | **Type to search when focused** (off), **Show recent items** (on; last 10 launches this session), **Double-click blank space to add**, **Middle-click to show file location** (requires disabling middle-click summon), **Switch tabs with scroll wheel**, and **Switch categories on hover** (`100–2000 ms` slider, `50 ms` step, default `350 ms`, with `−`/`+` steppers and click-to-reset value) |
@@ -202,7 +205,7 @@ Settings uses a compact single-header, grouped-card layout (`472 × 492` default
 
 ## Backups, Export/Restore, and Troubleshooting
 
-- **Before upgrading**  Back up the database in your current version and include the version number in the filename for [rollback](#rolling-back-to-an-earlier-version). In 0.3.5 through 0.3.10, go to **Settings → Data & About**, check for updates and select **Update now**. For a manual upgrade, quit Raptim from the tray before replacing `raptim.exe`.
+- **Before upgrading**  Back up the database in your current version and include the version number in the filename for [rollback](#rolling-back-to-an-earlier-version). In 0.3.5 through 0.3.12, go to **Settings → Data & About**, check for updates and select **Update now**. For a manual upgrade, quit Raptim from the tray before replacing `raptim.exe`.
 - **Full folder backup**: Exit Raptim completely before copying your data folder (`raptim.db` + `raptim.db-wal` + `raptim.db-shm`) so WAL frames are preserved.
 - **Backup database** in **Settings → Data & About** saves a standalone `.db` snapshot while Raptim is running. It includes committed WAL changes, original icon bytes and host state. The completed temporary file replaces the selected destination. SQLite backups can exceed 32 MiB. In addition, **Update now** automatically writes a rolling `raptim-pre-update-backup.db` snapshot in the data directory before replacing the executable.
 - **Restore backup** checks the database and duplicate targets relative to the current data folder, then displays collection and item counts. Confirm to replace collections, entries, icons and settings in one transaction. Window position, dock edge and always-on-top settings stay local. A write failure rolls back. Create a backup first if you want to keep the previous library.
@@ -213,20 +216,23 @@ Settings uses a compact single-header, grouped-card layout (`472 × 492` default
 
 ### Rolling back to an earlier version
 
-**Going from 0.3.12 to 0.3.11 or earlier**  **Corner only** saves a `corner_reveal_only` field that older versions reject. Use a pre-upgrade backup or open a copy of the library in 0.3.12. Under **Settings → Window**, set **Corner reveal area** to **Corner + side** to remove the field when the setting is saved. If the control is hidden or disabled, enable **Edge & corner auto-hide** and **Hover to reveal** first.
+**Returning to 0.3.12 or earlier**  Use a pre-upgrade backup or open a copy of your database in 0.3.13. Under **Settings → General → Appearance**, set **UI font** to **Default**, **Text size** to `100%` and **Category alignment** to **Left**. Saving these defaults removes the `font_family`, `text_scale_percent` and `center_category_names` fields that older versions reject.
 
-Version 0.3.12 opens 0.3.11 and 0.3.10 databases directly. When you roll back, the older version checks settings and items even though all three versions use SQLite `user_version = 2`. A single unsupported field or item can prevent both opening the database and restoring a backup.
+**Returning to 0.3.11 or earlier**  **Corner only** saves a `corner_reveal_only` field that older versions reject. Use a pre-upgrade backup or open a copy of the library in 0.3.13. Under **Settings → Window**, set **Corner reveal area** to **Corner + side** to remove the field when the setting is saved. If the control is hidden or disabled, enable **Edge & corner auto-hide** and **Hover to reveal** first.
+
+Version 0.3.13 opens 0.3.12, 0.3.11 and 0.3.10 databases directly. When you roll back, the older version checks settings and items even though these versions all use SQLite `user_version = 2`. A single unsupported field or item can prevent both opening the database and restoring a backup.
 
 | Target version | Data the older version rejects |
 | --- | --- |
-| 0.3.11 | **Corner reveal area** set to **Corner only**. |
+| 0.3.12 | A custom UI font, a text size other than 100%, or centered category names. |
+| 0.3.11 | All of the above, plus **Corner reveal area** set to **Corner only**. |
 | 0.3.10 | All of the above, plus **Delete items without confirmation** or **Single-line icon labels** enabled, a saved single-line label override for a group or category, or any group or category icon, including built-in presets and local images. |
 | 0.3.9 | All of the above, plus app links such as `steam://`. This version accepts only HTTP(S) web links. |
 | Earlier versions such as 0.1.6 | Newer item types and settings may also be incompatible. Use a backup created by the target version. |
 
 **Use a pre-upgrade backup**
 
-1. In 0.3.12, open **Settings → Data & About** and note your original data folder. Use **Backup database** to save the current library under a separate name so you keep any items added or edited since the upgrade. Quit from the system tray.
+1. In 0.3.13, open **Settings → Data & About** and note your original data folder. Use **Backup database** to save the current library under a separate name so you keep any items added or edited since the upgrade. Quit from the system tray.
 2. Find a `.db` backup made by the version you want to run. If you last used **Update now** to upgrade from that version, you can use `raptim-pre-update-backup.db` in the original data folder. Each in-place update replaces this snapshot. For manual upgrades, make your own backup.
 3. **Copy** the pre-upgrade backup into a new, empty folder and name the copy `raptim.db`. Download the target version from GitHub Releases and extract it into a separate folder. Open PowerShell in the older executable’s folder and run the following command, replacing the example path with the folder containing the database copy.
 
@@ -234,18 +240,19 @@ Version 0.3.12 opens 0.3.11 and 0.3.10 databases directly. When you roll back, t
    .\raptim.exe --data-dir "D:\RaptimRollback"
    ```
 
-4. Check your groups, items and settings. Relative paths resolve from the copy’s folder, so check target files and working directories. Keep using the same command to run the older version. If it fails to open the copy, quit any running instance from the tray and reopen the original data folder with 0.3.12.
+4. Check your groups, items and settings. Relative paths resolve from the copy’s folder, so check target files and working directories. Keep using the same command to run the older version. If it fails to open the copy, quit any running instance from the tray and reopen the original data folder with 0.3.13.
 
 **Use a copy of the current library with 0.3.10**
 
-If you have no pre-upgrade backup or want to use newer items in 0.3.10, copy the current backup from step 1 into a new, empty folder as `raptim.db`. First run the command above from the **0.3.12** executable’s folder. Confirm that **Data & About** shows the copy’s folder before making any changes.
+If you have no pre-upgrade backup or want to use newer items in 0.3.10, copy the current backup from step 1 into a new, empty folder as `raptim.db`. First run the command above from the **0.3.13** executable’s folder. Confirm that **Data & About** shows the copy’s folder before making any changes.
 
+- Under **Settings → General → Appearance**, choose **Default** for the UI font, **100%** for text size and **Left** for category alignment.
 - Under **Settings → Window**, set **Corner reveal area** to **Corner + side**.
 - Under **Settings → General → Launch & System**, turn off **Delete items without confirmation**.
 - Under **Settings → General → View**, turn off **Single-line icon labels (grid view)**. If the switch is disabled, turn on **Show icon labels** first. Clear any group or category override for single-line labels, even one saved as off. **Reset per-category views** clears all overrides, including view mode and icon size.
 - Right-click each group and category with an assigned icon and choose **Clear Icon**.
 
-Once the changes are saved, quit 0.3.12 from the tray. Run the same command from the **0.3.10** executable’s folder and check the edited copy as in step 4. Keep the original database and backup separate from the edited copy.
+Once the changes are saved, quit 0.3.13 from the tray. Run the same command from the **0.3.10** executable’s folder and check the edited copy as in step 4. Keep the original database and backup separate from the edited copy.
 
 ## File & Log Formats
 

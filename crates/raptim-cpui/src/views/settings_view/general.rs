@@ -77,80 +77,27 @@ pub(super) fn render_general_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &F
                 },
             );
 
-            // UI Scale (80%–150%, 5% step, slider preview-on-drag & commit-on-release + -/+ + reset)
-            let applied_scale = app.settings.ui_scale_percent;
-            let mut draft_scale = app
-                .settings_state
-                .ui_scale_draft
-                .unwrap_or(applied_scale)
-                .clamp(UI_SCALE_UI_MIN_PERCENT, UI_SCALE_UI_MAX_PERCENT);
+            scale_row(app, ui, palette, ScaleTarget::Interface);
+            font_row(app, ui, palette);
+            scale_row(app, ui, palette, ScaleTarget::Text);
 
-            ui_helpers::setting_row_210(
-                ui,
-                palette,
-                i18n::t("界面大小", "UI Scale"),
-                None,
-                true,
-                &mut |ui| {
-                    let slider_resp = ui
-                        .slider(
-                            &mut draft_scale,
-                            UI_SCALE_UI_MIN_PERCENT..=UI_SCALE_UI_MAX_PERCENT,
-                        )
-                        .step(5)
-                        .w(96)
-                        .min_h(28)
-                        .response();
-                    if slider_resp.pressed() {
-                        app.settings_state.ui_scale_draft = Some(draft_scale);
-                    }
-                    if slider_resp.released() || (slider_resp.changed() && !slider_resp.pressed()) {
-                        app.settings_state.ui_scale_draft = None;
-                        if draft_scale != applied_scale {
-                            let mut draft = app.settings.clone();
-                            draft.ui_scale_percent = draft_scale;
-                            commit(app, draft, SettingErrorTarget::Status, false);
-                        }
-                    } else if !slider_resp.pressed() {
-                        app.settings_state.ui_scale_draft = None;
-                    }
-
-                    let shown_scale = app.settings_state.ui_scale_draft.unwrap_or(applied_scale);
-                    ui.row().w(108).h(28).gap(4).items_center().children(|ui| {
-                        if stepper_button(
-                            ui,
-                            palette,
-                            "−",
-                            i18n::t("缩小界面大小", "Decrease UI scale"),
-                            applied_scale > UI_SCALE_UI_MIN_PERCENT,
-                        ) {
-                            let next = step_ui_scale_percent(applied_scale, -1);
-                            let mut draft = app.settings.clone();
-                            draft.ui_scale_percent = next;
-                            commit(app, draft, SettingErrorTarget::Status, false);
-                        }
-
-                        if scale_percent_box(ui, palette, shown_scale, applied_scale) {
-                            let mut draft = app.settings.clone();
-                            draft.ui_scale_percent = DEFAULT_UI_SCALE_PERCENT;
-                            commit(app, draft, SettingErrorTarget::Status, false);
-                        }
-
-                        if stepper_button(
-                            ui,
-                            palette,
-                            "+",
-                            i18n::t("放大界面大小", "Increase UI scale"),
-                            applied_scale < UI_SCALE_UI_MAX_PERCENT,
-                        ) {
-                            let next = step_ui_scale_percent(applied_scale, 1);
-                            let mut draft = app.settings.clone();
-                            draft.ui_scale_percent = next;
-                            commit(app, draft, SettingErrorTarget::Status, false);
-                        }
-                    });
-                },
-            );
+            let mut centered = app.settings.center_category_names;
+            let label = i18n::t("分类名称对齐", "Category alignment");
+            ui_helpers::setting_row_210(ui, palette, label, None, true, &mut |ui| {
+                if ui
+                    .segmented(&mut centered)
+                    .w_fill()
+                    .aria_label(label)
+                    .children(|g| {
+                        g.item(false, i18n::t("左对齐", "Left"));
+                        g.item(true, i18n::t("居中", "Center"));
+                    })
+                {
+                    let mut draft = app.settings.clone();
+                    draft.center_category_names = centered;
+                    commit(app, draft, SettingErrorTarget::Status, false);
+                }
+            });
 
             // Seamless borderless workspace (`hide_workspace_frame`)
             if let Some(v) = switch_row(
@@ -568,4 +515,114 @@ pub(super) fn render_general_tab(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &F
             }
         },
     );
+}
+
+#[derive(Clone, Copy)]
+enum ScaleTarget {
+    Interface,
+    Text,
+}
+
+#[inline(never)]
+fn scale_row(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette, target: ScaleTarget) {
+    let state = &mut app.settings_state;
+    let (label, smaller, larger, reset, applied, preview) = match target {
+        ScaleTarget::Interface => (
+            i18n::t("界面大小", "UI Scale"),
+            i18n::t("缩小界面大小", "Decrease UI scale"),
+            i18n::t("放大界面大小", "Increase UI scale"),
+            i18n::t("重置界面大小为 100%", "Reset UI size to 100%"),
+            app.settings.ui_scale_percent,
+            &mut state.ui_scale_draft,
+        ),
+        ScaleTarget::Text => (
+            i18n::t("文字大小", "Text size"),
+            i18n::t("缩小文字", "Decrease text size"),
+            i18n::t("放大文字", "Increase text size"),
+            i18n::t("重置文字大小为 100%", "Reset text size to 100%"),
+            app.settings.text_scale_percent,
+            &mut state.text_scale_draft,
+        ),
+    };
+    let mut next = applied;
+    ui_helpers::setting_row_210(ui, palette, label, None, true, &mut |ui| {
+        let range = UI_SCALE_UI_MIN_PERCENT..=UI_SCALE_UI_MAX_PERCENT;
+        let mut shown = preview
+            .unwrap_or(applied)
+            .clamp(*range.start(), *range.end());
+        let slider_width = if ui.theme().text_scale > 1.15 {
+            cpui::Sizing::FILL
+        } else {
+            cpui::Sizing::Fixed(96.0)
+        };
+        let slider = ui
+            .slider(&mut shown, range)
+            .step(5)
+            .w(slider_width)
+            .min_h(28)
+            .aria_label(label)
+            .response();
+        *preview = slider.pressed().then_some(shown);
+        if slider.released() || (slider.changed() && !slider.pressed()) {
+            *preview = None;
+            next = shown;
+        }
+        ui.row().w(108).h(28).gap(4).items_center().children(|ui| {
+            if stepper_button(ui, palette, "−", smaller, applied > UI_SCALE_UI_MIN_PERCENT) {
+                next = step_ui_scale_percent(applied, -1);
+            }
+            if scale_percent_box(ui, palette, preview.unwrap_or(applied), applied, reset) {
+                next = DEFAULT_UI_SCALE_PERCENT;
+            }
+            if stepper_button(ui, palette, "+", larger, applied < UI_SCALE_UI_MAX_PERCENT) {
+                next = step_ui_scale_percent(applied, 1);
+            }
+        });
+    });
+    if next != applied {
+        let mut draft = app.settings.clone();
+        match target {
+            ScaleTarget::Interface => draft.ui_scale_percent = next,
+            ScaleTarget::Text => draft.text_scale_percent = next,
+        }
+        commit(app, draft, SettingErrorTarget::Status, false);
+    }
+}
+
+#[inline(never)]
+fn font_row(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: &FluentPalette) {
+    let label = i18n::t("界面字体", "UI font");
+    let default = i18n::t("默认字体", "Default");
+    let options = &mut app.settings_state.font_options;
+    if options.is_empty() {
+        options.push(("", default));
+    }
+    options[0].1 = default;
+    let mut family = app.settings.font_family.as_str();
+    let mut changed = false;
+    let mut focused = false;
+    ui_helpers::setting_row_210(ui, palette, label, None, true, &mut |ui| {
+        let response = ui
+            .combobox(&mut family, options)
+            .w_fill()
+            .placeholder(&app.settings.font_family)
+            .aria_label(label)
+            .response();
+        changed = response.changed();
+        focused = response.focused();
+    });
+    if changed {
+        let mut draft = app.settings.clone();
+        draft.font_family = family.to_owned();
+        commit(app, draft, SettingErrorTarget::Status, false);
+    }
+    // Query the cached CPUI catalog only on first use, outside the window event loop.
+    if focused && !app.settings_state.font_scan_started {
+        app.settings_state.font_scan_started =
+            app.events
+                .spawn_callback("raptim-fonts", cpui::installed_fonts, |app, families| {
+                    let options = &mut app.settings_state.font_options;
+                    options.extend(families.iter().map(|f| (f.name.as_str(), f.name.as_str())));
+                });
+    }
 }

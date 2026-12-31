@@ -2681,6 +2681,20 @@ impl CpuiApp {
         if self.settings.language != previous.language {
             self.apply_language(app);
         }
+        if self.settings.font_family != previous.font_family
+            || self.settings.language != previous.language
+        {
+            app.set_fonts(crate::theme::user_fonts(
+                i18n::is_en(),
+                &self.settings.font_family,
+            ));
+        }
+        if self.settings.text_scale_percent != previous.text_scale_percent
+            || self.settings.font_family != previous.font_family
+            || self.settings.center_category_names != previous.center_category_names
+        {
+            self.mark_redraw();
+        }
         if self.settings.ui_scale_percent != previous.ui_scale_percent {
             self.apply_ui_scale(app);
         }

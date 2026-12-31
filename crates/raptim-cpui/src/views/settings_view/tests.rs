@@ -30,7 +30,13 @@ impl App for SettingsControlsHarness {
                 if stepper_button(ui, &palette, "+", "Increase", self.step_enabled) {
                     self.step_clicks += 1;
                 }
-                if scale_percent_box(ui, &palette, self.applied_scale, self.applied_scale) {
+                if scale_percent_box(
+                    ui,
+                    &palette,
+                    self.applied_scale,
+                    self.applied_scale,
+                    "Reset",
+                ) {
                     self.reset_clicks += 1;
                 }
             });
@@ -103,6 +109,7 @@ fn slider_focus_loss_clears_draft_and_modal_disables_background() {
     app.settings_state.page = 0;
     app.settings.hover_switch = true;
     app.settings_state.ui_scale_draft = Some(135);
+    app.settings_state.text_scale_draft = Some(125);
     app.settings_state.hover_delay_draft = Some(750);
     app.settings_state.strip_width_draft = Some(9);
     app.settings_state.edge_reveal_delay_draft = Some(440);
@@ -112,6 +119,7 @@ fn slider_focus_loss_clears_draft_and_modal_disables_background() {
 
     // Page 0 renders UI Scale & Hover delay sliders while not pressed -> clears their drafts.
     h.frame();
+    assert_eq!(h.settings_state.text_scale_draft, None);
     assert_eq!(
         h.settings_state.ui_scale_draft, None,
         "unpressed UI scale slider must clear stale drag draft"
@@ -383,6 +391,9 @@ fn all_four_settings_tabs_settle_and_pass_a11y_invariants_across_sizes_and_scale
                 app.settings.hover_switch = true;
 
                 let mut h = ViewHarness::new(app, w, h_px, scale, dark, false, true, render);
+                if scale > 1.0 {
+                    h.ctx.set_text_scale(cpui::TextScale::Fixed(1.5));
+                }
                 assert!(
                     h.settle(30).is_ok(),
                     "settings tab {page} (dark={dark}, {w}x{h_px}@{scale}) failed to settle"
@@ -396,6 +407,77 @@ fn all_four_settings_tabs_settle_and_pass_a11y_invariants_across_sizes_and_scale
             }
         }
     }
+}
+
+#[test]
+fn ui_flow_font_picker_filters_selects_and_restores_default() {
+    use crate::test_harness::{ViewHarness, new_headless_app};
+    use cpui::accesskit::Role;
+
+    let mut app = new_headless_app(false, true);
+    app.settings_state.open = true;
+    app.settings_state.set_preview_locale(true);
+    let mut h = ViewHarness::settings(app, 472.0, 492.0);
+    h.frames(2);
+    let field = h
+        .a11y_nodes_by_role(Role::ComboBox)
+        .remove(0)
+        .1
+        .bounds()
+        .unwrap();
+    let open = |h: &mut ViewHarness| {
+        h.click_at(
+            ((field.x0 + field.x1) / 2.0) as f32,
+            ((field.y0 + field.y1) / 2.0) as f32,
+        );
+    };
+    open(&mut h);
+    assert!(h.settings_state.font_scan_started);
+    h.pump_until(|app| app.settings_state.font_options.len() > 1);
+    h.frames(2);
+    let name = h.settings_state.font_options[1].0;
+    h.type_text(name);
+    h.press_key(Key::Enter);
+    h.pump_updates(4);
+    assert_eq!(h.store.settings().unwrap().font_family, name);
+    h.frames(2);
+    open(&mut h);
+    h.press_key(Key::Up);
+    h.press_key(Key::Enter);
+    h.pump_updates(4);
+    assert!(h.store.settings().unwrap().font_family.is_empty());
+}
+
+#[test]
+fn ui_flow_typography_settings_commit_and_reset_independently() {
+    use crate::test_harness::{ViewHarness, new_headless_app};
+    use cpui::accesskit::Role;
+
+    let mut app = new_headless_app(false, true);
+    app.settings_state.open = true;
+    app.settings_state.set_preview_locale(true);
+    let mut h = ViewHarness::settings(app, 472.0, 492.0);
+    h.frames(2);
+    assert!(!h.settings_state.font_scan_started);
+    assert!(h.a11y_click_bilingual(Some(Role::Button), "放大文字", "Increase text size"));
+    h.pump_updates(4);
+    let settings = h.store.settings().unwrap();
+    assert_eq!(settings.text_scale_percent, 105);
+    assert_eq!(settings.ui_scale_percent, 100);
+    h.frames(2);
+    assert!(h.a11y_click_bilingual(Some(Role::RadioButton), "居中", "Center"));
+    h.pump_updates(4);
+    h.frames(2);
+    assert!(h.a11y_click_bilingual(
+        Some(Role::Button),
+        "重置文字大小为 100%",
+        "Reset text size to 100%"
+    ));
+    h.pump_updates(4);
+    let saved = h.store.settings().unwrap();
+    assert!(saved.center_category_names);
+    assert_eq!(saved.text_scale_percent, 100);
+    assert!(!h.settings_state.font_scan_started);
 }
 
 #[test]

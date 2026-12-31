@@ -18,6 +18,10 @@ use raptim_core::{i18n, platform};
 /// Synchronizes shared appearance, locale, native DWM dark mode, and per-window zoom on every
 /// rendered frame before delegating to the active window's view module.
 pub fn render_window(app: &mut CpuiApp, ui: &mut Ui<'_>) {
+    let scale = f32::from(app.settings.text_scale_percent) / 100.0;
+    if (ui.theme().text_scale - scale).abs() > 0.001 {
+        ui.set_text_scale(cpui::TextScale::Fixed(scale));
+    }
     let hwnd = shell::hwnd_from_ui(ui);
     if app.theme_sync_dirty {
         app.theme_sync_dirty = false;

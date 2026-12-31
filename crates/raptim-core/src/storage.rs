@@ -2580,6 +2580,21 @@ pub fn validate_settings(settings: &Settings) -> Result<()> {
             .into(),
         ));
     }
+    if !(UI_SCALE_UI_MIN_PERCENT..=UI_SCALE_UI_MAX_PERCENT).contains(&settings.text_scale_percent) {
+        return Err(Error::Invalid(
+            crate::i18n::t(
+                "文字大小应在 80%–150% 之间",
+                "Text size must be between 80% and 150%.",
+            )
+            .into(),
+        ));
+    }
+    let family = &settings.font_family;
+    if family.len() > 256 || family.trim() != family || family.chars().any(char::is_control) {
+        return Err(Error::Invalid(
+            crate::i18n::t("字体名称无效", "Invalid font family name.").into(),
+        ));
+    }
     if settings.icon_size > 2 {
         return Err(Error::Invalid(
             crate::i18n::t(

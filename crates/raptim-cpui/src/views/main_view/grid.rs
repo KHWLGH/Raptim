@@ -18,7 +18,7 @@ use raptim_core::{
     i18n,
     icons::{IconKey, target_physical_edge},
     menus::MenuKind,
-    model::{Entry, LayoutMode, Target},
+    model::{EffectiveView, Entry, LayoutMode, Target},
     paths,
     session::{GridLayout, nav_collection_drop_mode},
 };
@@ -98,6 +98,34 @@ pub(crate) fn grid_metrics(
         4
     };
     (cols, row_h)
+}
+
+/// Keep the icon baseline and the row map in sync when labels grow.
+fn label_height(single_line: bool, scale: f32) -> f32 {
+    let base = if single_line { 18.0 } else { 35.0 };
+    (base * scale).ceil()
+}
+
+pub(crate) fn scaled_grid_metrics(width: f32, view: EffectiveView, percent: u16) -> (usize, i32) {
+    let (columns, height) = grid_metrics(
+        width,
+        view.list_view,
+        view.compact_list,
+        view.tile_view,
+        view.icon_size,
+        view.show_icon_labels,
+        view.single_line_icon_labels,
+    );
+    let scale = f32::from(percent) / 100.0;
+    let extra = match view.layout_mode() {
+        LayoutMode::RegularList => (38.0 * (scale - 1.0).max(0.0)).ceil(),
+        LayoutMode::IconGrid if view.show_icon_labels => {
+            let single = view.single_line_icon_labels;
+            label_height(single, scale) - label_height(single, 1.0)
+        }
+        _ => 0.0,
+    };
+    (columns, height + extra as i32)
 }
 
 /// Formats multi-line entry notes for hover tooltips, keeping at most `max_lines` lines.
@@ -405,15 +433,7 @@ pub(super) fn render_entry_area(
     // `HTRIGHT` native resize border even when the 6 DIP outer frame gutter is removed.
     let scroll_mr: f32 = if hide_frame { 7.0 } else { 1.0 };
     let avail_w = (area_w - (scroll_pl + scroll_mr + 14.0)).max(120.0);
-    let (columns, row_height) = grid_metrics(
-        avail_w,
-        list_view,
-        compact_list,
-        tile_view,
-        view.icon_size,
-        show_icon_labels,
-        single_line_labels,
-    );
+    let (columns, row_height) = scaled_grid_metrics(avail_w, view, app.settings.text_scale_percent);
 
     // Reuse the same row map for paint, scrolling and navigation until its inputs change.
     // Snapshot refresh invalidates the metrics even when counts and IDs stay the same.
@@ -1670,23 +1690,27 @@ fn grid_label_width(ui: &mut Ui<'_>, name: &str, cell: Sizing) -> Sizing {
         return Sizing::FILL;
     }
     let fonts = ui.font_system().clone();
-    let widths = ui.local(("grid_label", name, fonts.revision()), || {
-        if !name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || ('\u{3400}'..='\u{9fff}').contains(&c))
-        {
-            return None;
-        }
-        let count = name.chars().count();
-        if !(4..=32).contains(&count) {
-            return None;
-        }
-        let mid = name.char_indices().nth(count / 2)?.0;
-        let last = name.char_indices().next_back()?.0;
-        let measure = |s| fonts.measure(cpui::Font::ui(12.0), s);
-        let balanced = measure(&name[..mid]).max(measure(&name[mid..])).ceil();
-        Some((measure(name), measure(&name[..last]), balanced))
-    });
+    let size = ui.theme().text_size(12);
+    let widths = ui.local(
+        ("grid_label", name, fonts.revision(), size.to_bits()),
+        || {
+            if !name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || ('\u{3400}'..='\u{9fff}').contains(&c))
+            {
+                return None;
+            }
+            let count = name.chars().count();
+            if !(4..=32).contains(&count) {
+                return None;
+            }
+            let mid = name.char_indices().nth(count / 2)?.0;
+            let last = name.char_indices().next_back()?.0;
+            let measure = |s| fonts.measure(cpui::Font::ui(size), s);
+            let balanced = measure(&name[..mid]).max(measure(&name[mid..])).ceil();
+            Some((measure(name), measure(&name[..last]), balanced))
+        },
+    );
     // The grid card has 4 DIP of padding on each side. CPUI wraps with 0.5 DIP tolerance.
     let available = cell_width - 8.0 + 0.5;
     if let Some((full, prefix, balanced)) = widths
@@ -1754,10 +1778,11 @@ fn render_grid_item(
                 .children(|ui| {
                     render_entry_icon(app, ui, entry, icon_px, edge, palette);
                     if show_icon_labels {
+                        let slot = label_height(single_line_labels, ui.theme().text_scale);
                         if single_line_labels {
                             ui.column()
                                 .w_fill()
-                                .h(18)
+                                .h(slot)
                                 .items_center()
                                 .justify_center()
                                 .overflow_hidden()
@@ -1770,11 +1795,11 @@ fn render_grid_item(
                                         .w_fill();
                                 });
                         } else {
-                            // Fixed 35px top-aligned 2-line label slot keeps 1-line and 2-line tiles
+                            // A shared two-line label slot keeps one- and two-line tiles
                             // aligned on the exact same icon horizontal baseline.
                             ui.column()
                                 .w_fill()
-                                .h(35)
+                                .h(slot)
                                 .items_center()
                                 .justify_start()
                                 .overflow_hidden()

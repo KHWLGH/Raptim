@@ -135,9 +135,12 @@ pub fn render_app_rgb_scrolled(
     scroll_y: f32,
     draw: impl FnMut(&mut CpuiApp, &mut Ui<'_>) + 'static,
 ) -> Result<(u32, u32, Vec<u8>), cpui::Error> {
-    let fonts = theme::font_set(en);
+    let fonts = theme::user_fonts(en, &app.settings.font_family);
     let mut target = Offscreen::with_fonts(width, height, scale, &fonts)?;
     let mut ctx = context(dark, en);
+    ctx.set_text_scale(cpui::TextScale::Fixed(
+        f32::from(app.settings.text_scale_percent) / 100.0,
+    ));
     let mut preview = PreviewApp { app, draw };
     ctx.frame(&mut target, &mut preview);
     if scroll_y != 0.0 {

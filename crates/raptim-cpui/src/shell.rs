@@ -105,16 +105,18 @@ pub fn window_zoom_for(
 /// Shared CPUI `Options` passed to `cpui::run_in_background` (theme, appearance, fonts, locale,
 /// shared zoom). Disables CPUI's background appearance-watcher thread because Raptim tracks
 /// `WM_SETTINGCHANGE` via its tray host and winit's `WindowEvent::ThemeChanged`.
-pub fn background_options(theme_mode: u8, ui_scale_percent: u16, en: bool) -> Options {
+pub fn background_options(settings: &raptim_core::model::Settings, en: bool) -> Options {
     let (light, dark) = theme::themes_for_animations(platform::animations_enabled());
-    let zoom = window_zoom_for(1.0, ui_scale_percent, None, ScaleMode::Full);
+    let zoom = window_zoom_for(1.0, settings.ui_scale_percent, None, ScaleMode::Full);
     Options::new("Raptim")
         .themes(light, dark)
         .appearance(theme::resolved_appearance(platform::resolve_dark_mode(
-            theme_mode,
+            settings.theme_mode,
         )))
-        .text_scale(TextScale::Fixed(1.0))
-        .fonts(theme::font_set(en))
+        .text_scale(TextScale::Fixed(
+            f32::from(settings.text_scale_percent) / 100.0,
+        ))
+        .fonts(theme::user_fonts(en, &settings.font_family))
         .locale(if en { Locale::en() } else { Locale::zh_cn() })
         .zoom(zoom)
         .native_appearance_watch(false)
@@ -840,7 +842,7 @@ mod tests {
 
     #[test]
     fn main_and_settings_window_options_honor_windows_patches_and_damped_zoom() {
-        let bg = background_options(0, 100, true);
+        let bg = background_options(&Default::default(), true);
         assert!(!bg.native_appearance_watch);
 
         let main = main_window_options((396.0, 540.0));

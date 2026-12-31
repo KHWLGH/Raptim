@@ -188,6 +188,7 @@ pub(crate) enum ShowRequest {
 /// What [`App::update`] or a frame asked for, carried out after it returns.
 #[derive(Default)]
 pub(crate) struct Requests {
+    pub(crate) fonts: Option<FontSet>,
     pub(crate) open: Vec<(Window, Options)>,
     pub(crate) close: Vec<Window>,
     /// Windows to close if the app agrees.
@@ -593,6 +594,11 @@ impl<'a> AppControl<'a> {
         if !self.requests.paint_now.contains(&window) {
             self.requests.paint_now.push(window);
         }
+    }
+
+    /// Replace the shared font stack between frames. On load failure the current fonts stay active.
+    pub fn set_fonts(&mut self, fonts: FontSet) {
+        self.requests.fonts = Some(fonts);
     }
 
     /// Schedules [`App::update`] to run at or shortly after `when`, or cancels a previously

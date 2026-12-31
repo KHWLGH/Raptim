@@ -1090,6 +1090,23 @@ fn grid_and_search_keyboard_navigation_and_icon_size_stepping() {
 }
 
 #[test]
+fn larger_text_grows_label_slots_and_detail_rows_only() {
+    let app = crate::test_harness::new_headless_app(false, true);
+    let mut view = app.effective_view();
+    let metrics = |view, percent| grid::scaled_grid_metrics(400.0, view, percent);
+    for single_line in [true, false] {
+        view.single_line_icon_labels = single_line;
+        view.show_icon_labels = true;
+        assert!(metrics(view, 150).1 > metrics(view, 100).1);
+        assert!(metrics(view, 80).1 < metrics(view, 100).1);
+        view.show_icon_labels = false;
+        assert_eq!(metrics(view, 150), metrics(view, 100));
+    }
+    view.list_view = true;
+    assert!(metrics(view, 150).1 > metrics(view, 100).1);
+}
+
+#[test]
 fn grid_metrics_and_tooltip_notes_clamp_match_spec() {
     // List modes always return 1 column with exact row heights
     assert_eq!(

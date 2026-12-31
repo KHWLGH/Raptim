@@ -89,7 +89,7 @@ Raptim 可以集中管理常用的程序、文件、文件夹、网页、Steam �
     <td width="50%" valign="top">
       <strong>💾 离线便携、外观定制与原地更新</strong><br />
       <sub><code>SQLITE WAL · UI SCALE · I18N · UPDATER</code></sub><br /><br />
-      数据保存在同级目录 <code>raptim.db</code>（或由 <code>--data-dir</code> 指定），支持 SQLite 在线备份与恢复、浅深色主题、中英文热切换、<code>80%–150%</code> 精细界面缩放与 GitHub Release 直连一键原地更新。
+      数据保存在同级目录 <code>raptim.db</code>（或由 <code>--data-dir</code> 指定），支持 SQLite 在线备份与恢复、浅深色主题、中英文热切换与 GitHub Release 原地更新。在「设置 → 常规 → 外观」可选择本机字体，分别调节界面和文字大小（<code>80%–150%</code>），也可将左侧分类名称居中。
     </td>
   </tr>
 </table>
@@ -97,6 +97,26 @@ Raptim 可以集中管理常用的程序、文件、文件夹、网页、Steam �
 ## 界面预览
 
 <table>
+  <tr>
+    <td width="50%" align="center">
+      <strong>分类名称居中</strong><br />
+      <sub>列表视图使用 115% 文字大小，左侧分类名称居中</sub><br /><br />
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/previews/dark/main-typography.png" />
+        <source media="(prefers-color-scheme: light)" srcset="docs/previews/light/main-typography.png" />
+        <img src="docs/previews/light/main-typography.png" alt="分类名称居中的列表视图" width="320" />
+      </picture>
+    </td>
+    <td width="50%" align="center">
+      <strong>界面字体与文字大小</strong><br />
+      <sub>在「常规 → 外观」选择字体，界面大小保持 100%，单独放大文字</sub><br /><br />
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/previews/dark/settings-typography.png" />
+        <source media="(prefers-color-scheme: light)" srcset="docs/previews/light/settings-typography.png" />
+        <img src="docs/previews/light/settings-typography.png" alt="界面字体、文字大小与分类名称对齐设置" width="420" />
+      </picture>
+    </td>
+  </tr>
   <tr>
     <td width="50%" align="center">
       <strong>单行标题与分类图标</strong><br />
@@ -268,11 +288,11 @@ Raptim 可以集中管理常用的程序、文件、文件夹、网页、Steam �
 </details>
 
 > [!TIP]
-> 运行 `powershell -File scripts/preview.ps1 -Preset all` 可在本地离屏生成全部 36 个场景。追加 `-Scenes "main-single-line-icons,main-collection-icon-picker"` 可单独生成单行名称与分类图标示例。详见[界面预览生成工具](docs/DEVELOPMENT.md#界面预览生成工具)。
+> 运行 `powershell -File scripts/preview.ps1 -Preset all` 可在本地离屏生成全部 38 个场景。追加 `-Scenes "main-typography,settings-typography"` 可单独生成字体与分类居中示例。详见[界面预览生成工具](docs/DEVELOPMENT.md#界面预览生成工具)。
 
 ## 性能与轻量化实测
 
-**Raptim 0.3.12 Windows x64** 的发布 ZIP 为 **2.55 MiB**，内含 **4.98 MiB** 的 `raptim.exe`、许可证和第三方声明。
+**Raptim 0.3.13 Windows x64** 的发布 ZIP 为 **2.65 MiB**，内含 **5.00 MiB** 的 `raptim.exe`、许可证和第三方声明。
 
 下表沿用 0.3.10 的独立 Release 测试构建与合成数据结果，采集于 2026-12-27，处理器为 Intel Core Ultra 9 285H。静默启动取 6 次启动的中位数，核心操作取 5 轮测试的中位数。
 
@@ -309,7 +329,7 @@ flowchart LR
 
 | 技术层 | 选型 | 选型原因 |
 | --- | --- | --- |
-| 核心语言与工作区 | Rust 1.92+（Edition 2024）多 crate 工作区 | 拆分为薄根二进制 `raptim`、零 UI 核心 `raptim-core`、编译期矢量图标 `raptim-icons-vec` 与前端 `raptim-cpui`；发布构建启用 `opt-level = "z"`、`lto = true`、`strip = true` 与 `--remap-path-prefix`，生成 4.98 MiB 单文件 `.exe` |
+| 核心语言与工作区 | Rust 1.92+（Edition 2024）多 crate 工作区 | 拆分为薄根二进制 `raptim`、零 UI 核心 `raptim-core`、编译期矢量图标 `raptim-icons-vec` 与前端 `raptim-cpui`；发布构建启用 `opt-level = "z"`、`lto = true`、`strip = true` 与 `--remap-path-prefix`，生成 5.00 MiB 单文件 `.exe` |
 | 界面与渲染 | Vendored CPUI 0.4.0 & `cpui-render 0.4.0`（Apache-2.0、CPU 软件渲染、`winit` 0.30、`softbuffer`、`AccessKit`、自定义 Fluent 主题） | 纯 Rust 即时模式 CPU 软件渲染，避开 WebView / Electron 的浏览器进程开销与 GPU 显存常驻；`vendor/cpui` 与 `vendor/cpui-render` 包含 Windows 集成补丁、显式 SSE2 混合、滚动像素搬移、零扫描字体直连、空闲 DIB 与共享缓存释放及 `&mut dyn` 去单态化优化 |
 | 图像与矢量图标 | Windows 原生 WIC + 纯 Rust 重采样器 + `raptim-icons-vec` | 直接调用系统 WIC 编解码 PNG/JPEG/ICO 并配合 SSE2 预乘 Alpha 重采样器，无需 `image` 依赖；42 项 Lucide 系统动作 SVG 在编译期降为静态定点矢量命令流（**6.15 KiB** `.rodata`，经无字体轻量 `VectorRasterizer` 光栅化，零 `resvg`） |
 | 本地存储 | `rusqlite`（内嵌 SQLite，WAL 模式） | 内置单文件数据库即可存下全部配置、分组和图标，不依赖外部服务；通过 `.cargo/config.toml` 裁掉 FTS、RTree、JSON1 等未用模块控制体积 |
@@ -322,11 +342,11 @@ flowchart LR
 
 ### 下载使用
 
-前往 [GitHub Releases](https://github.com/KHWLGH/Raptim/releases) 下载 `Raptim-0.3.12-windows-x64.zip` 和同版本的 `SHA256SUMS.txt`。在下载目录运行 `Get-FileHash .\Raptim-0.3.12-windows-x64.zip -Algorithm SHA256`，将结果与清单中同名文件的哈希对照（忽略大小写）。一致后解压并运行 `raptim.exe`。数据默认保存在同级目录的 `raptim.db` 中。
+前往 [GitHub Releases](https://github.com/KHWLGH/Raptim/releases) 下载 `Raptim-0.3.13-windows-x64.zip` 和同版本的 `SHA256SUMS.txt`。在下载目录运行 `Get-FileHash .\Raptim-0.3.13-windows-x64.zip -Algorithm SHA256`，将结果与清单中同名文件的哈希对照（忽略大小写）。一致后解压并运行 `raptim.exe`。数据默认保存在同级目录的 `raptim.db` 中。
 
-**升级**　0.3.12 可直接打开 0.3.11 的数据库。升级前先备份数据库。0.3.5 至 0.3.11 可在「设置 → 数据与关于」检查更新并选择「立即更新」。手动升级时，先从托盘退出，再替换 `raptim.exe`。
+**升级**　0.3.13 可直接打开 0.3.12 的数据库。升级前先备份数据库。0.3.5 至 0.3.12 可在「设置 → 数据与关于」检查更新并选择「立即更新」。手动升级时，先从托盘退出，再替换 `raptim.exe`。
 
-**回退**　0.3.11 无法读取启用了「仅角落」的数据库。请使用升级前的备份，或用 0.3.12 打开当前库的副本，将「四角停靠呼出范围」设为「角落及相邻侧边」。详见[回退到旧版](docs/USAGE.md#回退到旧版)。
+**回退**　回到 0.3.12 时，请使用升级前的备份，或先用 0.3.13 打开数据库副本，恢复默认字体、100% 文字大小和分类名称左对齐。详见[回退到旧版](docs/USAGE.md#回退到旧版)。
 
 ### 从源码构建
 
@@ -360,7 +380,7 @@ cargo run --release --locked
 | [技术架构](docs/ARCHITECTURE.md) | 模块划分、事件模型、SQLite 存储结构、防打扰状态机与窗口边界 |
 | [开发与构建](docs/DEVELOPMENT.md) | 环境要求、编译配置、无头验证脚本、测试边界与更新日志流程 |
 | [性能基准与边界](docs/PERFORMANCE.md) | 存储与启动实测数据、图标缓存策略及 DWM 合成器已知边界 |
-| [更新日志](CHANGELOG.md) | 版本发布索引与各版本变更记录（最新 [0.3.12](changelog/0.3.12/zh-CN.md) · [English](changelog/0.3.12/en-US.md)） |
+| [更新日志](CHANGELOG.md) | 版本发布索引与各版本变更记录（最新 [0.3.13](changelog/0.3.13/zh-CN.md) · [English](changelog/0.3.13/en-US.md)） |
 | [许可证 (Apache-2.0)](LICENSE) · [第三方组件](THIRD_PARTY_NOTICES.md) | Apache License 2.0 协议全文、直接依赖许可核查与内置资产归属 |
 
 <details>
@@ -375,6 +395,8 @@ powershell -File scripts/verify.ps1 -Release  # 在 release 模式下执行完�
 ```
 
 如需自定义构建目录（如规避杀软文件锁）、限制并发数或了解完整参数，见[开发与构建指南](docs/DEVELOPMENT.md#质量检查与验证门禁)。
+
+在 GitHub Actions 手动运行 **Release** 可下载测试包。准备好版本与双语更新日志后，推送 `vX.Y.Z` 标签会触发[自动发布](docs/DEVELOPMENT.md#自动发布)。
 
 </details>
 

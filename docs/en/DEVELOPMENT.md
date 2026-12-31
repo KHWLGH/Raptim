@@ -97,12 +97,26 @@ The gate prints Cargo output as it arrives and stops at the first failure, keepi
 
 > CI intentionally avoids byte-exact PNG diffing to prevent false positives from Windows Server vs. desktop font rasterization differences.
 
+### Automatic publishing
+
+The [Release workflow](../../.github/workflows/release.yml) uses Rust 1.100.1 GNU, Zig 0.17.1 and cargo-zigbuild 0.25.1 on Windows x64. It verifies the downloaded tools against pinned SHA-256 hashes. The read-only build job runs the release gate, `raptim.exe --self-check` and the updater’s real ZIP extraction test.
+
+- **Test packages**  Choose a branch under **Actions → Release → Run workflow**. Download the files from **Artifacts** within 14 days.
+- **Stable release**  Follow the [versioning steps](#versioning--changelog-workflow), push the release commit, then push a `vX.Y.Z` tag pointing to it. The workflow checks the four package versions, lockfile, manifest, both READMEs and usage guides, changelog index and archive dates. Both unreleased files must be reset.
+- **Publishing and retries**  Only the stable tag publishing job has write access. It checks the tagged commit and uploads the Windows ZIP, source ZIP and `SHA256SUMS.txt` to a draft with bilingual notes. It checks filenames, sizes, SHA-256 digests and version order before publishing as Latest. A read-only job then downloads and checks the new version through the updater. If an upload is interrupted, choose **Re-run failed jobs** to reuse the artifacts from the same run and upload missing files. Inspect the logs and draft if a digest conflicts, another draft exists or the tag has moved.
+
+To package locally with PowerShell 7.4+, run the following command from the repository root with a verified build directory and an empty output directory. The source ZIP reads the working copies of Git-tracked files. Add new files to version control before packaging.
+
+```powershell
+pwsh -NoProfile -File scripts/package.ps1 -TargetDir target/verify-0.3.13 -OutDir target/dist/0.3.13
+```
+
 ### Isolated Clean Build
 
 Run from the repository root. `-TargetDir` selects the Cargo build directory. `-OutDir` selects the preview output directory. Use separate outputs so one language does not overwrite the other.
 
 ```powershell
-$build = 'target/verify-0.3.12'
+$build = 'target/verify-0.3.13'
 if (Test-Path -LiteralPath $build) { throw 'Choose a new build directory' }
 powershell -NoProfile -File scripts/verify.ps1 -Release -TargetDir $build
 if ($LASTEXITCODE) { throw 'Release verification failed' }
@@ -112,20 +126,26 @@ foreach ($lang in 'zh', 'en') {
 }
 ```
 
-1. Compare screenshots against `docs/previews/` and `docs/previews/en/`. Each language produces 36 scenes in two themes plus two overviews, or 74 images. Keep only the subset used by the READMEs (68 images total). Check documentation links, version numbers and `git diff --check`.
+1. Compare screenshots against `docs/previews/` and `docs/previews/en/`. Each language produces 38 scenes in two themes plus two overviews, or 78 images. Keep only the subset used by the READMEs (76 images total). Check documentation links, version numbers and `git diff --check`.
 2. Prepare packages outside the build directory in `target/dist/<version>/`. The Windows x64 ZIP contains only the freshly built `$build/release/raptim.exe`, `LICENSE` and `THIRD_PARTY_NOTICES.md` at the root. The source ZIP uses a `Raptim-<version>/` prefix and includes the matching source, assets, `Cargo.lock`, `.cargo/config.toml` and bilingual docs. Exclude build outputs, runtime data and logs.
 3. Reopen both ZIPs and compare their file lists and contents, especially the executable hash. Generate `SHA256SUMS.txt` for the two ZIPs and verify it. Keep the packages and any executable you need outside `$build`. Check its absolute path and contents before reclaiming that build with `cargo clean --locked --target-dir $build`. The verification script does not package, commit or publish anything.
 
 After packaging, check the Windows ZIP with Raptim’s updater. Run this from the same PowerShell session as the clean build.
 
 ```powershell
-$env:RAPTIM_TEST_ZIP = (Resolve-Path 'target/dist/0.3.12/Raptim-0.3.12-windows-x64.zip').Path
+$env:RAPTIM_TEST_ZIP = (Resolve-Path 'target/dist/0.3.13/Raptim-0.3.13-windows-x64.zip').Path
 $env:RAPTIM_TEST_EXE = (Resolve-Path "$build/release/raptim.exe").Path
 cargo test --target-dir $build --release --locked -p raptim-core --lib -- --ignored --exact zip_read::tests::real_release_zip_smoke_from_env
 
 # Download, verify and unpack the current stable release from GitHub.
 cargo test --target-dir $build --release --locked -p raptim-core --lib -- --ignored --exact platform::windows_impl::updater::tests::live_github_latest_release_download_smoke --nocapture
 ```
+
+**0.3.13 release verification (2026-12-31, GNU/Zig, Rust 1.100.1)**
+
+- `scripts/verify.ps1 -Release -TargetDir target/verify-0.3.13` passed formatting, Clippy, tests and the release build. **468 tests passed** (278 in `raptim-core`, 163 in `raptim-cpui`, 11 in `ui_preview`, 9 in `raptim-icons-vec` and 7 in `compat_v023`), including 30 `ui_flow` tests. There were 0 failures and 2 tests ignored by default.
+- The local verification build produced a **5,248,000 B (5.00 MiB)** executable with manifest version `0.3.13.0`. Its `--self-check` printed `raptim 0.3.13` and exited with code `0`. The packaging script verified every file in both ZIPs. Running `zip_read::tests::real_release_zip_smoke_from_env` separately confirmed that the extracted executable matched the build byte for byte.
+- The preview generator rendered 78 images per language. Of the 76 images in the two READMEs, 8 new examples show the font, text size and category alignment settings, and 4 overviews were refreshed. Moving between displays with different DPI settings and switching installed fonts at runtime still need desktop testing.
 
 **0.3.12 release verification (2026-12-30, GNU/Zig, Rust 1.100.1)**
 
@@ -227,11 +247,11 @@ powershell -File scripts/verify.ps1 -TargetDir C:\Temp\raptim-target -Jobs 1
 # Render showcase scenes (zh default, Light + Dark, 2x DPI, Windows corners + shadows) + HTML gallery
 powershell -File scripts/preview.ps1
 
-# Render all 34 scenes in both themes, including dropping files on a program and adding a Steam link
+# Render all 38 scenes in both themes, including custom fonts and centered category names
 powershell -File scripts/preview.ps1 -Preset all -Lang en -Theme both
 
 # Use backdrop card framing or select specific scenes
-powershell -File scripts/preview.ps1 -Lang en -Frame card -Scenes "main-file-drop,editor-app-link,main-search-wide,settings-about"
+powershell -File scripts/preview.ps1 -Lang en -Frame card -Scenes "main-typography,settings-typography"
 
 # Render real items from an existing Raptim data dir or legacy JSON export (never creates an empty DB)
 powershell -File scripts/preview.ps1 -Lang en -DataDir C:\Temp\RaptimTrial

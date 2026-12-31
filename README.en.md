@@ -89,7 +89,7 @@ Built natively with **Rust**, vendored **CPUI 0.4.0** (CPU software renderer), a
     <td width="50%" valign="top">
       <strong>💾 Portable Storage, Display &amp; Updates</strong><br />
       <sub><code>SQLITE WAL · UI SCALE · I18N · UPDATER</code></sub><br /><br />
-      Stores everything in <code>raptim.db</code> beside the executable or under <code>--data-dir</code>, with online SQLite backup and restore, Light/Dark themes, live bilingual switching, <code>80%–150%</code> fine-grained UI scaling, and one-click direct-connection in-place updates from GitHub Releases.
+      Stores everything in <code>raptim.db</code> beside the executable or under <code>--data-dir</code>, with online SQLite backup and restore, Light/Dark themes, live language switching and in-place updates from GitHub Releases. Under <strong>Settings → General → Appearance</strong>, choose an installed font, scale the UI and text independently (<code>80%–150%</code>), and center sidebar category names.
     </td>
   </tr>
 </table>
@@ -97,6 +97,26 @@ Built natively with **Rust**, vendored **CPUI 0.4.0** (CPU software renderer), a
 ## UI Previews
 
 <table>
+  <tr>
+    <td width="50%" align="center">
+      <strong>Centered category names</strong><br />
+      <sub>List view with 115% text and centered sidebar labels</sub><br /><br />
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/previews/en/dark/main-typography.png" />
+        <source media="(prefers-color-scheme: light)" srcset="docs/previews/en/light/main-typography.png" />
+        <img src="docs/previews/en/light/main-typography.png" alt="Centered category names in list view" width="320" />
+      </picture>
+    </td>
+    <td width="50%" align="center">
+      <strong>UI font and text size</strong><br />
+      <sub>Choose a font and enlarge text while keeping UI Scale at 100%</sub><br /><br />
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/previews/en/dark/settings-typography.png" />
+        <source media="(prefers-color-scheme: light)" srcset="docs/previews/en/light/settings-typography.png" />
+        <img src="docs/previews/en/light/settings-typography.png" alt="Appearance settings for font, text size and category alignment" width="420" />
+      </picture>
+    </td>
+  </tr>
   <tr>
     <td width="50%" align="center">
       <strong>Single-Line Labels &amp; Category Icons</strong><br />
@@ -268,11 +288,11 @@ Built natively with **Rust**, vendored **CPUI 0.4.0** (CPU software renderer), a
 </details>
 
 > [!TIP]
-> Run `powershell -File scripts/preview.ps1 -Preset all -Lang en` to render all 36 scenes offscreen. To preview just the two new examples above, add `-Scenes "main-single-line-icons,main-collection-icon-picker"`. See [Headless UI Preview Generator](docs/en/DEVELOPMENT.md#headless-ui-preview-generator).
+> Run `powershell -File scripts/preview.ps1 -Preset all -Lang en` to render all 38 scenes offscreen. To preview the font and category alignment examples, add `-Scenes "main-typography,settings-typography"`. See [Headless UI Preview Generator](docs/en/DEVELOPMENT.md#headless-ui-preview-generator).
 
 ## Performance & Lightweight Benchmarks
 
-**Raptim 0.3.12 for Windows x64** ships as a **2.55 MiB ZIP** containing a **4.98 MiB EXE**, the license and third-party notices.
+**Raptim 0.3.13 for Windows x64** ships as a **2.65 MiB ZIP** containing a **5.00 MiB EXE**, the license and third-party notices.
 
 The runtime figures below are retained from the 0.3.10 Release benchmark, run on December 27, 2026 against synthetic data on an Intel Core Ultra 9 285H. The silent startup figures are medians of six launches. The other figures are medians of five benchmark runs.
 
@@ -309,7 +329,7 @@ flowchart LR
 
 | Layer | Choice | Rationale |
 | --- | --- | --- |
-| Language & workspace | Rust 1.92+ (Edition 2024) multi-crate workspace | Split into thin root `raptim`, zero-UI `raptim-core`, compile-time vector icons `raptim-icons-vec`, and `raptim-cpui` frontend; release builds use `opt-level = "z"`, `lto = true`, `strip = true`, and `--remap-path-prefix` for a 4.98 MiB single `.exe`. |
+| Language & workspace | Rust 1.92+ (Edition 2024) multi-crate workspace | Split into thin root `raptim`, zero-UI `raptim-core`, compile-time vector icons `raptim-icons-vec`, and `raptim-cpui` frontend; release builds use `opt-level = "z"`, `lto = true`, `strip = true`, and `--remap-path-prefix` for a 5.00 MiB single `.exe`. |
 | UI & renderer | Vendored CPUI 0.4.0 & `cpui-render 0.4.0` (`Apache-2.0`, CPU software renderer, `winit` 0.30, `softbuffer`, `AccessKit`, custom Fluent theme) | Pure-Rust immediate-mode CPU rendering with zero WebView/Electron overhead and no resident GPU VRAM/shader cache; `vendor/cpui` and `vendor/cpui-render` carry Windows integration patches, explicit SSE2 blending, pixel-shift scrolling, zero-scan font loading, idle DIB/cache purge, and `&mut dyn` de-monomorphization. |
 | Icons & imaging | Windows native WIC + pure-Rust resampler + `raptim-icons-vec` | Decodes PNG/JPEG/ICO and encodes 128 px PNGs via Windows WIC without the `image` crate; all 42 Lucide `SystemAction` SVGs compile down to a fixed-point vector command stream (**6.15 KiB** `.rodata`, rasterized via font-free `VectorRasterizer`, zero `resvg`). |
 | Local storage | `rusqlite` (embedded SQLite, WAL mode) | Single-file database holds all configuration, collections, and icons without external services; `.cargo/config.toml` trims unused FTS/RTree/JSON1 SQLite modules to keep binary size down. |
@@ -322,11 +342,11 @@ For module layout, threading model, and Win32/DWM boundaries, see [Architecture]
 
 ### Download Pre-built Binary
 
-Download `Raptim-0.3.12-windows-x64.zip` and `SHA256SUMS.txt` from the same [GitHub release](https://github.com/KHWLGH/Raptim/releases). Run `Get-FileHash .\Raptim-0.3.12-windows-x64.zip -Algorithm SHA256` in the download folder. Compare the hash with the entry for that filename, ignoring case. If they match, extract the ZIP and run `raptim.exe`. By default, Raptim stores its data in `raptim.db` next to the executable.
+Download `Raptim-0.3.13-windows-x64.zip` and `SHA256SUMS.txt` from the same [GitHub release](https://github.com/KHWLGH/Raptim/releases). Run `Get-FileHash .\Raptim-0.3.13-windows-x64.zip -Algorithm SHA256` in the download folder. Compare the hash with the entry for that filename, ignoring case. If they match, extract the ZIP and run `raptim.exe`. By default, Raptim stores its data in `raptim.db` next to the executable.
 
-**Upgrading**  Version 0.3.12 opens 0.3.11 databases directly. Back up your database first. In 0.3.5 through 0.3.11, go to **Settings → Data & About**, check for updates and select **Update now**. For a manual upgrade, quit Raptim from the tray before replacing `raptim.exe`.
+**Upgrading**  Version 0.3.13 opens 0.3.12 databases directly. Back up your database first. In 0.3.5 through 0.3.12, go to **Settings → Data & About**, check for updates and select **Update now**. For a manual upgrade, quit Raptim from the tray before replacing `raptim.exe`.
 
-**Rolling back**  Version 0.3.11 cannot read a database with **Corner only** enabled. Use a pre-upgrade backup or open a copy of the current database in 0.3.12 and set **Corner reveal area** to **Corner + side**. See [Rolling back to an earlier version](docs/en/USAGE.md#rolling-back-to-an-earlier-version).
+**Rolling back**  To return to 0.3.12, use a pre-upgrade backup or open a copy in 0.3.13 and restore the default font, 100% text size and left-aligned category names. See [Rolling back to an earlier version](docs/en/USAGE.md#rolling-back-to-an-earlier-version).
 
 ### Build from Source
 
@@ -360,7 +380,7 @@ The compiled executable is placed at `target/release/raptim.exe`. Supported laun
 | [Architecture](docs/en/ARCHITECTURE.md) | Module layout, threading & events, SQLite schema, `dup_key` deduplication, policy state machine, and Win32/DWM boundaries |
 | [Development & Build](docs/en/DEVELOPMENT.md) | Environment setup, Cargo/SQLite build config, headless verification gate, preview generator, tests, and changelog workflow |
 | [Performance & Boundaries](docs/en/PERFORMANCE.md) | Storage and startup benchmarks, icon cache budget, edge frame-write findings, and rejected optimizations |
-| [Changelog](CHANGELOG.md) | Release index (`zh-CN` & `en-US`; latest [0.3.12](changelog/0.3.12/en-US.md)) |
+| [Changelog](CHANGELOG.md) | Release index (`zh-CN` & `en-US`; latest [0.3.13](changelog/0.3.13/en-US.md)) |
 | [License (Apache-2.0)](LICENSE) · [Third-Party Notices](THIRD_PARTY_NOTICES.md) | Full Apache License 2.0 text, direct dependency license review, and asset attribution |
 
 <details>
@@ -375,6 +395,8 @@ powershell -File scripts/verify.ps1 -Release  # runs clippy and unit tests in re
 ```
 
 See [Development & Build](docs/en/DEVELOPMENT.md#quality-checks-and-verification-gate) for custom `-TargetDir` and `-Jobs` options.
+
+Run **Release** manually in GitHub Actions to download test packages. After preparing the version and bilingual changelog, push a `vX.Y.Z` tag to trigger [automatic publishing](docs/en/DEVELOPMENT.md#automatic-publishing).
 
 </details>
 

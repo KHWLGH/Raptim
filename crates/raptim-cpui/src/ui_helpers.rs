@@ -307,29 +307,30 @@ fn setting_row_inner(
 ) {
     let has_desc = description.is_some_and(|d| !d.is_empty());
     let (min_h, py) = if has_desc { (52.0, 7.0) } else { (40.0, 6.0) };
-    ui.row()
-        .w_fill()
-        .min_h(min_h)
-        .px(14)
-        .py(py)
-        .gap(12)
-        .justify_between()
-        .items_center()
-        .children(|ui| {
-            ui.column().w(Sizing::FILL).gap(2).children(|ui| {
-                text_styled(ui, label, 13.0, false, palette.foreground);
-                if let Some(desc) = description
-                    && !desc.is_empty()
-                {
-                    text_styled(ui, desc, 11.5, false, palette.muted);
-                }
-            });
-            let mut slot = ui.row().min_h(28).gap(6).items_center().justify_end();
-            if let Some(w) = control_width {
-                slot = slot.w(w);
+    // Long segmented labels need the full card width at larger text sizes.
+    let stacked = control_width.is_some() && ui.theme().text_scale > 1.15;
+    let row = if stacked {
+        ui.column().gap(6)
+    } else {
+        ui.row().gap(12).justify_between().items_center()
+    };
+    row.w_fill().min_h(min_h).px(14).py(py).children(|ui| {
+        ui.column().w(Sizing::FILL).gap(2).children(|ui| {
+            text_styled(ui, label, 13.0, false, palette.foreground);
+            if let Some(desc) = description
+                && !desc.is_empty()
+            {
+                text_styled(ui, desc, 11.5, false, palette.muted);
             }
-            slot.children(|ui| control(ui));
         });
+        let mut slot = ui.row().min_h(28).gap(6).items_center().justify_end();
+        if stacked {
+            slot = slot.w_fill();
+        } else if let Some(w) = control_width {
+            slot = slot.w(w);
+        }
+        slot.children(|ui| control(ui));
+    });
     if divider {
         card_divider(ui, palette);
     }
@@ -405,19 +406,28 @@ pub fn field_row(
     label: &str,
     control: &mut dyn FnMut(&mut Ui<'_>),
 ) {
-    ui.row()
-        .w_fill()
-        .min_h(28)
-        .gap(10)
-        .items_center()
-        .children(|ui| {
-            ui.text(label)
-                .text_size(13.0)
-                .text_color(palette.foreground)
-                .w(label_width)
-                .truncate();
+    let stacked = ui.theme().text_scale > 1.15;
+    let row = if stacked {
+        ui.column().gap(4)
+    } else {
+        ui.row().gap(10).items_center()
+    };
+    row.w_fill().min_h(28).children(|ui| {
+        ui.text(label)
+            .text_size(13.0)
+            .text_color(palette.foreground)
+            .w(if stacked {
+                Sizing::FILL
+            } else {
+                Sizing::Fixed(label_width)
+            })
+            .truncate();
+        if stacked {
+            ui.row().w_fill().items_center().children(|ui| control(ui));
+        } else {
             control(ui);
-        });
+        }
+    });
 }
 
 /// Inline Fluent error banner with danger border.

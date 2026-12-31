@@ -77,7 +77,7 @@ pub(super) fn render_summon_window_tab(
                     None,
                     show_warning,
                     &mut |ui| {
-                        let rec_btn = ui.button(&rec_label).w(128);
+                        let rec_btn = ui.button(&rec_label).w_fill();
                         let rec_btn = if recording {
                             rec_btn.primary()
                         } else {
@@ -86,10 +86,11 @@ pub(super) fn render_summon_window_tab(
                         if rec_btn.clicked() {
                             logic::begin_recording(app, false);
                         }
+                        let reset_width = (76.0 * ui.theme().text_scale.max(1.0)).ceil();
                         if ui
                             .button(i18n::t("恢复默认", "Reset"))
                             .outline()
-                            .w(76)
+                            .w(reset_width)
                             .clicked()
                         {
                             logic::stop_recording(app);
@@ -592,7 +593,7 @@ pub(super) fn render_summon_window_tab(
                     None,
                     true,
                     &mut |ui| {
-                        let rec_btn = ui.button(&rec_label).w(128);
+                        let rec_btn = ui.button(&rec_label).w_fill();
                         let rec_btn = if recording {
                             rec_btn.primary()
                         } else {
@@ -601,10 +602,11 @@ pub(super) fn render_summon_window_tab(
                         if rec_btn.clicked() {
                             logic::begin_recording(app, true);
                         }
+                        let reset_width = (76.0 * ui.theme().text_scale.max(1.0)).ceil();
                         if ui
                             .button(i18n::t("恢复默认", "Reset"))
                             .outline()
-                            .w(76)
+                            .w(reset_width)
                             .clicked()
                         {
                             logic::stop_recording(app);
@@ -637,7 +639,7 @@ pub(super) fn render_summon_window_tab(
                     if ui
                         .button(i18n::t("恢复窗口位置", "Restore window position"))
                         .outline()
-                        .w(210)
+                        .w_fill()
                         .clicked()
                     {
                         app.events

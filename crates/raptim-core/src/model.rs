@@ -1192,6 +1192,10 @@ pub const UI_SCALE_UI_MIN_PERCENT: u16 = 80;
 pub const UI_SCALE_UI_MAX_PERCENT: u16 = 150;
 pub const UI_SCALE_STEP_PERCENT: u16 = 5;
 
+fn is_default_text_scale(percent: &u16) -> bool {
+    *percent == DEFAULT_UI_SCALE_PERCENT
+}
+
 pub fn step_ui_scale_percent(current: u16, delta: i32) -> u16 {
     if delta == 0 {
         return DEFAULT_UI_SCALE_PERCENT;
@@ -1447,6 +1451,13 @@ pub struct Settings {
     pub theme_mode: u8,
     pub language: u8,
     pub ui_scale_percent: u16,
+    /// Installed family name only. An empty name uses the language-specific Fluent stack.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub font_family: String,
+    #[serde(skip_serializing_if = "is_default_text_scale")]
+    pub text_scale_percent: u16,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub center_category_names: bool,
     pub double_click: bool,
     pub type_to_search: bool,
     pub recent_items: bool,
@@ -1665,6 +1676,9 @@ impl Default for Settings {
             theme_mode: 0,
             language: 0,
             ui_scale_percent: DEFAULT_UI_SCALE_PERCENT,
+            font_family: String::new(),
+            text_scale_percent: DEFAULT_UI_SCALE_PERCENT,
+            center_category_names: false,
             double_click: false,
             type_to_search: false,
             recent_items: true,

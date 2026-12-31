@@ -89,6 +89,18 @@ pub const SCENES: &[SceneSpec] = &[
         height: 540.0,
     },
     SceneSpec {
+        id: "main-typography",
+        group: "主窗口",
+        group_en: "Main Window",
+        title: "主窗口 · 文字大小与分类居中",
+        title_en: "Main Window · Text Size and Centered Categories",
+        description: "列表视图使用自选字体和 115% 的文字大小，左侧分类名称居中。",
+        description_en: "List view with a custom font, 115% text size and centered sidebar category names.",
+        in_showcase: false,
+        width: 396.0,
+        height: 520.0,
+    },
+    SceneSpec {
         id: "main-icon-only",
         group: "主窗口",
         group_en: "Main Window",
@@ -425,6 +437,18 @@ pub const SCENES: &[SceneSpec] = &[
         height: 492.0,
     },
     SceneSpec {
+        id: "settings-typography",
+        group: "设置窗口",
+        group_en: "Settings",
+        title: "设置 · 界面字体与文字大小",
+        title_en: "Settings · UI Font and Text Size",
+        description: "界面大小保持 100%，单独放大文字并将分类名称设为居中。",
+        description_en: "Select a font, enlarge text and center category names at 100% UI scale.",
+        in_showcase: false,
+        width: 472.0,
+        height: 440.0,
+    },
+    SceneSpec {
         id: "settings-summon",
         group: "设置窗口",
         group_en: "Settings",
@@ -611,6 +635,13 @@ fn seed_base_library(app: &mut CpuiApp, data: &PreviewData, en: bool) {
     app.collection = active_category;
 }
 
+fn preview_typography(settings: &mut Settings, en: bool) {
+    settings.font_family = if en { "Arial" } else { "Microsoft YaHei" }.into();
+    settings.list_view = true;
+    settings.text_scale_percent = 115;
+    settings.center_category_names = true;
+}
+
 fn build_main_app(
     scene_id: &str,
     data: &PreviewData,
@@ -701,7 +732,25 @@ fn build_main_app(
             app.main_view.selected_id = data.grid_items.first().map_or(0, |i| i64::from(i.id));
             app.main_view.keyboard_focus = true;
         }
-        "main-list" | "main-list-compact" => {
+        "main-list" | "main-list-compact" | "main-typography" => {
+            if scene_id == "main-typography" {
+                preview_typography(&mut app.settings, en);
+                // Vary the sample label lengths to show the alignment within the rail.
+                let labels = [
+                    t("应用", "Apps"),
+                    t("开发", "Dev"),
+                    t("文件夹", "Folders"),
+                    t("文档", "Docs"),
+                ];
+                for (category, label) in app
+                    .collections
+                    .iter_mut()
+                    .filter(|c| c.parent_id == Some(active_group))
+                    .zip(labels)
+                {
+                    category.name = label.into();
+                }
+            }
             let items = if data.list_items.is_empty() {
                 &data.grid_items
             } else {
@@ -1226,7 +1275,10 @@ fn build_settings_app(
     app.settings.relative_paths = true;
 
     match scene_id {
-        "settings-general" => {
+        "settings-general" | "settings-typography" => {
+            if scene_id == "settings-typography" {
+                preview_typography(&mut app.settings, en);
+            }
             app.settings_state.page = 0;
             app.settings_state.show_preview_saved();
         }

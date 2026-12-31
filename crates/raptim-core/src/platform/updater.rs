@@ -1273,6 +1273,13 @@ mod tests {
         let UpdateStatus::Available(info) = status else {
             panic!("expected Available release from GitHub API, got {status:?}");
         };
+        if let Ok(tag) = std::env::var("RAPTIM_TEST_RELEASE_TAG") {
+            assert_eq!(
+                format!("v{}", info.version),
+                tag,
+                "unexpected latest release"
+            );
+        }
         assert!(
             info.can_in_place_update(),
             "release {} missing archive or SHA256SUMS.txt: {info:?}",

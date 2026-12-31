@@ -97,12 +97,26 @@ powershell -File scripts/verify.ps1 -Prune
 
 > CI 不做逐字节 PNG 截图比对，避免 Windows Server 与桌面端字体微差引入假阳性噪音。
 
+### 自动发布
+
+[Release 工作流](../.github/workflows/release.yml) 在 Windows x64 上使用 Rust 1.100.1 GNU、Zig 0.17.1 和 cargo-zigbuild 0.25.1。工具下载后会校验 SHA-256。构建任务使用只读权限，运行 Release 门禁、`raptim.exe --self-check` 和更新器的真实 ZIP 解包测试。
+
+- **试打包**　在 GitHub 的 **Actions → Release → Run workflow** 选择分支，完成后从 **Artifacts** 下载测试包。产物保留 14 天。
+- **正式发布**　按[版本与更新日志流程](#版本与更新日志流程)准备并推送提交，再推送指向该提交的 `vX.Y.Z` 标签。工作流核对四个包的版本、锁文件、manifest、双语 README、使用指南、更新日志索引与归档日期，并确认两份未发布草稿都已重置。
+- **发布与重试**　只有正式标签的发布任务有写权限。它核对标签对应的提交，在草稿中上传程序 ZIP、源码 ZIP 和 `SHA256SUMS.txt`，检查文件名、长度、SHA-256 和最新版本后，才将带有双语说明的草稿公开为 Latest。发布后用只读任务从 GitHub 下载并校验新版本。上传中断时可选择 **Re-run failed jobs**，复用同一次运行的产物并补传缺失文件。遇到摘要冲突、其他草稿或已移动的标签时，先检查该次运行日志和草稿。
+
+本地复用打包脚本需要 PowerShell 7.4+。从仓库根目录运行，传入已验证的构建目录和空输出目录。源码 ZIP 读取 Git 跟踪的工作区文件，新文件需先纳入版本管理。
+
+```powershell
+pwsh -NoProfile -File scripts/package.ps1 -TargetDir target/verify-0.3.13 -OutDir target/dist/0.3.13
+```
+
 ### 独立目录冷构建
 
 在仓库根目录执行。`-TargetDir` 指定 Cargo 构建目录，`-OutDir` 指定预览输出目录。两种语言分开生成，避免相互覆盖。
 
 ```powershell
-$build = 'target/verify-0.3.12'
+$build = 'target/verify-0.3.13'
 if (Test-Path -LiteralPath $build) { throw '请选择尚不存在的构建目录' }
 powershell -NoProfile -File scripts/verify.ps1 -Release -TargetDir $build
 if ($LASTEXITCODE) { throw 'Release 验证失败' }
@@ -112,20 +126,26 @@ foreach ($lang in 'zh', 'en') {
 }
 ```
 
-1. 对照 `docs/previews/` 和 `docs/previews/en/` 检查截图。每种语言生成 36 个场景的浅色、深色图和两张总览，共 74 张；仓库只收录 README 引用的子集（共 68 张）。检查文档链接、版本号和 `git diff --check`。
+1. 对照 `docs/previews/` 和 `docs/previews/en/` 检查截图。每种语言生成 38 个场景的浅色、深色图和两张总览，共 78 张；仓库只收录 README 引用的子集（共 76 张）。检查文档链接、版本号和 `git diff --check`。
 2. 在构建目录之外的 `target/dist/<version>/` 准备发布包。Windows x64 ZIP 根目录只放本次生成的 `$build/release/raptim.exe`、`LICENSE` 和 `THIRD_PARTY_NOTICES.md`。源码 ZIP 使用 `Raptim-<version>/` 前缀，包含本次构建对应的源码、资源、`Cargo.lock`、`.cargo/config.toml` 和双语文档。排除构建目录、运行数据和日志。
 3. 重新打开两份 ZIP，比对文件清单和各项内容，尤其是程序哈希。将两份 ZIP 的 SHA-256 写入 `SHA256SUMS.txt` 并复核。确认发布包和需保留的程序已放在 `$build` 之外，检查 `$build` 的绝对路径及内容后，才可用 `cargo clean --locked --target-dir $build` 回收该次构建。验证脚本不会自动打包、提交或发布。
 
 打包完成后，可在冷构建所用的 PowerShell 会话中运行以下命令，用 Raptim 的解包逻辑校验 Windows 发布包。
 
 ```powershell
-$env:RAPTIM_TEST_ZIP = (Resolve-Path 'target/dist/0.3.12/Raptim-0.3.12-windows-x64.zip').Path
+$env:RAPTIM_TEST_ZIP = (Resolve-Path 'target/dist/0.3.13/Raptim-0.3.13-windows-x64.zip').Path
 $env:RAPTIM_TEST_EXE = (Resolve-Path "$build/release/raptim.exe").Path
 cargo test --target-dir $build --release --locked -p raptim-core --lib -- --ignored --exact zip_read::tests::real_release_zip_smoke_from_env
 
 # 联网验证 GitHub 当前稳定版的下载、校验与解包
 cargo test --target-dir $build --release --locked -p raptim-core --lib -- --ignored --exact platform::windows_impl::updater::tests::live_github_latest_release_download_smoke --nocapture
 ```
+
+**0.3.13 发布构建核对（2026-12-31，GNU/Zig，Rust 1.100.1）**
+
+- `scripts/verify.ps1 -Release -TargetDir target/verify-0.3.13` 通过格式检查、Clippy、测试和发布构建。**468 项测试通过**（`raptim-core` 278 项、`raptim-cpui` 163 项、`ui_preview` 11 项、`raptim-icons-vec` 9 项、`compat_v023` 7 项），其中包含 30 项 `ui_flow` 测试。0 项失败，默认跳过 2 项。
+- 本地验证构建的 `raptim.exe` 为 **5,248,000 B（5.00 MiB）**，清单版本 `0.3.13.0`。`--self-check` 输出 `raptim 0.3.13` 并以 `0` 退出。`scripts/package.ps1` 逐项校验了程序包和源码包。单独运行 `zip_read::tests::real_release_zip_smoke_from_env`，解包后的程序与构建产物逐字节一致。
+- 中英文各生成 78 张离屏预览。两份 README 引用的 76 张图片中，新增 8 张字体、字号和分类对齐示例，更新 4 张总览。跨显示器切换 DPI 和运行中切换本机字体仍需真机验收。
 
 **0.3.12 发布构建核对（2026-12-30，GNU/Zig，Rust 1.100.1）**
 
@@ -230,12 +250,12 @@ powershell -File scripts/verify.ps1 -TargetDir C:\Temp\raptim-target -Jobs 1
 # 生成默认精选场景（浅色 + 深色，2x DPI，带 Windows 11 圆角与阴影）及本地图库
 powershell -File scripts/preview.ps1
 
-# 生成全部 34 个场景的浅色和深色截图，包括拖放打开文件、添加 Steam 游戏链接。加 -Lang en 可渲染英文界面
+# 生成全部 38 个场景的浅色和深色截图，包括自定义字体和居中分类名称。加 -Lang en 可渲染英文界面
 powershell -File scripts/preview.ps1 -Preset all -Theme both
 powershell -File scripts/preview.ps1 -Preset all -Lang en -Theme both
 
 # 使用展示卡片底色导出，或只渲染指定场景
-powershell -File scripts/preview.ps1 -Frame card -Scenes "main-file-drop,editor-app-link,main-search-wide,settings-about"
+powershell -File scripts/preview.ps1 -Frame card -Scenes "main-typography,settings-typography"
 
 # 基于已有数据目录或旧版导出 JSON 渲染真实项目列表（不新建空库）
 powershell -File scripts/preview.ps1 -DataDir C:\Temp\RaptimTrial

@@ -1,0 +1,99 @@
+name: Release
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: Verify and package (GNU / Zig)
+    if: github.event_name == 'workflow_dispatch' || !github.event.deleted
+    runs-on: windows-2025
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    env:
+      RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || '' }}
+      BUILD_DIR: target/release-build
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Zig tools
+        run: ./scripts/ci/setup-zig.ps1
+
+      - name: Install GNU Rust
+        run: |
+          $toolchain = '1.100.1-x86_64-pc-windows-gnu'
+          rustup toolchain install $toolchain --profile minimal --component rustfmt --component clippy
+          if ($LASTEXITCODE) { throw 'Rust toolchain installation failed' }
+          "RUSTUP_TOOLCHAIN=$toolchain" >> $env:GITHUB_ENV
+
+      - name: Check versions and bilingual release notes
+        run: ./scripts/package.ps1 -CheckOnly -Tag $env:RELEASE_TAG
+
+      - name: Run release verification gate
+        run: powershell -NoProfile -File scripts/verify.ps1 -Release -TargetDir $env:BUILD_DIR
+
+      - name: Self-check, package and test the updater against the ZIP
+        run: |
+          ./scripts/package.ps1 -TargetDir $env:BUILD_DIR -Tag $env:RELEASE_TAG
+          $env:RAPTIM_TEST_EXE = (Resolve-Path "$env:BUILD_DIR/release/raptim.exe").Path
+          $env:RAPTIM_TEST_ZIP = (Resolve-Path 'target/package/Raptim-*-windows-x64.zip').Path
+          cargo test --target-dir $env:BUILD_DIR --release --locked -p raptim-core --lib -- --ignored --exact zip_read::tests::real_release_zip_smoke_from_env
+
+      - name: Upload verified files
+        id: upload
+        uses: actions/upload-artifact@v7
+        with:
+          name: Raptim-windows-x64-${{ github.run_attempt }}
+          path: target/package/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  publish:
+    name: Verify draft and publish
+    needs: package
+    if: github.event_name == 'push' && github.ref_type == 'tag' && github.repository == 'KHWLGH/Raptim'
+    runs-on: windows-2025
+    concurrency:
+      group: raptim-stable-release
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.package.outputs.artifact }}
+          path: target/package
+      - name: Upload assets and promote the verified draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/ci/publish.ps1 -Directory target/package
+
+  check-update:
+    name: Check live in-place update download
+    needs: publish
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Verify latest tag, checksums and extraction
+        env:
+          RAPTIM_TEST_RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          for ($attempt = 1; $attempt -le 5; $attempt++) {
+            cargo test --release --locked -p raptim-core --lib -- --ignored --exact platform::windows_impl::updater::tests::live_github_latest_release_download_smoke --nocapture
+            if ($LASTEXITCODE -eq 0) { return }
+            if ($attempt -lt 5) { Start-Sleep -Seconds 15 }
+          }
+          throw 'Live release check failed'

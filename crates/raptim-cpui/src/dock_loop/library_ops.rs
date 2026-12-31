@@ -13,7 +13,7 @@ use raptim_core::{
     icons::{self, IconKey},
     importing::{self, ExternalDrop, ScannedFolder},
     launch::Failure,
-    model::{Collection, Entry, Error, LayoutMode, Result, Target},
+    model::{Collection, Entry, Error, Result, Target},
     paths,
     platform::{self, NativeSignal, drop_target::DropEvent},
     policy::{Protection, ShowSource},
@@ -538,13 +538,6 @@ impl CpuiApp {
     pub(crate) fn initial_icon_prefetch_limit(&self) -> usize {
         let (base_w, base_h) = self.main_base_logical.unwrap_or(MAIN_DEFAULT_LOGICAL);
         let view = self.effective_view();
-        let layout_mode = view.layout_mode();
-        let list_view = matches!(
-            layout_mode,
-            LayoutMode::RegularList | LayoutMode::CompactList
-        );
-        let compact_list = layout_mode == LayoutMode::CompactList;
-        let tile_view = layout_mode == LayoutMode::Tile;
         let waterfall = self.settings.hide_category_rail;
         let hide_frame = self.settings.hide_workspace_frame;
         let rail_w = crate::views::main_view::category_rail_width(self);
@@ -552,14 +545,10 @@ impl CpuiApp {
             crate::views::main_view::grid::grid_area_width(base_w, waterfall, hide_frame, rail_w);
         let scroll_mr: f32 = if hide_frame { 7.0 } else { 1.0 };
         let avail_w = (area_w - (8.0 + scroll_mr + 14.0)).max(120.0);
-        let (cols, row_h) = crate::views::main_view::grid::grid_metrics(
+        let (cols, row_h) = crate::views::main_view::grid::scaled_grid_metrics(
             avail_w,
-            list_view,
-            compact_list,
-            tile_view,
-            view.icon_size,
-            view.show_icon_labels,
-            view.single_line_icon_labels,
+            view,
+            self.settings.text_scale_percent,
         );
         let viewport_h = (base_h - 46.0).max(200.0);
         let visible_rows = (viewport_h / row_h.max(1) as f32).ceil() as usize;

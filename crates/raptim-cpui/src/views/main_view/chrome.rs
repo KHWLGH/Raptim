@@ -12,7 +12,7 @@ use crate::shell;
 use crate::state::{CpuiApp, EntryAction, LinkedFolderOp, UiCommand, ViewChange};
 use crate::theme::FluentPalette;
 use crate::ui_helpers::{self, transparent};
-use cpui::{CursorIcon, FontWeight, IconName, Scrollbar, Sizing, Ui};
+use cpui::{Align, CursorIcon, FontWeight, IconName, Scrollbar, Sizing, Ui};
 use raptim_core::{
     i18n,
     icons::target_physical_edge,
@@ -1325,6 +1325,11 @@ pub(super) fn render_category_rail(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: 
     }
 
     let rail_w = category_rail_width(app);
+    let name_align = if app.settings.center_category_names {
+        Align::Center
+    } else {
+        Align::Start
+    };
     let col_icon_edge = target_physical_edge(14, ui.scale_factor().max(0.5));
     let mut cat_list_bg_id: Option<cpui::Id> = None;
     let ((scroll_resp, slim_interacted), rail_resp) = ui
@@ -1544,6 +1549,7 @@ pub(super) fn render_category_rail(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: 
                                                                         .size(14.0, 14.0);
                                                                     ui.text(name)
                                                                         .text_size(12.5)
+                                                                        .text_align(name_align)
                                                                         .w(Sizing::FILL)
                                                                         .text_color(
                                                                             if drop_highlight {
@@ -1561,6 +1567,7 @@ pub(super) fn render_category_rail(app: &mut CpuiApp, ui: &mut Ui<'_>, palette: 
                                                         } else {
                                                             ui.text(name)
                                                                 .text_size(12.5)
+                                                                .text_align(name_align)
                                                                 .w_fill()
                                                                 .text_color(if drop_highlight {
                                                                     palette.accent

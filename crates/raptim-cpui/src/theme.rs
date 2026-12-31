@@ -308,6 +308,15 @@ pub fn font_set(en: bool) -> FontSet {
     font_set_in(&windows_fonts_dir(), en)
 }
 
+pub(crate) fn user_fonts(en: bool, family: &str) -> FontSet {
+    let mut fonts = font_set(en);
+    if !family.is_empty() {
+        // Missing families are skipped by CPUI, leaving the language-specific fallback intact.
+        fonts.ui.insert(0, FontSpec::Name(family.to_owned()));
+    }
+    fonts
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

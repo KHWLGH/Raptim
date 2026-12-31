@@ -368,11 +368,7 @@ fn run_at_with_launch(
     let initial_settings_zoom =
         shell::window_zoom_for(1.0, settings.ui_scale_percent, None, ScaleMode::Damped);
 
-    let bg_options = shell::background_options(
-        settings.theme_mode,
-        settings.ui_scale_percent,
-        i18n::is_en(),
-    );
+    let bg_options = shell::background_options(&settings, i18n::is_en());
 
     let mut cpui_app = CpuiApp {
         bootstrapped: false,
