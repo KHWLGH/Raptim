@@ -1319,7 +1319,7 @@ impl CpuiApp {
                     && self.settings.effective_edge_hide()
                     && !self.main_view.pinned
                 {
-                    self.collapse_docked_edge(app);
+                    self.dismiss_docked_edge(app);
                 } else {
                     self.hide_all(app);
                 }

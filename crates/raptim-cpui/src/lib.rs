@@ -451,6 +451,7 @@ fn run_at_with_launch(
         dock_had_focus: false,
         edge_progress: 0.0,
         edge_motion: None,
+        edge_dismiss_wait_for_exit: false,
         pending_edge_reveal: false,
         pending_edge_reveal_animated: false,
         pending_main_paint_now: false,

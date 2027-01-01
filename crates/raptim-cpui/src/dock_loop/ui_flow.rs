@@ -324,6 +324,79 @@ fn docked_app() -> CpuiApp {
     app
 }
 
+#[test]
+fn explicit_corner_hide_requires_fresh_pointer_entry_but_allows_summon() {
+    for corner_only in [false, true] {
+        let mut app = docked_app();
+        let work = Rect {
+            x: -1920,
+            y: 40,
+            width: 1920,
+            height: 1040,
+        };
+        let anchor = DockAnchor::new(
+            Edge::TopRight,
+            Rect {
+                width: 396,
+                height: 540,
+                ..work
+            },
+            work,
+            1.5,
+            "Test".into(),
+        );
+        app.phase.dock_at(anchor.clone(), false);
+        app.settings.corner_reveal_only = corner_only;
+        let click = (
+            anchor.visible.x + anchor.visible.width - 20,
+            anchor.visible.y + 20,
+        );
+        let outside = (anchor.visible.x - 20, anchor.visible.y + 20);
+        let hotzone = anchor.reveal_hotzone_for_scope(1, corner_only);
+        let tip = (hotzone.primary.x, hotzone.primary.y);
+        let mut h = ViewHarness::main(app, 396.0, 540.0);
+        h.frames(2);
+        assert!(h.a11y_click_bilingual(None, "隐藏到托盘", "Hide to Tray"));
+        h.pump_update();
+        assert!(h.phase.is_collapsed());
+        assert!(h.edge_motion.is_some());
+        assert!(h.edge_dismiss_wait_for_exit);
+        // The original X position still blocks reversal even after the HWND has moved away.
+        assert!(!h.update_dismissal_hover_gate(click, Some(anchor.visible)));
+        assert!(!h.update_dismissal_hover_gate(click, None));
+        assert!(!h.update_dismissal_hover_gate(tip, None));
+        assert!(h.update_dismissal_hover_gate(outside, None));
+        assert!(h.update_dismissal_hover_gate(tip, None));
+        // Genuine re-entry can now reverse the animation.
+        h.defer_control(|app, ctrl| app.animate_edge(false, ctrl));
+        h.pump_update();
+        assert!(!h.phase.is_collapsed());
+        assert!(!h.edge_dismiss_wait_for_exit);
+
+        // Escape/OS close use the same explicit-dismiss path; a deliberate UI summon bypasses it.
+        h.events.send(AppEvent::HideToTray);
+        h.pump_update();
+        assert!(h.phase.is_collapsed());
+        assert!(!h.update_dismissal_hover_gate(click, None));
+        h.defer_control(|app, ctrl| app.user_summon_edge(ctrl));
+        h.pump_update();
+        assert!(!h.phase.is_collapsed());
+        assert!(!h.edge_dismiss_wait_for_exit);
+
+        // A passive collapse never arms the explicit-dismiss gate.
+        h.defer_control(|app, ctrl| app.animate_edge(true, ctrl));
+        h.pump_update();
+        assert!(h.phase.is_collapsed());
+        assert!(h.update_dismissal_hover_gate(click, Some(anchor.visible)));
+
+        // Drag-and-drop is a deliberate reveal, not a cursor release.
+        h.events.send(AppEvent::HideToTray);
+        h.pump_update();
+        h.main_view.drop_hover = true;
+        assert!(h.update_dismissal_hover_gate(click, Some(anchor.visible)));
+    }
+}
+
 #[track_caller]
 fn pump_while_hidden(h: &mut ViewHarness) {
     let report = h.pump_update();

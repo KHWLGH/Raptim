@@ -108,7 +108,7 @@ The [Release workflow](../../.github/workflows/release.yml) uses Rust 1.100.1 GN
 To package locally with PowerShell 7.4+, run the following command from the repository root with a verified build directory and an empty output directory. The source ZIP reads the working copies of Git-tracked files. Add new files to version control before packaging.
 
 ```powershell
-pwsh -NoProfile -File scripts/package.ps1 -TargetDir target/verify-0.3.13 -OutDir target/dist/0.3.13
+pwsh -NoProfile -File scripts/package.ps1 -TargetDir target/verify-0.3.14 -OutDir target/dist/0.3.14
 ```
 
 ### Isolated Clean Build
@@ -116,7 +116,7 @@ pwsh -NoProfile -File scripts/package.ps1 -TargetDir target/verify-0.3.13 -OutDi
 Run from the repository root. `-TargetDir` selects the Cargo build directory. `-OutDir` selects the preview output directory. Use separate outputs so one language does not overwrite the other.
 
 ```powershell
-$build = 'target/verify-0.3.13'
+$build = 'target/verify-0.3.14'
 if (Test-Path -LiteralPath $build) { throw 'Choose a new build directory' }
 powershell -NoProfile -File scripts/verify.ps1 -Release -TargetDir $build
 if ($LASTEXITCODE) { throw 'Release verification failed' }
@@ -133,13 +133,19 @@ foreach ($lang in 'zh', 'en') {
 After packaging, check the Windows ZIP with Raptim’s updater. Run this from the same PowerShell session as the clean build.
 
 ```powershell
-$env:RAPTIM_TEST_ZIP = (Resolve-Path 'target/dist/0.3.13/Raptim-0.3.13-windows-x64.zip').Path
+$env:RAPTIM_TEST_ZIP = (Resolve-Path 'target/dist/0.3.14/Raptim-0.3.14-windows-x64.zip').Path
 $env:RAPTIM_TEST_EXE = (Resolve-Path "$build/release/raptim.exe").Path
 cargo test --target-dir $build --release --locked -p raptim-core --lib -- --ignored --exact zip_read::tests::real_release_zip_smoke_from_env
 
 # Download, verify and unpack the current stable release from GitHub.
 cargo test --target-dir $build --release --locked -p raptim-core --lib -- --ignored --exact platform::windows_impl::updater::tests::live_github_latest_release_download_smoke --nocapture
 ```
+
+**0.3.14 release verification (2027-01-01, GNU/Zig, Rust 1.100.1)**
+
+- `scripts/verify.ps1 -Release -TargetDir target/verify-0.3.14` passed formatting, Clippy, tests and the release build. **470 tests passed** (279 in `raptim-core`, 164 in `raptim-cpui`, 11 in `ui_preview`, 9 in `raptim-icons-vec` and 7 in `compat_v023`), with 0 failures and 2 tests ignored by default. New regressions cover a stationary pointer after explicit dismissal, genuine leave/re-entry, both corner reveal modes and deliberate summons.
+- The local verification build produced a **5,248,000 B (5.00 MiB)** executable with manifest version `0.3.14.0`; `--self-check` printed `raptim 0.3.14` and exited with code 0. The packaging script verified both ZIPs (Windows x64 ZIP **2,777,810 B / 2.65 MiB**). Running `zip_read::tests::real_release_zip_smoke_from_env` separately confirmed that the extracted executable matches the build byte for byte.
+- This fix changes the window state machine, not the visual layout. All offscreen scene tests passed and existing documentation screenshots are retained. Physical Windows mouse interactions, mixed-DPI monitor transitions and OLE drag/drop still require real-machine verification.
 
 **0.3.13 release verification (2026-12-31, GNU/Zig, Rust 1.100.1)**
 

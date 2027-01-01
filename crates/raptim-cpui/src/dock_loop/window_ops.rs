@@ -132,7 +132,7 @@ impl CpuiApp {
             && self.settings.effective_edge_hide()
             && !self.main_view.pinned
         {
-            self.collapse_docked_edge(app);
+            self.dismiss_docked_edge(app);
         } else {
             self.hide_all(app);
         }
@@ -452,6 +452,7 @@ impl CpuiApp {
         if self.policy.protection() != Protection::Normal {
             return;
         }
+        self.edge_dismiss_wait_for_exit = false;
         let displaced =
             self.phase.is_collapsed() || self.pending_edge_reveal || self.edge_progress > 0.0;
         self.edge_watch_gen = self.edge_watch_gen.wrapping_add(1);
@@ -489,6 +490,7 @@ impl CpuiApp {
     /// at the strip position, then defers uncloak/slide startup to `PostShowSync` on the next
     /// turn so a cold DIB or purged glyph cache never flashes a blank frame.
     fn prepare_edge_reveal(&mut self, animated: bool, focus_main: bool, app: &mut AppControl<'_>) {
+        self.edge_dismiss_wait_for_exit = false;
         if self.pending_edge_reveal {
             self.pending_edge_reveal_animated = animated;
             if focus_main {
@@ -554,7 +556,16 @@ impl CpuiApp {
         self.edge_since = Instant::now();
     }
 
-    pub fn collapse_docked_edge(&mut self, app: &mut AppControl<'_>) {
+    pub(super) fn dismiss_docked_edge(&mut self, app: &mut AppControl<'_>) {
+        self.collapse_docked_edge_inner(true, app);
+    }
+
+    fn collapse_docked_edge(&mut self, app: &mut AppControl<'_>) {
+        self.collapse_docked_edge_inner(false, app);
+    }
+
+    fn collapse_docked_edge_inner(&mut self, explicit: bool, app: &mut AppControl<'_>) {
+        self.edge_dismiss_wait_for_exit = explicit;
         self.clear_pending_edge_reveal();
         self.dismiss_search_state(app);
         self.clear_grid_focus();
@@ -570,10 +581,40 @@ impl CpuiApp {
         self.schedule_interaction(app);
     }
 
+    /// Observe a genuine departure from the expanded footprint/hotzone, rather than mistaking
+    /// the moving window's departure from a stationary cursor for a new hover.
+    pub(super) fn update_dismissal_hover_gate(
+        &mut self,
+        cursor: (i32, i32),
+        actual: Option<Rect>,
+    ) -> bool {
+        if self.edge_dismiss_wait_for_exit {
+            let still_inside = self.phase.is_collapsed()
+                && self.edge_motion.is_some()
+                && self.phase.dock_anchor().is_some_and(|anchor| {
+                    docking::contains(anchor.visible, cursor)
+                        || anchor
+                            .reveal_hotzone_for_scope(
+                                self.edge_strip_px(),
+                                self.settings.corner_reveal_only,
+                            )
+                            .contains(cursor)
+                        || actual.is_some_and(|rect| {
+                            docking::contains(rect, cursor)
+                                && docking::contains(anchor.work, cursor)
+                        })
+                });
+            if !still_inside || self.main_view.drop_hover {
+                self.edge_dismiss_wait_for_exit = false;
+            }
+        }
+        !self.edge_dismiss_wait_for_exit
+    }
+
     pub fn hide_after_launch_action(&mut self, app: &mut AppControl<'_>) {
         self.dismiss_search_state(app);
         if self.phase.dock_anchor().is_some() && self.settings.effective_edge_hide() {
-            self.collapse_docked_edge(app);
+            self.dismiss_docked_edge(app);
         } else {
             self.hide_all(app);
         }
@@ -689,6 +730,7 @@ impl CpuiApp {
     }
 
     pub fn settle_edge_hidden(&mut self, app: &AppControl<'_>) {
+        self.edge_dismiss_wait_for_exit = false;
         self.edge_watch_gen = self.edge_watch_gen.wrapping_add(1);
         self.clear_pending_edge_reveal();
         self.edge_motion = None;
@@ -814,6 +856,7 @@ impl CpuiApp {
         self.clear_pending_edge_reveal();
         self.position_restored = true;
         self.phase.dock_at(anchor, true);
+        self.edge_dismiss_wait_for_exit = false;
         self.edge_motion = None;
         self.edge_progress = 1.0;
         self.edge_hold.clear();
@@ -960,6 +1003,7 @@ impl CpuiApp {
             self.edge_hold.clear();
             self.dock_had_focus = false;
         } else {
+            self.edge_dismiss_wait_for_exit = false;
             self.focus_hide.reset();
             shell::set_opacity(hwnd, 1.0, self.is_main_visible(app));
         }
@@ -1093,6 +1137,7 @@ impl CpuiApp {
                 changed = true;
             }
             self.edge_motion = None;
+            self.edge_dismiss_wait_for_exit = false;
             self.edge_hold.clear();
             self.edge_leave_since = None;
             self.dock_had_focus = false;
@@ -1209,11 +1254,15 @@ impl CpuiApp {
         }
         let guard = self.auto_hide_guard(app);
         let captured = platform::has_mouse_capture(hwnd);
-        let edge_paused = guard.blocks_edge_auto_collapse()
-            || (platform::mouse_down()
-                && ((captured && self.edge_progress < 0.5)
-                    || (self.edge_progress == 0.0
-                        && geometry.is_some_and(|(rect, _)| docking::contains(rect, cursor)))));
+        let hover_reentry_allowed =
+            self.update_dismissal_hover_gate(cursor, geometry.map(|(rect, _)| rect));
+        let edge_paused = hover_reentry_allowed
+            && (guard.blocks_edge_auto_collapse()
+                || (platform::mouse_down()
+                    && ((captured && self.edge_progress < 0.5)
+                        || (self.edge_progress == 0.0
+                            && geometry
+                                .is_some_and(|(rect, _)| docking::contains(rect, cursor))))));
         let focus_paused = guard.blocks_focus_loss_hide()
             || (platform::mouse_down()
                 && ((captured && self.edge_progress < 0.5)
@@ -1281,6 +1330,7 @@ impl CpuiApp {
                 // A shrinking corner window can leave most of its old footprint empty.
                 let corner_only = edge.is_corner() && self.settings.corner_reveal_only;
                 if self.edge_motion.is_some()
+                    && hover_reentry_allowed
                     && (hotzone.contains(cursor)
                         || (!corner_only && docking::contains(r, cursor))
                         || geometry.is_some_and(|(actual, _)| {
@@ -1379,6 +1429,7 @@ impl CpuiApp {
                 shell::move_clipped(hwnd, pos, anchor.work);
                 if done {
                     self.edge_motion = None;
+                    self.edge_dismiss_wait_for_exit = false;
                     if collapsed_now {
                         self.edge_watch_gen = self.edge_watch_gen.wrapping_add(1);
                         self.trim_icons_for_inactive_window();
@@ -1899,6 +1950,7 @@ impl CpuiApp {
     }
 
     pub fn hide_windows(&mut self, app: &mut AppControl<'_>) {
+        self.edge_dismiss_wait_for_exit = false;
         self.main_view.drop_hover = false;
         self.main_view.drop_reveal = None;
         self.clear_grid_focus();
@@ -2111,6 +2163,7 @@ impl CpuiApp {
         self.clear_pending_edge_reveal();
         self.restore_dock_after_launch = None;
         self.summon_return_anchor = None;
+        self.edge_dismiss_wait_for_exit = false;
         self.edge_motion = None;
         self.edge_progress = 0.0;
         self.edge_hold.clear();
@@ -2305,6 +2358,7 @@ impl CpuiApp {
             && self.phase.dock_anchor().is_some()
             && (self.edge_progress > 0.0 || self.edge_motion.is_some());
 
+        self.edge_dismiss_wait_for_exit = false;
         self.edge_watch_gen = self.edge_watch_gen.wrapping_add(1);
         self.clear_pending_edge_reveal();
         self.restore_dock_after_launch = None;
@@ -2455,7 +2509,7 @@ impl CpuiApp {
                 && self.settings.effective_edge_hide()
                 && !self.main_view.pinned
             {
-                self.collapse_docked_edge(app);
+                self.dismiss_docked_edge(app);
             } else {
                 self.hide_all(app);
             }

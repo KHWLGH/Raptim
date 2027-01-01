@@ -589,6 +589,8 @@ pub struct CpuiApp {
     pub(crate) dock_had_focus: bool,
     pub(crate) edge_progress: f32,
     pub(crate) edge_motion: Option<Motion>,
+    /// Explicit dismissals must not bounce back until the pointer leaves the dock footprint.
+    pub(crate) edge_dismiss_wait_for_exit: bool,
     pub(crate) pending_edge_reveal: bool,
     pub(crate) pending_edge_reveal_animated: bool,
     pub(crate) pending_main_paint_now: bool,

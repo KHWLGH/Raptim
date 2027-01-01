@@ -292,7 +292,7 @@ Built natively with **Rust**, vendored **CPUI 0.4.0** (CPU software renderer), a
 
 ## Performance & Lightweight Benchmarks
 
-**Raptim 0.3.13 for Windows x64** ships as a **2.65 MiB ZIP** containing a **5.00 MiB EXE**, the license and third-party notices.
+**Raptim 0.3.14 for Windows x64** produces a local verification **2.65 MiB release ZIP** containing a **5.00 MiB EXE**, the license and third-party notices.
 
 The runtime figures below are retained from the 0.3.10 Release benchmark, run on December 27, 2026 against synthetic data on an Intel Core Ultra 9 285H. The silent startup figures are medians of six launches. The other figures are medians of five benchmark runs.
 
@@ -342,11 +342,11 @@ For module layout, threading model, and Win32/DWM boundaries, see [Architecture]
 
 ### Download Pre-built Binary
 
-Download `Raptim-0.3.13-windows-x64.zip` and `SHA256SUMS.txt` from the same [GitHub release](https://github.com/KHWLGH/Raptim/releases). Run `Get-FileHash .\Raptim-0.3.13-windows-x64.zip -Algorithm SHA256` in the download folder. Compare the hash with the entry for that filename, ignoring case. If they match, extract the ZIP and run `raptim.exe`. By default, Raptim stores its data in `raptim.db` next to the executable.
+Download `Raptim-0.3.14-windows-x64.zip` and `SHA256SUMS.txt` from the same [GitHub release](https://github.com/KHWLGH/Raptim/releases). Run `Get-FileHash .\Raptim-0.3.14-windows-x64.zip -Algorithm SHA256` in the download folder. Compare the hash with the entry for that filename, ignoring case. If they match, extract the ZIP and run `raptim.exe`. By default, Raptim stores its data in `raptim.db` next to the executable.
 
-**Upgrading**  Version 0.3.13 opens 0.3.12 databases directly. Back up your database first. In 0.3.5 through 0.3.12, go to **Settings → Data & About**, check for updates and select **Update now**. For a manual upgrade, quit Raptim from the tray before replacing `raptim.exe`.
+**Upgrading**  Version 0.3.14 opens 0.3.13 databases directly. Back up your database first. In 0.3.5 through 0.3.13, go to **Settings → Data & About**, check for updates and select **Update now**. For a manual upgrade, quit Raptim from the tray before replacing `raptim.exe`.
 
-**Rolling back**  To return to 0.3.12, use a pre-upgrade backup or open a copy in 0.3.13 and restore the default font, 100% text size and left-aligned category names. See [Rolling back to an earlier version](docs/en/USAGE.md#rolling-back-to-an-earlier-version).
+**Rolling back**  Version 0.3.14 does not change the database format or settings fields, so you can return directly to 0.3.13 (back up first). For 0.3.12 or earlier, use a pre-upgrade backup or follow the guide to remove incompatible settings on a copy. See [Rolling back to an earlier version](docs/en/USAGE.md#rolling-back-to-an-earlier-version).
 
 ### Build from Source
 
@@ -380,7 +380,7 @@ The compiled executable is placed at `target/release/raptim.exe`. Supported laun
 | [Architecture](docs/en/ARCHITECTURE.md) | Module layout, threading & events, SQLite schema, `dup_key` deduplication, policy state machine, and Win32/DWM boundaries |
 | [Development & Build](docs/en/DEVELOPMENT.md) | Environment setup, Cargo/SQLite build config, headless verification gate, preview generator, tests, and changelog workflow |
 | [Performance & Boundaries](docs/en/PERFORMANCE.md) | Storage and startup benchmarks, icon cache budget, edge frame-write findings, and rejected optimizations |
-| [Changelog](CHANGELOG.md) | Release index (`zh-CN` & `en-US`; latest [0.3.13](changelog/0.3.13/en-US.md)) |
+| [Changelog](CHANGELOG.md) | Release index (`zh-CN` & `en-US`; latest [0.3.14](changelog/0.3.14/en-US.md)) |
 | [License (Apache-2.0)](LICENSE) · [Third-Party Notices](THIRD_PARTY_NOTICES.md) | Full Apache License 2.0 text, direct dependency license review, and asset attribution |
 
 <details>

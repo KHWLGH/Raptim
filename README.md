@@ -292,7 +292,7 @@ Raptim 可以集中管理常用的程序、文件、文件夹、网页、Steam �
 
 ## 性能与轻量化实测
 
-**Raptim 0.3.13 Windows x64** 的发布 ZIP 为 **2.65 MiB**，内含 **5.00 MiB** 的 `raptim.exe`、许可证和第三方声明。
+**Raptim 0.3.14 Windows x64** 的本地验证发布 ZIP 为 **2.65 MiB**，内含 **5.00 MiB** 的 `raptim.exe`、许可证和第三方声明。
 
 下表沿用 0.3.10 的独立 Release 测试构建与合成数据结果，采集于 2026-12-27，处理器为 Intel Core Ultra 9 285H。静默启动取 6 次启动的中位数，核心操作取 5 轮测试的中位数。
 
@@ -342,11 +342,11 @@ flowchart LR
 
 ### 下载使用
 
-前往 [GitHub Releases](https://github.com/KHWLGH/Raptim/releases) 下载 `Raptim-0.3.13-windows-x64.zip` 和同版本的 `SHA256SUMS.txt`。在下载目录运行 `Get-FileHash .\Raptim-0.3.13-windows-x64.zip -Algorithm SHA256`，将结果与清单中同名文件的哈希对照（忽略大小写）。一致后解压并运行 `raptim.exe`。数据默认保存在同级目录的 `raptim.db` 中。
+前往 [GitHub Releases](https://github.com/KHWLGH/Raptim/releases) 下载 `Raptim-0.3.14-windows-x64.zip` 和同版本的 `SHA256SUMS.txt`。在下载目录运行 `Get-FileHash .\Raptim-0.3.14-windows-x64.zip -Algorithm SHA256`，将结果与清单中同名文件的哈希对照（忽略大小写）。一致后解压并运行 `raptim.exe`。数据默认保存在同级目录的 `raptim.db` 中。
 
-**升级**　0.3.13 可直接打开 0.3.12 的数据库。升级前先备份数据库。0.3.5 至 0.3.12 可在「设置 → 数据与关于」检查更新并选择「立即更新」。手动升级时，先从托盘退出，再替换 `raptim.exe`。
+**升级**　0.3.14 可直接打开 0.3.13 的数据库。升级前先备份数据库。0.3.5 至 0.3.13 可在「设置 → 数据与关于」检查更新并选择「立即更新」。手动升级时，先从托盘退出，再替换 `raptim.exe`。
 
-**回退**　回到 0.3.12 时，请使用升级前的备份，或先用 0.3.13 打开数据库副本，恢复默认字体、100% 文字大小和分类名称左对齐。详见[回退到旧版](docs/USAGE.md#回退到旧版)。
+**回退**　0.3.14 未修改数据库格式或设置字段，可直接回到 0.3.13（建议先备份）。回到 0.3.12 或更早版本时，请使用升级前的备份或按指南在副本上清除不兼容设置。详见[回退到旧版](docs/USAGE.md#回退到旧版)。
 
 ### 从源码构建
 
@@ -380,7 +380,7 @@ cargo run --release --locked
 | [技术架构](docs/ARCHITECTURE.md) | 模块划分、事件模型、SQLite 存储结构、防打扰状态机与窗口边界 |
 | [开发与构建](docs/DEVELOPMENT.md) | 环境要求、编译配置、无头验证脚本、测试边界与更新日志流程 |
 | [性能基准与边界](docs/PERFORMANCE.md) | 存储与启动实测数据、图标缓存策略及 DWM 合成器已知边界 |
-| [更新日志](CHANGELOG.md) | 版本发布索引与各版本变更记录（最新 [0.3.13](changelog/0.3.13/zh-CN.md) · [English](changelog/0.3.13/en-US.md)） |
+| [更新日志](CHANGELOG.md) | 版本发布索引与各版本变更记录（最新 [0.3.14](changelog/0.3.14/zh-CN.md) · [English](changelog/0.3.14/en-US.md)） |
 | [许可证 (Apache-2.0)](LICENSE) · [第三方组件](THIRD_PARTY_NOTICES.md) | Apache License 2.0 协议全文、直接依赖许可核查与内置资产归属 |
 
 <details>

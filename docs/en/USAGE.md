@@ -2,7 +2,7 @@
 
 # Usage Guide
 
-This guide covers Raptim 0.3.13, including its CLI flags, daily interactions, keyboard shortcuts, settings, and database backup and restore. For internal design details see [Architecture](ARCHITECTURE.md); for build and verify instructions see [Development & Build](DEVELOPMENT.md).
+This guide covers Raptim 0.3.14, including its CLI flags, daily interactions, keyboard shortcuts, settings, and database backup and restore. For internal design details see [Architecture](ARCHITECTURE.md); for build and verify instructions see [Development & Build](DEVELOPMENT.md).
 
 - [Getting Started and CLI Flags](#getting-started-and-cli-flags)
 - [Window Layout & Browsing](#window-layout--browsing)
@@ -172,6 +172,7 @@ Enable **Settings → Window → Edge & corner auto-hide**. Drag the launcher wi
 - **Corner reveal area**  Enable **Hover to reveal** in **Settings → Window → Summon Position & Edge Docking**. New libraries use **Corner only**. For example, a panel docked at the top right opens on hover only at that corner once collapsed. With **Corner + side**, hovering along the section of the right edge previously occupied by the panel also opens it. Existing libraries and backups without this setting use **Corner + side**. Changes take effect immediately.
 - **Edge strip, reveal hotzone & cloak**  Configure strip visibility and **1–12 physical pixels** width (default 1 px, applied consistently to both sides and corners). Disabling **Show edge strip** cloaks the hidden window with DWM. Visual strip width is decoupled from the hover reveal hotzone, which enforces DPI-scaled minimums (`>= max(strip, 6 OS-DIP)` on sides and `>= max(strip, 14 OS-DIP)` on corners) along the panel's aligned span and extends outward across taskbar gaps to physical `rcMonitor` bounds so bottom corners and taskbar-adjacent edges have no dead zones. Both the corner and the optional side strip stay on the docked monitor.
 - **Close button, hide after launch & summon position**: Clicking the title-bar `×` (or pressing `Alt+F4`) on an unpinned docked window collapses back to the docked edge with edge sensing ready; floating or pinned windows hide to the system tray while remembering the active dock anchor for the next summon. When **Hide after launch** is enabled, launching from the main view, Search, or Recent items acts immediately: **collapsing back to the docked edge when docked, or hiding to the tray when floating** (and automatically re-showing if the launch fails). **Last** preserves edge docking and expands from the docked edge; by default, switching **Summon position** to **Center** / **Cursor** or summoning with it via hotkey/mouse triggers detaches edge docking and places the window at the chosen position (matching `v0.2.2`). When **Keep docked edge/corner position** is enabled, summoning to **Center** / **Cursor** floats temporarily; ordinary hiding (toggle trigger, `Esc`, close, or focus-loss hide) clears search/focus and returns to the remembered edge/corner through the `DisplayPolicy` gate. Launching focus-releasing **Keystroke** or **System Action** entries truly hides the window first to yield foreground focus, then restores the collapsed dock without activation once finished. Manually dragging away from the edge, docking to another edge/corner, clicking **Reset window position**, or disabling the switch updates or clears the saved anchor.
+- **Explicit dismissal**: Closing an unpinned docked panel with its close button, Alt+F4, or Esc (after exiting search, editing, etc.) no longer immediately reveals the panel because the pointer stays at its old position. Move out and enter the configured hover zone again, or explicitly summon it via a hotkey or the tray. Passive auto-collapse still supports reversing the slide upon pointer re-entry.
 - **Focus-loss hide, auxiliary guards & Always on top vs. Pin**: **Hide on focus loss** works in both modes—floating windows wait 100 ms and fade out over a 130 ms quadratic ease-out curve (VBlank-paced when Windows animations are on; instant hide at 100 ms when animations are off), while **docked windows collapse immediately back to their docked edge** when focus leaves (without fighting hover-reveal while the pointer stays inside). Launching a **Keystroke** or focus-releasing **System Action** while docked hides the window briefly to yield foreground and restores the collapsed edge strip without activation afterward. Opening Settings, Editor, inline rename, batch mode, file dialogs, or dragging external files onto the launcher pauses focus-loss hide, edge collapse, and normal fullscreen hiding (native file/folder pickers also temporarily clear topmost state on Raptim windows and restore it when closed), returning focus cleanly when an active child window closes. Title-bar **Pin** temporarily keeps the window visible without saving; **Always on top** in Settings persists independently in `local_state` and coexists with edge docking.
 - **Reset position**: Recovers an offscreen window (e.g., after disconnecting a monitor) centered inside the nearest monitor's work area.
 
@@ -216,11 +217,13 @@ Settings uses a compact single-header, grouped-card layout (`472 × 492` default
 
 ### Rolling back to an earlier version
 
-**Returning to 0.3.12 or earlier**  Use a pre-upgrade backup or open a copy of your database in 0.3.13. Under **Settings → General → Appearance**, set **UI font** to **Default**, **Text size** to `100%` and **Category alignment** to **Left**. Saving these defaults removes the `font_family`, `text_scale_percent` and `center_category_names` fields that older versions reject.
+**Returning to 0.3.13**  Version 0.3.14 adds no database or settings fields. Back up the current library and quit from the tray before replacing the executable with 0.3.13.
 
-**Returning to 0.3.11 or earlier**  **Corner only** saves a `corner_reveal_only` field that older versions reject. Use a pre-upgrade backup or open a copy of the library in 0.3.13. Under **Settings → Window**, set **Corner reveal area** to **Corner + side** to remove the field when the setting is saved. If the control is hidden or disabled, enable **Edge & corner auto-hide** and **Hover to reveal** first.
+**Returning to 0.3.12 or earlier**  Use a pre-upgrade backup or open a copy of your database in 0.3.14. Under **Settings → General → Appearance**, set **UI font** to **Default**, **Text size** to `100%` and **Category alignment** to **Left**. Saving these defaults removes the `font_family`, `text_scale_percent` and `center_category_names` fields that older versions reject.
 
-Version 0.3.13 opens 0.3.12, 0.3.11 and 0.3.10 databases directly. When you roll back, the older version checks settings and items even though these versions all use SQLite `user_version = 2`. A single unsupported field or item can prevent both opening the database and restoring a backup.
+**Returning to 0.3.11 or earlier**  **Corner only** saves a `corner_reveal_only` field that older versions reject. Use a pre-upgrade backup or open a copy of the library in 0.3.14. Under **Settings → Window**, set **Corner reveal area** to **Corner + side** to remove the field when the setting is saved. If the control is hidden or disabled, enable **Edge & corner auto-hide** and **Hover to reveal** first.
+
+Version 0.3.14 opens 0.3.13, 0.3.12, 0.3.11 and 0.3.10 databases directly. When you roll back, the older version checks settings and items even though these versions all use SQLite `user_version = 2`. A single unsupported field or item can prevent both opening the database and restoring a backup.
 
 | Target version | Data the older version rejects |
 | --- | --- |
@@ -232,7 +235,7 @@ Version 0.3.13 opens 0.3.12, 0.3.11 and 0.3.10 databases directly. When you roll
 
 **Use a pre-upgrade backup**
 
-1. In 0.3.13, open **Settings → Data & About** and note your original data folder. Use **Backup database** to save the current library under a separate name so you keep any items added or edited since the upgrade. Quit from the system tray.
+1. In 0.3.14, open **Settings → Data & About** and note your original data folder. Use **Backup database** to save the current library under a separate name so you keep any items added or edited since the upgrade. Quit from the system tray.
 2. Find a `.db` backup made by the version you want to run. If you last used **Update now** to upgrade from that version, you can use `raptim-pre-update-backup.db` in the original data folder. Each in-place update replaces this snapshot. For manual upgrades, make your own backup.
 3. **Copy** the pre-upgrade backup into a new, empty folder and name the copy `raptim.db`. Download the target version from GitHub Releases and extract it into a separate folder. Open PowerShell in the older executable’s folder and run the following command, replacing the example path with the folder containing the database copy.
 
@@ -240,11 +243,11 @@ Version 0.3.13 opens 0.3.12, 0.3.11 and 0.3.10 databases directly. When you roll
    .\raptim.exe --data-dir "D:\RaptimRollback"
    ```
 
-4. Check your groups, items and settings. Relative paths resolve from the copy’s folder, so check target files and working directories. Keep using the same command to run the older version. If it fails to open the copy, quit any running instance from the tray and reopen the original data folder with 0.3.13.
+4. Check your groups, items and settings. Relative paths resolve from the copy’s folder, so check target files and working directories. Keep using the same command to run the older version. If it fails to open the copy, quit any running instance from the tray and reopen the original data folder with 0.3.14.
 
 **Use a copy of the current library with 0.3.10**
 
-If you have no pre-upgrade backup or want to use newer items in 0.3.10, copy the current backup from step 1 into a new, empty folder as `raptim.db`. First run the command above from the **0.3.13** executable’s folder. Confirm that **Data & About** shows the copy’s folder before making any changes.
+If you have no pre-upgrade backup or want to use newer items in 0.3.10, copy the current backup from step 1 into a new, empty folder as `raptim.db`. First run the command above from the **0.3.14** executable’s folder. Confirm that **Data & About** shows the copy’s folder before making any changes.
 
 - Under **Settings → General → Appearance**, choose **Default** for the UI font, **100%** for text size and **Left** for category alignment.
 - Under **Settings → Window**, set **Corner reveal area** to **Corner + side**.
@@ -252,7 +255,7 @@ If you have no pre-upgrade backup or want to use newer items in 0.3.10, copy the
 - Under **Settings → General → View**, turn off **Single-line icon labels (grid view)**. If the switch is disabled, turn on **Show icon labels** first. Clear any group or category override for single-line labels, even one saved as off. **Reset per-category views** clears all overrides, including view mode and icon size.
 - Right-click each group and category with an assigned icon and choose **Clear Icon**.
 
-Once the changes are saved, quit 0.3.13 from the tray. Run the same command from the **0.3.10** executable’s folder and check the edited copy as in step 4. Keep the original database and backup separate from the edited copy.
+Once the changes are saved, quit 0.3.14 from the tray. Run the same command from the **0.3.10** executable’s folder and check the edited copy as in step 4. Keep the original database and backup separate from the edited copy.
 
 ## File & Log Formats
 

@@ -69,6 +69,7 @@ pub struct EdgeWatchConfig {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum HoverPhase {
     Idle,
+    AwaitExit,
     Dwelling { since: Instant },
     Triggered,
 }
@@ -103,11 +104,11 @@ impl EdgeHoverMachine {
             self.active = next;
             self.phase = match config {
                 Some(c)
-                    if Some(c.generation) != prev_gen
+                    if (Some(c.generation) != prev_gen || self.phase == HoverPhase::AwaitExit)
                         && c.hover_enabled
                         && cursor.is_some_and(|p| c.hotzone.contains(p)) =>
                 {
-                    HoverPhase::Triggered
+                    HoverPhase::AwaitExit
                 }
                 _ => HoverPhase::Idle,
             };
@@ -124,6 +125,14 @@ impl EdgeHoverMachine {
             self.phase = HoverPhase::Idle;
             return HoverAction::Noop;
         };
+        if self.phase == HoverPhase::AwaitExit && hover_enabled {
+            // A mouse down/up (or an inaccessible input desktop) is not a departure.
+            // Explicit dismissal can settle while a button is still held.
+            if cursor.is_some_and(|p| !hotzone.contains(p)) {
+                self.phase = HoverPhase::Idle;
+            }
+            return HoverAction::Noop;
+        }
         if !hover_enabled || button_down || cursor.is_none_or(|p| !hotzone.contains(p)) {
             let was_dwelling = matches!(self.phase, HoverPhase::Dwelling { .. });
             self.phase = HoverPhase::Idle;
@@ -153,7 +162,7 @@ impl EdgeHoverMachine {
                     HoverAction::Noop
                 }
             }
-            HoverPhase::Triggered => HoverAction::Noop,
+            HoverPhase::Triggered | HoverPhase::AwaitExit => HoverAction::Noop,
         }
     }
 
@@ -167,6 +176,12 @@ impl EdgeHoverMachine {
             self.phase = HoverPhase::Idle;
             return HoverAction::DisarmDwell;
         };
+        if self.phase == HoverPhase::AwaitExit && hover_enabled {
+            if cursor.is_some_and(|p| !hotzone.contains(p)) {
+                self.phase = HoverPhase::Idle;
+            }
+            return HoverAction::DisarmDwell;
+        }
         if !hover_enabled || button_down || cursor.is_none_or(|p| !hotzone.contains(p)) {
             self.phase = HoverPhase::Idle;
             return HoverAction::DisarmDwell;
@@ -184,7 +199,7 @@ impl EdgeHoverMachine {
                 }
             }
             HoverPhase::Idle => self.sample(cursor, button_down, now),
-            HoverPhase::Triggered => HoverAction::DisarmDwell,
+            HoverPhase::Triggered | HoverPhase::AwaitExit => HoverAction::DisarmDwell,
         }
     }
 }
@@ -952,6 +967,47 @@ mod tests {
             m.sample(inside, false, t0 + Duration::from_millis(650)),
             HoverAction::Reveal(4)
         );
+    }
+
+    #[test]
+    fn newly_armed_hotzone_requires_actual_exit_even_if_button_released() {
+        for corner_only in [false, true] {
+            let work = Rect {
+                x: -1920,
+                y: 40,
+                width: 1920,
+                height: 1040,
+            };
+            let anchor = docking::DockAnchor::new(
+                Edge::TopRight,
+                Rect {
+                    width: 396,
+                    height: 540,
+                    ..work
+                },
+                work,
+                1.5,
+                "Test".into(),
+            );
+            let hotzone = anchor.reveal_hotzone_for_scope(1, corner_only);
+            let inside = Some((hotzone.primary.x, hotzone.primary.y));
+            let outside = Some((work.x + 20, work.y + 40));
+            let config = EdgeWatchConfig {
+                hotzone,
+                edge: Edge::TopRight,
+                ..cfg(1, true, 0)
+            };
+            let t0 = Instant::now();
+            let mut m = EdgeHoverMachine::default();
+            m.reconfigure(Some(&config), inside);
+            assert_eq!(m.sample(inside, true, t0), HoverAction::Noop);
+            assert_eq!(m.sample(inside, false, t0), HoverAction::Noop);
+            assert_eq!(m.sample(None, false, t0), HoverAction::Noop);
+            assert_eq!(m.dwell_tick(inside, false, t0), HoverAction::DisarmDwell);
+            assert_eq!(m.sample(inside, false, t0), HoverAction::Noop);
+            assert_eq!(m.sample(outside, false, t0), HoverAction::Noop);
+            assert_eq!(m.sample(inside, false, t0), HoverAction::Reveal(1));
+        }
     }
 
     #[test]

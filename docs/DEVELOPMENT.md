@@ -108,7 +108,7 @@ powershell -File scripts/verify.ps1 -Prune
 本地复用打包脚本需要 PowerShell 7.4+。从仓库根目录运行，传入已验证的构建目录和空输出目录。源码 ZIP 读取 Git 跟踪的工作区文件，新文件需先纳入版本管理。
 
 ```powershell
-pwsh -NoProfile -File scripts/package.ps1 -TargetDir target/verify-0.3.13 -OutDir target/dist/0.3.13
+pwsh -NoProfile -File scripts/package.ps1 -TargetDir target/verify-0.3.14 -OutDir target/dist/0.3.14
 ```
 
 ### 独立目录冷构建
@@ -116,7 +116,7 @@ pwsh -NoProfile -File scripts/package.ps1 -TargetDir target/verify-0.3.13 -OutDi
 在仓库根目录执行。`-TargetDir` 指定 Cargo 构建目录，`-OutDir` 指定预览输出目录。两种语言分开生成，避免相互覆盖。
 
 ```powershell
-$build = 'target/verify-0.3.13'
+$build = 'target/verify-0.3.14'
 if (Test-Path -LiteralPath $build) { throw '请选择尚不存在的构建目录' }
 powershell -NoProfile -File scripts/verify.ps1 -Release -TargetDir $build
 if ($LASTEXITCODE) { throw 'Release 验证失败' }
@@ -133,13 +133,19 @@ foreach ($lang in 'zh', 'en') {
 打包完成后，可在冷构建所用的 PowerShell 会话中运行以下命令，用 Raptim 的解包逻辑校验 Windows 发布包。
 
 ```powershell
-$env:RAPTIM_TEST_ZIP = (Resolve-Path 'target/dist/0.3.13/Raptim-0.3.13-windows-x64.zip').Path
+$env:RAPTIM_TEST_ZIP = (Resolve-Path 'target/dist/0.3.14/Raptim-0.3.14-windows-x64.zip').Path
 $env:RAPTIM_TEST_EXE = (Resolve-Path "$build/release/raptim.exe").Path
 cargo test --target-dir $build --release --locked -p raptim-core --lib -- --ignored --exact zip_read::tests::real_release_zip_smoke_from_env
 
 # 联网验证 GitHub 当前稳定版的下载、校验与解包
 cargo test --target-dir $build --release --locked -p raptim-core --lib -- --ignored --exact platform::windows_impl::updater::tests::live_github_latest_release_download_smoke --nocapture
 ```
+
+**0.3.14 发布构建核对（2027-01-01，GNU/Zig，Rust 1.100.1）**
+
+- `scripts/verify.ps1 -Release -TargetDir target/verify-0.3.14` 通过格式检查、Clippy、测试和发布构建。**470 项测试通过**（`raptim-core` 279 项、`raptim-cpui` 164 项、`ui_preview` 11 项、`raptim-icons-vec` 9 项、`compat_v023` 7 项），0 项失败，默认跳过 2 项。新增覆盖主动收起后静止指针、真实离开重入、两种四角呼出范围和主动呼出的回归测试。
+- 本地验证构建的 `raptim.exe` 为 **5,248,000 B（5.00 MiB）**，清单版本 `0.3.14.0`，`--self-check` 输出 `raptim 0.3.14`（退出码 0）；官方打包脚本校验了两份 ZIP（Windows x64 ZIP **2,777,810 B / 2.65 MiB**），单独运行 `zip_read::tests::real_release_zip_smoke_from_env` 确认解包后的程序与构建产物逐字节一致。
+- 此次修复只修改窗口状态机，不改变视觉布局。全场景离屏渲染测试通过，沿用现有文档截图；真实 Windows 物理鼠标、混合 DPI 跨屏和 OLE 拖放仍需实机确认。
 
 **0.3.13 发布构建核对（2026-12-31，GNU/Zig，Rust 1.100.1）**
 
